@@ -21,7 +21,8 @@ USAGE:
                                                 3D FEM (HFSS-style): adaptive tetrahedral mesh to dS, wave ports,
                                                 S-parameter sweep. Keys: w h len (mil), er tand, a b (mm, waveguide;
                                                 len in mm too), g (cpw/cpwg gap, mil), s (pair spacing, mil: odd mode,
-                                                Z0 differential), f (adapt GHz), sweep=lo:hi:n, ds, passes, zref (0 = port Z0),
+                                                Z0 differential), f (adapt GHz), sweep=lo:hi:n, ds, passes, zref (0 = port Z0;
+                                                default 50, the waveguide its own TE10 impedance),
                                                 maxdof (unknowns cap), order=1|2 (element order; 1: finer mesh per unknown)
                                                 hfss=out.py: write the model as an HFSS IronPython script instead
                                                 crossover: an X2AS-class SMT RF/DC crossover (5.08 mm, DC-6 GHz) on a
@@ -1389,7 +1390,10 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
         }
         None => Vec::new(),
     };
-    let zref = num("zref", 50.0)?;
+    // A waveguide's TE10 port is hundreds of ohms: renormalising it to 50
+    // ohm would report a mismatch that is not there (S11 near 0 dB at
+    // some lengths), so it keeps its own wave impedance unless asked.
+    let zref = num("zref", if kind == "waveguide" { 0.0 } else { 50.0 })?;
     let setup = fem3d::Setup {
         f_adapt: f,
         sweep,

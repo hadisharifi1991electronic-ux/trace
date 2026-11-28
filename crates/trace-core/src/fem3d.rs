@@ -3836,6 +3836,19 @@ pub struct Precond {
     m: SymFactor<f32>,
 }
 
+/// The most power any one excitation sends out over all ports, Σ|S|² down a
+/// column (power waves): at most 1 for a passive model.
+fn max_column_power(s: &[c64]) -> f64 {
+    let n = (s.len() as f64).sqrt().round() as usize;
+    (0..n)
+        .map(|c| (0..n).map(|r| s[r * n + c].norm_sqr()).sum::<f64>())
+        .fold(0.0, f64::max)
+}
+
+/// Above this, a solved point counts as not passive (discretisation noise
+/// stays well under it).
+const PASSIVE_TOL: f64 = 1.02;
+
 /// Floater-Hormann rational interpolation (degree up to 3) of y over the
 /// sorted nodes x, at t.
 fn fh_weights(x: &[f64]) -> Vec<f64> {
@@ -4759,6 +4772,25 @@ pub fn solve(
             }
             Err(e) => return Err(e),
         };
+        // A passive model cannot give out more power than it takes in. A
+        // point that does (a sweep once read 6.7 dB of gain at 0.59 GHz) is
+        // solved again directly, in double precision; if it still is not
+        // passive, the mesh is too coarse there and the log says so.
+        let mut s = s;
+        let worst = max_column_power(&s);
+        if worst > PASSIVE_TOL && setup.iterative != Some(false) {
+            progress(&format!(
+                "sweep: {f:.4} GHz: |S|² over a column {worst:.3} (more out than in): solving directly"
+            ));
+            cache = None;
+            s = solve_at(model, &mesh, f, setup.order, Some(false), None)?.2;
+        }
+        let worst = max_column_power(&s);
+        if worst > PASSIVE_TOL {
+            progress(&format!(
+                "sweep: {f:.4} GHz: |S|² over a column {worst:.3}: not passive; the mesh is likely too coarse at this frequency"
+            ));
+        }
         let z0 = port_infos(model, &asm)
             .iter()
             .map(|p| p.z0)
@@ -5515,6 +5547,25 @@ mod tests {
         let p = r.s[0][0].norm_sqr() + r.s[0][2].norm_sqr();
         assert!((p - 1.0).abs() < 0.005, "power {p}");
         assert!(r.s[0][0].norm() < 0.02, "S11 {}", r.s[0][0].norm());
+    }
+
+    #[test]
+    fn column_power_flags_gain() {
+        let ok = [
+            c64::new(0.1, 0.0),
+            c64::new(0.0, 0.99),
+            c64::new(0.0, 0.99),
+            c64::new(0.1, 0.0),
+        ];
+        assert!(max_column_power(&ok) < PASSIVE_TOL);
+        // 6.7 dB of "gain" through: the point the bad sweep showed.
+        let bad = [
+            c64::new(0.27, 0.0),
+            c64::new(2.16, 0.0),
+            c64::new(2.16, 0.0),
+            c64::new(0.27, 0.0),
+        ];
+        assert!(max_column_power(&bad) > PASSIVE_TOL);
     }
 
     #[test]

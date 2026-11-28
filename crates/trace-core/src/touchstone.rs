@@ -25,6 +25,7 @@ pub fn parse(text: &str, ports: usize) -> Result<Network, String> {
     let mut z_ref = 50.0;
     let mut nums: Vec<f64> = Vec::new();
     let mut comments = Vec::new();
+    let mut first_line = 0;
     for line in text.lines() {
         let (data, comment) = line.split_once('!').unwrap_or((line, ""));
         if !comment.trim().is_empty() {
@@ -60,10 +61,22 @@ pub fn parse(text: &str, ports: usize) -> Result<Network, String> {
         if data.starts_with('[') {
             return Err("Touchstone 2.0 keywords are not read".into());
         }
+        let before = nums.len();
         for t in data.split_whitespace() {
             nums.push(t.parse().map_err(|_| format!("not a number: {t}"))?);
         }
+        if first_line == 0 {
+            first_line = nums.len() - before;
+        }
     }
+    // A 1- or 2-port row is one line (3 or 9 numbers), so the first line
+    // says which one the file is, whatever its name: HFSS can write a
+    // 1-port result as .s2p. Wider files wrap, so their name stands.
+    let ports = match (ports, first_line) {
+        (1 | 2, 3) => 1,
+        (1 | 2, 9) => 2,
+        _ => ports,
+    };
     let per = 1 + 2 * ports * ports;
     if nums.is_empty() || !nums.len().is_multiple_of(per) {
         return Err(format!(
@@ -361,6 +374,15 @@ mod tests {
         let s = m.at(1.5).unwrap();
         assert!((s[1].abs() - 10f64.powf(-1.0 / 20.0)).abs() < 1e-9);
         assert!((s[3].db() + 30.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_one_port_named_s2p_reads_as_one_port() {
+        // HFSS 2025 wrote a 1-port result as .s2p.
+        let n = parse("# GHz S MA R 50\n2 0.9 -47\n2.5 0.04 10\n3 0.8 60\n", 2).unwrap();
+        assert_eq!(n.ports, 1);
+        assert_eq!(n.f, vec![2.0, 2.5, 3.0]);
+        assert!((n.s[1][0].abs() - 0.04).abs() < 1e-12);
     }
 
     #[test]

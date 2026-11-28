@@ -311,8 +311,9 @@ pub fn patch28_built(kind: &str) -> Option<Model> {
             name: "Probe".into(),
             axis: 2,
             z: 0.0,
-            lo: [m(x + 0.13), m(y - 0.13)],
-            hi: [m(x + 0.45), m(y + 0.13)],
+            // Pin's centre to past the hole's edge: both ends in metal.
+            lo: [m(x), m(y - 0.06)],
+            hi: [m(x + 0.55), m(y + 0.06)],
             dir: 0,
             r: 50.0,
         });
@@ -416,6 +417,254 @@ pub fn patch28_built(kind: &str) -> Option<Model> {
     })
 }
 
+/// Hadi's 2.4 GHz RHCP patch (HFSS Antenna_2.4GHZ_RHCP, solved): a 37 mm
+/// square patch, two opposite corners (-x+y, +x-y) cut 3.25 mm, on 1.52 mm
+/// of Er 2.55 (ZYF255DA, tan d 0.0018), 82.4 by 89.4 mm with its ground;
+/// probe fed at x = -10.6 mm by a coax (0.5 mm pin, 3 mm outer, PTFE Er
+/// 2.1, 9.5 mm long under the ground); four M3 screws (floating metal, in
+/// 3.2 mm holes) near the corners; 75 mm of air round it all, radiation
+/// walls. HFSS's wave port at the coax's end becomes a 50 ohm lumped port
+/// across the coax's mouth, pin to outer, where HFSS's integration line
+/// runs, so the 9.5 mm of 74 ohm line stays in, as in HFSS.
+pub fn patch_rhcp() -> Model {
+    let (dx, dy, dz, l, cut) = (82.4, 89.4, 1.52, 37.0, 3.25);
+    let (fx, zc, r_pin, r_out, wall) = (-10.6, -9.5, 0.5, 3.0, 0.3);
+    let pad = 75.0;
+    let h = l / 2.0;
+    let screws = [(37.0, -35.0), (-37.0, 35.0), (-37.0, -35.0), (37.0, 35.0)];
+    let mut solids = vec![dbox(
+        [-dx / 2.0, -dy / 2.0, 0.0],
+        [dx / 2.0, dy / 2.0, dz],
+        2.55,
+        0.0018,
+    )];
+    // Coax: copper tube, PTFE inside, the pin up to the patch.
+    solids.push(via(fx, 0.0, r_out + wall, zc, 0.0, 0));
+    solids.push(Solid {
+        shape: Shape::Cyl {
+            axis: 2,
+            c: [fx * MM, 0.0],
+            r: r_out * MM,
+            lo: zc * MM,
+            hi: 0.0,
+        },
+        fill: Fill::Dielectric {
+            er: 2.1,
+            tand: 0.001,
+        },
+    });
+    solids.push(via(fx, 0.0, r_pin, zc, dz, 1));
+    // Screws: shank through the board and 4 mm below, head on top.
+    for (k, &(x, y)) in screws.iter().enumerate() {
+        let net = 2 + k as u32;
+        solids.push(via(x, y, 1.5, dz - 4.0, dz, net));
+        solids.push(via(x, y, 2.25, dz, dz + 2.0, net));
+    }
+    let mut ground = rect(0.0, -dx / 2.0, -dy / 2.0, dx / 2.0, dy / 2.0, 0);
+    ground
+        .holes
+        .push(([fx * MM, 0.0], [fx * MM, 0.0], r_out * MM));
+    for &(x, y) in &screws {
+        ground
+            .holes
+            .push(([x * MM, y * MM], [x * MM, y * MM], 1.6 * MM));
+    }
+    let p = |x: f64, y: f64| [x * MM, y * MM];
+    let patch = Sheet {
+        axis: 2,
+        at: dz * MM,
+        // The square, corners (-h, +h) and (+h, -h) cut.
+        poly: vec![
+            p(-h, -h),
+            p(h - cut, -h),
+            p(h, -h + cut),
+            p(h, h),
+            p(-h + cut, h),
+            p(-h, h - cut),
+        ],
+        holes: Vec::new(),
+        disc: None,
+        net: 1,
+    };
+    Model {
+        lo: [
+            (-dx / 2.0 - pad) * MM,
+            (-dy / 2.0 - pad) * MM,
+            (zc - pad) * MM,
+        ],
+        hi: [
+            (dx / 2.0 + pad) * MM,
+            (dy / 2.0 + pad) * MM,
+            (dz + 2.0 + pad) * MM,
+        ],
+        walls: [Wall::Radiation; 6],
+        er: 1.0,
+        solids,
+        sheets: vec![ground, patch],
+        ports: Vec::new(),
+        copper: None,
+        lumped: vec![fem3d::Lumped {
+            name: "Coax".into(),
+            axis: 2,
+            z: zc * MM,
+            // From the pin's centre into the outer conductor's wall, 0.5 mm
+            // wide, current along x: both ends inside the metal. (From the
+            // pin's surface to the tube's, the round conductors touched the
+            // straight ends at one point each: an open port, S11 0 dB.)
+            lo: [fx * MM, -0.25 * MM],
+            hi: [(fx + r_out + wall / 2.0) * MM, 0.25 * MM],
+            dir: 0,
+            r: 50.0,
+        }],
+    }
+}
+
+/// Hadi's 5 GHz inset-fed patch (HFSS 5ghz_inset_patch, solved: S11 -38 dB
+/// at 5.00 GHz, gain 4.8 dBi): an 18.2574 by 13.6629 mm patch on 1.6 mm
+/// FR4 (Er 4.4, tan d 0.02), 27.86 by 23.26 mm with its ground; a 3.059 mm
+/// feed from the board's edge 4.6689 mm into the patch between two 0.5 mm
+/// slots; a 50 ohm lumped port standing at the edge (y = 0) from the
+/// ground to the feed; 20 mm of air round it, radiation walls. Copper as
+/// perfect sheets (HFSS: 35 um copper).
+pub fn patch5() -> Model {
+    let (hs, wp, lp, wf, y0, g) = (1.6, 18.2574, 13.6629, 3.059, 4.6689, 0.5);
+    let (ws, ls) = (wp + 6.0 * hs, lp + 6.0 * hs);
+    let pad = 20.0;
+    let (cx, py) = (ws / 2.0, ls / 2.0 - lp / 2.0);
+    let p = |x: f64, y: f64| [x * MM, y * MM];
+    // The patch with its inset: the slots either side of the feed.
+    let (fx0, fx1) = (cx - wf / 2.0, cx + wf / 2.0);
+    let (x0, x1) = (cx - wp / 2.0, cx + wp / 2.0);
+    let top = py + lp;
+    let ins = py + y0;
+    let patch = Sheet {
+        axis: 2,
+        at: hs * MM,
+        poly: vec![
+            p(x0, py),
+            p(fx0 - g, py),
+            p(fx0 - g, ins),
+            p(fx1 + g, ins),
+            p(fx1 + g, py),
+            p(x1, py),
+            p(x1, top),
+            p(x0, top),
+        ],
+        holes: Vec::new(),
+        disc: None,
+        net: 1,
+    };
+    Model {
+        lo: [-pad * MM, -pad * MM, -pad * MM],
+        hi: [(ws + pad) * MM, (ls + pad) * MM, (hs + pad) * MM],
+        walls: [Wall::Radiation; 6],
+        er: 1.0,
+        solids: vec![dbox([0.0, 0.0, 0.0], [ws, ls, hs], 4.4, 0.02)],
+        sheets: vec![
+            rect(0.0, 0.0, 0.0, ws, ls, 0),
+            patch,
+            // The feed, from the edge into the inset (overlapping it).
+            rect(hs, fx0, 0.0, fx1, ins, 1),
+        ],
+        ports: Vec::new(),
+        copper: None,
+        lumped: vec![fem3d::Lumped {
+            name: "P1".into(),
+            axis: 1,
+            z: 0.0,
+            // (x, z): the feed's width, from the ground up to it.
+            lo: [fx0 * MM, 0.0],
+            hi: [fx1 * MM, hs * MM],
+            dir: 1,
+            r: 50.0,
+        }],
+    }
+}
+
+/// The 2.45 GHz inset-fed patch from the public, MIT-licensed
+/// pyaedt-patch-antenna-showcase project, built as its script builds it:
+/// 60x60 mm of 1.6 mm FR4, a 38x28.2 mm patch with a 9 mm inset and 1 mm
+/// slots, a 3 mm feed from the board's edge, 35 mm of air on every side but
+/// the feed's, where the board meets the box and a 15x9.6 mm microstrip
+/// wave port drives it. HFSS: S11 -27.5 dB at 2.4725 GHz, -10 dB from
+/// 2.445 to 2.5025 GHz.
+pub fn patch245() -> Model {
+    let (hs, ws, wp, lp, wf, lf, d, g) = (1.6, 60.0, 38.0, 28.2, 3.0, 16.0, 9.0, 1.0);
+    let pad = 35.0;
+    let (cx, py) = (ws / 2.0, ws / 2.0 - lp / 2.0);
+    let p = |x: f64, y: f64| [x * MM, y * MM];
+    let (fx0, fx1) = (cx - wf / 2.0, cx + wf / 2.0);
+    let (x0, x1) = (cx - wp / 2.0, cx + wp / 2.0);
+    let (top, ins) = (py + lp, py + d);
+    let patch = Sheet {
+        axis: 2,
+        at: hs * MM,
+        poly: vec![
+            p(x0, py),
+            p(fx0 - g, py),
+            p(fx0 - g, ins),
+            p(fx1 + g, ins),
+            p(fx1 + g, py),
+            p(x1, py),
+            p(x1, top),
+            p(x0, top),
+        ],
+        holes: Vec::new(),
+        disc: None,
+        net: 1,
+    };
+    let pw = 5.0 * wf;
+    Model {
+        lo: [-pad * MM, 0.0, -pad * MM],
+        hi: [(ws + pad) * MM, (ws + pad) * MM, (hs + pad) * MM],
+        walls: [Wall::Radiation; 6],
+        er: 1.0,
+        solids: vec![dbox([0.0, 0.0, 0.0], [ws, ws, hs], 4.4, 0.02)],
+        sheets: vec![
+            rect(0.0, 0.0, 0.0, ws, ws, 0),
+            patch,
+            // The feed, from the board's edge 16 mm in (into the inset).
+            rect(hs, fx0, 0.0, fx1, lf, 1),
+        ],
+        ports: vec![Port {
+            name: "P1".into(),
+            axis: 1,
+            high: false,
+            lo: [(cx - pw / 2.0) * MM, 0.0],
+            hi: [(cx + pw / 2.0) * MM, 6.0 * hs * MM],
+            mode: Mode::Tem { signal: 1 },
+            deembed: 0.0,
+            passive: false,
+        }],
+        copper: None,
+        lumped: Vec::new(),
+    }
+}
+
+/// `patch_rhcp` driven as HFSS drives it: a coaxial wave port on the coax's
+/// end. Trace's wave ports sit on the box, so the box's bottom moves up to
+/// the coax's end (9.5 mm under the ground, HFSS had 75 mm of air there;
+/// the ground shields most of it) and the port covers the coax's section
+/// there; the rest of that face radiates.
+pub fn patch_rhcp_waveport() -> Model {
+    let mut m = patch_rhcp();
+    let (fx, zc, r) = (-10.6, -9.5, 3.3);
+    m.lo[2] = zc * MM;
+    m.lumped.clear();
+    m.ports.push(Port {
+        name: "Coax".into(),
+        axis: 2,
+        high: false,
+        lo: [(fx - r) * MM, -r * MM],
+        hi: [(fx + r) * MM, r * MM],
+        mode: Mode::Tem { signal: 1 },
+        deembed: 0.0,
+        passive: false,
+    });
+    // The screws' shanks reached 4 mm under the board, still above zc.
+    m
+}
+
 /// Every benchmark (the crossover in a small box, so a student licence of
 /// HFSS can hold it).
 pub fn cases() -> Vec<Case> {
@@ -459,6 +708,25 @@ pub fn cases() -> Vec<Case> {
         setup: setup(28.0, sweep(14.0, 42.0, 57), Some(50.0)),
     });
     out.push(Case {
+        name: "patch5",
+        about: "5 GHz inset-fed patch on FR4, edge lumped port (Hadi's solved HFSS project)",
+        model: patch5(),
+        setup: setup(5.0, sweep(4.0, 6.0, 81), Some(50.0)),
+    });
+    out.push(Case {
+        name: "patch245",
+        about:
+            "2.45 GHz inset-fed patch on FR4, microstrip wave port (public pyaedt showcase, MIT)",
+        model: patch245(),
+        setup: setup(2.45, sweep(2.0, 3.0, 81), Some(50.0)),
+    });
+    out.push(Case {
+        name: "rhcp",
+        about: "2.4 GHz RHCP corner-cut patch, coax probe fed (Hadi's solved HFSS project)",
+        model: patch_rhcp(),
+        setup: setup(2.45, sweep(2.0, 3.0, 51), Some(50.0)),
+    });
+    out.push(Case {
         name: "yagi",
         about: "6-element Yagi-Uda, 100-200 MHz, centre-fed (from Hadi's HFSS project)",
         model: yagi(),
@@ -482,11 +750,12 @@ mod tests {
     #[test]
     fn every_case_builds_and_exports() {
         let cs = cases();
-        assert_eq!(cs.len(), 7);
+        assert_eq!(cs.len(), 10);
         for c in &cs {
             let want = match c.name {
                 "crossover" => 4,
-                "yagi" | "patch28" => 0,
+                "yagi" | "patch28" | "rhcp" | "patch5" => 0,
+                "patch245" => 1,
                 _ => 2,
             };
             assert_eq!(c.model.ports.len(), want, "{}", c.name);

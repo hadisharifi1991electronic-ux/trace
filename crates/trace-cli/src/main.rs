@@ -1351,7 +1351,9 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
         // Buildable 28 GHz patches (untuned): pcb, probe, air.
         k if k.starts_with("patch28_") => trace_core::bench::patch28_built(&k["patch28_".len()..])
             .ok_or("patch28_pcb, patch28_probe or patch28_air")?,
-        "stub" | "iris" | "via" | "yagi" | "msline" | "patch28" => {
+        "rhcp_wp" => trace_core::bench::patch_rhcp_waveport(),
+        "stub" | "iris" | "via" | "yagi" | "msline" | "patch28" | "rhcp" | "patch5"
+        | "patch245" => {
             trace_core::bench::cases()
                 .into_iter()
                 .find(|c| c.name == kind)

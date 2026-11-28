@@ -1125,12 +1125,25 @@ impl Model {
                 return Some(s.net);
             }
         }
+        // Later solids win, as in the 3D mesh: a dielectric cut out of a
+        // metal solid after it (a coax's PTFE in its tube) is not metal.
+        // Strictly inside across the port's face only, so the metal's own
+        // surface (the tube's inner wall) still counts as metal, and a point
+        // on the port's plane (the dielectric's end) counts as inside. (A
+        // coax port once took the whole section for the tube: Z0 0.9 ohm.)
+        let normal = port_face / 2;
         let mut net = None;
         for s in &self.solids {
-            if inside(&s.shape, p, tol) {
-                match s.fill {
-                    Fill::Pec { net: n } => net = Some(n),
-                    Fill::Dielectric { .. } => {}
+            match s.fill {
+                Fill::Pec { net: n } => {
+                    if inside(&s.shape, p, tol) {
+                        net = Some(n);
+                    }
+                }
+                Fill::Dielectric { .. } => {
+                    if net.is_some() && within_across(&s.shape, p, tol, normal) {
+                        net = None;
+                    }
                 }
             }
         }
@@ -1166,6 +1179,23 @@ fn inside(s: &Shape, p: [f64; 3], tol: f64) -> bool {
             let (u, v) = others(*axis);
             let d = (p[u] - c[0]).hypot(p[v] - c[1]);
             p[*axis] >= lo - tol && p[*axis] <= hi + tol && d <= r + tol
+        }
+    }
+}
+
+/// Inside `s`, more than `tol` from its boundary in every direction except
+/// along `normal` (there touching counts).
+fn within_across(s: &Shape, p: [f64; 3], tol: f64, normal: usize) -> bool {
+    match s {
+        Shape::Box { lo, hi } => (0..3).all(|a| {
+            let t = if a == normal { -tol } else { tol };
+            p[a] >= lo[a] + t && p[a] <= hi[a] - t
+        }),
+        Shape::Cyl { axis, c, r, lo, hi } => {
+            let (u, v) = others(*axis);
+            let d = (p[u] - c[0]).hypot(p[v] - c[1]);
+            let t = if *axis == normal { -tol } else { tol };
+            p[*axis] >= lo + t && p[*axis] <= hi - t && d < r - tol
         }
     }
 }
@@ -5754,6 +5784,65 @@ mod tests {
         });
         let r = solve(&m, &setup, |_| true).unwrap();
         assert!(-20.0 * r.s[0][2].norm().log10() > 1.5 * db);
+    }
+
+    #[test]
+    fn coax_port_sees_its_dielectric() {
+        // A coax built as a metal rod with PTFE cut out of it and a pin:
+        // the port's mode must take the PTFE as dielectric (Z0 about
+        // 60/sqrt(2.1) ln(3/0.5) = 74 ohm), not as metal.
+        let (ro, ri, er, len) = (3.0e-3, 0.5e-3, 2.1, 20e-3);
+        let cyl = |r: f64, fill: Fill| Solid {
+            shape: Shape::Cyl {
+                axis: 2,
+                c: [0.0, 0.0],
+                r,
+                lo: 0.0,
+                hi: len,
+            },
+            fill,
+        };
+        let w = ro + 0.3e-3;
+        let port = |high: bool| Port {
+            name: if high { "P2" } else { "P1" }.into(),
+            axis: 2,
+            high,
+            lo: [-w, -w],
+            hi: [w, w],
+            mode: Mode::Tem { signal: 1 },
+            deembed: 0.0,
+            passive: false,
+        };
+        let m = Model {
+            lo: [-w, -w, 0.0],
+            hi: [w, w, len],
+            walls: [Wall::Pec; 6],
+            er: 1.0,
+            solids: vec![
+                cyl(w, Fill::Pec { net: 0 }),
+                cyl(ro, Fill::Dielectric { er, tand: 0.0 }),
+                cyl(ri, Fill::Pec { net: 1 }),
+            ],
+            sheets: Vec::new(),
+            ports: vec![port(false), port(true)],
+            copper: None,
+            lumped: Vec::new(),
+        };
+        let setup = Setup {
+            f_adapt: 2.0,
+            max_passes: 2,
+            max_unknowns: 60_000,
+            z_ref: None,
+            ..Setup::default()
+        };
+        let r = solve(&m, &setup, |_| true).unwrap();
+        let want = 60.0 / er.sqrt() * (ro / ri).ln();
+        let z = r.info[0][0].z0;
+        assert!(
+            (z - want).abs() < 0.1 * want,
+            "Z0 {z:.1} ohm, want {want:.1}"
+        );
+        assert!((r.info[0][0].eeff - er).abs() < 0.05);
     }
 
     #[test]

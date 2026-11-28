@@ -1477,6 +1477,56 @@ impl Mesh {
     }
 }
 
+/// The edges of `mesh` that are one of `seeds` (an edge on a port face, with
+/// the port's axis) moved along that axis: the same edge all along the line
+/// behind the port. Refining these rather than the port's own edges keeps
+/// a uniform line uniform. Refined at its ends only, the line's impedance
+/// on the mesh steps there and each step reflects (a plain microstrip read
+/// S11 -25 dB that way, -47 dB on an even mesh of any density).
+fn along_axis(mesh: &Mesh, seeds: &[((u32, u32), usize)], tol: f64) -> Vec<(u32, u32)> {
+    if seeds.is_empty() {
+        return Vec::new();
+    }
+    let q = 1.0 / (tol * 10.0);
+    let key2 = |p: [f64; 3], axis: usize| -> [i64; 2] {
+        let (u, w) = others(axis);
+        [(p[u] * q).round() as i64, (p[w] * q).round() as i64]
+    };
+    let pair = |a: [i64; 2], b: [i64; 2]| if a <= b { (a, b) } else { (b, a) };
+    let mut want: std::collections::HashSet<(usize, ([i64; 2], [i64; 2]))> =
+        std::collections::HashSet::new();
+    let mut axes: Vec<usize> = Vec::new();
+    for &((a, b), axis) in seeds {
+        let (pa, pb) = (mesh.nodes[a as usize], mesh.nodes[b as usize]);
+        want.insert((axis, pair(key2(pa, axis), key2(pb, axis))));
+        if !axes.contains(&axis) {
+            axes.push(axis);
+        }
+    }
+    let mut seen: std::collections::HashSet<(u32, u32)> = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for t in &mesh.tets {
+        for i in 0..4 {
+            for j in i + 1..4 {
+                let e = ekey(t[i], t[j]);
+                if !seen.insert(e) {
+                    continue;
+                }
+                let (pa, pb) = (mesh.nodes[e.0 as usize], mesh.nodes[e.1 as usize]);
+                for &axis in &axes {
+                    if (pa[axis] - pb[axis]).abs() < tol
+                        && want.contains(&(axis, pair(key2(pa, axis), key2(pb, axis))))
+                    {
+                        out.push(e);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 fn split(t: [u32; 4], e: (u32, u32), m: u32) -> ([u32; 4], [u32; 4]) {
     let mut a = t;
     let mut b = t;
@@ -4395,13 +4445,18 @@ pub fn solve(
     // Coarse port faces first: refine the tetrahedra on any port whose
     // mode on the mesh's own triangles is off the fine 2D solve by more
     // than 2%, so the ports start right (their power and Z0 hang on it).
+    // The driven ports' model indices (asm.ports holds only these).
+    let driven: Vec<usize> = (0..model.ports.len())
+        .filter(|&i| !model.ports[i].passive)
+        .collect();
     for _ in 0..8 {
         let asm = assemble_mesh(model, &mesh, setup.f_adapt, setup.order)?;
         let marked = vec![false; mesh.tets.len()];
-        let mut edges = Vec::new();
+        let mut seeds: Vec<((u32, u32), usize)> = Vec::new();
         let mut any = false;
         let mut worst_gap = 0.0f64;
-        for pm in asm.ports.iter().filter(|p| p.gap > 0.02) {
+        for (pi, pm) in asm.ports.iter().enumerate().filter(|(_, p)| p.gap > 0.02) {
+            let axis = model.ports[driven[pi]].axis;
             any = true;
             worst_gap = worst_gap.max(pm.gap);
             // The third of its triangles where the 2D solve's error is
@@ -4422,13 +4477,15 @@ pub fn solve(
                         best = (e, l);
                     }
                 }
-                edges.push(best.0);
+                seeds.push((best.0, axis));
             }
         }
         let per = asm.n as f64 / mesh.tets.len().max(1) as f64;
         if !any {
             break;
         }
+        // The same edges all along each port's line, not just on its face.
+        let edges = along_axis(&mesh, &seeds, model.tol());
         let before = mesh.clone();
         mesh.refine(&marked, &edges);
         if mesh.tets.len() as f64 * per * 1.7 > setup.max_unknowns as f64 {
@@ -4558,8 +4615,11 @@ pub fn solve(
             marked[i] = true;
         }
         // Ports: refine their own worst triangles too, as their 2D solve
-        // sets the mode and Z0.
-        for pm in &asm.ports {
+        // sets the mode and Z0; all along the line behind each port, so the
+        // line stays even.
+        let mut seeds: Vec<((u32, u32), usize)> = Vec::new();
+        for (pi, pm) in asm.ports.iter().enumerate() {
+            let axis = model.ports[driven[pi]].axis;
             let mut o: Vec<usize> = (0..pm.err.len()).collect();
             o.sort_by(|a, b| pm.err[*b].partial_cmp(&pm.err[*a]).unwrap());
             for &i in o
@@ -4578,10 +4638,11 @@ pub fn solve(
                             best = (e, l);
                         }
                     }
-                    edges.push(best.0);
+                    seeds.push((best.0, axis));
                 }
             }
         }
+        edges.extend(along_axis(&mesh, &seeds, model.tol()));
         // The estimator sees sorted tets in the same order as the mesh.
         let before = mesh.clone();
         let per = asm.n as f64 / before.tets.len().max(1) as f64;
@@ -5320,6 +5381,69 @@ mod tests {
     }
 
     #[test]
+    #[ignore]
+    fn debug_waveguide_ports() {
+        for len in [10.0, 20.0] {
+            let m = waveguide(22.86, 10.16, len, None);
+            let mesh = m.mesh(10.0, 3.0, 5.0, 100_000);
+            let asm = assemble_mesh(&m, &mesh, 10.0, 2).unwrap();
+            let zs: Vec<f64> = {
+                let mut v: Vec<f64> = mesh.nodes.iter().map(|p| p[2]).collect();
+                v.sort_by(|a, b| a.total_cmp(b));
+                v.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
+                v
+            };
+            eprintln!(
+                "len {len}: {} tets, {} unknowns, z lines {:?}",
+                asm.tets.len(),
+                asm.n,
+                zs
+            );
+            for (i, p) in asm.ports.iter().enumerate() {
+                let area: f64 = p
+                    .tris
+                    .iter()
+                    .map(|bf| tri_geo(face_nodes(&mesh, &bf.f)).1)
+                    .sum();
+                eprintln!(
+                    "  port {i}: {} tris, area {:.4e} (want {:.4e}), beta {:.2}, ee {:.4e}, ee0 {:.4e}, norm {:.4e}",
+                    p.tris.len(),
+                    area,
+                    22.86e-3 * 10.16e-3,
+                    p.info.beta,
+                    p.ee,
+                    p.ee0,
+                    p.norm
+                );
+            }
+            let (_, _, s) = solve_at(&m, &mesh, 10.0, 2, Some(false), None).unwrap();
+            eprintln!("  S11 {:.4} S21 {:.4}", s[0].norm(), s[2].norm());
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn debug_microstrip_uniform() {
+        // A 50 ohm microstrip, 400 mil, at 6 GHz, on uniform grids (no
+        // adaptive passes): S11 against the cross-section's resolution.
+        let m = line(LineKind::Microstrip, 43.3, 20.0, 3.55, 0.0, 400.0);
+        for order in [1usize, 2] {
+            for pa in [5.0, 10.0, 20.0, 30.0] {
+                let mesh = m.mesh(6.0, if order == 2 { 3.0 } else { 6.0 }, pa, 2_000_000);
+                let (asm, _, s) = solve_at(&m, &mesh, 6.0, order, Some(false), None).unwrap();
+                eprintln!(
+                    "order {order} per_axis {pa:>4}: {:>7} tets {:>7} unknowns  gap {:.3}  S11 {:.1} dB  |S21| {:.4}",
+                    asm.tets.len(),
+                    asm.n,
+                    asm.ports[0].gap,
+                    20.0 * s[0].norm().log10(),
+                    s[2].norm()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn empty_waveguide_matches_analytic() {
         // WR-90 at 10 GHz, 20 mm long.
         let m = waveguide(22.86, 10.16, 20.0, None);
@@ -5391,6 +5515,25 @@ mod tests {
         let p = r.s[0][0].norm_sqr() + r.s[0][2].norm_sqr();
         assert!((p - 1.0).abs() < 0.005, "power {p}");
         assert!(r.s[0][0].norm() < 0.02, "S11 {}", r.s[0][0].norm());
+    }
+
+    #[test]
+    fn uniform_microstrip_does_not_reflect() {
+        // A plain 50 ohm line, two wavelengths long: refining only near the
+        // ports left the line's mesh impedance stepped there, and S11 read
+        // -25 dB; refined all along, -41 dB at this test's 150k unknowns
+        // (-54 dB at 300k).
+        let m = line(LineKind::Microstrip, 43.3, 20.0, 3.55, 0.0, 400.0);
+        let setup = Setup {
+            f_adapt: 6.0,
+            max_unknowns: 150_000,
+            z_ref: None,
+            ..Setup::default()
+        };
+        let r = solve(&m, &setup, |_| true).unwrap();
+        let s11 = 20.0 * r.s[0][0].norm().log10();
+        assert!(s11 < -38.0, "S11 {s11:.1} dB");
+        assert!(r.s[0][2].norm() > 0.998, "S21 {}", r.s[0][2].norm());
     }
 
     #[test]

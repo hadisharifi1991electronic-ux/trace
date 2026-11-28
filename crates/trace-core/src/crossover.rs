@@ -1008,7 +1008,11 @@ mod tests {
         let m = c.model().unwrap();
         let vias: Vec<_> = m.solids[base.solids.len()..].to_vec();
         // Rows either side of the line, from the internal ground to the top.
-        assert!(vias.len() >= 6 && vias.len() % 2 == 0, "{}", vias.len());
+        assert!(
+            vias.len() >= 6 && vias.len().is_multiple_of(2),
+            "{}",
+            vias.len()
+        );
         for v in &vias {
             match v.shape {
                 Shape::Cyl { lo, hi, c: cc, .. } => {

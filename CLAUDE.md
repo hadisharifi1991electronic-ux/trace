@@ -55,13 +55,41 @@ first, desktop first. Planning notes from earlier work are in PR #1
   a CAD look for `--render` (`--style cad`, the CLI default: white, floor
   grid, green laminate, gold copper, mm scale; `--style dark` the old one).
   Results in `...\Altium\Trace\results-0.112-x2as`.
-- Crossover so far (250k unknowns, 2 passes, not converged): the baseline
-  has about 2 nH too much series inductance at the RF castellations (RL
-  4-10 dB). `side_gnd=1.3` (ground-signal-ground launch) gives RL 15-20 dB
-  to 4 GHz but a resonance near 5 GHz (IL up to 8 dB): probably a mode
-  between the part's two ground planes; stitch them (vias along the RF
-  path) next. Hadi's PC has about 3.8 GB free after a restart, which caps
-  solves near 250k unknowns.
+- Solver fix (on the branch): the adaptive passes refined port faces only,
+  so a uniform line's mesh impedance stepped near each port and every 3D
+  FEM result had a false reflection floor near -22..-30 dB (a plain
+  microstrip read S11 -25 dB). `along_axis` now refines the same edges all
+  along the line behind each port: the plain microstrip reads -54..-58 dB.
+  Test `uniform_microstrip_does_not_reflect`. Every crossover result before
+  this fix is suspect (the "2 nH castellation inductance", the side-ground
+  "5 GHz resonance").
+- Crossover options so far: `launch=1` (via launch: bottom ground with a
+  DC channel, RF vias ringed by ground vias, fences, necked CPWG feed),
+  `side_gnd`, `stitch`, `fence`. A 6 GHz power audit (TRACE_FEM_POWER=1)
+  showed 5-10% of the RF reaching the DC line's terminations in both
+  designs; recheck on the fixed solver. Hadi's PC has about 3.8 GB free
+  after a restart, which caps solves near 250-450k unknowns (order=1
+  allows more).
+- Vendor references Hadi gave (Downloads, never commit): X2AS (pdf, dxf,
+  S2P), X2BS STEP, Mini-Circuits COHKI-3002+ (pdf, S4P zip), Nuvotronics
+  PSTLC04SV2, TTM XMX00400R1G, Knowles DLI DDL10519. All crossovers use a
+  ground bottom with a channel, ground round each RF launch, short
+  verticals.
+
+## To do (2026-11-28, in order)
+
+1. Finish the solver fix: fem3d tests pass, commit.
+2. Solver issues seen: the interpolating sweep sometimes returns nonsense
+   points (RL below 0 dB); the adaptive mesh can jump (dS 0.03 -> 0.17) on
+   a third pass; `trace fem waveguide` defaults to zref=50, which
+   renormalises a 499 ohm TE10 port (default to the port's own Z0).
+3. Crossover: re-run the castellation and via designs on the fixed
+   solver, find the RF-to-DC coupling, tune to the X2AS limits.
+4. Release 0.112 (HFSS export, CAD render style, crossover, `order=`, the
+   solver fix); offer the HFSS export from the app's 3D model window.
+5. Optional: openEMS export of any FEM model (openEMS is on Hadi's PC) as
+   an independent check.
+6. Antenna tools (below).
 
 ## Next: an X2AS-style RF/DC crossover, simulated in Trace, with HFSS export
 

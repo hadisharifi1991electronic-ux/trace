@@ -3,6 +3,46 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
+## 0.112.0 (2026-11-28)
+
+3D FEM accuracy fix, HFSS export, a CAD-style 3D view, and an SMT RF/DC
+crossover model.
+
+- **3D FEM: no more false reflections.** The ports' refinement split edges
+  on the port faces only, so a uniform line's mesh was finer near its
+  ends than in its middle; its impedance on the mesh stepped there and
+  each step reflected. Every 3D FEM result (cut-outs, via studies, the
+  DAC window) had a false return-loss floor near -22 to -30 dB: a plain
+  50 ohm microstrip read S11 -25 dB. The same edges are now refined all
+  along the line behind each port: the plain microstrip reads -54 to
+  -58 dB. Results from 0.111.0 and earlier with return loss better than
+  about 25 dB are worth solving again.
+- **HFSS export:** any 3D FEM model as an IronPython script for ANSYS
+  Electronics Desktop (Tools > Run Script): geometry (solids, where they
+  overlap the later one wins, as in Trace), materials, copper (Perfect E
+  or copper with roughness), radiation walls, wave ports with integration
+  lines and lumped ports, renormalisation, the adaptive setup and sweep.
+  `trace hfss <board> <window|via:NET> <out.py>`, `trace cutout ...
+  --hfss out.py`, `trace fem <model> ... hfss=out.py`. Not yet run in HFSS
+  here.
+- **3D view, CAD style** (`--render`, now the default; `--style dark` for
+  the old look): white backdrop with a floor grid in mm, solid green
+  laminates, copper coloured by net (ground gold, each driven net its own
+  colour, with a legend), dark outlines on edges and silhouettes
+  (`--no-outlines`), a light-blue air box, a scale bar in mm.
+- **SMT RF/DC crossover** (`trace fem crossover key=value`): an X2AS-class
+  part (5.08 mm, DC-6 GHz) on a 50 ohm microstrip test board, graded
+  against the X2AS limits, `ref=meas.s2p` to compare with a measured
+  part. Castellation launch (default; `side_gnd`, `stitch`) or via launch
+  (`launch=1`: ground bottom with a DC channel, RF vias ringed by ground
+  vias, via fences, necked CPWG feeds). On the fixed solver the
+  castellation design passes return loss in every band (28 / 26 / 26 dB)
+  and insertion loss to 3.5 GHz; above that 10% of the RF reaches the DC
+  line at 6 GHz (`TRACE_FEM_POWER=1` shows where the power goes), which
+  is next.
+- `trace fem ... order=1|2` (element order: first order meshes finer for
+  the same unknowns) and `maxdof`.
+
 ## 0.111.0 (2026-11-28)
 
 Fabrication Outputs window (File > Fabrication outputs > Gerber, drill and

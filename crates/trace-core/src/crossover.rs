@@ -88,6 +88,11 @@ pub struct Crossover {
     pub ring_r: f64,
     pub ch_gap: f64,
     pub gnd_pitch: f64,
+    /// Via launch: fences of ground vias at this pitch along both edges of
+    /// the DC channel and both sides of each feed notch, from the board's
+    /// ground to the internal plane (they stop the parallel-plate modes
+    /// the RF vias launch from reaching the DC line). 0: none.
+    pub fence: f64,
 }
 
 /// See [`Crossover::launch`].
@@ -133,6 +138,7 @@ impl Default for Crossover {
             ring_r: 0.85,
             ch_gap: 0.25,
             gnd_pitch: 0.8,
+            fence: 0.5,
         }
     }
 }
@@ -189,6 +195,7 @@ impl Crossover {
             "ring_r" => &mut self.ring_r,
             "ch_gap" => &mut self.ch_gap,
             "gnd_pitch" => &mut self.gnd_pitch,
+            "fence" => &mut self.fence,
             _ => return false,
         };
         *f = v;
@@ -230,6 +237,7 @@ impl Crossover {
         "ring_r",
         "ch_gap",
         "gnd_pitch",
+        "fence",
     ];
 
     /// What is wrong with the dimensions, if anything.
@@ -634,6 +642,40 @@ impl Crossover {
                 let z1 = if deg == 0.0 { c.z_gnd } else { c.thick };
                 solids.push(cyl(vx, vy, via_r, 0.0, z1, 0));
                 taken.push((vx, vy));
+            }
+        }
+        // Fences: rows of ground vias along both edges of the DC channel
+        // (the part's length) and both sides of each feed notch, from the
+        // board's ground to the internal plane, skipping where a ring via
+        // already stands.
+        if c.fence > 0.0 {
+            let mut fence = |x: f64, y: f64, taken: &mut Vec<(f64, f64)>| {
+                if taken
+                    .iter()
+                    .any(|&(tx, ty)| (x - tx).hypot(y - ty) < 2.0 * via_r + 0.15)
+                {
+                    return;
+                }
+                solids.push(cyl(x, y, via_r, -c.pcb_h, c.z_gnd, 0));
+                taken.push((x, y));
+            };
+            let row = |a: f64, b: f64| -> Vec<f64> {
+                let n = ((b - a) / c.fence).floor() as usize;
+                let s = a + (b - a - n as f64 * c.fence) / 2.0;
+                (0..=n).map(|k| s + k as f64 * c.fence).collect()
+            };
+            let off = ch + via_r + 0.1;
+            for y in row(by0 + 0.25, by1 - 0.25) {
+                fence(xc - off, y, &mut taken);
+                fence(xc + off, y, &mut taken);
+            }
+            let side = notch + via_r + 0.1;
+            let reach = c.w_pad / 2.0 + c.pad_gap;
+            for (a, b) in [(bx0 + 0.2, rf1 + reach), (rf2 - reach, bx1 - 0.2)] {
+                for x in row(a, b) {
+                    fence(x, yc - side, &mut taken);
+                    fence(x, yc + side, &mut taken);
+                }
             }
         }
         // The ground grid: bottom pads to the internal plane and down
@@ -1046,6 +1088,51 @@ mod tests {
             }
         }
         (d, inside)
+    }
+
+    #[test]
+    fn fences_line_the_channel() {
+        let c = Crossover {
+            launch: Launch::Via,
+            ..Crossover::default()
+        };
+        let none = Crossover { fence: 0.0, ..c }.model().unwrap();
+        let m = c.model().unwrap();
+        assert!(m.solids.len() > none.solids.len() + 10);
+        // A row each side of the channel, the part's length, at the pitch.
+        let xc = (c.feed + c.body / 2.0) * MM;
+        let off = (c.w_dc / 2.0 + c.ch_gap + 0.12 + 0.1) * MM;
+        let mut ys: Vec<f64> = m
+            .solids
+            .iter()
+            .filter_map(|s| match s.shape {
+                Shape::Cyl { c: p, .. } if (p[0] - (xc - off)).abs() < 1e-9 => Some(p[1]),
+                _ => None,
+            })
+            .collect();
+        ys.sort_by(|a, b| a.total_cmp(b));
+        assert!(ys.len() >= 8, "{}", ys.len());
+        for w in ys.windows(2) {
+            assert!((w[1] - w[0] - c.fence * MM).abs() < 1e-9);
+        }
+        // No two vias overlap.
+        let vias: Vec<([f64; 2], f64, f64, f64)> = m
+            .solids
+            .iter()
+            .filter_map(|s| match s.shape {
+                Shape::Cyl {
+                    c: p, r, lo, hi, ..
+                } => Some((p, r, lo, hi)),
+                _ => None,
+            })
+            .collect();
+        for (i, a) in vias.iter().enumerate() {
+            for b in &vias[i + 1..] {
+                let z_overlap = a.2.max(b.2) < a.3.min(b.3);
+                let d = (a.0[0] - b.0[0]).hypot(a.0[1] - b.0[1]);
+                assert!(!z_overlap || d > a.1 + b.1, "{a:?} {b:?}");
+            }
+        }
     }
 
     #[test]

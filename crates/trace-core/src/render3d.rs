@@ -130,6 +130,8 @@ pub struct View {
     /// Vector plot on top of the overlay: E or H arrows on the cut face,
     /// current-flow lines on the copper (at `phase`, else at 0 degrees).
     pub vectors: bool,
+    /// CAD style: dark outlines on edges and silhouettes.
+    pub outlines: bool,
     pub title: String,
 }
 
@@ -151,6 +153,7 @@ impl Default for View {
             samples: 2,
             laminate: true,
             vectors: false,
+            outlines: true,
             title: String::new(),
         }
     }
@@ -187,6 +190,8 @@ struct Item {
     prim: Prim,
     lo: V,
     hi: V,
+    /// The copper's net (0 ground), for the CAD style's colours.
+    net: u32,
 }
 
 struct Diel {
@@ -222,7 +227,33 @@ pub struct Scene {
     pub hi: V,
     /// A signal barrel's centre (x, y), mil, for the default cut.
     barrel: Option<[f64; 2]>,
+    /// The driven signal nets and their ports' names (CAD colours).
+    legend: Vec<(u32, String)>,
 }
+
+impl Scene {
+    /// A net's copper colour in the CAD style: ground gold, each driven
+    /// signal net its own (in legend order), any other signal silver.
+    fn net_colour(&self, net: u32) -> V {
+        if net == 0 {
+            return CAD_GOLD;
+        }
+        match self.legend.iter().position(|l| l.0 == net) {
+            Some(i) => NET_COLOURS[i % NET_COLOURS.len()],
+            None => [0.55, 0.56, 0.60],
+        }
+    }
+}
+
+/// Signal nets in the CAD style (linear): copper red, blue, violet, teal,
+/// magenta.
+const NET_COLOURS: [V; 5] = [
+    [0.80, 0.13, 0.05],
+    [0.08, 0.24, 0.85],
+    [0.42, 0.10, 0.72],
+    [0.02, 0.48, 0.45],
+    [0.80, 0.08, 0.32],
+];
 
 fn in_poly(v: &[[f64; 2]], p: [f64; 2]) -> bool {
     let mut inside = false;
@@ -563,13 +594,14 @@ impl Scene {
                         });
                     }
                 }
-                (Shape::Box { lo, hi }, Fill::Pec { .. }) => items.push(Item {
+                (Shape::Box { lo, hi }, Fill::Pec { net }) => items.push(Item {
                     prim: Prim::Box {
                         lo: mv(*lo),
                         hi: mv(*hi),
                     },
                     lo: mv(*lo),
                     hi: mv(*hi),
+                    net,
                 }),
                 (Shape::Cyl { axis, c, r, lo, hi }, Fill::Pec { net }) => {
                     let r = m(*r);
@@ -598,6 +630,7 @@ impl Scene {
                         },
                         lo: blo,
                         hi: bhi,
+                        net,
                     });
                 }
                 _ => {}
@@ -674,6 +707,7 @@ impl Scene {
                 },
                 lo,
                 hi,
+                net: sh.net,
             });
         }
         let ports = model
@@ -701,6 +735,25 @@ impl Scene {
                 }
             })
             .collect();
+        // The legend: each driven signal net, named by its ports, in the
+        // order they come.
+        let mut legend: Vec<(u32, String)> = Vec::new();
+        for p in &model.ports {
+            let nets: Vec<u32> = match p.mode {
+                Mode::Tem { signal } => vec![signal],
+                Mode::Diff { plus, minus } => vec![plus, minus],
+                Mode::Te10 => Vec::new(),
+            };
+            for n in nets.into_iter().filter(|&n| n != 0) {
+                match legend.iter_mut().find(|l| l.0 == n) {
+                    Some(l) => {
+                        l.1.push_str(" / ");
+                        l.1.push_str(&p.name);
+                    }
+                    None => legend.push((n, p.name.clone())),
+                }
+            }
+        }
         let mut sc = Scene {
             items,
             nodes: Vec::new(),
@@ -709,6 +762,7 @@ impl Scene {
             lo: box_lo,
             hi: box_hi,
             barrel,
+            legend,
         };
         sc.build_bvh();
         sc
@@ -791,13 +845,13 @@ impl Scene {
         self.nodes = nodes;
     }
 
-    /// The nearest copper hit in (t0, t1).
-    fn trace(&self, o: V, d: V, t0: f64, t1: f64) -> Option<(f64, V)> {
+    /// The nearest copper hit in (t0, t1): distance, normal, and the item.
+    fn trace(&self, o: V, d: V, t0: f64, t1: f64) -> Option<(f64, V, u32)> {
         if self.nodes.is_empty() {
             return None;
         }
         let inv = [1.0 / d[0], 1.0 / d[1], 1.0 / d[2]];
-        let mut best: Option<(f64, V)> = None;
+        let mut best: Option<(f64, V, u32)> = None;
         let mut stack = vec![0u32];
         while let Some(ni) = stack.pop() {
             let lim = best.map_or(t1, |b| b.0);
@@ -811,13 +865,14 @@ impl Scene {
             }
             match node {
                 Node::Leaf { start, end, .. } => {
-                    for it in &self.items[start as usize..end as usize] {
+                    for i in start..end {
+                        let it = &self.items[i as usize];
                         if let Some(h) =
                             it.prim
                                 .hit(o, d, inv, t0, lim.min(best.map_or(t1, |b| b.0)))
                         {
                             if best.is_none_or(|b| h.0 < b.0) {
-                                best = Some(h);
+                                best = Some((h.0, h.1, i));
                             }
                         }
                     }
@@ -832,8 +887,13 @@ impl Scene {
     }
 
     fn in_copper(&self, p: V) -> bool {
+        self.copper_at(p).is_some()
+    }
+
+    /// The net of the copper at `p`, if any.
+    fn copper_at(&self, p: V) -> Option<u32> {
         if self.nodes.is_empty() {
-            return false;
+            return None;
         }
         let mut stack = vec![0u32];
         while let Some(ni) = stack.pop() {
@@ -846,11 +906,11 @@ impl Scene {
             }
             match node {
                 Node::Leaf { start, end, .. } => {
-                    if self.items[start as usize..end as usize]
+                    if let Some(it) = self.items[start as usize..end as usize]
                         .iter()
-                        .any(|it| it.prim.contains(p))
+                        .find(|it| it.prim.contains(p))
                     {
-                        return true;
+                        return Some(it.net);
                     }
                 }
                 Node::Inner { left, right, .. } => {
@@ -859,7 +919,7 @@ impl Scene {
                 }
             }
         }
-        false
+        None
     }
 
     fn laminate_at(&self, p: V) -> Option<V> {
@@ -1121,7 +1181,8 @@ fn cast(sc: &Scene, paint: Option<&Paint>, v: &View, cam: &Cam, d: V, sy: f64) -
         let p = add(o, mul(d, tc));
         let mut n = [0.0; 3];
         n[ax] = if o[ax] < p[ax] { -1.0 } else { 1.0 };
-        if sc.in_copper(p) {
+        if let Some(net) = sc.copper_at(p) {
+            let copper = if cad { sc.net_colour(net) } else { copper };
             let c = shade_metal(copper, n, d, key, fill, 1.0);
             // A polished section reads a little paler.
             col = lerp3(c, lerp3(copper, [1.0; 3], 0.3), 0.15);
@@ -1145,7 +1206,7 @@ fn cast(sc: &Scene, paint: Option<&Paint>, v: &View, cam: &Cam, d: V, sy: f64) -
         }
     }
     if !done {
-        if let Some((th, n)) = sc.trace(o, d, t0 + eps, t1) {
+        if let Some((th, n, hit)) = sc.trace(o, d, t0 + eps, t1) {
             let p = add(o, mul(d, th));
             let nf = if dot(n, d) > 0.0 { mul(n, -1.0) } else { n };
             let lit = if v.shadows
@@ -1157,7 +1218,11 @@ fn cast(sc: &Scene, paint: Option<&Paint>, v: &View, cam: &Cam, d: V, sy: f64) -
             } else {
                 1.0
             };
-            let mut base = copper;
+            let mut base = if cad {
+                sc.net_colour(sc.items[hit as usize].net)
+            } else {
+                copper
+            };
             if let (Some(pt), Overlay::J) = (paint, v.overlay) {
                 let q = add(p, mul(nf, pt.g.h / MIL * 0.9));
                 let (_, h) = pt.g.at(mul(q, MIL));
@@ -1256,6 +1321,73 @@ fn cast(sc: &Scene, paint: Option<&Paint>, v: &View, cam: &Cam, d: V, sy: f64) -
     col
 }
 
+/// CAD outlines: a dark line where a pixel's first surface differs from its
+/// right or lower neighbour's (an object's silhouette, copper on laminate,
+/// a via's rim), a lighter one at a crease of one object (its faces meet).
+fn outlines(r: &mut Raster, sc: &Scene, v: &View, cam: &Cam) {
+    let (w, h) = (r.w, r.h);
+    let mut g: Vec<(u32, f32, [f32; 3])> = vec![(0, 0.0, [0.0; 3]); w * h];
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let rows_per = h.div_ceil(threads * 4).max(1);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let out = std::sync::Mutex::new(&mut g);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| loop {
+                let r0 = next.fetch_add(rows_per, std::sync::atomic::Ordering::Relaxed);
+                if r0 >= h {
+                    break;
+                }
+                let r1 = (r0 + rows_per).min(h);
+                let mut buf = Vec::with_capacity((r1 - r0) * w);
+                for y in r0..r1 {
+                    for x in 0..w {
+                        let d = cam.ray((x as f64 + 0.5) / w as f64, (y as f64 + 0.5) / h as f64);
+                        let (id, t, n) = first_surface(sc, v, cam, d);
+                        buf.push((id, t as f32, [n[0] as f32, n[1] as f32, n[2] as f32]));
+                    }
+                }
+                let mut o = out.lock().unwrap();
+                o[r0 * w..r1 * w].copy_from_slice(&buf);
+            });
+        }
+    });
+    let ink = [38.0f64, 42.0, 50.0];
+    let mut strength = vec![0.0f64; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let a = g[y * w + x];
+            for (dx, dy) in [(1usize, 0usize), (0, 1)] {
+                let (nx, ny) = (x + dx, y + dy);
+                if nx >= w || ny >= h {
+                    continue;
+                }
+                let b = g[ny * w + nx];
+                let s = if a.0 != b.0 {
+                    0.75
+                } else if a.0 != 0 && a.2.iter().zip(&b.2).map(|(p, q)| p * q).sum::<f32>() < 0.8 {
+                    0.45
+                } else {
+                    0.0
+                };
+                if s > 0.0 {
+                    // On the nearer side, so the line hugs the front object.
+                    let k = if a.1 <= b.1 { y * w + x } else { ny * w + nx };
+                    strength[k] = strength[k].max(s);
+                }
+            }
+        }
+    }
+    for (i, s) in strength.iter().enumerate() {
+        if *s > 0.0 {
+            for (px, k) in r.rgb[i * 3..i * 3 + 3].iter_mut().zip(ink) {
+                let p = *px as f64;
+                *px = (p + (k - p) * s).round() as u8;
+            }
+        }
+    }
+}
+
 /// The picture.
 pub fn render(sc: &Scene, fields: Option<&FieldGrid>, v: &View) -> Raster {
     let cam = Cam::new(sc, v);
@@ -1332,6 +1464,9 @@ pub fn render(sc: &Scene, fields: Option<&FieldGrid>, v: &View) -> Raster {
             Overlay::J => flow_lines(&mut r, sc, &cam, v, pt),
             Overlay::None => {}
         }
+    }
+    if v.style == Style::Cad && v.outlines {
+        outlines(&mut r, sc, v, &cam);
     }
     decorate(&mut r, sc, &cam, v, paint.as_ref());
     r
@@ -1487,6 +1622,36 @@ fn decorate(r: &mut Raster, sc: &Scene, cam: &Cam, v: &View, paint: Option<&Pain
         _ => "Copper, laminate and wave ports".into(),
     };
     r.text([size * 1.2, size * 4.0], size * 0.85, &sub_t, ink2);
+    // CAD legend, lower right: ground, then each driven net by its ports.
+    if cad && v.overlay == Overlay::None {
+        let mut rows: Vec<(V, String)> = vec![(CAD_GOLD, "Ground".into())];
+        for (net, names) in &sc.legend {
+            rows.push((sc.net_colour(*net), names.clone()));
+        }
+        let ts = size * 0.85;
+        let sw = (size * 1.1) as usize;
+        let tw = rows
+            .iter()
+            .map(|(_, t)| Raster::text_width(ts, t))
+            .fold(0.0f64, f64::max);
+        let x0 = (w as f64 - tw - size * 4.0).max(0.0) as usize;
+        let step = size * 1.7;
+        let y_top = h as f64 - size * 1.6 - step * rows.len() as f64;
+        for (k, (c, t)) in rows.iter().enumerate() {
+            let y = (y_top + step * k as f64) as usize;
+            r.fill(x0, y, x0 + sw, y + sw, ink);
+            r.fill(x0 + 1, y + 1, x0 + sw - 1, y + sw - 1, srgb(*c));
+            r.text(
+                [
+                    x0 as f64 + sw as f64 + size * 0.6,
+                    y as f64 + sw as f64 * 0.85,
+                ],
+                ts,
+                t,
+                ink,
+            );
+        }
+    }
     if let (Some(pt), true) = (paint, v.overlay != Overlay::None) {
         let x0 = w - (size * 6.5) as usize;
         let y0 = (size * 6.0) as usize;
@@ -1818,9 +1983,65 @@ fn first_copper(sc: &Scene, v: &View, o: V, d: V) -> Option<(V, V)> {
         }
     }
     let eps = 1e-6 * sc.radius();
-    let (th, n) = sc.trace(o, d, t0 + eps, bt1)?;
+    let (th, n, _) = sc.trace(o, d, t0 + eps, bt1)?;
     let nf = if dot(n, d) > 0.0 { mul(n, -1.0) } else { n };
     Some((add(o, mul(d, th)), nf))
+}
+
+/// What a pixel's ray meets first (CAD outlines): 0 nothing, copper items
+/// from 1, laminate blocks from 1 << 24, the cut face of copper 1 << 30;
+/// with its distance and face normal.
+fn first_surface(sc: &Scene, v: &View, cam: &Cam, d: V) -> (u32, f64, V) {
+    const LAM: u32 = 1 << 24;
+    const CUT: u32 = 1 << 30;
+    let o = cam.eye;
+    let inv = [1.0 / d[0], 1.0 / d[1], 1.0 / d[2]];
+    let (bt0, bt1) = box_range(sc.lo, sc.hi, o, inv);
+    let none = (0, f64::INFINITY, [0.0; 3]);
+    if bt0 > bt1 || bt1 < 0.0 {
+        return none;
+    }
+    let mut t0 = bt0.max(0.0);
+    let mut cut_n = None;
+    if let Some((ax, at)) = v.cut {
+        let tp = (at - o[ax]) * inv[ax];
+        let toward = if o[ax] < at { d[ax] > 0.0 } else { d[ax] < 0.0 };
+        if !toward {
+            return none;
+        }
+        if tp > t0 {
+            t0 = tp;
+            let mut n = [0.0; 3];
+            n[ax] = -d[ax].signum();
+            cut_n = Some(n);
+            if tp < bt1 && sc.in_copper(add(o, mul(d, tp))) {
+                return (CUT, tp, n);
+            }
+        }
+    }
+    let eps = 1e-6 * sc.radius();
+    let mut best = match sc.trace(o, d, t0 + eps, bt1) {
+        Some((t, n, i)) => (i + 1, t, n),
+        None => none,
+    };
+    if v.laminate {
+        for (k, dl) in sc.diel.iter().enumerate() {
+            let (a, b) = box_range(dl.lo, dl.hi, o, inv);
+            if a > b || b < t0 {
+                continue;
+            }
+            // Entered at the cut: the cut face is the laminate's face.
+            let (t, n) = if a < t0 - eps {
+                (t0, cut_n.unwrap_or(mul(d, -1.0)))
+            } else {
+                (a, entry_normal(dl.lo, dl.hi, o, d, a))
+            };
+            if t < best.1 - eps {
+                best = (LAM + k as u32, t, n);
+            }
+        }
+    }
+    best
 }
 
 /// Current-flow lines on the copper: evenly spaced streamlines of the

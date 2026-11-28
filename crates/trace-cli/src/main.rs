@@ -294,7 +294,7 @@ USAGE:
               --render FILE.png|FILE.gif [--field e|h|j|none] [--field-ghz F] [--field-port N]
               [--view AZ,EL[,ZOOM]] [--cut y=MIL|x=MIL|none] [--phase DEG] [--range 40]
               [--size 1200x800] [--copper 1.4] [--no-laminate] [--frames 24] [--geometry-only] [--vectors]
-              [--style cad|dark]
+              [--style cad|dark] [--no-outlines]
                                                 A realistic ray-cast picture: copper with its thickness, plated
                                                 barrels with their holes, pads, antipads, see-through laminate,
                                                 wave ports, cut open through the signal via by default. --field e|h
@@ -536,6 +536,10 @@ impl RenderOpts {
                 }
                 "--no-laminate" => {
                     r.view.laminate = false;
+                    1
+                }
+                "--no-outlines" => {
+                    r.view.outlines = false;
                     1
                 }
                 "--style" => {

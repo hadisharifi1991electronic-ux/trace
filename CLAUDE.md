@@ -53,9 +53,16 @@ first, desktop first. Planning notes from earlier work are in PR #1
 
 ## State (2026-11-28)
 
-- `master` is **0.112.0** (3D FEM reflection fix, HFSS export, CAD-style
-  3D view, crossover model), released and installed on Hadi's PC
-  (2026-11-28). Next work goes on `claude/next-0.113`.
+- `master` is **0.113.0** (HFSS benchmarks, `trace sparam compare`, coax
+  wave-port fix, 1-port .s2p reading), released 2026-11-28; before it
+  0.112.0 (3D FEM reflection fix, HFSS export, CAD-style 3D view,
+  crossover model). Next work goes on `claude/next-0.114`.
+- HFSS references in `...\Altium\Trace\bench\hfss-reference` (never
+  commit): Hadi's patch-28GHz-Project1, rhcp-2.4GHz, patch-5GHz-inset, and
+  public GitHub projects in `github\` (pyaedt-patch-antenna-showcase, MIT:
+  `trace fem patch245`; a CP patch with parametric CSVs; xevozen's
+  Apache-2.0 coax/waveguide/antenna models, no results). Report script
+  `make_report.py` writes `bench\Trace_HFSS_validation_report.pdf`.
 - In 0.112.0: `trace_core::hfss` (any
   FEM model as an HFSS IronPython script; `trace fem ... hfss=out.py`,
   `trace hfss`, `trace cutout --hfss`), `trace_core::crossover` (the

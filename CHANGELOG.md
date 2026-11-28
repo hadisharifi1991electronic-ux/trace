@@ -3,6 +3,34 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
+## 0.113.0 (2026-11-28)
+
+3D FEM checked against HFSS: benchmarks, a coax-port fix, and a sweep and
+Touchstone fix.
+
+- **3D FEM, coax wave ports:** a dielectric inside a conductor (a coax's
+  PTFE inside its outer tube) was taken as copper on the port face, so a
+  coax wave port read about 1 ohm. It now reads its real impedance.
+- **3D FEM, sweep:** a swept point that came out non-passive (return loss
+  below 0 dB) is solved again directly instead of kept.
+- **Lumped ports in any plane:** a lumped port can now stand upright, for
+  example at a board's edge between a trace and its ground, as HFSS uses
+  them (also in the HFSS export).
+- **`trace bench <dir>`:** the benchmark models (microstrip, stub, iris,
+  via, crossover, and HFSS reference antennas: 28 GHz patch, 5 GHz and
+  2.45 GHz inset patches, 2.4 GHz RHCP patch, Yagi), each as an HFSS
+  script that solves and exports its own Touchstone file, and Trace's own
+  solution.
+- **`trace sparam compare a b`:** two S-parameter files side by side
+  (return and insertion loss, S21 phase, dips), Touchstone or HFSS CSV
+  exports, with a verdict.
+- **Touchstone:** a 1-port file named .s2p (HFSS 2025 writes them) is read
+  as 1-port; it was read as nonsense before.
+- `trace fem waveguide` keeps the TE10 port's own impedance by default
+  (it renormalised to 50 ohm).
+- First results against HFSS: 28 GHz patch dips 0.8% and 2.2% from HFSS;
+  2.4 GHz RHCP patch resonance 1.2% from HFSS (depth not yet matched).
+
 ## 0.112.0 (2026-11-28)
 
 3D FEM accuracy fix, HFSS export, a CAD-style 3D view, and an SMT RF/DC

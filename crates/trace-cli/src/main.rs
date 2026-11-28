@@ -21,7 +21,8 @@ USAGE:
                                                 3D FEM (HFSS-style): adaptive tetrahedral mesh to dS, wave ports,
                                                 S-parameter sweep. Keys: w h len (mil), er tand, a b (mm, waveguide;
                                                 len in mm too), g (cpw/cpwg gap, mil), s (pair spacing, mil: odd mode,
-                                                Z0 differential), f (adapt GHz), sweep=lo:hi:n, ds, passes, zref (0 = port Z0)
+                                                Z0 differential), f (adapt GHz), sweep=lo:hi:n, ds, passes, zref (0 = port Z0),
+                                                maxdof (unknowns cap), order=1|2 (element order; 1: finer mesh per unknown)
                                                 hfss=out.py: write the model as an HFSS IronPython script instead
                                                 crossover: an X2AS-class SMT RF/DC crossover (5.08 mm, DC-6 GHz) on a
                                                 50 ohm microstrip test board, graded against the X2AS limits. Keys in
@@ -1336,8 +1337,8 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
         "crossover" => {
             // An X2AS-class SMT crossover on its test board; dimensions in
             // mm by name (trace_core::crossover::Crossover::KEYS).
-            const GENERIC: [&str; 8] = [
-                "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref",
+            const GENERIC: [&str; 9] = [
+                "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order",
             ];
             let mut c = trace_core::crossover::Crossover::default();
             for (k, v) in &kv {
@@ -1391,6 +1392,13 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
         delta_s: num("ds", 0.02)?,
         max_passes: num("passes", 10.0)? as usize,
         max_unknowns: num("maxdof", 650_000.0)? as usize,
+        // order=1: first-order elements, a finer mesh for the same
+        // unknowns (thin gaps, many vias).
+        order: match num("order", 2.0)? as usize {
+            1 => 1,
+            2 => 2,
+            _ => return Err("order: 1 or 2".into()),
+        },
         z_ref: if zref > 0.0 { Some(zref) } else { None },
         fields: render_ask(f),
         ..fem3d::Setup::default()

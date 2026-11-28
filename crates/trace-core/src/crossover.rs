@@ -18,6 +18,9 @@ use crate::fem3d::{Copper, Fill, Mode, Model, Port, Shape, Sheet, Solid, Wall};
 const MM: f64 = 1e-3;
 /// Half the y size of a side-ground pad on the board, mm.
 const SIDE_PAD: f64 = 0.35;
+/// Via launch: the feed runs at the pad width for this long (mm) before
+/// the part's edge, so it enters the bottom ground's notch clear of it.
+const NECK: f64 = 0.4;
 
 /// The crossover and its test board, mm.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -127,7 +130,7 @@ impl Default for Crossover {
             rf_r: 0.15,
             w_pad: 0.5,
             pad_gap: 0.25,
-            ring_r: 0.75,
+            ring_r: 0.85,
             ch_gap: 0.25,
             gnd_pitch: 0.8,
         }
@@ -550,11 +553,14 @@ impl Crossover {
                 "rf_in: the RF pad must sit inside the part, clear of the DC channel".into(),
             );
         }
-        if c.ring_r < notch + 0.15 || c.ring_r < c.rf_r + 0.35 {
-            return Err(format!(
-                "ring_r: at least {:.2} mm here",
-                (notch + 0.15).max(c.rf_r + 0.35)
-            ));
+        // The ring vias at ±120° sit beside the notch: at least 0.1 mm of
+        // ground between them and it (via radius 0.12).
+        let ring_min = ((notch + 0.22) / 0.866).max(c.rf_r + 0.35);
+        if c.ring_r < ring_min {
+            return Err(format!("ring_r: at least {ring_min:.2} mm here"));
+        }
+        if c.feed < NECK + 0.3 {
+            return Err(format!("via launch: feed at least {:.1} mm", NECK + 0.3));
         }
         if c.gnd_pitch < 0.4 {
             return Err("gnd_pitch: at least 0.4 mm".into());
@@ -643,8 +649,9 @@ impl Crossover {
             for &y in &step(n_y, by0, c.body) {
                 let near_edge = x < bx0 + 0.3 || x > bx1 - 0.3 || y < by0 + 0.3 || y > by1 - 0.3;
                 let in_channel = (x - xc).abs() < ch + via_r + 0.1;
-                let in_notch =
-                    (y - yc).abs() < notch + via_r + 0.1 && (x < rf1 + notch || x > rf2 - notch);
+                // The rectangular notch runs in to the pad's far side.
+                let in_notch = (y - yc).abs() < notch + via_r + 0.1
+                    && (x < rf1 + notch + via_r + 0.1 || x > rf2 - notch - via_r - 0.1);
                 let near_ring = [rf1, rf2]
                     .iter()
                     .any(|&rx| (x - rx).hypot(y - yc) < c.ring_r + via_r + 0.2);
@@ -659,41 +666,57 @@ impl Crossover {
         }
         // Bottom ground (soldered to the board's pads: one sheet at z = 0),
         // either side of the DC channel, notched for the feeds.
-        let notch_hole = |x_end: f64, out: f64| {
-            (
-                [m(x_end + out * (c.rf_in + 1.0)), m(yc)],
-                [m(x_end), m(yc)],
-                m(notch),
-            )
+        // The notch is rectangular, not round: the starting mesh lands on
+        // straight polygon edges, so the narrow gap to the feed is meshed
+        // on both sides (a curved hole edge across a coarse cell shorted
+        // the feed to the ground).
+        let (wf, wp) = (c.w_feed / 2.0, c.w_pad / 2.0);
+        let ground = |edge: f64, inner: f64, nx: f64| -> Vec<[f64; 2]> {
+            // The part's edge at `edge`, the channel side at `inner`, the
+            // notch from the edge in to `nx`.
+            let pts = [
+                [edge, by0],
+                [inner, by0],
+                [inner, by1],
+                [edge, by1],
+                [edge, yc + notch],
+                [nx, yc + notch],
+                [nx, yc - notch],
+                [edge, yc - notch],
+            ];
+            pts.iter().map(|p| [m(p[0]), m(p[1])]).collect()
         };
         sheets.push(sheet(
             0.0,
-            rect(bx0, by0, xc - ch, by1),
-            vec![notch_hole(rf1, -1.0)],
+            ground(bx0, xc - ch, rf1 + wp + c.pad_gap),
+            Vec::new(),
             0,
         ));
         sheets.push(sheet(
             0.0,
-            rect(xc + ch, by0, bx1, by1),
-            vec![notch_hole(rf2, 1.0)],
+            ground(bx1, xc + ch, rf2 - wp - c.pad_gap),
+            Vec::new(),
             0,
         ));
-        // Feeds: 50 ohm microstrip to the part, then the pad width under it.
-        let (wf, wp) = (c.w_feed / 2.0, c.w_pad / 2.0);
-        sheets.push(sheet(0.0, rect(0.0, yc - wf, bx0, yc + wf), Vec::new(), 1));
+        // Feeds: 50 ohm microstrip, narrowed to the pad width over its last
+        // NECK before the part (the notch is narrower than the microstrip:
+        // full width at the edge would touch the bottom ground), then the
+        // pad width under the part to the via.
+        let (n0, n1) = (bx0 - NECK, bx1 + NECK);
+        sheets.push(sheet(0.0, rect(0.0, yc - wf, n0, yc + wf), Vec::new(), 1));
         sheets.push(sheet(
             0.0,
-            rect(bx0, yc - wp, rf1 + wp, yc + wp),
+            rect(n0, yc - wp, rf1 + wp, yc + wp),
             Vec::new(),
             1,
         ));
         sheets.push(sheet(
             0.0,
-            rect(rf2 - wp, yc - wp, bx1, yc + wp),
+            rect(rf2 - wp, yc - wp, n1, yc + wp),
             Vec::new(),
             1,
         ));
-        sheets.push(sheet(0.0, rect(bx1, yc - wf, xmax, yc + wf), Vec::new(), 1));
+        sheets.push(sheet(0.0, rect(n1, yc - wf, xmax, yc + wf), Vec::new(), 1));
         // The DC line, the board's length, through the channel.
         sheets.push(sheet(
             0.0,
@@ -1007,6 +1030,59 @@ mod tests {
         }
         .model()
         .is_err());
+    }
+
+    /// Distance from `q` to a polygon's outline, and whether it is inside.
+    fn poly_dist(poly: &[[f64; 2]], q: [f64; 2]) -> (f64, bool) {
+        let n = poly.len();
+        let (mut d, mut inside) = (f64::INFINITY, false);
+        for i in 0..n {
+            let (a, b) = (poly[i], poly[(i + 1) % n]);
+            d = d.min(crate::fdtd::seg_dist(q, a, b));
+            if (a[1] > q[1]) != (b[1] > q[1])
+                && q[0] < (b[0] - a[0]) * (q[1] - a[1]) / (b[1] - a[1]) + a[0]
+            {
+                inside = !inside;
+            }
+        }
+        (d, inside)
+    }
+
+    #[test]
+    fn via_launch_signals_clear_of_ground() {
+        // Every signal sheet on the board's top copper keeps at least 0.1 mm
+        // from the ground there (the feed was once wider than its notch).
+        let m = Crossover {
+            launch: Launch::Via,
+            ..Crossover::default()
+        }
+        .model()
+        .unwrap();
+        let on_top = |s: &&Sheet| s.axis == 2 && s.at.abs() < 1e-12;
+        let grounds: Vec<&Sheet> = m
+            .sheets
+            .iter()
+            .filter(on_top)
+            .filter(|s| s.net == 0)
+            .collect();
+        for s in m.sheets.iter().filter(on_top).filter(|s| s.net != 0) {
+            let n = s.poly.len();
+            for i in 0..n {
+                let (a, b) = (s.poly[i], s.poly[(i + 1) % n]);
+                for k in 0..=20 {
+                    let t = k as f64 / 20.0;
+                    let q = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                    for g in &grounds {
+                        let (d, inside) = poly_dist(&g.poly, q);
+                        assert!(
+                            !inside && d >= 0.1 * MM - 1e-12,
+                            "net {} at {q:?}: {d:e} m from ground",
+                            s.net
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

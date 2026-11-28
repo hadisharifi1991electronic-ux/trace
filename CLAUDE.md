@@ -91,6 +91,32 @@ first, desktop first. Planning notes from earlier work are in PR #1
    an independent check.
 6. Antenna tools (below).
 
+Then, from the README's "Limits to know" (Hadi, 2026-11-28), in this
+order first:
+
+7. Check the 3D FEM against another solver (openEMS, or HFSS scripts run
+   elsewhere): self-checks missed the port-refinement bug.
+8. Class- and room-aware routing: the router uses one clearance for the
+   whole board.
+9. Wideband dielectrics (Djordjevic-Sarkar: Er and Df against frequency)
+   and the etched (trapezoid) copper in the 2D field solver.
+10. Length tuning of a pair as a pair; bumps round arcs and angled tracks.
+11. Complete Update PCB: remove parts deleted from the sheets, move tracks
+    to their pads' new nets.
+
+Also queued (PCB and schematic):
+- Tracks follow a moved part (no long diagonals); push that moves arcs.
+- DRC: Height and Net Antennae rules.
+- Read Altium internal (negative) plane layers; draw hatched pours.
+- STEP export with the parts' own 3D models; keep 3D bodies in libraries.
+
+Also queued (EM and thermal):
+- IBIS rising and falling waveforms in signal simulation; later IBIS-AMI.
+- Crosstalk between layers (broadside) and at vias, not only parallel
+  tracks on one layer.
+- PDN with every plane pair, not only the main one.
+- Electro-thermal IR drop: copper heats, resistance rises.
+
 ## Next: an X2AS-style RF/DC crossover, simulated in Trace, with HFSS export
 
 Hadi (2026-11-28): design a part similar to the TTM/Anaren Xinger **X2AS**

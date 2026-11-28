@@ -704,6 +704,7 @@ pub fn model(
                 };
                 pins.push(Lumped {
                     name: format!("pin {}/{}", name(Some(hi_net)), name(Some(lo_net))),
+                    axis: 2,
                     z: zs,
                     lo,
                     hi,
@@ -728,6 +729,7 @@ pub fn model(
             Some((_, (lo, hi, dir))) => {
                 pins.push(Lumped {
                     name: format!("pin {}", name(Some(n))),
+                    axis: 2,
                     z: zs,
                     lo,
                     hi,

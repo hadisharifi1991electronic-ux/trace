@@ -34,6 +34,12 @@ USAGE:
     trace hfss <board> <x0,y0,x1,y1 | via:NET[,HALF]> <out.py> [cutout options]
                                                 The cut-out `trace cutout` solves, as an HFSS IronPython script
                                                 (Tools > Run Script): materials, copper, wave and lumped ports, setup
+    trace bench <dir> [case...] [--no-solve] [--maxdof 300000] [--order 1|2]
+                                                3D FEM benchmarks (msline, stub, iris, via, crossover): each as an
+                                                HFSS script that solves and exports by itself, and Trace's own .sNp
+    trace sparam compare <a.sNp> <b.sNp> [--all]
+                                                Two S-parameter files side by side (ports 1-2): return loss,
+                                                insertion loss, S21 phase, a notch's frequency; AGREE or DIFFER
     trace rules <board>                         Design rules by category and kind, in priority order
     trace rules <board> --net <net>             The rule of each kind that applies to a net
     trace rules <board> --check                 Rule problems and scope terms Trace does not judge
@@ -691,6 +697,7 @@ fn main() -> ExitCode {
         ["pairs", file] => pairs(file, "5mil"),
         ["pairs", file, skew] => pairs(file, skew),
         ["fem", kind, rest @ ..] => fem(kind, rest),
+        ["bench", dir, rest @ ..] => bench(dir, rest).map_err(|e| e.into()),
         ["smith", rest @ ..] if !rest.is_empty() => smith(rest),
         ["rules", file] => rules(file),
         ["rules", file, "--params"] => rules_params(file),
@@ -790,6 +797,7 @@ fn main() -> ExitCode {
         ["stackup", file, out] => stackup(file, Some(out)),
         ["cascade", load, rest @ ..] => cascade(load, rest),
         ["sparam", "check", files @ ..] if !files.is_empty() => sparam_check(files),
+        ["sparam", "compare", a, b, rest @ ..] => compare_sparams(a, b, rest).map_err(|e| e.into()),
         ["stubs", file] => stubs(file, None),
         ["stubs", file, out] => stubs(file, Some(out)),
         ["convert", file, out] => convert(file, out),
@@ -1339,6 +1347,17 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
                 },
             })
         }
+        // The benchmarks' own models (trace bench): stub, iris, via, yagi.
+        // Buildable 28 GHz patches (untuned): pcb, probe, air.
+        k if k.starts_with("patch28_") => trace_core::bench::patch28_built(&k["patch28_".len()..])
+            .ok_or("patch28_pcb, patch28_probe or patch28_air")?,
+        "stub" | "iris" | "via" | "yagi" | "msline" | "patch28" => {
+            trace_core::bench::cases()
+                .into_iter()
+                .find(|c| c.name == kind)
+                .ok_or("no such benchmark")?
+                .model
+        }
         "crossover" => {
             // An X2AS-class SMT crossover on its test board; dimensions in
             // mm by name (trace_core::crossover::Crossover::KEYS).
@@ -1472,6 +1491,312 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
         std::fs::write(o, r.touchstone()).map_err(|e| format!("{o}: {e}"))?;
         println!("wrote {o}");
     }
+    Ok(())
+}
+
+/// The 3D FEM benchmarks: each case's HFSS script (solving and exporting
+/// by itself) and, unless --no-solve, Trace's own solution, in `dir`.
+fn bench(dir: &str, rest: &[&str]) -> Result<(), String> {
+    use trace_core::{bench, fem3d, hfss};
+    let mut solve = true;
+    let mut maxdof = 300_000usize;
+    let mut order = 2usize;
+    let mut only: Vec<&str> = Vec::new();
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        match *a {
+            "--no-solve" => solve = false,
+            "--maxdof" => maxdof = it.next().and_then(|x| x.parse().ok()).ok_or("--maxdof N")?,
+            "--order" => {
+                order = it
+                    .next()
+                    .and_then(|x| x.parse().ok())
+                    .filter(|o| *o == 1 || *o == 2)
+                    .ok_or("--order 1|2")?
+            }
+            o if !o.starts_with("--") => only.push(o),
+            o => return Err(format!("unknown option {o}")),
+        }
+    }
+    let dir = std::path::Path::new(dir);
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let cases: Vec<bench::Case> = bench::cases()
+        .into_iter()
+        .filter(|c| only.is_empty() || only.contains(&c.name))
+        .collect();
+    if cases.is_empty() {
+        return Err("no such case (msline, stub, iris, via, crossover)".into());
+    }
+    let mut readme = String::from(
+        "Trace 3D FEM benchmarks\n\n\
+         In ANSYS Electronics Desktop (HFSS): Tools > Run Script..., pick a\n\
+         <case>_hfss.py. It builds the model, solves it, and writes\n\
+         <case>_hfss.sNp next to the script (or in your home folder if HFSS\n\
+         does not say where the script is; the message window shows the path).\n\
+         Bring the .sNp files back into this folder, then for each case:\n\n\
+         \ttrace sparam compare <case>_trace.s2p <case>_hfss.s2p\n\n\
+         (the crossover's HFSS file has 4 ports, the DC line's too:\n\
+         compare uses ports 1 and 2 of each)\n\n\
+         Cases:\n",
+    );
+    for c in cases {
+        let script = hfss::script_with(
+            &c.model,
+            &c.setup,
+            &format!("Trace benchmark {}: {}", c.name, c.about),
+            &hfss::Options {
+                run: true,
+                name: format!("{}_hfss", c.name),
+            },
+        );
+        let py = dir.join(format!("{}_hfss.py", c.name));
+        std::fs::write(&py, &script.script).map_err(|e| format!("{}: {e}", py.display()))?;
+        println!("{}: {} -> {}", c.name, c.about, py.display());
+        for n in &script.notes {
+            println!("  note: {n}");
+        }
+        readme.push_str(&format!("  {:<10} {}\n", c.name, c.about));
+        if !solve {
+            continue;
+        }
+        let setup = fem3d::Setup {
+            max_unknowns: maxdof,
+            order,
+            ..c.setup
+        };
+        let t0 = std::time::Instant::now();
+        let r = fem3d::solve(&c.model, &setup, |l| {
+            eprintln!("  {l}");
+            true
+        })?;
+        let out = dir.join(format!("{}_trace.s{}p", c.name, r.n()));
+        std::fs::write(&out, r.touchstone()).map_err(|e| format!("{}: {e}", out.display()))?;
+        println!(
+            "  Trace: {} after {} passes, {} unknowns, {:.0} s -> {}",
+            if r.converged {
+                "converged"
+            } else {
+                "NOT converged"
+            },
+            r.passes.len(),
+            r.unknowns,
+            t0.elapsed().as_secs_f64(),
+            out.display()
+        );
+    }
+    let rm = dir.join("README.txt");
+    std::fs::write(&rm, readme).map_err(|e| format!("{}: {e}", rm.display()))?;
+    println!("wrote {}", rm.display());
+    Ok(())
+}
+
+/// Two S-parameter files side by side (ports 1 and 2 of each): return and
+/// insertion loss, S21's phase, a notch's frequency, the largest gaps, and
+/// a verdict.
+fn compare_sparams(a: &str, b: &str, rest: &[&str]) -> Result<(), String> {
+    use trace_core::touchstone;
+    let all = rest.contains(&"--all");
+    let is_csv = |p: &str| p.to_ascii_lowercase().ends_with(".csv");
+    let one_port = |p: &str| -> Result<bool, String> {
+        Ok(is_csv(p) || touchstone::read(std::path::Path::new(p))?.ports == 1)
+    };
+    if one_port(a)? || one_port(b)? {
+        return compare_return_loss(a, b, all);
+    }
+    let na = touchstone::read(std::path::Path::new(a))?;
+    let nb = touchstone::read(std::path::Path::new(b))?;
+    if na.ports < 2 || nb.ports < 2 {
+        return Err("both files need at least 2 ports".into());
+    }
+    let db = |x: f64| -20.0 * x.max(1e-12).log10();
+    let ph = |c: trace_core::fdtd::Cx| c.im.atan2(c.re).to_degrees();
+    let (fb0, fb1) = (
+        nb.f.first().copied().unwrap_or(0.0),
+        nb.f.last().copied().unwrap_or(0.0),
+    );
+    // (f, RL a, RL b, IL a, IL b, phase a, phase b)
+    type Row = (f64, f64, f64, f64, f64, f64, f64);
+    let mut rows: Vec<Row> = Vec::new();
+    for (k, &f) in na.f.iter().enumerate() {
+        if f < fb0 - 1e-9 || f > fb1 + 1e-9 {
+            continue;
+        }
+        let Some(sb) = nb.at(f) else { continue };
+        let sa = &na.s[k];
+        let (pa, pb) = (na.ports, nb.ports);
+        rows.push((
+            f,
+            db(sa[0].abs()),
+            db(sb[0].abs()),
+            db(sa[pa].abs()),
+            db(sb[pb].abs()),
+            ph(sa[pa]),
+            ph(sb[pb]),
+        ));
+    }
+    if rows.is_empty() {
+        return Err("the files share no frequencies".into());
+    }
+    println!("A: {a} ({} ports)\nB: {b} ({} ports)\n", na.ports, nb.ports);
+    println!("    GHz    RL A    RL B     IL A     IL B   S21 deg A      B");
+    let step = if all {
+        1
+    } else {
+        rows.len().div_ceil(15).max(1)
+    };
+    for r in rows.iter().step_by(step) {
+        println!(
+            "{:>7.3} {:>7.2} {:>7.2} {:>8.3} {:>8.3} {:>11.1} {:>6.1}",
+            r.0, r.1, r.2, r.3, r.4, r.5, r.6
+        );
+    }
+    let wrap = |d: f64| (d + 540.0).rem_euclid(360.0) - 180.0;
+    // Return loss is compared where either side is under 35 dB: deeper
+    // than that both are "matched" and the difference is noise.
+    let d_rl = rows
+        .iter()
+        .filter(|r| r.1.min(r.2) < 35.0)
+        .map(|r| (r.1 - r.2).abs())
+        .fold(0.0f64, f64::max);
+    let d_il = rows
+        .iter()
+        .map(|r| (r.3 - r.4).abs())
+        .fold(0.0f64, f64::max);
+    let d_ph = rows
+        .iter()
+        .filter(|r| r.3.max(r.4) < 20.0)
+        .map(|r| wrap(r.5 - r.6).abs())
+        .fold(0.0f64, f64::max);
+    println!();
+    println!("largest gap: return loss {d_rl:.2} dB (where under 35 dB), insertion loss {d_il:.3} dB, S21 phase {d_ph:.1} deg");
+    let mut pass = d_rl <= 3.0 && d_il <= 0.2 && d_ph <= 5.0;
+    // A notch: where S21 falls deepest, if it falls past 10 dB.
+    let deepest = |il: &dyn Fn(&Row) -> f64| {
+        rows.iter()
+            .map(|r| (r.0, il(r)))
+            .fold((0.0, 0.0), |m, x| if x.1 > m.1 { x } else { m })
+    };
+    let (fa, ia) = deepest(&|r| r.3);
+    let (fb, ib) = deepest(&|r| r.4);
+    if ia > 10.0 || ib > 10.0 {
+        let d = (fa - fb).abs() / fb.max(1e-9) * 100.0;
+        println!("notch: A {fa:.3} GHz ({ia:.1} dB), B {fb:.3} GHz ({ib:.1} dB), {d:.2}% apart (sampled; --all lists every point)");
+        pass &= d <= 1.5;
+    }
+    println!(
+        "{} (limits: return loss 3 dB, insertion loss 0.2 dB, phase 5 deg, notch 1.5%)",
+        if pass { "AGREE" } else { "DIFFER" }
+    );
+    Ok(())
+}
+
+/// Return loss (dB, positive) against GHz from a Touchstone file (S11) or a
+/// CSV export (HFSS: "Freq [GHz]","dB(S(1,1))"; MHz too).
+fn return_loss_curve(p: &str) -> Result<Vec<(f64, f64)>, String> {
+    if p.to_ascii_lowercase().ends_with(".csv") {
+        let text = std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?;
+        let mut lines = text.lines();
+        let head = lines.next().unwrap_or("").to_ascii_lowercase();
+        let scale = if head.contains("[mhz]") {
+            1e-3
+        } else if head.contains("[hz]") {
+            1e-9
+        } else {
+            1.0
+        };
+        let mut out = Vec::new();
+        for l in lines {
+            let v: Vec<f64> = l
+                .split(',')
+                .filter_map(|x| x.trim().trim_matches('"').parse().ok())
+                .collect();
+            if v.len() >= 2 {
+                // dB(S11) is negative; return loss is its size.
+                out.push((v[0] * scale, v[1].abs()));
+            }
+        }
+        if out.is_empty() {
+            return Err(format!("{p}: no frequency, dB rows"));
+        }
+        return Ok(out);
+    }
+    let n = trace_core::touchstone::read(std::path::Path::new(p))?;
+    Ok(n.f
+        .iter()
+        .zip(&n.s)
+        .map(|(&f, s)| (f, -20.0 * s[0].abs().max(1e-12).log10()))
+        .collect())
+}
+
+/// Two return-loss curves side by side: the largest gap, and each one's
+/// dips (resonances) matched to the other's nearest.
+fn compare_return_loss(a: &str, b: &str, all: bool) -> Result<(), String> {
+    let ca = return_loss_curve(a)?;
+    let cb = return_loss_curve(b)?;
+    let at = |c: &[(f64, f64)], f: f64| -> Option<f64> {
+        let k = c.partition_point(|p| p.0 < f);
+        if k == 0 {
+            return ((c[0].0 - f).abs() < 1e-9).then_some(c[0].1);
+        }
+        let (p, q) = (c[k - 1], *c.get(k)?);
+        Some(p.1 + (q.1 - p.1) * (f - p.0) / (q.0 - p.0).max(1e-12))
+    };
+    let rows: Vec<(f64, f64, f64)> = ca
+        .iter()
+        .filter_map(|&(f, r)| at(&cb, f).map(|rb| (f, r, rb)))
+        .collect();
+    if rows.is_empty() {
+        return Err("the curves share no frequencies".into());
+    }
+    println!("A: {a}\nB: {b}\n\n    GHz    RL A    RL B");
+    let step = if all {
+        1
+    } else {
+        rows.len().div_ceil(20).max(1)
+    };
+    for r in rows.iter().step_by(step) {
+        println!("{:>7.3} {:>7.2} {:>7.2}", r.0, r.1, r.2);
+    }
+    let gap = rows
+        .iter()
+        .filter(|r| r.1.min(r.2) < 35.0)
+        .map(|r| (r.1 - r.2).abs())
+        .fold(0.0f64, f64::max);
+    // Dips: local return-loss peaks at least 3 dB above the curve's least.
+    let dips = |c: &[(f64, f64)]| -> Vec<(f64, f64)> {
+        let floor = c.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+        (1..c.len().saturating_sub(1))
+            .filter(|&i| c[i].1 >= c[i - 1].1 && c[i].1 > c[i + 1].1 && c[i].1 > floor + 3.0)
+            .map(|i| c[i])
+            .collect()
+    };
+    let (da, db) = (dips(&ca), dips(&cb));
+    let mut worst = 0.0f64;
+    println!();
+    for &(fb, rb) in &db {
+        match da
+            .iter()
+            .min_by(|x, y| (x.0 - fb).abs().total_cmp(&(y.0 - fb).abs()))
+        {
+            Some(&(fa, ra)) => {
+                let d = (fa - fb).abs() / fb * 100.0;
+                worst = worst.max(d);
+                println!(
+                    "dip: B {fb:.3} GHz ({rb:.1} dB), A {fa:.3} GHz ({ra:.1} dB): {d:.2}% apart"
+                );
+            }
+            None => {
+                worst = f64::INFINITY;
+                println!("dip: B {fb:.3} GHz ({rb:.1} dB): none in A");
+            }
+        }
+    }
+    println!("largest return-loss gap {gap:.2} dB (where under 35 dB)");
+    let pass = gap <= 3.0 && worst <= 2.0;
+    println!(
+        "{} (limits: return loss 3 dB, dips 2%)",
+        if pass { "AGREE" } else { "DIFFER" }
+    );
     Ok(())
 }
 

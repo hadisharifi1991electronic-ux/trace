@@ -197,17 +197,44 @@ pub struct Model {
     pub lumped: Vec<Lumped>,
 }
 
-/// A lumped port: a rectangle in the plane z = `z` between two pads, its
-/// current along axis `dir` (0 x, 1 y), referenced to `r` ohms. The
-/// voltage is the field across it, positive at its high end.
+/// A lumped port: a rectangle in the plane `axis` = `z` between two
+/// conductors, its current along `dir` (0 or 1: the first or second of the
+/// plane's other two axes, in increasing order), referenced to `r` ohms.
+/// `lo` and `hi` are in those two axes too. The voltage is the field across
+/// it, positive at its high end. `axis` 2 is a port flat on a layer (x, y
+/// in plane); 0 or 1 a port standing up, as at a board's edge between a
+/// trace and its ground.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lumped {
     pub name: String,
+    pub axis: usize,
     pub z: f64,
     pub lo: [f64; 2],
     pub hi: [f64; 2],
     pub dir: usize,
     pub r: f64,
+}
+
+impl Lumped {
+    /// The global axis the current runs along.
+    pub fn current_axis(&self) -> usize {
+        let (u, w) = others(self.axis);
+        if self.dir == 0 {
+            u
+        } else {
+            w
+        }
+    }
+
+    /// Is `p` on the port's rectangle?
+    fn holds(&self, p: [f64; 3], tol: f64) -> bool {
+        let (u, w) = others(self.axis);
+        (p[self.axis] - self.z).abs() < tol
+            && p[u] >= self.lo[0] - tol
+            && p[u] <= self.hi[0] + tol
+            && p[w] >= self.lo[1] - tol
+            && p[w] <= self.hi[1] + tol
+    }
 }
 
 /// Real copper: skin-effect surface resistance with roughness, added to
@@ -646,10 +673,11 @@ impl Model {
             hard[s.axis].push(s.at);
         }
         for l in &self.lumped {
-            hard[2].push(l.z);
-            for k in 0..2 {
-                hard[k].push(l.lo[k]);
-                hard[k].push(l.hi[k]);
+            hard[l.axis].push(l.z);
+            let (u, w) = others(l.axis);
+            for (k, a) in [u, w].into_iter().enumerate() {
+                hard[a].push(l.lo[k]);
+                hard[a].push(l.hi[k]);
             }
         }
         let clamp = |a: usize, v: f64| v.clamp(self.lo[a], self.hi[a]);
@@ -938,26 +966,25 @@ impl Model {
         let driven = |n: u32| n != 0 && nets.contains(&n);
         // Sheets under a lumped port (a pin's pads) count as driven too.
         let at_lumped = |s: &Sheet| {
-            s.axis == 2
-                && self.lumped.iter().any(|l| {
-                    (l.z - s.at).abs() < tol && {
-                        let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
-                        for q in s.poly.iter().chain(s.disc.iter().map(|d| &d.0)) {
-                            for k in 0..2 {
-                                lo[k] = lo[k].min(q[k]);
-                                hi[k] = hi[k].max(q[k]);
-                            }
+            self.lumped.iter().any(|l| {
+                s.axis == l.axis && (l.z - s.at).abs() < tol && {
+                    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+                    for q in s.poly.iter().chain(s.disc.iter().map(|d| &d.0)) {
+                        for k in 0..2 {
+                            lo[k] = lo[k].min(q[k]);
+                            hi[k] = hi[k].max(q[k]);
                         }
-                        if let Some((c, r)) = s.disc {
-                            for k in 0..2 {
-                                lo[k] = lo[k].min(c[k] - r);
-                                hi[k] = hi[k].max(c[k] + r);
-                            }
-                        }
-                        let m = 0.5 * (l.hi[0] - l.lo[0]).max(l.hi[1] - l.lo[1]);
-                        (0..2).all(|k| lo[k] <= l.hi[k] + m && hi[k] >= l.lo[k] - m)
                     }
-                })
+                    if let Some((c, r)) = s.disc {
+                        for k in 0..2 {
+                            lo[k] = lo[k].min(c[k] - r);
+                            hi[k] = hi[k].max(c[k] + r);
+                        }
+                    }
+                    let m = 0.5 * (l.hi[0] - l.lo[0]).max(l.hi[1] - l.lo[1]);
+                    (0..2).all(|k| lo[k] <= l.hi[k] + m && hi[k] >= l.lo[k] - m)
+                }
+            })
         };
         // Radii about each centre, by plane axis, for the rings' widths.
         let key =
@@ -2104,13 +2131,7 @@ pub fn path_breaks(model: &Model, mesh: &Mesh) -> Vec<String> {
     // Components touching a lumped port's rectangle.
     let mut at_lumped: Vec<u32> = Vec::new();
     for (i, q) in mesh.nodes.iter().enumerate() {
-        if model.lumped.iter().any(|l| {
-            (q[2] - l.z).abs() < tol
-                && q[0] >= l.lo[0] - tol
-                && q[0] <= l.hi[0] + tol
-                && q[1] >= l.lo[1] - tol
-                && q[1] <= l.hi[1] + tol
-        }) {
+        if model.lumped.iter().any(|l| l.holds(*q, tol)) {
             let c = find(&mut up, i as u32);
             if !at_lumped.contains(&c) {
                 at_lumped.push(c);
@@ -2764,18 +2785,19 @@ fn solve_at(
         let sheet = c64::new(0.0, LUMPED_SHEET * k0 * ETA0 * len / (lp.r * wid));
         // A0⁻¹ u from A0⁻¹ lsrc.
         lscale[li] = c64::new(0.0, wid / (k0 * ETA0));
+        let ca = lp.current_axis();
         for bf in &faces {
             let (area, tr) = face_traces(mesh, &asm, bf);
             let d = &asm.dof[bf.tet];
             for (q, (_, wq)) in Q_TRI4.iter().enumerate() {
                 for (ia, va) in &tr[q] {
                     let Some(da) = d[*ia] else { continue };
-                    let wa = va[lp.dir] * wq * area;
+                    let wa = va[ca] * wq * area;
                     lsrc[li][da as usize] += c64::new(0.0, -k0 * ETA0 / wid) * wa;
                     lvolt[li][da as usize] -= wa / wid;
                     for (ic, vc) in &tr[q] {
                         let Some(dc) = d[*ic] else { continue };
-                        trip.add(da, dc, sheet * (wa * vc[lp.dir]));
+                        trip.add(da, dc, sheet * (wa * vc[ca]));
                     }
                 }
             }
@@ -3105,7 +3127,7 @@ fn power_report(
                 for (q, (_, wq)) in Q_TRI4.iter().enumerate() {
                     for (ia, va) in &tr[q] {
                         if let Some(da) = d[*ia] {
-                            ue += x[da as usize] * (va[lp.dir] * wq * area);
+                            ue += x[da as usize] * (va[lp.current_axis()] * wq * area);
                         }
                     }
                 }
@@ -3119,7 +3141,7 @@ fn power_report(
                     let mut e = czero();
                     for (ia, va) in &tr[q] {
                         if let Some(da) = d[*ia] {
-                            e += x[da as usize] * va[lp.dir];
+                            e += x[da as usize] * va[lp.current_axis()];
                         }
                     }
                     sh += wq * area * e.norm_sqr();
@@ -3211,13 +3233,7 @@ fn power_report(
 fn lumped_faces(mesh: &Mesh, asm: &Assembled, lp: &Lumped, tol: f64) -> Vec<BFace> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
-    let inside = |p: &[f64; 3]| {
-        (p[2] - lp.z).abs() < tol
-            && p[0] >= lp.lo[0] - tol
-            && p[0] <= lp.hi[0] + tol
-            && p[1] >= lp.lo[1] - tol
-            && p[1] <= lp.hi[1] + tol
-    };
+    let inside = |p: &[f64; 3]| lp.holds(*p, tol);
     for (ti, t) in asm.tets.iter().enumerate() {
         for (a, b, c) in LOCAL_FACES {
             let f = [t[a], t[b], t[c]];
@@ -3844,6 +3860,10 @@ fn max_column_power(s: &[c64]) -> f64 {
         .map(|c| (0..n).map(|r| s[r * n + c].norm_sqr()).sum::<f64>())
         .fold(0.0, f64::max)
 }
+
+/// The share of the unknowns the port refinement before the passes may
+/// use.
+const PORT_SHARE: f64 = 0.5;
 
 /// Above this, a solved point counts as not passive (discretisation noise
 /// stays well under it).
@@ -4501,7 +4521,12 @@ pub fn solve(
         let edges = along_axis(&mesh, &seeds, model.tol());
         let before = mesh.clone();
         mesh.refine(&marked, &edges);
-        if mesh.tets.len() as f64 * per * 1.7 > setup.max_unknowns as f64 {
+        // Refined along the whole line behind each port, this can take
+        // most of a small budget (one adaptive pass left at 300k unknowns
+        // of order 2): stop at half of it, so the passes have the rest
+        // (at 35% a 40k-unknown microstrip's ports stayed coarse enough to
+        // read S11 0.023).
+        if mesh.tets.len() as f64 * per > PORT_SHARE * setup.max_unknowns as f64 {
             mesh = before;
             break;
         }
@@ -5732,6 +5757,48 @@ mod tests {
     }
 
     #[test]
+    fn upright_lumped_port_terminates_a_line() {
+        // A 50 ohm-ish microstrip ending in a 50 ohm lumped port standing
+        // between the strip's end and the ground (the plane y = const, its
+        // current along z): lossless, reciprocal, and close to a match.
+        let (w, h, len, stop) = (10.0, 5.0, 200.0, 180.0);
+        let mut m = line(LineKind::Microstrip, w, h, 4.0, 0.0, len);
+        let x0 = m.sheets[0].poly[0][0];
+        let x1 = m.sheets[0].poly[1][0];
+        m.sheets[0].poly = vec![[x0, 0.0], [x1, 0.0], [x1, stop * MIL], [x0, stop * MIL]];
+        m.ports.pop();
+        m.lumped.push(Lumped {
+            name: "R".into(),
+            axis: 1,
+            z: stop * MIL,
+            lo: [x0, 0.0],
+            hi: [x1, h * MIL],
+            dir: 1,
+            r: 50.0,
+        });
+        let setup = Setup {
+            f_adapt: 2.0,
+            max_unknowns: 60_000,
+            z_ref: Some(50.0),
+            ..Setup::default()
+        };
+        let r = solve(&m, &setup, |_| true).unwrap();
+        assert_eq!(r.n(), 2);
+        let s = &r.s[0];
+        assert!(
+            (s[1] - s[2]).norm() < 0.01,
+            "reciprocal: {:?} {:?}",
+            s[1],
+            s[2]
+        );
+        for c in 0..2 {
+            let p = s[c].norm_sqr() + s[2 + c].norm_sqr();
+            assert!((p - 1.0).abs() < 0.01, "column {c} power {p}");
+        }
+        assert!(s[0].norm() < 0.25, "S11 {}", s[0].norm());
+    }
+
+    #[test]
     fn lumped_port_in_a_gap() {
         // A microstrip with a 10 mil gap in the middle, a lumped port
         // across it: shorted it is the whole line, open it blocks.
@@ -5748,6 +5815,7 @@ mod tests {
         let (x0, x1) = (sh.poly[0][0], sh.poly[1][0]);
         m.lumped.push(Lumped {
             name: "L1".into(),
+            axis: 2,
             z: sh.at,
             lo: [x0, y0],
             hi: [x1, y1],

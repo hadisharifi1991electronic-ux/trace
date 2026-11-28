@@ -15,6 +15,13 @@ first, desktop first. Planning notes from earlier work are in PR #1
   EM and thermal simulation (HFSS-like). Antenna tools are queued (see
   "Then: antenna design tools") for after the crossover.
 - Tuning bends are always mitered or arcs, with user-set angle and size.
+- HFSS results Hadi gives (solved projects, exported S-parameters, CSVs,
+  far-field data) are the reference for Trace's 3D FEM: Trace is judged
+  against them (`trace sparam compare`), never the other way round. The
+  first: Project1 (28 GHz patch on air), S11 in Downloads\S11_freq_data.csv
+  (dips 25.2 GHz -7.7 dB, 37.2 GHz -13.5 dB), far field in
+  far_field_pattern.csv (peak about 7.5 dBi); `trace fem patch28` is its
+  model.
 - Hadi's design files: only read what Hadi points to, never modify them.
   `C:\Users\hshar\Desktop\SDR\Altium` (SDR_Card_Final) is read-only and
   needs Hadi's OK. Test new versions on

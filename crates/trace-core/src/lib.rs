@@ -6,6 +6,7 @@
 pub mod annotate;
 pub mod autoroute;
 pub mod backdrill;
+pub mod bench;
 pub mod board;
 pub mod body;
 pub mod bom;

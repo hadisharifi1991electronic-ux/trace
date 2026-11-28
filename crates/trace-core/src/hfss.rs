@@ -307,8 +307,32 @@ fn int_line(
     None
 }
 
+/// How a script is written.
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// Solve and export the Touchstone file as soon as the script runs.
+    pub run: bool,
+    /// The Touchstone file's name, without extension (`.sNp` is added),
+    /// written beside the script.
+    pub name: String,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            run: false,
+            name: "trace_hfss".into(),
+        }
+    }
+}
+
 /// The HFSS script for `model` solved as `setup`.
 pub fn script(model: &Model, setup: &Setup, title: &str) -> Export {
+    script_with(model, setup, title, &Options::default())
+}
+
+/// `script`, with its output named and optionally solved straight away.
+pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> Export {
     let mut notes = Vec::new();
     let mut o = String::new();
     let w = &mut o;
@@ -327,7 +351,7 @@ pub fn script(model: &Model, setup: &Setup, title: &str) -> Export {
         w,
         "# True: also solve and write the Touchstone file beside this script."
     );
-    let _ = writeln!(w, "RUN = False");
+    let _ = writeln!(w, "RUN = {}", if opt.run { "True" } else { "False" });
     let _ = writeln!(w);
     let _ = writeln!(w, "ScriptEnv.Initialize(\"Ansoft.ElectronicsDesktop\")");
     let _ = writeln!(w, "oDesktop.RestoreWindow()");
@@ -640,15 +664,18 @@ pub fn script(model: &Model, setup: &Setup, title: &str) -> Export {
         idx += 1;
         let face = format!("Port{idx}_{}", py_name(&l.name));
         let rect = vec![l.lo, [l.hi[0], l.lo[1]], l.hi, [l.lo[0], l.hi[1]]];
-        let _ = writeln!(w, "poly(\"{face}\", {})", poly_pts(2, l.z, &rect));
+        let _ = writeln!(w, "poly(\"{face}\", {})", poly_pts(l.axis, l.z, &rect));
+        // The integration line along the current, across the middle.
+        let (u, v) = plane_axes(l.axis);
+        let d = l.dir.min(1);
+        let (ga, go) = if d == 0 { (u, v) } else { (v, u) };
         let (mut a, mut b) = ([0.0; 3], [0.0; 3]);
-        a[2] = l.z;
-        b[2] = l.z;
-        let o = 1 - l.dir.min(1);
-        a[l.dir] = l.lo[l.dir];
-        b[l.dir] = l.hi[l.dir];
-        a[o] = (l.lo[o] + l.hi[o]) / 2.0;
-        b[o] = a[o];
+        a[l.axis] = l.z;
+        b[l.axis] = l.z;
+        a[ga] = l.lo[d];
+        b[ga] = l.hi[d];
+        a[go] = (l.lo[1 - d] + l.hi[1 - d]) / 2.0;
+        b[go] = a[go];
         let _ = write!(
             w,
             "oBnd.AssignLumpedPort([\"NAME:{idx}_{}\", \"Objects:=\", [\"{face}\"], \"RenormalizeAllTerminals:=\", {renorm_all}, \"DoDeembed:=\", False, [\"NAME:Modes\", [\"NAME:Mode1\", \"ModeNum:=\", 1, \"UseIntLine:=\", True, [\"NAME:IntLine\", \"Start:=\", {}, \"End:=\", {}], \"AlignmentGroup:=\", 0, ",
@@ -738,14 +765,27 @@ pub fn script(model: &Model, setup: &Setup, title: &str) -> Export {
     let _ = writeln!(w, "oDesign.ValidateDesign()");
     let _ = writeln!(w, "if RUN:");
     let _ = writeln!(w, "    oDesign.AnalyzeAll()");
+    // Run Script does not always set __file__: then the home folder.
+    let _ = writeln!(w, "    try:");
     let _ = writeln!(
         w,
-        "    out = os.path.join(os.path.dirname(os.path.abspath(__file__)), \"trace_hfss.s%dp\" % {idx})"
+        "        here = os.path.dirname(os.path.abspath(__file__))"
+    );
+    let _ = writeln!(w, "    except NameError:");
+    let _ = writeln!(w, "        here = os.path.expanduser(\"~\")");
+    let _ = writeln!(
+        w,
+        "    out = os.path.join(here, \"{}.s%dp\" % {idx})",
+        py_name(&opt.name)
     );
     let _ = writeln!(
         w,
         "    oDesign.GetModule(\"Solutions\").ExportNetworkData(\"\", [\"Setup1:{sweep_name}\"], 3, out, [\"All\"], True, {}, \"S\", -1, 0, 15, True, True, False)",
         zref.unwrap_or(50.0)
+    );
+    let _ = writeln!(
+        w,
+        "    oDesktop.AddMessage(\"\", \"\", 0, \"Trace: wrote \" + out)"
     );
     Export { script: o, notes }
 }

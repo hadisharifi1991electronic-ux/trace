@@ -46,9 +46,10 @@ first, desktop first. Planning notes from earlier work are in PR #1
 
 ## State (2026-11-28)
 
-- `master` is **0.111.0** (Fabrication Outputs window, read-back check),
-  released and installed on Hadi's PC (2026-11-28).
-- Branch `claude/x2as-hfss-0.112` (not released): `trace_core::hfss` (any
+- `master` is **0.112.0** (3D FEM reflection fix, HFSS export, CAD-style
+  3D view, crossover model), released and installed on Hadi's PC
+  (2026-11-28). Next work goes on `claude/next-0.113`.
+- In 0.112.0: `trace_core::hfss` (any
   FEM model as an HFSS IronPython script; `trace fem ... hfss=out.py`,
   `trace hfss`, `trace cutout --hfss`), `trace_core::crossover` (the
   X2AS-class model, `trace fem crossover key=value`, `ref=X2AS.S2P`), and
@@ -78,15 +79,15 @@ first, desktop first. Planning notes from earlier work are in PR #1
 
 ## To do (2026-11-28, in order)
 
-1. Finish the solver fix: fem3d tests pass, commit.
+1. (Done in 0.112.0: the solver fix.)
 2. Solver issues seen: the interpolating sweep sometimes returns nonsense
    points (RL below 0 dB); the adaptive mesh can jump (dS 0.03 -> 0.17) on
    a third pass; `trace fem waveguide` defaults to zref=50, which
    renormalises a 499 ohm TE10 port (default to the port's own Z0).
 3. Crossover: re-run the castellation and via designs on the fixed
    solver, find the RF-to-DC coupling, tune to the X2AS limits.
-4. Release 0.112 (HFSS export, CAD render style, crossover, `order=`, the
-   solver fix); offer the HFSS export from the app's 3D model window.
+4. (0.112.0 released.) Still to do: offer the HFSS export from the app's
+   3D model window, and the CAD look and net colours in the app's 3D view.
 5. Optional: openEMS export of any FEM model (openEMS is on Hadi's PC) as
    an independent check.
 6. Antenna tools (below).

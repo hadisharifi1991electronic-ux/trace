@@ -12,7 +12,8 @@ first, desktop first. Planning notes from earlier work are in PR #1
   the message.
 - After a release is installed, start the next queued item without waiting.
 - Keep features lean. Priorities: 1) PCB and schematic tools, 2) accurate
-  EM and thermal simulation (HFSS-like). No antenna far-field plots for now.
+  EM and thermal simulation (HFSS-like). Antenna tools are queued (see
+  "Then: antenna design tools") for after the crossover.
 - Tuning bends are always mitered or arcs, with user-set angle and size.
 - Hadi's design files: only read what Hadi points to, never modify them.
   `C:\Users\hshar\Desktop\SDR\Altium` (SDR_Card_Final) is read-only and
@@ -91,3 +92,23 @@ analyse.
   that builds the model, assigns materials, boundaries, wave or lumped
   ports and a sweep. Offer it from the 3D model window and
   `trace hfss <board> <window|via:NET> <out.py>`.
+
+## Then: antenna design tools (Hadi, 2026-11-28)
+
+Queued after the crossover, in this order (estimates at the pace of
+2026-11: about 2-3 days for steps 1-3, 1-2 weeks for all):
+
+1. Far field from the 3D FEM: a near-to-far-field transform on a box
+   round the antenna; gain, directivity, radiation efficiency, beamwidth,
+   polarisation; 2D cuts and a 3D pattern in the CAD-style render.
+2. A PML (or better absorbing boundary) in `fem3d`, so the air box can be
+   small: the first-order radiation wall needs about lambda/4 of air.
+3. Parametric antennas with starting dimensions from formulas, then FEM
+   tuning: patch (inset and probe fed), dipole and monopole, PIFA, slot,
+   maybe Vivaldi. `trace fem antenna <kind> key=value`, HFSS export.
+4. Arrays: array factor with spacing and phasing, and the pattern from the
+   solved element.
+5. An Antenna window in the app: dimensions, S11, pattern plots, 3D view.
+
+Hadi's PC (3-4 GB free) limits solves to about 250k unknowns: small or
+high-frequency antennas here, large ones through the HFSS export.

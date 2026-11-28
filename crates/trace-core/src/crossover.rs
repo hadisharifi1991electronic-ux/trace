@@ -69,6 +69,29 @@ pub struct Crossover {
     pub stitch: f64,
     pub stitch_off: f64,
     pub stitch_r: f64,
+    /// How the RF path gets into the part: castellations at the edges (as
+    /// the X2AS outline), or vias inside it (as LTCC crossovers do).
+    pub launch: Launch,
+    /// Via launch: the RF via this far in from the part's edge, its
+    /// radius; the pad and the narrowed feed under the part `w_pad` wide
+    /// with `pad_gap` to the bottom ground; a ring of ground vias `ring_r`
+    /// round it; the DC channel's gap to the bottom ground each side; the
+    /// pitch of the ground via grid tying the bottom pads to the internal
+    /// plane and the board's ground.
+    pub rf_in: f64,
+    pub rf_r: f64,
+    pub w_pad: f64,
+    pub pad_gap: f64,
+    pub ring_r: f64,
+    pub ch_gap: f64,
+    pub gnd_pitch: f64,
+}
+
+/// See [`Crossover::launch`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Launch {
+    Castellation,
+    Via,
 }
 
 impl Default for Crossover {
@@ -99,6 +122,14 @@ impl Default for Crossover {
             stitch: 0.0,
             stitch_off: 0.75,
             stitch_r: 0.10,
+            launch: Launch::Castellation,
+            rf_in: 0.6,
+            rf_r: 0.15,
+            w_pad: 0.5,
+            pad_gap: 0.25,
+            ring_r: 0.75,
+            ch_gap: 0.25,
+            gnd_pitch: 0.8,
         }
     }
 }
@@ -139,6 +170,22 @@ impl Crossover {
             "stitch" => &mut self.stitch,
             "stitch_off" => &mut self.stitch_off,
             "stitch_r" => &mut self.stitch_r,
+            "launch" => {
+                // 0: castellations, 1: vias.
+                self.launch = if v != 0.0 {
+                    Launch::Via
+                } else {
+                    Launch::Castellation
+                };
+                return true;
+            }
+            "rf_in" => &mut self.rf_in,
+            "rf_r" => &mut self.rf_r,
+            "w_pad" => &mut self.w_pad,
+            "pad_gap" => &mut self.pad_gap,
+            "ring_r" => &mut self.ring_r,
+            "ch_gap" => &mut self.ch_gap,
+            "gnd_pitch" => &mut self.gnd_pitch,
             _ => return false,
         };
         *f = v;
@@ -172,6 +219,14 @@ impl Crossover {
         "stitch",
         "stitch_off",
         "stitch_r",
+        "launch",
+        "rf_in",
+        "rf_r",
+        "w_pad",
+        "pad_gap",
+        "ring_r",
+        "ch_gap",
+        "gnd_pitch",
     ];
 
     /// What is wrong with the dimensions, if anything.
@@ -227,6 +282,9 @@ impl Crossover {
     /// The 3D FEM model.
     pub fn model(&self) -> Result<Model, String> {
         self.check()?;
+        if self.launch == Launch::Via {
+            return self.model_via();
+        }
         let c = *self;
         let (bx0, bx1) = (c.feed, c.feed + c.body);
         let (by0, by1) = (c.margin, c.margin + c.body);
@@ -472,6 +530,264 @@ impl Crossover {
             lumped: Vec::new(),
         })
     }
+
+    /// The via launch: the part's bottom is ground (two pads with a channel
+    /// between them for the DC line), each RF path goes up a via from a pad
+    /// inside the part, fed through a notch in the bottom ground and
+    /// ringed by ground vias, and a grid of vias ties the bottom ground to
+    /// the internal plane and the board's ground. No castellations.
+    fn model_via(&self) -> Result<Model, String> {
+        let c = *self;
+        let notch = c.w_pad / 2.0 + c.pad_gap;
+        let ch = c.w_dc / 2.0 + c.ch_gap;
+        if c.rf_r <= 0.0 || c.w_pad < 2.0 * c.rf_r || c.pad_gap <= 0.0 || c.ch_gap <= 0.0 {
+            return Err(
+                "via launch: rf_r, w_pad (>= the via), pad_gap and ch_gap must be positive".into(),
+            );
+        }
+        if c.rf_in < c.w_pad / 2.0 + 0.1 || c.rf_in + notch + 0.3 > c.body / 2.0 - ch {
+            return Err(
+                "rf_in: the RF pad must sit inside the part, clear of the DC channel".into(),
+            );
+        }
+        if c.ring_r < notch + 0.15 || c.ring_r < c.rf_r + 0.35 {
+            return Err(format!(
+                "ring_r: at least {:.2} mm here",
+                (notch + 0.15).max(c.rf_r + 0.35)
+            ));
+        }
+        if c.gnd_pitch < 0.4 {
+            return Err("gnd_pitch: at least 0.4 mm".into());
+        }
+        let (bx0, bx1) = (c.feed, c.feed + c.body);
+        let (by0, by1) = (c.margin, c.margin + c.body);
+        let (xmax, ymax) = (bx1 + c.feed, by1 + c.margin);
+        let (xc, yc) = ((bx0 + bx1) / 2.0, (by0 + by1) / 2.0);
+        let top = c.thick + c.air;
+        let (rf1, rf2) = (bx0 + c.rf_in, bx1 - c.rf_in);
+        let m = |v: f64| v * MM;
+        let via_r = 0.12;
+        let cyl = |x: f64, y: f64, r: f64, z0: f64, z1: f64, net: u32| Solid {
+            shape: Shape::Cyl {
+                axis: 2,
+                c: [m(x), m(y)],
+                r: m(r),
+                lo: m(z0),
+                hi: m(z1),
+            },
+            fill: Fill::Pec { net },
+        };
+        let rect = |x0: f64, y0: f64, x1: f64, y1: f64| -> Vec<[f64; 2]> {
+            let (x0, x1) = (x0.min(x1), x0.max(x1));
+            let (y0, y1) = (y0.min(y1), y0.max(y1));
+            vec![
+                [m(x0), m(y0)],
+                [m(x1), m(y0)],
+                [m(x1), m(y1)],
+                [m(x0), m(y1)],
+            ]
+        };
+        let sheet =
+            |z: f64, poly: Vec<[f64; 2]>, holes: Vec<([f64; 2], [f64; 2], f64)>, net: u32| Sheet {
+                axis: 2,
+                at: m(z),
+                poly,
+                holes,
+                disc: None,
+                net,
+            };
+        let dbox = |lo: [f64; 3], hi: [f64; 3], er: f64, tand: f64| Solid {
+            shape: Shape::Box {
+                lo: [m(lo[0]), m(lo[1]), m(lo[2])],
+                hi: [m(hi[0]), m(hi[1]), m(hi[2])],
+            },
+            fill: Fill::Dielectric { er, tand },
+        };
+        let mut solids = vec![
+            dbox(
+                [0.0, 0.0, -c.pcb_h],
+                [xmax, ymax, 0.0],
+                c.pcb_er,
+                c.pcb_tand,
+            ),
+            dbox([bx0, by0, 0.0], [bx1, by1, c.thick], c.er, c.tand),
+        ];
+        let mut sheets = Vec::new();
+        // RF vias, pad to stripline.
+        for x in [rf1, rf2] {
+            solids.push(cyl(x, yc, c.rf_r, 0.0, c.z_strip, 1));
+        }
+        // Ground rings: five vias each, none toward the feed. Four run the
+        // full height; the one on the stripline's side stops at the internal
+        // plane, under the line.
+        let mut taken: Vec<(f64, f64)> = Vec::new();
+        for (x, out) in [(rf1, -1.0), (rf2, 1.0)] {
+            for deg in [0.0f64, 60.0, -60.0, 120.0, -120.0] {
+                let a = deg.to_radians();
+                let (vx, vy) = (x - out * c.ring_r * a.cos(), yc + c.ring_r * a.sin());
+                let z1 = if deg == 0.0 { c.z_gnd } else { c.thick };
+                solids.push(cyl(vx, vy, via_r, 0.0, z1, 0));
+                taken.push((vx, vy));
+            }
+        }
+        // The ground grid: bottom pads to the internal plane and down
+        // through the board, clear of the channel, the notches and rings.
+        let n_x = ((c.body - 0.7) / c.gnd_pitch).floor() as usize;
+        let n_y = n_x;
+        let step = |n: usize, lo: f64, span: f64| -> Vec<f64> {
+            let used = n as f64 * c.gnd_pitch;
+            let s = lo + (span - used) / 2.0;
+            (0..=n).map(|k| s + k as f64 * c.gnd_pitch).collect()
+        };
+        for &x in &step(n_x, bx0, c.body) {
+            for &y in &step(n_y, by0, c.body) {
+                let near_edge = x < bx0 + 0.3 || x > bx1 - 0.3 || y < by0 + 0.3 || y > by1 - 0.3;
+                let in_channel = (x - xc).abs() < ch + via_r + 0.1;
+                let in_notch =
+                    (y - yc).abs() < notch + via_r + 0.1 && (x < rf1 + notch || x > rf2 - notch);
+                let near_ring = [rf1, rf2]
+                    .iter()
+                    .any(|&rx| (x - rx).hypot(y - yc) < c.ring_r + via_r + 0.2);
+                let near_taken = taken
+                    .iter()
+                    .any(|&(tx, ty)| (x - tx).hypot(y - ty) < 2.0 * via_r + 0.15);
+                if near_edge || in_channel || in_notch || near_ring || near_taken {
+                    continue;
+                }
+                solids.push(cyl(x, y, via_r, -c.pcb_h, c.z_gnd, 0));
+            }
+        }
+        // Bottom ground (soldered to the board's pads: one sheet at z = 0),
+        // either side of the DC channel, notched for the feeds.
+        let notch_hole = |x_end: f64, out: f64| {
+            (
+                [m(x_end + out * (c.rf_in + 1.0)), m(yc)],
+                [m(x_end), m(yc)],
+                m(notch),
+            )
+        };
+        sheets.push(sheet(
+            0.0,
+            rect(bx0, by0, xc - ch, by1),
+            vec![notch_hole(rf1, -1.0)],
+            0,
+        ));
+        sheets.push(sheet(
+            0.0,
+            rect(xc + ch, by0, bx1, by1),
+            vec![notch_hole(rf2, 1.0)],
+            0,
+        ));
+        // Feeds: 50 ohm microstrip to the part, then the pad width under it.
+        let (wf, wp) = (c.w_feed / 2.0, c.w_pad / 2.0);
+        sheets.push(sheet(0.0, rect(0.0, yc - wf, bx0, yc + wf), Vec::new(), 1));
+        sheets.push(sheet(
+            0.0,
+            rect(bx0, yc - wp, rf1 + wp, yc + wp),
+            Vec::new(),
+            1,
+        ));
+        sheets.push(sheet(
+            0.0,
+            rect(rf2 - wp, yc - wp, bx1, yc + wp),
+            Vec::new(),
+            1,
+        ));
+        sheets.push(sheet(0.0, rect(bx1, yc - wf, xmax, yc + wf), Vec::new(), 1));
+        // The DC line, the board's length, through the channel.
+        sheets.push(sheet(
+            0.0,
+            rect(xc - c.w_dc / 2.0, 0.0, xc + c.w_dc / 2.0, ymax),
+            Vec::new(),
+            2,
+        ));
+        // Internal ground (cleared round the RF vias), stripline, top.
+        let body = rect(bx0, by0, bx1, by1);
+        let hole = |x: f64| ([m(x), m(yc)], [m(x), m(yc)], m(c.clear.max(c.rf_r + 0.25)));
+        sheets.push(sheet(c.z_gnd, body.clone(), vec![hole(rf1), hole(rf2)], 0));
+        let (we, ws) = (c.w_end / 2.0, c.w_strip / 2.0);
+        let strip = if c.taper > 0.0 && (c.w_end - c.w_strip).abs() > 1e-9 {
+            let (xa, xb) = (rf1 + c.taper, rf2 - c.taper);
+            vec![
+                [m(rf1), m(yc - we)],
+                [m(xa), m(yc - we)],
+                [m(xa), m(yc - ws)],
+                [m(xb), m(yc - ws)],
+                [m(xb), m(yc - we)],
+                [m(rf2), m(yc - we)],
+                [m(rf2), m(yc + we)],
+                [m(xb), m(yc + we)],
+                [m(xb), m(yc + ws)],
+                [m(xa), m(yc + ws)],
+                [m(xa), m(yc + we)],
+                [m(rf1), m(yc + we)],
+            ]
+        } else {
+            rect(rf1, yc - ws, rf2, yc + ws)
+        };
+        sheets.push(sheet(c.z_strip, strip, Vec::new(), 1));
+        sheets.push(sheet(c.thick, body, Vec::new(), 0));
+        // Stitching above the internal plane, between the rings.
+        if c.stitch > 0.0 {
+            let (x0, x1) = (
+                rf1 + c.ring_r + c.stitch_r + 0.2,
+                rf2 - c.ring_r - c.stitch_r - 0.2,
+            );
+            if x1 > x0 {
+                let n = ((x1 - x0) / c.stitch).floor() as usize + 1;
+                let start = xc - (n - 1) as f64 * c.stitch / 2.0;
+                for k in 0..n {
+                    let x = start + k as f64 * c.stitch;
+                    for sy in [-1.0, 1.0] {
+                        solids.push(cyl(
+                            x,
+                            yc + sy * c.stitch_off,
+                            c.stitch_r,
+                            c.z_gnd,
+                            c.thick,
+                            0,
+                        ));
+                    }
+                }
+            }
+        }
+        let port = |name: &str, axis: usize, high: bool, signal: u32| {
+            let (span, deembed) = if axis == 0 {
+                (ymax, c.feed)
+            } else {
+                (xmax, c.margin)
+            };
+            Port {
+                name: name.into(),
+                axis,
+                high,
+                lo: [0.0, m(-c.pcb_h)],
+                hi: [m(span), m(top)],
+                mode: Mode::Tem { signal },
+                deembed: m(deembed),
+                passive: signal == 2 && !c.dc_ports,
+            }
+        };
+        Ok(Model {
+            lo: [0.0, 0.0, m(-c.pcb_h)],
+            hi: [m(xmax), m(ymax), m(top)],
+            walls: [Wall::Pec; 6],
+            er: 1.0,
+            solids,
+            sheets,
+            ports: vec![
+                port("RF1", 0, false, 1),
+                port("RF2", 0, true, 1),
+                port("DC1", 1, false, 2),
+                port("DC2", 1, true, 2),
+            ],
+            copper: c.rough_um.map(|r| Copper {
+                rough_um: r,
+                walls: [false, false, false, false, true, false],
+            }),
+            lumped: Vec::new(),
+        })
+    }
 }
 
 /// The X2AS-class limits: (from GHz, to GHz, return loss at least dB,
@@ -641,6 +957,52 @@ mod tests {
         assert!(Crossover {
             stitch: 0.8,
             stitch_off: 0.3,
+            ..Crossover::default()
+        }
+        .model()
+        .is_err());
+    }
+
+    #[test]
+    fn via_launch() {
+        let c = Crossover {
+            launch: Launch::Via,
+            ..Crossover::default()
+        };
+        let m = c.model().unwrap();
+        // No castellation-sized cylinders; two RF vias of net 1.
+        let rf: Vec<_> = m
+            .solids
+            .iter()
+            .filter(|s| s.fill == Fill::Pec { net: 1 })
+            .collect();
+        assert_eq!(rf.len(), 2);
+        assert!(!m
+            .solids
+            .iter()
+            .any(|s| matches!(s.shape, Shape::Cyl { r, .. } if (r - c.r_cast * MM).abs() < 1e-12)));
+        // Ten ring vias and a ground grid besides.
+        let gnd = m
+            .solids
+            .iter()
+            .filter(|s| s.fill == Fill::Pec { net: 0 })
+            .count();
+        assert!(gnd > 10 + 8, "{gnd}");
+        // No ground via in the DC channel, and none on the RF line's path
+        // that reaches the stripline.
+        let xc = (c.feed + c.body / 2.0) * MM;
+        let yc = (c.margin + c.body / 2.0) * MM;
+        for s in &m.solids {
+            if let (Shape::Cyl { c: p, hi, .. }, Fill::Pec { net: 0 }) = (&s.shape, s.fill) {
+                assert!((p[0] - xc).abs() > (c.w_dc / 2.0 + c.ch_gap) * MM, "{p:?}");
+                if *hi > c.z_gnd * MM + 1e-12 {
+                    assert!((p[1] - yc).abs() > (c.w_strip / 2.0) * MM, "{p:?}");
+                }
+            }
+        }
+        assert!(Crossover {
+            launch: Launch::Via,
+            ring_r: 0.3,
             ..Crossover::default()
         }
         .model()

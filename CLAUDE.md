@@ -135,13 +135,26 @@ first, desktop first. Planning notes from earlier work are in PR #1
    patch245 now gets 4 passes (188k -> 476k unknowns, dS 0.087 -> 0.053),
    dip 2.475 GHz (0.1%), still -20.7 dB; openEMS gives -22.7 dB, so HFSS's
    -27.5 dB null may be the outlier. patch28 converges in 8 passes: dips
-   25.1 GHz (HFSS 25.2) and 38.0 (HFSS 37.17, +2.2%).
+   25.1 GHz (HFSS 25.2) and 38.0 (HFSS 37.17, +2.2%). patch5: 7 passes
+   (dS 0.015), 4.980 GHz -28.5 dB (HFSS 5.00, -38). rhcp_wp: 4 passes,
+   2.495 GHz -16.7 dB (HFSS 2.450, -38.2), its coax port's Z0 still
+   jumps 75-83 ohm between passes: not converged in 450k unknowns.
 2b. Solver issues seen: the interpolating sweep sometimes returns nonsense
    points (RL below 0 dB); the adaptive mesh can jump (dS 0.03 -> 0.17) on
    a third pass; `trace fem waveguide` defaults to zref=50, which
    renormalises a 499 ohm TE10 port (default to the port's own Z0).
-3. Crossover: re-run the castellation and via designs on the fixed
-   solver, find the RF-to-DC coupling, tune to the X2AS limits.
+3. Crossover (parked by Hadi 2026-11-29). Re-run on the fixed solver
+   (results-0.114-x2as): castellations now cut flush (cast_cut), open top
+   with 6 mm of air (open_top). At 450k unknowns, 3 passes: RL 17.5 /
+   15.6 / 14.9 dB, IL 0.147 / 0.220 / 0.339 dB in the X2AS bands (limits
+   20 / 17 / 15, 0.05 / 0.10 / 0.15; measured X2AS 29.0 / 20.0 / 17.9,
+   0.017 / 0.058 / 0.093). At 6 GHz 95.3% of the RF arrives, 1.9% reaches
+   the DC line's ends, 2.0% leaves the ports in other modes (surface
+   waves on the board), 0.7% heats the dielectric. S21 phase -102.5 deg
+   against -88.6 measured: the guessed internals are 15% long. Screening
+   at 250k unknowns is useless (base reads RL 10.9 there): tune at 450k.
+   Next: shorter/faster internals, the launch capacitance (clear, r_cast),
+   the DC line's coupling.
 4. (0.112.0 released.) Still to do: offer the HFSS export from the app's
    3D model window, and the CAD look and net colours in the app's 3D view.
 5. openEMS export of any FEM model (done 2026-11-29): `trace fem <kind>

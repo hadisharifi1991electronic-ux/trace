@@ -64,6 +64,11 @@ pub struct Crossover {
     /// quarters at the corners, filled with solder, as the X2AS's), rather
     /// than whole cylinders standing half outside the part.
     pub cast_cut: bool,
+    /// The box's top radiates (open air over the part, as the X2AS was
+    /// measured) rather than a metal lid `air` over the board. The lid
+    /// made a parallel-plate guide with the board's ground: at 6 GHz 3.7%
+    /// of the RF left the ports in its modes (2.0% open, with `air` 6).
+    pub open_top: bool,
     /// Ground castellations beside each RF castellation, this far from it
     /// (y), with board pads and vias: a ground-signal-ground launch whose
     /// return current runs close to the RF path. 0: none (corners only).
@@ -127,10 +132,11 @@ impl Default for Crossover {
             feed: 3.0,
             w_dc: 0.30,
             margin: 3.0,
-            air: 3.0,
+            air: 6.0,
             rough_um: Some(0.5),
             dc_ports: false,
             cast_cut: true,
+            open_top: true,
             side_gnd: 0.0,
             stitch: 0.0,
             stitch_off: 0.75,
@@ -184,6 +190,10 @@ impl Crossover {
                 self.cast_cut = v != 0.0;
                 return true;
             }
+            "open_top" => {
+                self.open_top = v != 0.0;
+                return true;
+            }
             "side_gnd" => &mut self.side_gnd,
             "stitch" => &mut self.stitch,
             "stitch_off" => &mut self.stitch_off,
@@ -235,6 +245,7 @@ impl Crossover {
         "rough",
         "dc_ports",
         "cast_cut",
+        "open_top",
         "side_gnd",
         "stitch",
         "stitch_off",
@@ -543,7 +554,13 @@ impl Crossover {
         Ok(Model {
             lo: [0.0, 0.0, m(-c.pcb_h)],
             hi: [m(xmax), m(ymax), m(top)],
-            walls: [Wall::Pec; 6],
+            walls: {
+                let mut w = [Wall::Pec; 6];
+                if c.open_top {
+                    w[5] = Wall::Radiation;
+                }
+                w
+            },
             er: 1.0,
             solids,
             sheets,
@@ -856,7 +873,13 @@ impl Crossover {
         Ok(Model {
             lo: [0.0, 0.0, m(-c.pcb_h)],
             hi: [m(xmax), m(ymax), m(top)],
-            walls: [Wall::Pec; 6],
+            walls: {
+                let mut w = [Wall::Pec; 6];
+                if c.open_top {
+                    w[5] = Wall::Radiation;
+                }
+                w
+            },
             er: 1.0,
             solids,
             sheets,

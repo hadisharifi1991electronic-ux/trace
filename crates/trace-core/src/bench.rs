@@ -589,7 +589,7 @@ pub fn patch5() -> Model {
 /// wave port drives it. HFSS: S11 -27.5 dB at 2.4725 GHz, -10 dB from
 /// 2.445 to 2.5025 GHz.
 pub fn patch245() -> Model {
-    let (hs, ws, wp, lp, wf, lf, d, g) = (1.6, 60.0, 38.0, 28.2, 3.0, 16.0, 9.0, 1.0);
+    let (hs, ws, wp, lp, wf, lf, d, g) = (1.6, 60.0, 38.0, 28.2, 3.0, 16.0_f64, 9.0, 1.0);
     let pad = 35.0;
     let (cx, py) = (ws / 2.0, ws / 2.0 - lp / 2.0);
     let p = |x: f64, y: f64| [x * MM, y * MM];
@@ -623,8 +623,10 @@ pub fn patch245() -> Model {
         sheets: vec![
             rect(0.0, 0.0, 0.0, ws, ws, 0),
             patch,
-            // The feed, from the board's edge 16 mm in (into the inset).
-            rect(hs, fx0, 0.0, fx1, lf, 1),
+            // The feed, from the board's edge to the inset's end: the notch
+            // above takes the patch's copper between the slots too, so the
+            // feed (16 mm in HFSS, met there by that copper) runs on.
+            rect(hs, fx0, 0.0, fx1, lf.max(ins), 1),
         ],
         ports: vec![Port {
             name: "P1".into(),

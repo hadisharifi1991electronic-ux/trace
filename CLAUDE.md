@@ -20,7 +20,7 @@ first, desktop first. Planning notes from earlier work are in PR #1
   against them (`trace sparam compare`), never the other way round. The
   first: Project1 (28 GHz patch on air), S11 in Downloads\S11_freq_data.csv
   (dips 25.2 GHz -7.7 dB, 37.2 GHz -13.5 dB), far field in
-  far_field_pattern.csv (peak about 7.5 dBi); `trace fem patch28` is its
+  far_field_pattern.csv (GainTotal is linear: peak 7.66 = 8.84 dBi at theta 12); `trace fem patch28` is its
   model.
 - Hadi's design files: only read what Hadi points to, never modify them.
   `C:\Users\hshar\Desktop\SDR\Altium` (SDR_Card_Final) is read-only and
@@ -139,10 +139,10 @@ first, desktop first. Planning notes from earlier work are in PR #1
    (dS 0.015), 4.980 GHz -28.5 dB (HFSS 5.00, -38). rhcp_wp: 4 passes,
    2.495 GHz -16.7 dB (HFSS 2.450, -38.2), its coax port's Z0 still
    jumps 75-83 ohm between passes: not converged in 450k unknowns.
-2b. Solver issues seen: the interpolating sweep sometimes returns nonsense
-   points (RL below 0 dB); the adaptive mesh can jump (dS 0.03 -> 0.17) on
-   a third pass; `trace fem waveguide` defaults to zref=50, which
-   renormalises a 499 ohm TE10 port (default to the port's own Z0).
+2b. (Done 2026-11-29.) Interpolated sweep points are checked for
+   passivity and solved when they fail; mesh jumps are caught by the two
+   converged passes in a row; `trace fem waveguide` defaults to its port's
+   own Z0.
 3. Crossover (parked by Hadi 2026-11-29). Re-run on the fixed solver
    (results-0.114-x2as): castellations now cut flush (cast_cut), open top
    with 6 mm of air (open_top). At 450k unknowns, 3 passes: RL 17.5 /
@@ -228,9 +228,20 @@ analyse.
 Queued after the crossover, in this order (estimates at the pace of
 2026-11: about 2-3 days for steps 1-3, 1-2 weeks for all):
 
-1. Far field from the 3D FEM: a near-to-far-field transform on a box
-   round the antenna; gain, directivity, radiation efficiency, beamwidth,
-   polarisation; 2D cuts and a 3D pattern in the CAD-style render.
+1. Far field from the 3D FEM (done 2026-11-29, `farfield.rs`): Huygens
+   surface on the radiation walls (in 2 grid steps, less the ports);
+   `trace fem <kind> farfield=out.csv [ff_step ff_f ff_kind ff_ref]`.
+   Against HFSS: Project1 28 GHz 8.79 vs 8.84 dBi (0.11 dB rms main beam;
+   HFSS's bare GainTotal column is LINEAR), patch5 4.48 vs 4.8 dBi, RHCP
+   gain 7.26 vs realised 7.45 (corr 0.990), fernandodeory dipole 2.23 vs
+   2.20 dBi (0.08 dB rms whole pattern), FR4 patch 6.41 vs 6.42 dBi.
+   Still to do: the 3D pattern in the viewer, 2D cut plots in the CLI.
+   New benchmarks from public HFSS projects (fernandodeory, no licence,
+   local only in bench/hfss-reference/github): `trace fem patch_fr4`
+   (S11 2.490 vs 2.450 GHz, +1.6%) and `trace fem dipole len=56.825`
+   (2.410 vs 2.400 GHz). Edge- and coax-fed patches read ~1.7% high:
+   next accuracy target, the feed/port region. Report:
+   bench/make_report_1129.py -> Trace_validation_2026-11-29.pdf.
 2. A PML (or better absorbing boundary) in `fem3d`, so the air box can be
    small: the first-order radiation wall needs about lambda/4 of air.
 3. Parametric antennas with starting dimensions from formulas, then FEM

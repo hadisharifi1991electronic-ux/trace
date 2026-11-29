@@ -643,6 +643,111 @@ pub fn patch245() -> Model {
     }
 }
 
+/// A 2.45 GHz inset-fed patch on FR4, built as the public HFSS project
+/// fernandodeory/microstrip_patch_antenna_design_hfss builds it (no licence:
+/// its files stay local): 55.89 x 47.8 mm of 1.57 mm FR4 (Er 4.4, tan d
+/// 0.02), ground under it; a 37.26 x 27.8 mm patch with a 5 mm wide,
+/// 3.75 mm deep notch at the feed side; a 1.5 mm feed from the board's
+/// edge to the notch's end; a 50 ohm lumped port at the edge from the
+/// ground to the feed; 30.6 mm of air (HFSS: PML) round it all. Copper
+/// as perfect sheets (HFSS: Perfect E).
+pub fn patch_fr4() -> Model {
+    let (wp, lp, wf, lf, di, wi, hs) = (37.26004, 27.8, 1.5, 10.0, 7.5, 5.0, 1.57);
+    let (ws, ls) = (1.5 * wp, lp + 2.0 * lf);
+    let p = |x: f64, y: f64| [x * MM, y * MM];
+    let (x0, x1, py, top) = (-wp / 2.0, wp / 2.0, -lp / 2.0, lp / 2.0);
+    let ins = py + di / 2.0;
+    let patch = Sheet {
+        axis: 2,
+        at: 0.0,
+        poly: vec![
+            p(x0, py),
+            p(-wi / 2.0, py),
+            p(-wi / 2.0, ins),
+            p(wi / 2.0, ins),
+            p(wi / 2.0, py),
+            p(x1, py),
+            p(x1, top),
+            p(x0, top),
+        ],
+        holes: Vec::new(),
+        disc: None,
+        net: 1,
+    };
+    Model {
+        lo: [
+            -58.5572748979592 * MM,
+            -55.0325148979592 * MM,
+            -32.1822448979592 * MM,
+        ],
+        hi: [
+            58.5572748979592 * MM,
+            55.0325148979592 * MM,
+            30.6122448979592 * MM,
+        ],
+        walls: [Wall::Radiation; 6],
+        er: 1.0,
+        solids: vec![dbox(
+            [-ws / 2.0, -ls / 2.0, -hs],
+            [ws / 2.0, ls / 2.0, 0.0],
+            4.4,
+            0.02,
+        )],
+        sheets: vec![
+            rect(-hs, -ws / 2.0, -ls / 2.0, ws / 2.0, ls / 2.0, 0),
+            patch,
+            rect(0.0, -wf / 2.0, -ls / 2.0, wf / 2.0, ins, 1),
+        ],
+        ports: Vec::new(),
+        copper: None,
+        lumped: vec![fem3d::Lumped {
+            name: "P1".into(),
+            axis: 1,
+            z: -ls / 2.0 * MM,
+            // (x, z): the feed's width, from the ground up to it.
+            lo: [-wf / 2.0 * MM, -hs * MM],
+            hi: [wf / 2.0 * MM, 0.0],
+            dir: 1,
+            r: 50.0,
+        }],
+    }
+}
+
+/// A 2.4 GHz wire dipole, built as the public HFSS project
+/// fernandodeory/dipole-design-hfss builds it (no licence: local only): a
+/// perfectly conducting rod of 0.5 mm radius and `len_mm` overall along z
+/// (56.825 tuned, 62.5 the ideal half wave), a 1 mm gap at its middle fed
+/// by a 50 ohm lumped port across the rod's section (the plane x = 0);
+/// 31.25 mm of air (HFSS: PML) round it.
+pub fn dipole(len_mm: f64) -> Model {
+    let (r, gap) = (0.5, 1.0);
+    let half = len_mm / 2.0;
+    let pad = 31.25;
+    Model {
+        lo: [(-r - pad) * MM, (-r - pad) * MM, (-half - pad) * MM],
+        hi: [(r + pad) * MM, (r + pad) * MM, (half + pad) * MM],
+        walls: [Wall::Radiation; 6],
+        er: 1.0,
+        solids: vec![
+            via(0.0, 0.0, r, -half, -gap / 2.0, 0),
+            via(0.0, 0.0, r, gap / 2.0, half, 1),
+        ],
+        sheets: Vec::new(),
+        ports: Vec::new(),
+        copper: None,
+        lumped: vec![fem3d::Lumped {
+            name: "P1".into(),
+            axis: 0,
+            z: 0.0,
+            // (y, z): across the rod, the gap's length; current along z.
+            lo: [-r * MM, -gap / 2.0 * MM],
+            hi: [r * MM, gap / 2.0 * MM],
+            dir: 1,
+            r: 50.0,
+        }],
+    }
+}
+
 /// `patch_rhcp` driven as HFSS drives it: a coaxial wave port on the coax's
 /// end. Trace's wave ports sit on the box, so the box's bottom moves up to
 /// the coax's end (9.5 mm under the ground, HFSS had 75 mm of air there;

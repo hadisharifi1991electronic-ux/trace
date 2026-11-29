@@ -560,7 +560,7 @@ mod tests {
     fn keyhole_cuts_a_hole_in() {
         let outer = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
         let hole = capsule([5.0, 5.0], [5.0, 5.0], 2.0);
-        let k = keyhole(&outer, &[hole.clone()]);
+        let k = keyhole(&outer, std::slice::from_ref(&hole));
         assert_eq!(k.len(), 4 + hole.len() + 2);
         let hole_area = signed_area(&hole).abs();
         assert!((signed_area(&k).abs() - (100.0 - hole_area)).abs() < 1e-9);

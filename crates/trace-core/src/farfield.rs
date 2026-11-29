@@ -1,0 +1,535 @@
+//! Far field of a 3D FEM solution: a near-to-far-field transform over a
+//! Huygens surface (as HFSS does over its radiation boundary): the
+//! radiation walls of the model's box, stepped in a little and less the
+//! port openings. The equivalent currents J = n × H and M = -n × E there
+//! give the radiation intensity in every direction; with the radiated
+//! power and the dielectric loss inside, directivity, gain, realised gain
+//! and radiation efficiency, by total and by polarisation (θ, φ, RHCP,
+//! LHCP).
+//!
+//! Phasors are peak values with e^{jωt}; U = k² (|L_φ + η N_θ|² +
+//! |L_θ - η N_φ|²) / (32 π² η), N = ∫ J e^{jk r̂·r'} dS, L likewise with M
+//! (Balanis, ch. 12).
+
+use crate::fem3d::{FieldGrid, Model, Wall, C3};
+use faer::c64;
+
+const C0: f64 = 299_792_458.0;
+const ETA0: f64 = 376.730_313_668;
+
+/// A pattern over (θ, φ) and the antenna's figures.
+#[derive(Clone, Debug)]
+pub struct FarField {
+    pub f_ghz: f64,
+    /// Angles (degrees), θ outer, φ inner: `u[i * phi.len() + j]`.
+    pub theta: Vec<f64>,
+    pub phi: Vec<f64>,
+    /// Radiation intensity (W/sr) per direction, and E_θ, E_φ (r e^{jkr} E,
+    /// volts).
+    pub u: Vec<f64>,
+    pub e_theta: Vec<c64>,
+    pub e_phi: Vec<c64>,
+    /// Radiated power from the pattern, and the Poynting flux out through
+    /// the Huygens surface (they agree when the surface samples well).
+    pub p_rad: f64,
+    pub p_flux: f64,
+    /// Dielectric loss inside the surface.
+    pub p_diel: f64,
+    /// |S11| at this frequency (realised gain), if given.
+    pub s11: Option<f64>,
+    /// Surface points used.
+    pub points: usize,
+}
+
+impl FarField {
+    pub fn n_dirs(&self) -> usize {
+        self.u.len()
+    }
+
+    /// Power the antenna accepts: radiated plus lost in its dielectric.
+    pub fn p_acc(&self) -> f64 {
+        self.p_flux + self.p_diel
+    }
+
+    /// Radiation efficiency.
+    pub fn efficiency(&self) -> f64 {
+        if self.p_acc() > 0.0 {
+            self.p_flux / self.p_acc()
+        } else {
+            0.0
+        }
+    }
+
+    /// Directivity (linear) in direction k.
+    pub fn directivity(&self, k: usize) -> f64 {
+        4.0 * std::f64::consts::PI * self.u[k] / self.p_rad.max(1e-300)
+    }
+
+    /// Gain (IEEE, linear): directivity times radiation efficiency.
+    pub fn gain(&self, k: usize) -> f64 {
+        self.directivity(k) * self.efficiency()
+    }
+
+    /// Realised gain: gain times (1 - |S11|²).
+    pub fn realised_gain(&self, k: usize) -> f64 {
+        let m = self.s11.map_or(1.0, |s| 1.0 - s * s);
+        self.gain(k) * m
+    }
+
+    /// The share of the intensity in one polarisation (0 θ, 1 φ, 2 RHCP,
+    /// 3 LHCP) in direction k.
+    pub fn pol_share(&self, k: usize, pol: usize) -> f64 {
+        let (t, p) = (self.e_theta[k], self.e_phi[k]);
+        let tot = t.norm_sqr() + p.norm_sqr();
+        if tot <= 0.0 {
+            return 0.0;
+        }
+        let j = c64::new(0.0, 1.0);
+        let part = match pol {
+            0 => t.norm_sqr(),
+            1 => p.norm_sqr(),
+            // e^{jωt}: RHCP toward r̂ is (θ̂ - j φ̂)/√2.
+            2 => ((t + j * p) / 2f64.sqrt()).norm_sqr(),
+            _ => ((t - j * p) / 2f64.sqrt()).norm_sqr(),
+        };
+        part / tot
+    }
+
+    /// The direction of the largest intensity.
+    pub fn peak(&self) -> usize {
+        (0..self.u.len())
+            .max_by(|&a, &b| self.u[a].total_cmp(&self.u[b]))
+            .unwrap_or(0)
+    }
+
+    /// Axial ratio (dB) in direction k.
+    pub fn axial_ratio_db(&self, k: usize) -> f64 {
+        let r = self.pol_share(k, 2).sqrt();
+        let l = self.pol_share(k, 3).sqrt();
+        let (a, b) = (r + l, (r - l).abs());
+        if b <= 1e-12 {
+            return 99.0;
+        }
+        20.0 * (a / b).log10()
+    }
+
+    /// HFSS's export layout: Phi[deg],Theta[deg],Gain (dBi), one row per
+    /// direction; `kind` 0 gain, 1 realised gain, 2 directivity, 3 RHCP
+    /// realised gain, 4 LHCP realised gain.
+    pub fn csv(&self, kind: usize) -> String {
+        let head = [
+            "GainTotal",
+            "RealizedGainTotal",
+            "DirTotal",
+            "RealizedGainRHCP",
+            "RealizedGainLHCP",
+        ];
+        let mut s = format!("Phi[deg],Theta[deg],{}\n", head[kind.min(4)]);
+        for (j, ph) in self.phi.iter().enumerate() {
+            for (i, th) in self.theta.iter().enumerate() {
+                let k = i * self.phi.len() + j;
+                let v = match kind {
+                    0 => self.gain(k),
+                    1 => self.realised_gain(k),
+                    2 => self.directivity(k),
+                    3 => self.realised_gain(k) * self.pol_share(k, 2),
+                    _ => self.realised_gain(k) * self.pol_share(k, 3),
+                };
+                s += &format!("{ph},{th},{:.5}\n", db(v));
+            }
+        }
+        s
+    }
+}
+
+pub fn db(v: f64) -> f64 {
+    10.0 * v.max(1e-30).log10()
+}
+
+/// One Huygens point: position, outward normal, area.
+struct Pt {
+    r: [f64; 3],
+    n: [f64; 3],
+    da: f64,
+}
+
+fn cross(a: C3, b: C3) -> C3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// The far field of `g` (one solved excitation of `model`), every `step`
+/// degrees in θ (0-180) and φ (0-360).
+pub fn compute(
+    model: &Model,
+    g: &FieldGrid,
+    s11: Option<f64>,
+    step: f64,
+) -> Result<FarField, String> {
+    let h = g.h;
+    let k0 = 2.0 * std::f64::consts::PI * g.f_ghz * 1e9 / C0;
+    // The Huygens box: the model box two grid steps in on every side.
+    let inset = 2.0 * h;
+    let lo: [f64; 3] = std::array::from_fn(|a| model.lo[a] + inset);
+    let hi: [f64; 3] = std::array::from_fn(|a| model.hi[a] - inset);
+    if (0..3).any(|a| hi[a] <= lo[a]) {
+        return Err("the model box is too small for a Huygens surface".into());
+    }
+    let mut pts: Vec<Pt> = Vec::new();
+    for a in 0..3 {
+        for side in 0..2 {
+            if model.walls[2 * a + side] != Wall::Radiation {
+                continue;
+            }
+            let (u, v) = match a {
+                0 => (1, 2),
+                1 => (0, 2),
+                _ => (0, 1),
+            };
+            let at = if side == 0 { lo[a] } else { hi[a] };
+            let sign = if side == 0 { -1.0 } else { 1.0 };
+            let nu = ((hi[u] - lo[u]) / h).ceil().max(1.0) as usize;
+            let nv = ((hi[v] - lo[v]) / h).ceil().max(1.0) as usize;
+            let (du, dv) = ((hi[u] - lo[u]) / nu as f64, (hi[v] - lo[v]) / nv as f64);
+            for i in 0..nu {
+                for j in 0..nv {
+                    let mut r = [0.0; 3];
+                    r[a] = at;
+                    r[u] = lo[u] + (i as f64 + 0.5) * du;
+                    r[v] = lo[v] + (j as f64 + 0.5) * dv;
+                    // Not across a port's opening on this face (its line
+                    // carries the feed's power, not radiation).
+                    let on_port = model.ports.iter().any(|p| {
+                        p.axis == a && (p.high == (side == 1)) && {
+                            let (pu, pv) = (r[u], r[v]);
+                            pu > p.lo[0] - 2.0 * h
+                                && pu < p.hi[0] + 2.0 * h
+                                && pv > p.lo[1] - 2.0 * h
+                                && pv < p.hi[1] + 2.0 * h
+                        }
+                    });
+                    if on_port {
+                        continue;
+                    }
+                    let mut n = [0.0; 3];
+                    n[a] = sign;
+                    pts.push(Pt { r, n, da: du * dv });
+                }
+            }
+        }
+    }
+    if pts.is_empty() {
+        return Err("the model has no radiation walls to take the far field over".into());
+    }
+    // Equivalent currents and the Poynting flux.
+    let mut jm: Vec<(C3, C3)> = Vec::with_capacity(pts.len());
+    let mut p_flux = 0.0;
+    for p in &pts {
+        let (e, hh) = g.at(p.r);
+        let n: C3 = [
+            c64::new(p.n[0], 0.0),
+            c64::new(p.n[1], 0.0),
+            c64::new(p.n[2], 0.0),
+        ];
+        let j = cross(n, hh);
+        let mut m = cross(n, e);
+        for x in m.iter_mut() {
+            *x = -*x;
+        }
+        let s = cross(e, [hh[0].conj(), hh[1].conj(), hh[2].conj()]);
+        p_flux += 0.5 * (0..3).map(|a| s[a].re * p.n[a]).sum::<f64>() * p.da;
+        jm.push((
+            [j[0] * p.da, j[1] * p.da, j[2] * p.da],
+            [m[0] * p.da, m[1] * p.da, m[2] * p.da],
+        ));
+    }
+    // Dielectric loss inside the surface: ½ ω ε0 |ε''| |E|² over the grid.
+    let w = 2.0 * std::f64::consts::PI * g.f_ghz * 1e9;
+    let eps0 = 8.854_187_812_8e-12;
+    let mut p_diel = 0.0;
+    for iz in 0..g.n[2] {
+        for iy in 0..g.n[1] {
+            for ix in 0..g.n[0] {
+                let r = [
+                    g.lo[0] + ix as f64 * h,
+                    g.lo[1] + iy as f64 * h,
+                    g.lo[2] + iz as f64 * h,
+                ];
+                if (0..3).any(|a| r[a] < lo[a] || r[a] > hi[a]) {
+                    continue;
+                }
+                let eps = model.eps_at(r);
+                if eps.im == 0.0 {
+                    continue;
+                }
+                let k = (iz * g.n[1] + iy) * g.n[0] + ix;
+                let e2: f64 = (0..3)
+                    .map(|a| (g.e[k][2 * a] as f64).powi(2) + (g.e[k][2 * a + 1] as f64).powi(2))
+                    .sum();
+                p_diel += 0.5 * w * eps0 * eps.im.abs() * e2 * h * h * h;
+            }
+        }
+    }
+    // Directions.
+    let nt = (180.0 / step).round() as usize + 1;
+    let np = (360.0 / step).round() as usize;
+    let theta: Vec<f64> = (0..nt).map(|i| i as f64 * step).collect();
+    let phi: Vec<f64> = (0..np).map(|j| j as f64 * step).collect();
+    let dirs: Vec<(usize, usize)> = (0..nt).flat_map(|i| (0..np).map(move |j| (i, j))).collect();
+    let threads = std::thread::available_parallelism().map_or(4, |t| t.get());
+    let chunk = dirs.len().div_ceil(threads).max(1);
+    let mut res = vec![(0.0, czero(), czero()); dirs.len()];
+    std::thread::scope(|sc| {
+        for (part, out) in dirs.chunks(chunk).zip(res.chunks_mut(chunk)) {
+            let (pts, jm, theta, phi) = (&pts, &jm, &theta, &phi);
+            sc.spawn(move || {
+                for (&(i, j), o) in part.iter().zip(out.iter_mut()) {
+                    let (t, f) = (theta[i].to_radians(), phi[j].to_radians());
+                    let rh = [t.sin() * f.cos(), t.sin() * f.sin(), t.cos()];
+                    let th = [t.cos() * f.cos(), t.cos() * f.sin(), -t.sin()];
+                    let ph = [-f.sin(), f.cos(), 0.0];
+                    let mut nv = [czero(); 3];
+                    let mut lv = [czero(); 3];
+                    for (p, (jj, mm)) in pts.iter().zip(jm) {
+                        let ph_ = k0 * (rh[0] * p.r[0] + rh[1] * p.r[1] + rh[2] * p.r[2]);
+                        let e = c64::new(ph_.cos(), ph_.sin());
+                        for a in 0..3 {
+                            nv[a] += jj[a] * e;
+                            lv[a] += mm[a] * e;
+                        }
+                    }
+                    let dot = |v: &C3, u: &[f64; 3]| v[0] * u[0] + v[1] * u[1] + v[2] * u[2];
+                    let (nt_, np_) = (dot(&nv, &th), dot(&nv, &ph));
+                    let (lt, lp) = (dot(&lv, &th), dot(&lv, &ph));
+                    let a = lp + nt_ * ETA0;
+                    let b = lt - np_ * ETA0;
+                    let u = k0 * k0 / (32.0 * std::f64::consts::PI.powi(2) * ETA0)
+                        * (a.norm_sqr() + b.norm_sqr());
+                    // E_θ = -jk/(4π) (L_φ + η N_θ), E_φ = jk/(4π) (L_θ - η N_φ).
+                    let jk = c64::new(0.0, k0 / (4.0 * std::f64::consts::PI));
+                    *o = (u, -jk * a, jk * b);
+                }
+            });
+        }
+    });
+    // Radiated power: ∫ U sinθ dθ dφ (trapezoid in θ).
+    let (dt, dp) = (step.to_radians(), (360.0 / np as f64).to_radians());
+    let mut p_rad = 0.0;
+    for (k, &(i, _)) in dirs.iter().enumerate() {
+        let wt = if i == 0 || i == nt - 1 { 0.5 } else { 1.0 };
+        p_rad += res[k].0 * theta[i].to_radians().sin() * wt * dt * dp;
+    }
+    Ok(FarField {
+        f_ghz: g.f_ghz,
+        theta,
+        phi,
+        u: res.iter().map(|r| r.0).collect(),
+        e_theta: res.iter().map(|r| r.1).collect(),
+        e_phi: res.iter().map(|r| r.2).collect(),
+        p_rad,
+        p_flux,
+        p_diel,
+        s11,
+        points: pts.len(),
+    })
+}
+
+fn czero() -> c64 {
+    c64::new(0.0, 0.0)
+}
+
+/// Compares a pattern with an HFSS export (Phi[deg],Theta[deg],value in
+/// dB): the peaks and the correlation of the two patterns over the
+/// directions both have, in dB. Returns lines to print.
+pub fn compare_csv(ff: &FarField, text: &str, kind: usize) -> Result<Vec<String>, String> {
+    // HFSS names a dB column dB(GainTotal); a bare GainTotal is linear
+    // (a 28 GHz patch's 7.66 is 8.84 dBi).
+    let head = text.lines().next().unwrap_or("");
+    let linear = !head.to_ascii_lowercase().contains("db");
+    let mut rows: Vec<(f64, f64, f64)> = Vec::new();
+    for l in text.lines().skip(1) {
+        let v: Vec<f64> = l
+            .split(',')
+            .filter_map(|x| x.trim().trim_matches('"').parse().ok())
+            .collect();
+        if v.len() >= 3 {
+            rows.push((v[0], v[1], if linear { db(v[2]) } else { v[2] }));
+        }
+    }
+    if rows.is_empty() {
+        return Err("no Phi, Theta, value rows in the reference".into());
+    }
+    let mine = |phi: f64, th: f64| -> Option<f64> {
+        let ph = phi.rem_euclid(360.0);
+        let i = ff.theta.iter().position(|&t| (t - th).abs() < 1e-6)?;
+        let j = ff.phi.iter().position(|&p| (p - ph).abs() < 1e-6)?;
+        let k = i * ff.phi.len() + j;
+        Some(db(match kind {
+            0 => ff.gain(k),
+            1 => ff.realised_gain(k),
+            2 => ff.directivity(k),
+            3 => ff.realised_gain(k) * ff.pol_share(k, 2),
+            _ => ff.realised_gain(k) * ff.pol_share(k, 3),
+        }))
+    };
+    let pairs: Vec<(f64, f64, f64, f64)> = rows
+        .iter()
+        .filter_map(|&(p, t, v)| mine(p, t).map(|m| (p, t, v, m)))
+        .collect();
+    if pairs.is_empty() {
+        return Err("no reference direction falls on this pattern's grid (use step=1 or 2)".into());
+    }
+    let r_peak =
+        pairs.iter().cloned().fold(
+            (0.0, 0.0, f64::MIN, 0.0),
+            |a, b| if b.2 > a.2 { b } else { a },
+        );
+    let m_peak =
+        pairs.iter().cloned().fold(
+            (0.0, 0.0, 0.0, f64::MIN),
+            |a, b| if b.3 > a.3 { b } else { a },
+        );
+    // Over the directions within 20 dB of the reference's peak.
+    let near: Vec<&(f64, f64, f64, f64)> = pairs.iter().filter(|p| p.2 > r_peak.2 - 20.0).collect();
+    let n = near.len() as f64;
+    let rms = (near.iter().map(|p| (p.2 - p.3).powi(2)).sum::<f64>() / n).sqrt();
+    let (ma, mb) = (
+        near.iter().map(|p| p.2).sum::<f64>() / n,
+        near.iter().map(|p| p.3).sum::<f64>() / n,
+    );
+    let cov: f64 = near.iter().map(|p| (p.2 - ma) * (p.3 - mb)).sum();
+    let va: f64 = near.iter().map(|p| (p.2 - ma).powi(2)).sum();
+    let vb: f64 = near.iter().map(|p| (p.3 - mb).powi(2)).sum();
+    let corr = cov / (va * vb).sqrt().max(1e-300);
+    Ok(vec![
+        format!(
+            "peak: reference {:.2} dB at theta {} phi {}; Trace {:.2} dB at theta {} phi {}",
+            r_peak.2, r_peak.1, r_peak.0, m_peak.3, m_peak.1, m_peak.0
+        ),
+        format!(
+            "pattern within 20 dB of the peak ({} directions): rms difference {:.2} dB, correlation {:.3}",
+            near.len(),
+            rms,
+            corr
+        ),
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fem3d::{Model, Wall};
+
+    /// A small z-directed electric dipole at the box's centre, its exact
+    /// fields sampled on a grid: directivity 1.5 (1.76 dBi), the radiated
+    /// power the flux says, nothing lost.
+    #[test]
+    fn hertzian_dipole() {
+        let f = 3.0;
+        let k = 2.0 * std::f64::consts::PI * f * 1e9 / C0;
+        let lam = C0 / (f * 1e9);
+        let side = 1.2 * lam;
+        let h = lam / 40.0;
+        let n = (side / h).round() as usize + 1;
+        let lo = [-side / 2.0; 3];
+        let model = Model {
+            lo,
+            hi: [side / 2.0; 3],
+            walls: [Wall::Radiation; 6],
+            er: 1.0,
+            solids: Vec::new(),
+            sheets: Vec::new(),
+            ports: Vec::new(),
+            copper: None,
+            lumped: Vec::new(),
+        };
+        let il = 1e-3; // I dl, A m
+        let w = 2.0 * std::f64::consts::PI * f * 1e9;
+        let eps0 = 8.854_187_812_8e-12;
+        let j = c64::new(0.0, 1.0);
+        let mut e = Vec::with_capacity(n * n * n);
+        let mut hf = Vec::with_capacity(n * n * n);
+        for iz in 0..n {
+            for iy in 0..n {
+                for ix in 0..n {
+                    let p = [
+                        lo[0] + ix as f64 * h,
+                        lo[1] + iy as f64 * h,
+                        lo[2] + iz as f64 * h,
+                    ];
+                    let r = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2])
+                        .sqrt()
+                        .max(h / 2.0);
+                    let rh = [p[0] / r, p[1] / r, p[2] / r];
+                    let ct = rh[2];
+                    let ph = (-j * k * r).exp();
+                    // Exact dipole fields (Balanis 4.2): spherical parts.
+                    let er_ = ETA0 * il * ct / (2.0 * std::f64::consts::PI * r * r)
+                        * (1.0 + 1.0 / (j * k * r))
+                        * ph;
+                    let st = (1.0 - ct * ct).max(0.0).sqrt();
+                    let et = j * ETA0 * k * il * st / (4.0 * std::f64::consts::PI * r)
+                        * (1.0 + 1.0 / (j * k * r) - 1.0 / (k * k * r * r))
+                        * ph;
+                    let hp = j * k * il * st / (4.0 * std::f64::consts::PI * r)
+                        * (1.0 + 1.0 / (j * k * r))
+                        * ph;
+                    // θ̂ and φ̂ in Cartesian.
+                    let rho = (p[0] * p[0] + p[1] * p[1]).sqrt();
+                    let (cf, sf) = if rho > 0.0 {
+                        (p[0] / rho, p[1] / rho)
+                    } else {
+                        (1.0, 0.0)
+                    };
+                    let th = [ct * cf, ct * sf, -st];
+                    let phv = [-sf, cf, 0.0];
+                    let mut ev = [0f32; 6];
+                    let mut hv = [0f32; 6];
+                    for a in 0..3 {
+                        let x = er_ * rh[a] + et * th[a];
+                        let y = hp * phv[a];
+                        ev[2 * a] = x.re as f32;
+                        ev[2 * a + 1] = x.im as f32;
+                        hv[2 * a] = y.re as f32;
+                        hv[2 * a + 1] = y.im as f32;
+                    }
+                    e.push(ev);
+                    hf.push(hv);
+                }
+            }
+        }
+        let _ = (w, eps0);
+        let g = FieldGrid {
+            f_ghz: f,
+            port: "dipole".into(),
+            lo,
+            h,
+            n: [n; 3],
+            e,
+            hf,
+        };
+        let ff = compute(&model, &g, None, 3.0).unwrap();
+        let d = ff.directivity(ff.peak());
+        assert!((d - 1.5).abs() < 0.05, "directivity {d}");
+        // Radiated power of a short dipole: η (k I dl)² / (12 π).
+        let want = ETA0 * (k * il).powi(2) / (12.0 * std::f64::consts::PI);
+        assert!(
+            (ff.p_rad / want - 1.0).abs() < 0.05,
+            "p_rad {} want {want}",
+            ff.p_rad
+        );
+        assert!(
+            (ff.p_flux / want - 1.0).abs() < 0.05,
+            "p_flux {} want {want}",
+            ff.p_flux
+        );
+        // Linear along θ: all θ-polarised, axial ratio large.
+        let pk = ff.peak();
+        assert!(ff.pol_share(pk, 0) > 0.99);
+        assert!(ff.axial_ratio_db(pk) > 30.0);
+        assert!((db(ff.gain(pk)) - 1.76).abs() < 0.2);
+    }
+}

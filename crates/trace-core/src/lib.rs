@@ -28,6 +28,7 @@ pub mod erc;
 pub mod etherm;
 pub mod eye;
 pub mod fanout;
+pub mod farfield;
 pub mod fdtd;
 pub mod fem3d;
 pub mod field;

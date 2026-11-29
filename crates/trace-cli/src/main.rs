@@ -26,6 +26,9 @@ USAGE:
                                                 maxdof (unknowns cap), order=1|2 (element order; 1: finer mesh per unknown)
                                                 hfss=out.py: write the model as an HFSS IronPython script instead
                                                 openems=out.py: write it as an openEMS (FDTD) Python script instead
+                                                farfield=out.csv: the far field (gain, directivity, efficiency,
+                                                polarisation, beamwidths; HFSS's CSV layout); ff_step (deg, 2),
+                                                ff_f (GHz), ff_kind=gain|realized|dir|rhcp|lhcp, ff_ref=hfss.csv
                                                 crossover: an X2AS-class SMT RF/DC crossover (5.08 mm, DC-6 GHz) on a
                                                 50 ohm microstrip test board, graded against the X2AS limits. Keys in
                                                 mm: body thick z_gnd z_strip w_strip w_end taper r_cast clear pcb_h
@@ -1374,6 +1377,10 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
         k if k.starts_with("patch28_") => trace_core::bench::patch28_built(&k["patch28_".len()..])
             .ok_or("patch28_pcb, patch28_probe or patch28_air")?,
         "rhcp_wp" => trace_core::bench::patch_rhcp_waveport(),
+        // Public HFSS projects (fernandodeory): the FR4 inset patch and the
+        // wire dipole (dipole=LEN mm overall, 56.825 tuned).
+        "patch_fr4" => trace_core::bench::patch_fr4(),
+        "dipole" => trace_core::bench::dipole(num("len", 56.825)?),
         "stub" | "iris" | "via" | "yagi" | "msline" | "patch28" | "rhcp" | "patch5"
         | "patch245" => {
             trace_core::bench::cases()
@@ -1385,9 +1392,9 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
         "crossover" => {
             // An X2AS-class SMT crossover on its test board; dimensions in
             // mm by name (trace_core::crossover::Crossover::KEYS).
-            const GENERIC: [&str; 12] = [
+            const GENERIC: [&str; 17] = [
                 "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
-                "refine", "openems",
+                "refine", "openems", "farfield", "ff_step", "ff_ref", "ff_kind", "ff_f",
             ];
             let mut c = trace_core::crossover::Crossover::default();
             for (k, v) in &kv {
@@ -1457,7 +1464,16 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
             _ => return Err("order: 1 or 2".into()),
         },
         z_ref: if zref > 0.0 { Some(zref) } else { None },
-        fields: render_ask(f),
+        // farfield=OUT.csv: the far field (from the fields at ff_f, the
+        // adaptive frequency by default) on a fine field grid.
+        fields: match kv.get("farfield") {
+            Some(_) => Some(fem3d::FieldAsk {
+                f_ghz: num("ff_f", f)?,
+                port: 0,
+                points: 2_000_000,
+            }),
+            None => render_ask(f),
+        },
         ..fem3d::Setup::default()
     };
     // hfss=OUT.py: the HFSS script of this model and setup, not solved here.
@@ -1538,7 +1554,115 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
         std::fs::write(o, r.touchstone()).map_err(|e| format!("{o}: {e}"))?;
         println!("wrote {o}");
     }
+    if let Some(path) = kv.get("farfield") {
+        let g = r
+            .fields
+            .as_ref()
+            .ok_or("no fields were kept for the far field")?;
+        // |S11| at the field's frequency: the sweep point nearest it.
+        let k = (0..r.f.len())
+            .min_by(|&a, &b| {
+                (r.f[a] - g.f_ghz)
+                    .abs()
+                    .total_cmp(&(r.f[b] - g.f_ghz).abs())
+            })
+            .ok_or("no S-parameters")?;
+        let s11 = r.s[k][0].norm();
+        let step = num("ff_step", 2.0)?;
+        let ff = trace_core::farfield::compute(&model, g, Some(s11), step)?;
+        let kind = match kv.get("ff_kind").copied().unwrap_or("gain") {
+            "gain" => 0,
+            "realized" | "realised" => 1,
+            "dir" | "directivity" => 2,
+            "rhcp" => 3,
+            "lhcp" => 4,
+            o => {
+                return Err(format!(
+                    "ff_kind: gain, realized, dir, rhcp or lhcp, not {o}"
+                ))
+            }
+        };
+        print_farfield(&ff);
+        std::fs::write(path, ff.csv(kind)).map_err(|e| format!("{path}: {e}"))?;
+        println!("wrote {path}");
+        if let Some(rp) = kv.get("ff_ref") {
+            let text = std::fs::read_to_string(rp).map_err(|e| format!("{rp}: {e}"))?;
+            for l in trace_core::farfield::compare_csv(&ff, &text, kind)? {
+                println!("against {rp}: {l}");
+            }
+        }
+    }
     Ok(())
+}
+
+/// The antenna's figures from its far field.
+fn print_farfield(ff: &trace_core::farfield::FarField) {
+    use trace_core::farfield::db;
+    let k = ff.peak();
+    let n = ff.phi.len();
+    let (th, ph) = (ff.theta[k / n], ff.phi[k % n]);
+    println!(
+        "far field at {:.4} GHz ({} surface points): radiated {:.4e} W (pattern) / {:.4e} W (flux), dielectric loss {:.4e} W",
+        ff.f_ghz, ff.points, ff.p_rad, ff.p_flux, ff.p_diel
+    );
+    println!(
+        "  peak at theta {th} phi {ph}: directivity {:.2} dBi, gain {:.2} dBi, realised gain {:.2} dBi; radiation efficiency {:.1}%",
+        db(ff.directivity(k)),
+        db(ff.gain(k)),
+        db(ff.realised_gain(k)),
+        100.0 * ff.efficiency()
+    );
+    println!(
+        "  polarisation at the peak: theta {:.0}%, phi {:.0}%, RHCP {:.0}%, LHCP {:.0}%; axial ratio {:.1} dB",
+        100.0 * ff.pol_share(k, 0),
+        100.0 * ff.pol_share(k, 1),
+        100.0 * ff.pol_share(k, 2),
+        100.0 * ff.pol_share(k, 3),
+        ff.axial_ratio_db(k).min(99.0)
+    );
+    // Half-power beamwidths in the phi = 0 and phi = 90 planes through
+    // the peak's side.
+    for cut in [0.0, 90.0] {
+        let Some(j) = ff.phi.iter().position(|&p| (p - cut).abs() < 1e-6) else {
+            continue;
+        };
+        let jb = ff
+            .phi
+            .iter()
+            .position(|&p| (p - (cut + 180.0)).abs() < 1e-6);
+        // The cut as theta from -180 to 180 (negative: the opposite phi).
+        let mut line: Vec<(f64, f64)> = Vec::new();
+        if let Some(jb) = jb {
+            for (i, t) in ff.theta.iter().enumerate().rev() {
+                line.push((-t, ff.u[i * n + jb]));
+            }
+        }
+        for (i, t) in ff.theta.iter().enumerate() {
+            line.push((*t, ff.u[i * n + j]));
+        }
+        let (im, um) = line
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1 .1.total_cmp(&b.1 .1))
+            .map(|(i, p)| (i, p.1))
+            .unwrap_or((0, 0.0));
+        let half = um / 2.0;
+        let lo = (0..im).rev().find(|&i| line[i].1 < half).map(|i| line[i].0);
+        let hi = (im..line.len())
+            .find(|&i| line[i].1 < half)
+            .map(|i| line[i].0);
+        match (lo, hi) {
+            (Some(a), Some(b)) => println!(
+                "  phi {cut} plane: peak at theta {}, half-power beamwidth {:.0} deg",
+                line[im].0,
+                b - a
+            ),
+            _ => println!(
+                "  phi {cut} plane: peak at theta {}, no half-power edges",
+                line[im].0
+            ),
+        }
+    }
 }
 
 /// The 3D FEM benchmarks: each case's HFSS script (solving and exporting

@@ -94,25 +94,25 @@ first, desktop first. Planning notes from earlier work are in PR #1
 ## To do (2026-11-28, in order)
 
 1. (Done in 0.112.0: the solver fix.)
-2. Adaptive mesh on resonant antennas does not converge: on patch245
-   (2.45 GHz inset patch, HFSS 2.4725 GHz) dS stays 0.14-0.24 pass after
-   pass and the dip lands anywhere in 2.35-2.425 GHz (2-5% low) with small
-   changes to pass sizing; first-order elements read lower still, so the
-   patch region stays under-resolved. Work on the error estimator (where
-   each pass refines: the radiating edges and the substrate under the
-   patch), and on convergence at a resonance (dS on S11 near a dip is
-   touchy; HFSS-like: converge on several frequencies or on Z). Try
-   `lambda=12` (finer start) meanwhile: 2.400-2.425 GHz.
-   Ruled out (2026-11-29): element order (order 2 is the default),
-   pass sizing (3-4 passes now, same spread), the estimator's missing
-   curl curl E term for order 2 (added, no change). Still to check: the
-   first-order radiation wall as the mesh refines next to it, whether
-   dS at f_adapt near a dip should be dS on several frequencies, and
-   where the passes put their tetrahedra (TRACE_FEM_MESH).
-   Done 2026-11-29: the ports' columns stop where their copper ends;
-   passes sized from the measured growth; ports refine in passes only
-   while their Z0 is off by 0.5%, at the pass's share; `trace fem`
-   takes `lambda=` and `refine=`.
+2. Patch resonances (fixed 2026-11-29, mostly): the starting grid graded
+   from a copper outline to lambda/6 within 2 mm, so the fringing field
+   beside a patch's edges (43% of the estimated error, in flat 10 mm
+   tetrahedra) set the resonance 2-5% low. Now: fringe grid lines 1 and 3
+   substrate heights outside each copper outline (dropped first, before
+   any outline merges, when the grid is too big: merged first they took
+   a 0.5 mm inset's slots, patch5 read 6% high), and the estimator skips
+   faces on conductor sheets (their jumps are surface current). Results
+   (default mesh): patch245 2.455 GHz (HFSS 2.4725, -0.7%; lambda=12:
+   2.470), rhcp_wp 2.475 (HFSS 2.450, +1.0%, -22 dB vs -38), patch5 4.925
+   (HFSS 5.00, -1.5%; 3 passes fit). Dips still shallower than HFSS, dS
+   0.06-0.15. Ruled out: element order, pass sizing, the curl curl term,
+   the radiation wall's distance (35 vs 60 mm: same dip).
+   Debug: TRACE_FEM_WHERE=1 (where each pass marks, worst tetrahedra),
+   TRACE_FEM_NOFRINGE=1, TRACE_FEM_SHEETJUMP=1.
+   Next: round metal (vias, coax pins, screws) is a staircase on the grid
+   (a tetrahedron is metal by its centre): rhcp's 74.2 ohm coax reads 77-85
+   ohm. Snap nodes onto cylinder surfaces as HFSS facets them; check on a
+   plain coax line first.
 2b. Solver issues seen: the interpolating sweep sometimes returns nonsense
    points (RL below 0 dB); the adaptive mesh can jump (dS 0.03 -> 0.17) on
    a third pass; `trace fem waveguide` defaults to zref=50, which

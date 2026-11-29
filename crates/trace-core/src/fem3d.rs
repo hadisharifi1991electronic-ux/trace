@@ -741,6 +741,12 @@ impl Model {
                 lo <= at + tol && hi >= at - tol
             })
         };
+        let fringe = std::env::var_os("TRACE_FEM_NOFRINGE").is_none();
+        // The fringe lines (below), at one and at three gaps: the first
+        // thing given up when the grid is too big, before any outline
+        // merges (merged first, they took a 0.5 mm inset's slot lines and
+        // read a 5 GHz patch 6% high).
+        let mut fr: [[Vec<f64>; 3]; 2] = Default::default();
         for s in &self.sheets {
             br[s.axis].push(s.at);
             let (u, v) = others(s.axis);
@@ -756,6 +762,31 @@ impl Model {
             for p in &s.poly {
                 to[u].push(clamp(u, p[0]));
                 to[v].push(clamp(v, p[1]));
+            }
+            // The fringe beside the copper: lines one and three times the
+            // gap to the nearest sheet below or above (the substrate's
+            // height) outside each outline. The field that fringes there
+            // sets a patch's effective length; without them the grid
+            // graded from the edge to λ/6 within 2 mm, the passes found
+            // 43% of the error in flat 10 mm tetrahedra beside the
+            // patch's edges, and its resonance read 2-5% low.
+            if s.net != 0 && fringe {
+                let gap = self
+                    .sheets
+                    .iter()
+                    .filter(|o| o.axis == s.axis && (o.at - s.at).abs() > tol)
+                    .map(|o| (o.at - s.at).abs())
+                    .fold(f64::MAX, f64::min);
+                if gap < f64::MAX {
+                    for p in &s.poly {
+                        for (i, m) in [1.0, 3.0].into_iter().enumerate() {
+                            for sg in [-1.0, 1.0] {
+                                fr[i][u].push(clamp(u, p[0] + sg * m * gap));
+                                fr[i][v].push(clamp(v, p[1] + sg * m * gap));
+                            }
+                        }
+                    }
+                }
             }
             if keep {
                 for &(n, a, at) in &driven {
@@ -852,6 +883,31 @@ impl Model {
         let mut all = hard.clone();
         for a in 0..3 {
             all[a].extend_from_slice(&capl[a]);
+        }
+        // With the fringe lines (both, then the near ones), unmerged.
+        for keep in [2usize, 1] {
+            let mut soft = br.clone();
+            for f in fr.iter().take(keep) {
+                for a in 0..3 {
+                    soft[a].extend_from_slice(&f[a]);
+                }
+            }
+            if fr[0].iter().all(|f| f.is_empty()) {
+                break;
+            }
+            let g = lines(&all, &soft, 0.0, per_axis);
+            let tets = count(&g);
+            if log {
+                eprintln!(
+                    "  start mesh: fringe {keep}, lines {} x {} x {}, {tets} tetrahedra",
+                    g[0].len(),
+                    g[1].len(),
+                    g[2].len()
+                );
+            }
+            if tets <= max_tets && std::env::var_os("TRACE_FEM_LOCAL").is_none() {
+                return kuhn(&g[0], &g[1], &g[2]);
+            }
         }
         let mut d = 0.0f64;
         loop {
@@ -4335,6 +4391,103 @@ fn field_at(
     (e, c)
 }
 
+/// Debug (TRACE_FEM_WHERE): where a pass's marked tetrahedra lie, by
+/// region (within 1 mm of a driven sheet's outline, under or over the
+/// driven copper, the rest of the dielectric, air near or far), with each
+/// region's share of all tetrahedra and of the estimated error.
+fn where_report(model: &Model, mesh: &Mesh, asm: &Assembled, eta: &[f64], marked: &[bool]) {
+    const NAMES: [&str; 6] = [
+        "copper edge <1mm",
+        "dielectric under copper",
+        "dielectric other",
+        "air over copper <3mm",
+        "air <10mm of copper",
+        "air far",
+    ];
+    let mm = 1e-3;
+    let sheets: Vec<&Sheet> = model
+        .sheets
+        .iter()
+        .filter(|s| s.net != 0 && s.disc.is_none())
+        .collect();
+    let mut cnt = [[0usize; 2]; 6];
+    let mut err = [0.0f64; 6];
+    let total: f64 = eta.iter().sum();
+    for (ti, s) in asm.tets.iter().enumerate() {
+        let p = tet_nodes(mesh, s);
+        let c = scale(add(add(p[0], p[1]), add(p[2], p[3])), 0.25);
+        let mut edge = f64::MAX;
+        let mut over = f64::MAX;
+        for sh in &sheets {
+            let (u, v) = others(sh.axis);
+            let q = [c[u], c[v]];
+            let dn = (c[sh.axis] - sh.at).abs();
+            let n = sh.poly.len();
+            let mut d2 = f64::MAX;
+            for k in 0..n {
+                d2 = d2.min(crate::fdtd::seg_dist(q, sh.poly[k], sh.poly[(k + 1) % n]));
+            }
+            edge = edge.min(d2.hypot(dn));
+            let inside = point_in_poly(&sh.poly, q, 0.0);
+            over = over.min(if inside { dn } else { d2.hypot(dn) });
+        }
+        let diel = asm.eps[ti].re > 1.01;
+        let r = if edge < mm {
+            0
+        } else if diel {
+            if over < 2.0 * mm {
+                1
+            } else {
+                2
+            }
+        } else if over < 3.0 * mm {
+            3
+        } else if over < 10.0 * mm {
+            4
+        } else {
+            5
+        };
+        cnt[r][0] += 1;
+        if marked[ti] {
+            cnt[r][1] += 1;
+        }
+        err[r] += eta[ti];
+    }
+    let nm: usize = cnt.iter().map(|c| c[1]).sum();
+    eprintln!("  where: region: tets (share) | marked (share) | error share");
+    for r in 0..6 {
+        eprintln!(
+            "    {:<24} {:>7} ({:>4.1}%) | {:>6} ({:>4.1}%) | {:>4.1}%",
+            NAMES[r],
+            cnt[r][0],
+            100.0 * cnt[r][0] as f64 / asm.tets.len().max(1) as f64,
+            cnt[r][1],
+            100.0 * cnt[r][1] as f64 / nm.max(1) as f64,
+            100.0 * err[r] / total.max(1e-300)
+        );
+    }
+    let mut o: Vec<usize> = (0..eta.len()).collect();
+    o.sort_by(|a, b| eta[*b].total_cmp(&eta[*a]));
+    for &ti in o.iter().take(12) {
+        let p = tet_nodes(mesh, &asm.tets[ti]);
+        let c = scale(add(add(p[0], p[1]), add(p[2], p[3])), 0.25);
+        let h = p
+            .iter()
+            .flat_map(|a| p.iter().map(move |b| sub(*a, *b)))
+            .map(|d| dot(d, d).sqrt())
+            .fold(0.0, f64::max);
+        eprintln!(
+            "    worst: ({:.2}, {:.2}, {:.2}) mm, size {:.2} mm, er {:.2}, {:.1}% of the error",
+            c[0] / mm,
+            c[1] / mm,
+            c[2] / mm,
+            h / mm,
+            asm.eps[ti].re,
+            100.0 * eta[ti] / total.max(1e-300)
+        );
+    }
+}
+
 /// Per-tetrahedron error indicator from the solutions.
 fn estimate(mesh: &Mesh, asm: &Assembled, sols: &[Vec<c64>], f_ghz: f64) -> Vec<f64> {
     let k0 = 2.0 * std::f64::consts::PI * f_ghz * 1e9 / C0;
@@ -4354,6 +4507,7 @@ fn estimate(mesh: &Mesh, asm: &Assembled, sols: &[Vec<c64>], f_ghz: f64) -> Vec<
                 .push((ti, [a, b, c]));
         }
     }
+    let keep_sheet = std::env::var_os("TRACE_FEM_SHEETJUMP").is_some();
     let mut b = Vec::new();
     for sol in sols {
         for ti in 0..nt {
@@ -4385,6 +4539,21 @@ fn estimate(mesh: &Mesh, asm: &Assembled, sols: &[Vec<c64>], f_ghz: f64) -> Vec<
         for (f, ts) in &faces {
             if ts.len() != 2 {
                 continue;
+            }
+            // A face on a conductor sheet (its edges all PEC): the jumps
+            // there are the sheet's surface current and charge, not error.
+            // Counted, they marked the whole patch and its ground evenly
+            // (TRACE_FEM_SHEETJUMP=1 keeps them, for comparison).
+            if !keep_sheet {
+                let (t0, loc) = ts[0];
+                let on_pec = TRI_EDGES.iter().all(|&(p, q)| {
+                    let (x, y) = (loc[p].min(loc[q]), loc[p].max(loc[q]));
+                    let k = LOCAL_EDGES.iter().position(|&e| e == (x, y)).unwrap();
+                    asm.dof[t0][k].is_none()
+                });
+                if on_pec {
+                    continue;
+                }
             }
             let (n, area, _) = tri_geo(face_nodes(mesh, f));
             let mut jump_n = czero();
@@ -4813,6 +4982,9 @@ pub fn solve(
         let mut edges = Vec::new();
         for &i in order.iter().take(take) {
             marked[i] = true;
+        }
+        if std::env::var_os("TRACE_FEM_WHERE").is_some() {
+            where_report(model, &mesh, &asm, &eta, &marked);
         }
         // Ports: refine their own worst triangles too, as their 2D solve
         // sets the mode and Z0; all along the line behind each port, so the

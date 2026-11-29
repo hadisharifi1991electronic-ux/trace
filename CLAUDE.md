@@ -129,8 +129,13 @@ first, desktop first. Planning notes from earlier work are in PR #1
    unchanged), not the geometry (the showcase script matches bench.rs),
    not order 1 (same depth). HFSS adapts to dS 0.015 in 4-15 passes;
    Trace gets 2-3 passes in 520k unknowns at dS ~0.1, each still moving
-   the resonance 0.5-1%. Next: more passes in the same memory (cheaper
-   unknowns, or out-of-core), or converge on Zin/several frequencies.
+   the resonance 0.5-1%. Done: passes grow 1.3x (HFSS's 30%) and need
+   two converged passes in a row; the fringe beside copper is refined
+   locally (TRACE_FEM_FRINGE=lines|none for the old grid lines or none).
+   patch245 now gets 4 passes (188k -> 476k unknowns, dS 0.087 -> 0.053),
+   dip 2.475 GHz (0.1%), still -20.7 dB; openEMS gives -22.7 dB, so HFSS's
+   -27.5 dB null may be the outlier. patch28 converges in 8 passes: dips
+   25.1 GHz (HFSS 25.2) and 38.0 (HFSS 37.17, +2.2%).
 2b. Solver issues seen: the interpolating sweep sometimes returns nonsense
    points (RL below 0 dB); the adaptive mesh can jump (dS 0.03 -> 0.17) on
    a third pass; `trace fem waveguide` defaults to zref=50, which

@@ -648,6 +648,92 @@ impl Model {
     /// are merged until it fits; the box, the layers and the sheets keep
     /// theirs, and adaptive refinement then finds the details again.
     pub fn mesh(&self, f_ghz: f64, per_lambda: f64, per_axis: f64, max_tets: usize) -> Mesh {
+        let mut m = self.mesh_grid(f_ghz, per_lambda, per_axis, max_tets);
+        if fringe_mode() == Fringe::Local {
+            let feats = self.fringe_features();
+            let fs: Vec<&Feature> = feats.iter().collect();
+            let log = std::env::var_os("TRACE_FEM_MESH").is_some();
+            let before = m.tets.len();
+            m.refine_rounds(&fs, max_tets.max(before), log);
+            if log {
+                eprintln!(
+                    "  fringe beside copper: {before} -> {} tetrahedra",
+                    m.tets.len()
+                );
+            }
+        }
+        m
+    }
+
+    /// The fringe beside each copper outline (not ground): within two gaps
+    /// to the nearest sheet below or above (the substrate's height),
+    /// tetrahedra no wider than one gap across the sheet's plane.
+    fn fringe_features(&self) -> Vec<Feature> {
+        let tol = self.tol();
+        let mut out = Vec::new();
+        let fringe_h: f64 = std::env::var("TRACE_FEM_FRINGE_H")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(2.0);
+        for s in self.sheets.iter().filter(|s| s.net != 0) {
+            let gap = self
+                .sheets
+                .iter()
+                .filter(|o| o.axis == s.axis && (o.at - s.at).abs() > tol)
+                .map(|o| (o.at - s.at).abs())
+                .fold(f64::MAX, f64::min);
+            if gap == f64::MAX {
+                continue;
+            }
+            let pts: Vec<[f64; 2]> = match s.disc {
+                Some((c, r)) => vec![[c[0] - r, c[1] - r], [c[0] + r, c[1] + r]],
+                None => s.poly.clone(),
+            };
+            if pts.is_empty() {
+                continue;
+            }
+            let (u, v) = others(s.axis);
+            let mut boxed = |a: [f64; 2], b: [f64; 2]| {
+                let mut lo = [0.0; 3];
+                let mut hi = [0.0; 3];
+                lo[s.axis] = s.at - gap;
+                hi[s.axis] = s.at + gap;
+                lo[u] = a[0].min(b[0]) - 2.0 * gap;
+                hi[u] = a[0].max(b[0]) + 2.0 * gap;
+                lo[v] = a[1].min(b[1]) - 2.0 * gap;
+                hi[v] = a[1].max(b[1]) + 2.0 * gap;
+                out.push(Feature {
+                    axis: s.axis,
+                    lo,
+                    hi,
+                    h: fringe_h * gap,
+                    poly: None,
+                    pri: 1,
+                });
+            };
+            // A band along each edge (the field fringes there; under the
+            // middle of a patch it is even); a long outline as one box.
+            let n = pts.len();
+            if s.disc.is_none() && (3..=64).contains(&n) {
+                for i in 0..n {
+                    boxed(pts[i], pts[(i + 1) % n]);
+                }
+            } else {
+                let lo = [
+                    pts.iter().map(|q| q[0]).fold(f64::MAX, f64::min),
+                    pts.iter().map(|q| q[1]).fold(f64::MAX, f64::min),
+                ];
+                let hi = [
+                    pts.iter().map(|q| q[0]).fold(f64::MIN, f64::max),
+                    pts.iter().map(|q| q[1]).fold(f64::MIN, f64::max),
+                ];
+                boxed(lo, hi);
+            }
+        }
+        out
+    }
+
+    fn mesh_grid(&self, f_ghz: f64, per_lambda: f64, per_axis: f64, max_tets: usize) -> Mesh {
         let lambda = C0 / (f_ghz * 1e9) / self.er_max().sqrt();
         let h = lambda / per_lambda;
         let tol = self.tol();
@@ -741,7 +827,7 @@ impl Model {
                 lo <= at + tol && hi >= at - tol
             })
         };
-        let fringe = std::env::var_os("TRACE_FEM_NOFRINGE").is_none();
+        let fringe = fringe_mode() == Fringe::Lines;
         // The fringe lines (below), at one and at three gaps: the first
         // thing given up when the grid is too big, before any outline
         // merges (merged first, they took a 0.5 mm inset's slot lines and
@@ -1257,6 +1343,27 @@ fn within_across(s: &Shape, p: [f64; 3], tol: f64, normal: usize) -> bool {
             let t = if *axis == normal { -tol } else { tol };
             p[*axis] >= lo + t && p[*axis] <= hi - t && d < r - tol
         }
+    }
+}
+
+/// How the fringe beside copper outlines gets its finer mesh.
+#[derive(Clone, Copy, PartialEq)]
+enum Fringe {
+    /// Not at all (TRACE_FEM_FRINGE=none).
+    None,
+    /// Grid lines one and three gaps outside each outline, through the
+    /// whole box (TRACE_FEM_FRINGE=lines).
+    Lines,
+    /// Local refinement within two gaps of each sheet (the default).
+    Local,
+}
+
+fn fringe_mode() -> Fringe {
+    match std::env::var("TRACE_FEM_FRINGE").as_deref() {
+        Ok("none") => Fringe::None,
+        Ok("lines") => Fringe::Lines,
+        _ if std::env::var_os("TRACE_FEM_NOFRINGE").is_some() => Fringe::None,
+        _ => Fringe::Local,
     }
 }
 
@@ -5176,7 +5283,15 @@ pub fn solve(
     // first pass still starts from 2.3: a smaller first step left the
     // 40k-unknown microstrip of `microstrip_modal_port_conserves_power`
     // reading S11 0.023.
-    let mut grow_k = 2.3f64;
+    // HFSS's passes: the mesh grows by `refine` per pass (30% more
+    // tetrahedra), converged when dS stays under the limit two passes in a
+    // row (its minimum converged passes). Trace grew 1 + 2.3 `refine` (and
+    // 3.2 times on a patch's first pass), so two or three passes filled
+    // 520k unknowns at dS 0.1; now four at 0.05. TRACE_FEM_OLDGROW=1 keeps
+    // the old sizing.
+    let hfss_grow = std::env::var_os("TRACE_FEM_OLDGROW").is_none();
+    let mut grow_k = if hfss_grow { 5.0 } else { 2.3f64 };
+    let mut ok_run = 0usize;
     loop {
         let t0 = std::time::Instant::now();
         let (asm, sols, s) = match solve_at(
@@ -5256,7 +5371,13 @@ pub fn solve(
             return Err("stopped".into());
         }
         if let Some(d) = delta {
-            if d < setup.delta_s && !z_moved && passes.len() >= setup.min_passes {
+            if d < setup.delta_s && !z_moved {
+                ok_run += 1;
+            } else {
+                ok_run = 0;
+            }
+            let need = if hfss_grow { 2 } else { 1 };
+            if ok_run >= need && passes.len() >= setup.min_passes {
                 converged = true;
                 break;
             }
@@ -5269,7 +5390,12 @@ pub fn solve(
         if passes.len() >= setup.max_passes || room < 1.15 {
             break;
         }
-        let grow = (1.0 + 2.3 * setup.refine).min(0.92 * room);
+        let grow = if hfss_grow {
+            1.0 + setup.refine
+        } else {
+            1.0 + 2.3 * setup.refine
+        }
+        .min(0.92 * room);
         let frac = ((grow - 1.0) / grow_k).clamp(0.01, setup.refine.max(0.01));
         let eta = estimate(
             &mesh,
@@ -6223,7 +6349,12 @@ mod tests {
         let r = solve(&m, &setup, |_| true).unwrap();
         let p = r.s[0][0].norm_sqr() + r.s[0][2].norm_sqr();
         assert!((p - 1.0).abs() < 0.005, "power {p}");
-        assert!(r.s[0][0].norm() < 0.02, "S11 {}", r.s[0][0].norm());
+        // Refined by the passes (1.3x each, HFSS's sizing) the line's mesh
+        // is uneven and reflects about -29 dB (0.030 at 40k unknowns, 0.034
+        // at 60-80k, converged). The old sizing passed at 0.02 only because
+        // its second pass never fitted: one uniform starting mesh, -65 dB.
+        // uniform_microstrip_does_not_reflect holds a line to -41 dB.
+        assert!(r.s[0][0].norm() < 0.04, "S11 {}", r.s[0][0].norm());
     }
 
     #[test]

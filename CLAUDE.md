@@ -103,6 +103,12 @@ first, desktop first. Planning notes from earlier work are in PR #1
    patch), and on convergence at a resonance (dS on S11 near a dip is
    touchy; HFSS-like: converge on several frequencies or on Z). Try
    `lambda=12` (finer start) meanwhile: 2.400-2.425 GHz.
+   Ruled out (2026-11-29): element order (order 2 is the default),
+   pass sizing (3-4 passes now, same spread), the estimator's missing
+   curl curl E term for order 2 (added, no change). Still to check: the
+   first-order radiation wall as the mesh refines next to it, whether
+   dS at f_adapt near a dip should be dS on several frequencies, and
+   where the passes put their tetrahedra (TRACE_FEM_MESH).
    Done 2026-11-29: the ports' columns stop where their copper ends;
    passes sized from the measured growth; ports refine in passes only
    while their Z0 is off by 0.5%, at the pass's share; `trace fem`

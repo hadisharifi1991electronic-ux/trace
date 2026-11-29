@@ -4359,9 +4359,26 @@ fn estimate(mesh: &Mesh, asm: &Assembled, sols: &[Vec<c64>], f_ghz: f64) -> Vec<
         for ti in 0..nt {
             let (e, _) = field_at(asm, &geos[ti], ti, sol, &[0.25; 4], &mut b);
             let h2 = geos[ti].vol.powf(2.0 / 3.0);
-            let r: f64 = e
-                .iter()
-                .map(|v| (*v * asm.eps[ti] * (k0 * k0)).norm_sqr())
+            // The residual curl curl E - k0² εr E. Whitney fields have no
+            // curl curl; second-order ones do: their curl is linear in the
+            // tetrahedron, c = Σ c_i λ_i, so curl c = Σ ∇λ_i × c_i,
+            // constant. Left out, the estimator weighed |k0² εr E| alone
+            // and the passes on a patch never settled (dS 0.2 pass after
+            // pass).
+            let mut cc = [czero(); 3];
+            if asm.order >= 2 {
+                for i in 0..4 {
+                    let mut l = [0.0; 4];
+                    l[i] = 1.0;
+                    let (_, c) = field_at(asm, &geos[ti], ti, sol, &l, &mut b);
+                    let g = geos[ti].g[i];
+                    cc[0] += c[2] * g[1] - c[1] * g[2];
+                    cc[1] += c[0] * g[2] - c[2] * g[0];
+                    cc[2] += c[1] * g[0] - c[0] * g[1];
+                }
+            }
+            let r: f64 = (0..3)
+                .map(|a| (cc[a] - e[a] * asm.eps[ti] * (k0 * k0)).norm_sqr())
                 .sum();
             eta[ti] += h2 * geos[ti].vol * r;
         }

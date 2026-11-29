@@ -121,6 +121,16 @@ first, desktop first. Planning notes from earlier work are in PR #1
    400k unknowns and its dip is mesh noise (2.475-2.55 GHz, -10 to -22
    dB): judge it with more unknowns. Debug: TRACE_FEM_NOSNAP=1,
    TRACE_FEM_PORTDBG=1, TRACE_FEM_PORTCSV=path (the port's 2D nodes).
+2a. Shallow dips (checked 2026-11-29): patch245's dip is -17 to -22 dB
+   in Trace (HFSS -27.5). Zin at the dip is about 48 - j8 ohm in every
+   Trace run against HFSS's 48.4 - j3.9: a capacitive offset of 4-8 ohm.
+   Not the S reference (HFSS exports terminal S renormalised to 50, as
+   Trace), not the port's rim (PEC as HFSS: port Z0 51.7 -> 49.3, dip
+   unchanged), not the geometry (the showcase script matches bench.rs),
+   not order 1 (same depth). HFSS adapts to dS 0.015 in 4-15 passes;
+   Trace gets 2-3 passes in 520k unknowns at dS ~0.1, each still moving
+   the resonance 0.5-1%. Next: more passes in the same memory (cheaper
+   unknowns, or out-of-core), or converge on Zin/several frequencies.
 2b. Solver issues seen: the interpolating sweep sometimes returns nonsense
    points (RL below 0 dB); the adaptive mesh can jump (dS 0.03 -> 0.17) on
    a third pass; `trace fem waveguide` defaults to zref=50, which

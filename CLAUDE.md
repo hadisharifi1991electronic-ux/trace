@@ -54,7 +54,7 @@ first, desktop first. Planning notes from earlier work are in PR #1
 ## State (2026-11-28)
 
 - `master` is **0.113.0** (HFSS benchmarks, `trace sparam compare`, coax
-  wave-port fix, 1-port .s2p reading), released 2026-11-28; before it
+  wave-port fix, 1-port .s2p reading), released and installed 2026-11-29; before it
   0.112.0 (3D FEM reflection fix, HFSS export, CAD-style 3D view,
   crossover model). Next work goes on `claude/next-0.114`.
 - HFSS references in `...\Altium\Trace\bench\hfss-reference` (never

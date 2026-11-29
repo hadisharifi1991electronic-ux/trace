@@ -60,6 +60,10 @@ pub struct Crossover {
     /// Drive the DC line's ports too (RF-to-DC isolation); otherwise they
     /// are matched terminations.
     pub dc_ports: bool,
+    /// Castellations cut flush with the part's sides (half-cylinders,
+    /// quarters at the corners, filled with solder, as the X2AS's), rather
+    /// than whole cylinders standing half outside the part.
+    pub cast_cut: bool,
     /// Ground castellations beside each RF castellation, this far from it
     /// (y), with board pads and vias: a ground-signal-ground launch whose
     /// return current runs close to the RF path. 0: none (corners only).
@@ -126,6 +130,7 @@ impl Default for Crossover {
             air: 3.0,
             rough_um: Some(0.5),
             dc_ports: false,
+            cast_cut: true,
             side_gnd: 0.0,
             stitch: 0.0,
             stitch_off: 0.75,
@@ -173,6 +178,10 @@ impl Crossover {
             }
             "dc_ports" => {
                 self.dc_ports = v != 0.0;
+                return true;
+            }
+            "cast_cut" => {
+                self.cast_cut = v != 0.0;
                 return true;
             }
             "side_gnd" => &mut self.side_gnd,
@@ -225,6 +234,7 @@ impl Crossover {
         "air",
         "rough",
         "dc_ports",
+        "cast_cut",
         "side_gnd",
         "stitch",
         "stitch_off",
@@ -338,8 +348,8 @@ impl Crossover {
                 },
             ),
         ];
-        // RF castellations: board to stripline (half outside the body, as
-        // the solder fillet is).
+        // RF castellations: board to stripline, cut flush with the body's
+        // sides below (`cast_cut`; else half outside it, as a solder fillet).
         solids.push(cyl(bx0, yc, c.r_cast, 0.0, c.z_strip, 1));
         solids.push(cyl(bx1, yc, c.r_cast, 0.0, c.z_strip, 1));
         // Ground corners: castellations through the body, the board's pads
@@ -501,6 +511,16 @@ impl Crossover {
         };
         sheets.push(sheet(c.z_strip, strip, Vec::new(), 1));
         sheets.push(sheet(c.thick, body, Vec::new(), 0));
+        // Castellations cut flush: air over the body's height all round it,
+        // after them (later solids win), leaves the half inside each side
+        // and the quarter inside each corner.
+        if c.cast_cut {
+            let air = Fill::Dielectric { er: 1.0, tand: 0.0 };
+            solids.push(bx([0.0, 0.0, 0.0], [bx0, ymax, c.thick], air));
+            solids.push(bx([bx1, 0.0, 0.0], [xmax, ymax, c.thick], air));
+            solids.push(bx([bx0, 0.0, 0.0], [bx1, by0, c.thick], air));
+            solids.push(bx([bx0, by1, 0.0], [bx1, ymax, c.thick], air));
+        }
         // Reference planes at the part's edges. The DC ports are matched
         // terminations unless asked for (they cost two more solves).
         let port = |name: &str, axis: usize, high: bool, signal: u32| {
@@ -1006,7 +1026,17 @@ mod tests {
             ..Crossover::default()
         };
         let m = c.model().unwrap();
-        let vias: Vec<_> = m.solids[base.solids.len()..].to_vec();
+        // The cylinders added (the air cutting the castellations comes
+        // after them).
+        let cyl = |s: &&crate::fem3d::Solid| matches!(s.shape, Shape::Cyl { .. });
+        let base_cyls = base.solids.iter().filter(cyl).count();
+        let vias: Vec<_> = m
+            .solids
+            .iter()
+            .filter(cyl)
+            .skip(base_cyls)
+            .cloned()
+            .collect();
         // Rows either side of the line, from the internal ground to the top.
         assert!(
             vias.len() >= 6 && vias.len().is_multiple_of(2),

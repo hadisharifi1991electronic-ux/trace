@@ -222,7 +222,12 @@ pub fn script(model: &Model, setup: &Setup, title: &str, stem: &str) -> Result<E
             .iter()
             .map(|(a, b, r)| capsule(*a, *b, *r))
             .collect();
-        let pts = keyhole(&outer, &holes);
+        // Holes cut out first (a clearance reaching past the outline, as
+        // round a castellation, joined as a hole made a wrong polygon).
+        let pieces: Vec<Vec<[f64; 2]>> = crate::view3d::subtract(&outer, &holes)
+            .into_iter()
+            .map(|(o, inner)| keyhole(&o, &inner))
+            .collect();
         let (u, v) = others(s.axis);
         lines[s.axis].push(s.at);
         let gap = model
@@ -257,19 +262,21 @@ pub fn script(model: &Model, setup: &Setup, title: &str, stem: &str) -> Result<E
         // normal: (y, z) for x, (z, x) for y, (x, y) for z.
         let (c0, c1) = ((s.axis + 1) % 3, (s.axis + 2) % 3);
         let pick = |p: &[f64; 2], ax: usize| if ax == u { p[0] } else { p[1] };
-        let xs: Vec<String> = pts.iter().map(|p| m(pick(p, c0))).collect();
-        let ys: Vec<String> = pts.iter().map(|p| m(pick(p, c1))).collect();
-        push(
-            &mut body,
-            format!(
-                "pec.AddPolygon(np.array([[{}], [{}]]), {}, {}, priority=200)  # sheet {k}, net {}",
-                xs.join(", "),
-                ys.join(", "),
-                s.axis,
-                m(s.at),
-                s.net
-            ),
-        );
+        for pts in &pieces {
+            let xs: Vec<String> = pts.iter().map(|p| m(pick(p, c0))).collect();
+            let ys: Vec<String> = pts.iter().map(|p| m(pick(p, c1))).collect();
+            push(
+                &mut body,
+                format!(
+                    "pec.AddPolygon(np.array([[{}], [{}]]), {}, {}, priority=200)  # sheet {k}, net {}",
+                    xs.join(", "),
+                    ys.join(", "),
+                    s.axis,
+                    m(s.at),
+                    s.net
+                ),
+            );
+        }
     }
     // Ports, after the mesh (an MSL port takes its probes from it).
     let mut ports = Vec::new();

@@ -1471,6 +1471,21 @@ impl Model {
                 _ => None,
             })
             .collect();
+        // Each cylinder's index among the solids, and the boxes after it
+        // (later solids win: a castellation cut flush by air beside the
+        // part has no surface there, and the part's flat side must stay).
+        let cyl_at: Vec<usize> = self
+            .solids
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| matches!(s.shape, Shape::Cyl { .. }))
+            .map(|(k, _)| k)
+            .collect();
+        let carved = |ci: usize, p: [f64; 3]| {
+            self.solids[cyl_at[ci] + 1..]
+                .iter()
+                .any(|o| matches!(o.shape, Shape::Box { .. }) && inside(&o.shape, p, self.tol()))
+        };
         if cyls.is_empty() {
             return 0;
         }
@@ -1524,6 +1539,9 @@ impl Model {
                 let rho = (p[u] - c[0]).hypot(p[v] - c[1]);
                 let d = (rho - r).abs();
                 if rho < 1e-12 * r.max(1e-12) || d <= tol {
+                    continue;
+                }
+                if carved(ci, p) {
                     continue;
                 }
                 if best[n].is_none_or(|b| d < b.1) {

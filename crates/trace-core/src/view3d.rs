@@ -359,6 +359,10 @@ fn parts(model: &Model) -> Vec<Part> {
     // is drawn as a tube round it.
     for (si, s) in model.solids.iter().enumerate() {
         match (&s.fill, &s.shape) {
+            // Air placed over other solids only cuts them (a castellation
+            // flush with a part's side): nothing to draw.
+            (Fill::Dielectric { er, tand }, _)
+                if (*er - 1.0).abs() < 1e-9 && *tand == 0.0 && (model.er - 1.0).abs() < 1e-9 => {}
             (Fill::Dielectric { er, tand }, shape) => {
                 // A board (a box) green, a coax's PTFE (a cylinder) white.
                 let teflon = matches!(shape, Shape::Cyl { .. });
@@ -377,7 +381,9 @@ fn parts(model: &Model) -> Vec<Part> {
                             fmt_mm(hi[1] - lo[1]),
                             fmt_mm(hi[2] - lo[2])
                         );
-                        p.cuboid(*lo, *hi);
+                        if !notched_box(model, si, *lo, *hi, tol, &mut p) {
+                            p.cuboid(*lo, *hi);
+                        }
                     }
                     Shape::Cyl { axis, c, r, lo, hi } => {
                         p.name = format!("Dielectric cylinder εr {er}");
@@ -436,8 +442,12 @@ fn parts(model: &Model) -> Vec<Part> {
                 let floating = *net != 0
                     && !driven.iter().any(|d| d.0 == *net)
                     && !model.sheets.iter().any(|s| s.net == *net);
+                let is_cut = bore.is_none()
+                    && cut_cylinder(model, si, *axis, *c, *r, *lo, *hi, tol).is_some();
                 let kind = if bore.is_some() {
                     "Coax shield"
+                } else if is_cut {
+                    "Castellation plating"
                 } else if floating {
                     "Floating metal (screw, standoff)"
                 } else if r * 2.0 < 2e-3 {
@@ -476,7 +486,35 @@ fn parts(model: &Model) -> Vec<Part> {
                             p.cylinder(*axis, *c, *r, 0.0, b1, *hi);
                         }
                     }
-                    None => p.cylinder(*axis, *c, *r, 0.0, *lo, *hi),
+                    None => match cut_planes(model, si, *axis, *c, *r, *lo, *hi, tol) {
+                        Some((poly, planes)) if poly.len() >= 3 => {
+                            // A plated groove filled with solder: the
+                            // plating copper, the fill its own part (solved
+                            // as one metal).
+                            let band = groove_band(*c, *r, &planes);
+                            if band.len() >= 3 {
+                                p.slab(*axis, *lo, *hi, &band, &[]);
+                            }
+                            let mut fill = capsule(*c, *c, *r - PLATING);
+                            for &(k, at, keep_hi) in &planes {
+                                fill = clip_half(&fill, k, at, keep_hi);
+                            }
+                            if fill.len() >= 3 {
+                                let mut sp = Part::new(
+                                    format!("Solder fill, {}", net_name(*net)),
+                                    "Solder",
+                                    "solder in the castellation's groove (solved with the                                      plating as one metal)"
+                                        .into(),
+                                    [0.62, 0.63, 0.66, 1.0],
+                                    true,
+                                );
+                                sp.slab(*axis, *lo, *hi, &fill, &[]);
+                                out.push(sp);
+                            }
+                        }
+                        Some(_) => {}
+                        None => p.cylinder(*axis, *c, *r, 0.0, *lo, *hi),
+                    },
                 }
                 out.push(p);
             }
@@ -522,7 +560,12 @@ fn parts(model: &Model) -> Vec<Part> {
             copper_colour(s.net),
             true,
         );
-        p.slab(s.axis, z0, z1, &outer, &holes);
+        // Holes cut out first (a clearance can reach past the outline, as
+        // round a castellation on a part's edge: triangulated as holes,
+        // it drew a fan across the plane).
+        for (o, inner) in subtract(&outer, &holes) {
+            p.slab(s.axis, z0, z1, &o, &inner);
+        }
         out.push(p);
     }
     // Ports.
@@ -609,6 +652,247 @@ fn parts(model: &Model) -> Vec<Part> {
     );
     p.wire_box(model.lo, model.hi);
     out.push(p);
+    out
+}
+
+/// A cylinder cut by the boxes after it (later solids win): the section
+/// left, when each cutting box spans the cylinder's length and what is
+/// left of its section across (a castellation cut flush with the part's
+/// side, a quarter at a corner). None: not cut.
+#[allow(clippy::too_many_arguments)]
+fn cut_cylinder(
+    model: &Model,
+    si: usize,
+    axis: usize,
+    c: [f64; 2],
+    r: f64,
+    lo: f64,
+    hi: f64,
+    tol: f64,
+) -> Option<Vec<[f64; 2]>> {
+    cut_planes(model, si, axis, c, r, lo, hi, tol).map(|(poly, _)| poly)
+}
+
+/// `cut_cylinder`, with the half-planes kept (axis in the section, the
+/// line, keep the high side).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn cut_planes(
+    model: &Model,
+    si: usize,
+    axis: usize,
+    c: [f64; 2],
+    r: f64,
+    lo: f64,
+    hi: f64,
+    tol: f64,
+) -> Option<(Vec<[f64; 2]>, Vec<(usize, f64, bool)>)> {
+    let (u, v) = others(axis);
+    let mut poly = capsule(c, c, r);
+    let mut cut = false;
+    let mut planes = Vec::new();
+    for o in &model.solids[si + 1..] {
+        let Shape::Box { lo: bl, hi: bh } = o.shape else {
+            continue;
+        };
+        if bl[axis] > lo + tol || bh[axis] < hi - tol {
+            continue;
+        }
+        let (b0, b1) = ([bl[u], bl[v]], [bh[u], bh[v]]);
+        let ext = |k: usize| {
+            (
+                poly.iter().map(|p| p[k]).fold(f64::MAX, f64::min),
+                poly.iter().map(|p| p[k]).fold(f64::MIN, f64::max),
+            )
+        };
+        // The box covers the section across one in-plane direction: it is
+        // a half-plane there; keep the side away from it.
+        for k in 0..2 {
+            let o_ = 1 - k;
+            let (pl, ph) = ext(o_);
+            if b0[o_] > pl + tol || b1[o_] < ph - tol {
+                continue;
+            }
+            let (ql, qh) = ext(k);
+            if b1[k] <= ql + tol || b0[k] >= qh - tol {
+                break;
+            }
+            if b0[k] <= ql + tol && b1[k] >= qh - tol {
+                return Some((Vec::new(), planes));
+            }
+            // Keep x_k >= b1 (box below) or x_k <= b0 (box above).
+            let (at, keep_hi) = if b0[k] <= ql + tol {
+                (b1[k], true)
+            } else {
+                (b0[k], false)
+            };
+            poly = clip_half(&poly, k, at, keep_hi);
+            planes.push((k, at, keep_hi));
+            cut = true;
+            break;
+        }
+    }
+    cut.then_some((poly, planes))
+}
+
+/// A dielectric box with the castellations cut into its sides (metal
+/// cylinders after it, centred on its outline and cut flush by the boxes
+/// after them): drawn layer by layer along their axis with the grooves
+/// taken out, so the plated grooves show with the solder hidden. False
+/// when there are none (draw the plain box).
+fn notched_box(model: &Model, si: usize, lo: V, hi: V, tol: f64, part: &mut Part) -> bool {
+    use i_overlay::core::fill_rule::FillRule;
+    use i_overlay::core::overlay_rule::OverlayRule;
+    use i_overlay::float::single::SingleFloatOverlay;
+    let mut cuts: Vec<(usize, [f64; 2], f64, f64, f64)> = Vec::new();
+    for (k, o) in model.solids.iter().enumerate().skip(si + 1) {
+        if let (
+            Fill::Pec { .. },
+            Shape::Cyl {
+                axis,
+                c,
+                r,
+                lo: l,
+                hi: h,
+            },
+        ) = (&o.fill, &o.shape)
+        {
+            let (u, v) = others(*axis);
+            let on_edge = c[0] >= lo[u] - tol
+                && c[0] <= hi[u] + tol
+                && c[1] >= lo[v] - tol
+                && c[1] <= hi[v] + tol
+                && ((c[0] - lo[u]).abs() < tol
+                    || (c[0] - hi[u]).abs() < tol
+                    || (c[1] - lo[v]).abs() < tol
+                    || (c[1] - hi[v]).abs() < tol);
+            if on_edge
+                && *l < hi[*axis] - tol
+                && *h > lo[*axis] + tol
+                && cut_cylinder(model, k, *axis, *c, *r, *l, *h, tol).is_some()
+            {
+                cuts.push((*axis, *c, *r, l.max(lo[*axis]), h.min(hi[*axis])));
+            }
+        }
+    }
+    let Some(axis) = cuts.first().map(|c| c.0) else {
+        return false;
+    };
+    cuts.retain(|c| c.0 == axis);
+    let (u, v) = others(axis);
+    let mut zs: Vec<f64> = vec![lo[axis], hi[axis]];
+    for c in &cuts {
+        zs.push(c.3);
+        zs.push(c.4);
+    }
+    zs.sort_by(f64::total_cmp);
+    zs.dedup_by(|a, b| (*a - *b).abs() < tol);
+    let rect: Vec<[f64; 2]> = vec![
+        [lo[u], lo[v]],
+        [hi[u], lo[v]],
+        [hi[u], hi[v]],
+        [lo[u], hi[v]],
+    ];
+    for w in zs.windows(2) {
+        let (z0, z1) = (w[0], w[1]);
+        let holes: Vec<Vec<[f64; 2]>> = cuts
+            .iter()
+            .filter(|c| c.3 <= z0 + tol && c.4 >= z1 - tol)
+            .map(|c| capsule(c.1, c.1, c.2))
+            .collect();
+        if holes.is_empty() {
+            let (mut a, mut b) = (lo, hi);
+            a[axis] = z0;
+            b[axis] = z1;
+            part.cuboid(a, b);
+            continue;
+        }
+        let subject = vec![rect.clone()];
+        let shapes = subject.overlay(&holes, OverlayRule::Difference, FillRule::NonZero);
+        for sh in shapes {
+            let mut it = sh.into_iter();
+            let Some(outer) = it.next() else { continue };
+            let inner: Vec<Vec<[f64; 2]>> = it.collect();
+            part.slab(axis, z0, z1, &outer, &inner);
+        }
+    }
+    true
+}
+
+/// `outer` less `holes`: the pieces left, each an outline and its holes.
+#[allow(clippy::type_complexity)]
+pub(crate) fn subtract(
+    outer: &[[f64; 2]],
+    holes: &[Vec<[f64; 2]>],
+) -> Vec<(Vec<[f64; 2]>, Vec<Vec<[f64; 2]>>)> {
+    use i_overlay::core::fill_rule::FillRule;
+    use i_overlay::core::overlay_rule::OverlayRule;
+    use i_overlay::float::single::SingleFloatOverlay;
+    if holes.is_empty() {
+        return vec![(outer.to_vec(), Vec::new())];
+    }
+    let subject = vec![outer.to_vec()];
+    let clip: Vec<Vec<[f64; 2]>> = holes.to_vec();
+    subject
+        .overlay(&clip, OverlayRule::Difference, FillRule::NonZero)
+        .into_iter()
+        .filter_map(|sh| {
+            let mut it = sh.into_iter();
+            let o = it.next()?;
+            Some((o, it.collect()))
+        })
+        .collect()
+}
+
+/// Plating thickness drawn in a castellation's groove (25 um).
+const PLATING: f64 = 25e-6;
+
+/// A castellation's plating: the band between radius `r - PLATING` and
+/// `r` on the part of the circle the half-planes keep.
+fn groove_band(c: [f64; 2], r: f64, planes: &[(usize, f64, bool)]) -> Vec<[f64; 2]> {
+    let n = 4 * SEG;
+    let at = |rad: f64, i: usize| {
+        let t = 2.0 * std::f64::consts::PI * i as f64 / n as f64;
+        [c[0] + rad * t.cos(), c[1] + rad * t.sin()]
+    };
+    let kept = |p: [f64; 2]| {
+        planes.iter().all(|&(k, a, hi)| {
+            if hi {
+                p[k] >= a - 1e-12
+            } else {
+                p[k] <= a + 1e-12
+            }
+        })
+    };
+    let ok: Vec<bool> = (0..n).map(|i| kept(at(r, i))).collect();
+    // Start just after a gap, so the kept arc runs in one piece.
+    let Some(start) = (0..n).find(|&i| ok[i] && !ok[(i + n - 1) % n]) else {
+        return Vec::new();
+    };
+    let idx: Vec<usize> = (0..n)
+        .map(|k| (start + k) % n)
+        .take_while(|&i| ok[i])
+        .collect();
+    let mut out: Vec<[f64; 2]> = idx.iter().map(|&i| at(r, i)).collect();
+    out.extend(idx.iter().rev().map(|&i| at(r - PLATING, i)));
+    out
+}
+
+/// Sutherland-Hodgman against x_k >= at (keep_hi) or x_k <= at.
+fn clip_half(poly: &[[f64; 2]], k: usize, at: f64, keep_hi: bool) -> Vec<[f64; 2]> {
+    let ins = |p: &[f64; 2]| if keep_hi { p[k] >= at } else { p[k] <= at };
+    let mut out = Vec::new();
+    let n = poly.len();
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[(i + 1) % n]);
+        let (ia, ib) = (ins(&a), ins(&b));
+        if ia {
+            out.push(a);
+        }
+        if ia != ib {
+            let t = (at - a[k]) / (b[k] - a[k]);
+            out.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
+        }
+    }
     out
 }
 

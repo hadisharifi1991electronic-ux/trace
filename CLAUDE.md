@@ -129,8 +129,14 @@ first, desktop first. Planning notes from earlier work are in PR #1
    solver, find the RF-to-DC coupling, tune to the X2AS limits.
 4. (0.112.0 released.) Still to do: offer the HFSS export from the app's
    3D model window, and the CAD look and net colours in the app's 3D view.
-5. Optional: openEMS export of any FEM model (openEMS is on Hadi's PC) as
-   an independent check.
+5. openEMS export of any FEM model (done 2026-11-29): `trace fem <kind>
+   openems=out.py`, run with `python out.py` (writes out_openems.sNp).
+   openems3d.rs (openems.rs is the via-transition check). Microstrip wave
+   ports and lumped ports only (no coax port in openEMS's Python API).
+   PML walls (MUR blew up), 40 cells per wavelength (20 gave nonsense).
+   patch245: openEMS 2.440 GHz -22.7 dB (214k cells), HFSS 2.4725 -27.5,
+   Trace 2.455-2.470. patch5: openEMS 4.900-4.925, Trace 4.925, HFSS
+   5.00 (our model of it may differ: HFSS has 35 um copper).
 6. Antenna tools (below).
 
 Then, from the README's "Limits to know" (Hadi, 2026-11-28), in this

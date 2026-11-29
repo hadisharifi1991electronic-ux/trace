@@ -25,6 +25,7 @@ USAGE:
                                                 default 50, the waveguide its own TE10 impedance),
                                                 maxdof (unknowns cap), order=1|2 (element order; 1: finer mesh per unknown)
                                                 hfss=out.py: write the model as an HFSS IronPython script instead
+                                                openems=out.py: write it as an openEMS (FDTD) Python script instead
                                                 crossover: an X2AS-class SMT RF/DC crossover (5.08 mm, DC-6 GHz) on a
                                                 50 ohm microstrip test board, graded against the X2AS limits. Keys in
                                                 mm: body thick z_gnd z_strip w_strip w_end taper r_cast clear pcb_h
@@ -1384,9 +1385,9 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
         "crossover" => {
             // An X2AS-class SMT crossover on its test board; dimensions in
             // mm by name (trace_core::crossover::Crossover::KEYS).
-            const GENERIC: [&str; 11] = [
+            const GENERIC: [&str; 12] = [
                 "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
-                "refine",
+                "refine", "openems",
             ];
             let mut c = trace_core::crossover::Crossover::default();
             for (k, v) in &kv {
@@ -1464,6 +1465,23 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
         let e = trace_core::hfss::script(&model, &setup, &format!("Trace {kind} model"));
         std::fs::write(path, &e.script).map_err(|e| format!("{path}: {e}"))?;
         println!("wrote {path} (HFSS IronPython: Tools > Run Script in ANSYS Electronics Desktop)");
+        for n in &e.notes {
+            println!("Note: {n}");
+        }
+        return Ok(());
+    }
+    // openems=OUT.py: the openEMS (FDTD) script of this model, run with
+    // Python; it writes OUT_openems.sNp next to itself.
+    if let Some(path) = kv.get("openems") {
+        let stem = std::path::Path::new(path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("model")
+            .to_string();
+        let e =
+            trace_core::openems3d::script(&model, &setup, &format!("Trace {kind} model"), &stem)?;
+        std::fs::write(path, &e.script).map_err(|e| format!("{path}: {e}"))?;
+        println!("wrote {path} (openEMS: python {path}; writes {stem}_openems.s*p beside it)");
         for n in &e.notes {
             println!("Note: {n}");
         }

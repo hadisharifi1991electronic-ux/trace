@@ -271,7 +271,7 @@ impl Part {
 }
 
 /// A capsule (both ends, radius) or circle as a polygon.
-fn capsule(a: [f64; 2], b: [f64; 2], r: f64) -> Vec<[f64; 2]> {
+pub(crate) fn capsule(a: [f64; 2], b: [f64; 2], r: f64) -> Vec<[f64; 2]> {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let l = dx.hypot(dy);
     if l < 1e-12 {

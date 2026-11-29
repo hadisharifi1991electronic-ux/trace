@@ -109,10 +109,18 @@ first, desktop first. Planning notes from earlier work are in PR #1
    the radiation wall's distance (35 vs 60 mm: same dip).
    Debug: TRACE_FEM_WHERE=1 (where each pass marks, worst tetrahedra),
    TRACE_FEM_NOFRINGE=1, TRACE_FEM_SHEETJUMP=1.
-   Next: round metal (vias, coax pins, screws) is a staircase on the grid
-   (a tetrahedron is metal by its centre): rhcp's 74.2 ohm coax reads 77-85
-   ohm. Snap nodes onto cylinder surfaces as HFSS facets them; check on a
-   plain coax line first.
+   Round metal (done 2026-11-29): nodes between a cylinder's inside and
+   outside snap onto its radius after every refinement, and surface edges
+   over 22.5 degrees are split locally at the start (HFSS's default
+   faceting). A plain 74.19 ohm coax read 76.0-76.9 at any mesh (+2.5%,
+   a staircase), now 74.99 (debug_coax_round_metal). Grid lines at the
+   facet angles made 0.04 x 4 mm cells and the passes' longest-edge
+   closure exploded (544 marked: 14k -> 305k tetrahedra): not used.
+   Wave port rectangles are hard grid lines now (merged away, rhcp's port
+   had holes: shield open, 83 ohm; now 75.4). rhcp_wp gets 2 passes in
+   400k unknowns and its dip is mesh noise (2.475-2.55 GHz, -10 to -22
+   dB): judge it with more unknowns. Debug: TRACE_FEM_NOSNAP=1,
+   TRACE_FEM_PORTDBG=1, TRACE_FEM_PORTCSV=path (the port's 2D nodes).
 2b. Solver issues seen: the interpolating sweep sometimes returns nonsense
    points (RL below 0 dB); the adaptive mesh can jump (dS 0.03 -> 0.17) on
    a third pass; `trace fem waveguide` defaults to zref=50, which

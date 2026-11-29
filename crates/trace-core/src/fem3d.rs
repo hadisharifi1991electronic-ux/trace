@@ -837,12 +837,16 @@ impl Model {
                 capl[v].push(clamp(v, c[1] + r));
             }
         }
+        // A wave port's rectangle: hard, so its aperture is whole. Merged
+        // away in a grid too big (a coax-fed patch's), the triangles across
+        // its edges fell out of the port and left holes in it: the coax's
+        // shield open on one side, its 74 ohm read 83.
         for p in &self.ports {
             let (u, v) = others(p.axis);
-            br[u].push(p.lo[0]);
-            br[u].push(p.hi[0]);
-            br[v].push(p.lo[1]);
-            br[v].push(p.hi[1]);
+            hard[u].push(clamp(u, p.lo[0]));
+            hard[u].push(clamp(u, p.hi[0]));
+            hard[v].push(clamp(v, p.lo[1]));
+            hard[v].push(clamp(v, p.hi[1]));
         }
         // Also at least `per_axis` cells across every axis, so small cross
         // sections start with some resolution.
@@ -1253,6 +1257,236 @@ fn within_across(s: &Shape, p: [f64; 3], tol: f64, normal: usize) -> bool {
             let t = if *axis == normal { -tol } else { tol };
             p[*axis] >= lo + t && p[*axis] <= hi - t && d < r - tol
         }
+    }
+}
+
+fn signed_vol(p: [[f64; 3]; 4]) -> f64 {
+    dot(cross(sub(p[1], p[0]), sub(p[2], p[0])), sub(p[3], p[0])) / 6.0
+}
+
+impl Model {
+    /// Facets of at most 22.5 degrees on every cylinder (HFSS's default
+    /// normal deviation): edges joining two nodes on a cylinder's surface
+    /// that span more are split, with the local closure (`refine_with`
+    /// local, as about pads), and the midpoints snapped; a few rounds. The
+    /// grid gives a pin lines at its axis and edges only, which snap to an
+    /// octagon: 10% less section than the circle, a coax read 3% high.
+    /// (Grid lines at the facets' angles crowded the section, 0.04 mm
+    /// cells under 4 mm ones, and the passes' longest-edge closure then
+    /// ran through every layer: 544 tetrahedra marked grew 14k to 305k.)
+    pub fn facet_round(&self, mesh: &mut Mesh, max_tets: usize) {
+        if std::env::var_os("TRACE_FEM_NOSNAP").is_some() {
+            return;
+        }
+        let cyls: Vec<(usize, [f64; 2], f64, f64, f64)> = self
+            .solids
+            .iter()
+            .filter_map(|s| match s.shape {
+                Shape::Cyl { axis, c, r, lo, hi } => Some((axis, c, r, lo, hi)),
+                _ => None,
+            })
+            .collect();
+        if cyls.is_empty() {
+            return;
+        }
+        let tol = self.tol();
+        let log = std::env::var_os("TRACE_FEM_MESH").is_some();
+        let cos_max = (std::f64::consts::PI / 8.0).cos();
+        for _ in 0..4 {
+            let mut edges: Vec<(u32, u32)> = Vec::new();
+            let mut seen: std::collections::HashSet<(u32, u32)> = Default::default();
+            for t in &mesh.tets {
+                for (a, b) in LOCAL_EDGES {
+                    let e = ekey(t[a], t[b]);
+                    if !seen.insert(e) {
+                        continue;
+                    }
+                    let (p, q) = (mesh.nodes[e.0 as usize], mesh.nodes[e.1 as usize]);
+                    for &(axis, c, r, lo, hi) in &cyls {
+                        let (u, v) = others(axis);
+                        let on = |x: [f64; 3]| {
+                            x[axis] >= lo - tol
+                                && x[axis] <= hi + tol
+                                && ((x[u] - c[0]).hypot(x[v] - c[1]) - r).abs() < 1e-6 * r
+                        };
+                        if !(on(p) && on(q)) {
+                            continue;
+                        }
+                        let cs = ((p[u] - c[0]) * (q[u] - c[0]) + (p[v] - c[1]) * (q[v] - c[1]))
+                            / (r * r);
+                        if cs < cos_max {
+                            edges.push(e);
+                            break;
+                        }
+                    }
+                }
+            }
+            if edges.is_empty() {
+                break;
+            }
+            let before = mesh.clone();
+            mesh.refine_with(&[], &edges, true);
+            if log {
+                eprintln!(
+                    "  facets: {} surface edges over 22.5 degrees split: {} -> {} tetrahedra",
+                    edges.len(),
+                    before.tets.len(),
+                    mesh.tets.len()
+                );
+            }
+            if mesh.tets.len() > max_tets {
+                *mesh = before;
+                break;
+            }
+            self.snap_round(mesh);
+        }
+    }
+
+    /// Round metal and dielectric on its true surface: the nodes between a
+    /// cylinder's inside and outside tetrahedra (by centre) move radially
+    /// onto its radius, as HFSS facets a curved face. On the grid alone a
+    /// cylinder is a staircase: a 74.2 ohm coax (0.5 / 3 mm, PTFE) read
+    /// 76.0 ohm at 213k unknowns and 76.9 at 24k, +2.5% however fine.
+    /// A node stays put on a box face the move would leave, when the move
+    /// is over half its shortest edge, or when it would flip or flatten a
+    /// tetrahedron (to under a tenth of its volume). Run after every
+    /// refinement too: the midpoints of chords on the surface fall inside.
+    /// TRACE_FEM_NOSNAP=1 turns it off.
+    pub fn snap_round(&self, mesh: &mut Mesh) -> usize {
+        if std::env::var_os("TRACE_FEM_NOSNAP").is_some() {
+            return 0;
+        }
+        let cyls: Vec<(usize, [f64; 2], f64, f64, f64)> = self
+            .solids
+            .iter()
+            .filter_map(|s| match s.shape {
+                Shape::Cyl { axis, c, r, lo, hi } => Some((axis, c, r, lo, hi)),
+                _ => None,
+            })
+            .collect();
+        if cyls.is_empty() {
+            return 0;
+        }
+        let tol = self.tol();
+        let nn = mesh.nodes.len();
+        let cent: Vec<[f64; 3]> = mesh
+            .tets
+            .iter()
+            .map(|t| {
+                let p = tet_nodes(mesh, t);
+                scale(add(add(p[0], p[1]), add(p[2], p[3])), 0.25)
+            })
+            .collect();
+        // Per node: the cylinder it borders (index, |rho - r|), if any.
+        let mut best: Vec<Option<(usize, f64)>> = vec![None; nn];
+        let mut state = vec![0u8; nn];
+        for (ci, &(axis, c, r, lo, hi)) in cyls.iter().enumerate() {
+            let (u, v) = others(axis);
+            state.iter_mut().for_each(|s| *s = 0);
+            let mut touched = Vec::new();
+            for (ti, t) in mesh.tets.iter().enumerate() {
+                let q = cent[ti];
+                // Near this cylinder at all (its nodes within the box).
+                let near = t.iter().any(|&n| {
+                    let p = mesh.nodes[n as usize];
+                    (p[u] - c[0]).abs() <= 2.0 * r + tol
+                        && (p[v] - c[1]).abs() <= 2.0 * r + tol
+                        && p[axis] >= lo - tol
+                        && p[axis] <= hi + tol
+                });
+                if !near {
+                    continue;
+                }
+                let ins = q[axis] >= lo && q[axis] <= hi && (q[u] - c[0]).hypot(q[v] - c[1]) < r;
+                let bit = if ins { 1 } else { 2 };
+                for &n in t {
+                    if state[n as usize] == 0 {
+                        touched.push(n as usize);
+                    }
+                    state[n as usize] |= bit;
+                }
+            }
+            for n in touched {
+                if state[n] != 3 {
+                    continue;
+                }
+                let p = mesh.nodes[n];
+                if p[axis] < lo - tol || p[axis] > hi + tol {
+                    continue;
+                }
+                let rho = (p[u] - c[0]).hypot(p[v] - c[1]);
+                let d = (rho - r).abs();
+                if rho < 1e-12 * r.max(1e-12) || d <= tol {
+                    continue;
+                }
+                if best[n].is_none_or(|b| d < b.1) {
+                    best[n] = Some((ci, d));
+                }
+            }
+        }
+        let cand: Vec<usize> = (0..nn).filter(|&n| best[n].is_some()).collect();
+        if cand.is_empty() {
+            return 0;
+        }
+        let mut inc: HashMap<usize, Vec<usize>> = cand.iter().map(|&n| (n, Vec::new())).collect();
+        for (ti, t) in mesh.tets.iter().enumerate() {
+            for &n in t {
+                if let Some(l) = inc.get_mut(&(n as usize)) {
+                    l.push(ti);
+                }
+            }
+        }
+        let mut moved = 0;
+        for n in cand {
+            let (ci, d) = best[n].unwrap();
+            let (axis, c, r, _, _) = cyls[ci];
+            let (u, v) = others(axis);
+            let p = mesh.nodes[n];
+            // On a box face whose normal is not the axis: the move leaves it.
+            if [u, v]
+                .iter()
+                .any(|&a| (p[a] - self.lo[a]).abs() < tol || (p[a] - self.hi[a]).abs() < tol)
+            {
+                continue;
+            }
+            let ts = &inc[&n];
+            let mut emin = f64::MAX;
+            for &ti in ts {
+                for &m in &mesh.tets[ti] {
+                    if m as usize != n {
+                        let e = sub(mesh.nodes[m as usize], p);
+                        emin = emin.min(dot(e, e).sqrt());
+                    }
+                }
+            }
+            if d > 0.5 * emin {
+                continue;
+            }
+            let rho = (p[u] - c[0]).hypot(p[v] - c[1]);
+            let mut q = p;
+            q[u] = c[0] + (p[u] - c[0]) * r / rho;
+            q[v] = c[1] + (p[v] - c[1]) * r / rho;
+            let ok = ts.iter().all(|&ti| {
+                let t = mesh.tets[ti];
+                let before = signed_vol(tet_nodes(mesh, &t));
+                let mut pts = tet_nodes(mesh, &t);
+                for (k, &m) in t.iter().enumerate() {
+                    if m as usize == n {
+                        pts[k] = q;
+                    }
+                }
+                let after = signed_vol(pts);
+                after * before > 0.0 && after.abs() >= 0.1 * before.abs()
+            });
+            if ok {
+                mesh.nodes[n] = q;
+                moved += 1;
+            }
+        }
+        if std::env::var_os("TRACE_FEM_MESH").is_some() {
+            eprintln!("  round surfaces: {moved} nodes snapped");
+        }
+        moved
     }
 }
 
@@ -2507,6 +2741,63 @@ fn port_2d(
             None => {}
         }
     }
+    if std::env::var_os("TRACE_FEM_PORTDBG").is_some() {
+        let sig: Vec<[f64; 3]> = (0..nn)
+            .filter(|&i| fixed[i] == Some(vp))
+            .map(|i| fnodes[i])
+            .collect();
+        if !sig.is_empty() {
+            let c = sig
+                .iter()
+                .fold([0.0; 3], |a, p| add(a, scale(*p, 1.0 / sig.len() as f64)));
+            let d = |p: &[f64; 3]| dot(sub(*p, c), sub(*p, c)).sqrt();
+            let rs = sig.iter().map(d).fold(0.0, f64::max);
+            let rg = (0..nn)
+                .filter(|&i| fixed[i] == Some(0.0))
+                .map(|i| d(&fnodes[i]))
+                .fold(f64::MAX, f64::min);
+            let free_in = (0..nn)
+                .filter(|&i| fixed[i].is_none() && d(&fnodes[i]) < rs)
+                .count();
+            eprintln!(
+                "  port {} 2D (sub {sub_n}): {} nodes, signal out to {:.4} mm, ground from {:.4} mm, {} free nodes inside the signal radius",
+                pt.name, nn, rs * 1e3, rg * 1e3, free_in
+            );
+            let mut hist: std::collections::BTreeMap<i64, f64> = Default::default();
+            for (cn, par) in ftris.iter() {
+                let m = scale(add(add(cn[0], cn[1]), cn[2]), 1.0 / 3.0);
+                let r = d(&m);
+                if r > rs && r < rg {
+                    *hist
+                        .entry((tri_eps[*par] * 100.0).round() as i64)
+                        .or_default() += tri_geo(*cn).1;
+                }
+            }
+            let _ = &hist;
+            if let Ok(path) = std::env::var("TRACE_FEM_PORTCSV") {
+                let mut t = String::new();
+                for i in 0..nn {
+                    let c = match fixed[i] {
+                        Some(x) if x == vp => 1,
+                        Some(_) => 2,
+                        None => 0,
+                    };
+                    t += &format!(
+                        "{},{},{},{c}
+",
+                        fnodes[i][0], fnodes[i][1], fnodes[i][2]
+                    );
+                }
+                let _ = std::fs::write(format!("{path}_{sub_n}.csv"), t);
+            }
+            eprintln!(
+                "    eps in the gap (er x100: area mm2): {:?}",
+                hist.iter()
+                    .map(|(k, v)| (*k, (v * 1e6 * 1000.0).round() / 1000.0))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
     if !fixed.contains(&Some(vp)) || (signal.1.is_some() && !fixed.contains(&Some(-vp))) {
         return Err(format!(
             "port {}: the signal conductor does not cross the port",
@@ -2713,6 +3004,13 @@ fn port_mode(
             let zs = ETA0 / (shape.c * shape.c0).sqrt();
             gap = (zs - zf).abs() / zf;
             let eeff = f.c / f.c0;
+            if std::env::var_os("TRACE_FEM_PORTDBG").is_some() {
+                eprintln!(
+                    "  port {}: fine Z0 {zf:.2} (eeff {eeff:.3}), on the mesh {zs:.2} (eeff {:.3})",
+                    pt.name,
+                    shape.c / shape.c0
+                );
+            }
             let z0 = zf;
             (
                 shape.e,
@@ -4746,6 +5044,8 @@ pub fn solve(
     } else {
         model.mesh(setup.f_adapt, setup.per_lambda, 12.0, max_tets)
     };
+    model.snap_round(&mut mesh);
+    model.facet_round(&mut mesh, 2 * max_tets);
     // The driven copper must be whole before any solve: when the start
     // ran short of room, refine the driven nets' own copper again with
     // the room the unknowns allow (most of it; the passes add little
@@ -4775,6 +5075,7 @@ pub fn solve(
         }
         let log = std::env::var_os("TRACE_FEM_MESH").is_some();
         mesh.short = !mesh.refine_rounds(&pri0, room, log);
+        model.snap_round(&mut mesh);
         breaks = path_breaks(model, &mesh);
         if !breaks.is_empty() {
             return Err(format!(
@@ -4842,6 +5143,7 @@ pub fn solve(
         let edges = along_axis(&mesh, &seeds, model.tol());
         let before = mesh.clone();
         mesh.refine(&marked, &edges);
+        model.snap_round(&mut mesh);
         // Refined along the whole line behind each port, this can take
         // most of a small budget (one adaptive pass left at 300k unknowns
         // of order 2): stop at half of it, so the passes have the rest
@@ -5020,6 +5322,7 @@ pub fn solve(
         let before = mesh.clone();
         let per = asm.n as f64 / before.tets.len().max(1) as f64;
         mesh.refine(&marked, &edges);
+        model.snap_round(&mut mesh);
         // Over the limit: refine fewer (the worst half, then a quarter),
         // else stop on the last solved mesh (the sweep uses it).
         let mut fits = mesh.tets.len() as f64 * per <= setup.max_unknowns as f64;
@@ -5037,9 +5340,18 @@ pub fn solve(
                 marked[i] = true;
             }
             mesh.refine(&marked, &edges);
+            model.snap_round(&mut mesh);
             fits = mesh.tets.len() as f64 * per <= setup.max_unknowns as f64;
         }
         if !fits {
+            if std::env::var_os("TRACE_FEM_MESH").is_some() {
+                eprintln!(
+                    "  pass refinement over the limit: {} -> {} tetrahedra (take {take} of {})",
+                    before.tets.len(),
+                    mesh.tets.len(),
+                    eta.len()
+                );
+            }
             mesh = before;
             break;
         }
@@ -6153,6 +6465,71 @@ mod tests {
             "Z0 {z:.1} ohm, want {want:.1}"
         );
         assert!((r.info[0][0].eeff - er).abs() < 0.05);
+    }
+
+    /// Debug: a 74.2 ohm coax (0.5 / 3 mm, PTFE) at growing budgets: its
+    /// port Z0 and S11 (a uniform line: S11 0) as the round metal is meshed.
+    #[test]
+    #[ignore]
+    fn debug_coax_round_metal() {
+        let (ro, ri, er, len) = (3.0e-3, 0.5e-3, 2.1, 20e-3);
+        let cyl = |r: f64, fill: Fill| Solid {
+            shape: Shape::Cyl {
+                axis: 2,
+                c: [0.0, 0.0],
+                r,
+                lo: 0.0,
+                hi: len,
+            },
+            fill,
+        };
+        let w = ro + 0.3e-3;
+        let port = |high: bool| Port {
+            name: if high { "P2" } else { "P1" }.into(),
+            axis: 2,
+            high,
+            lo: [-w, -w],
+            hi: [w, w],
+            mode: Mode::Tem { signal: 1 },
+            deembed: 0.0,
+            passive: false,
+        };
+        let m = Model {
+            lo: [-w, -w, 0.0],
+            hi: [w, w, len],
+            walls: [Wall::Pec; 6],
+            er: 1.0,
+            solids: vec![
+                cyl(w, Fill::Pec { net: 0 }),
+                cyl(ro, Fill::Dielectric { er, tand: 0.0 }),
+                cyl(ri, Fill::Pec { net: 1 }),
+            ],
+            sheets: Vec::new(),
+            ports: vec![port(false), port(true)],
+            copper: None,
+            lumped: Vec::new(),
+        };
+        let want = 60.0 / er.sqrt() * (ro / ri).ln();
+        for dof in [60_000, 240_000] {
+            let setup = Setup {
+                f_adapt: 2.0,
+                max_passes: 6,
+                max_unknowns: dof,
+                z_ref: None,
+                delta_s: 0.001,
+                ..Setup::default()
+            };
+            let r = solve(&m, &setup, |_| true).unwrap();
+            let p = r.passes.last().unwrap();
+            eprintln!(
+                "budget {dof}: {} passes, {} unknowns: Z0 {:.2} ohm (want {want:.2}, {:+.1}%), |S11| {:.4}",
+                r.passes.len(),
+                p.unknowns,
+                r.info[0][0].z0,
+                100.0 * (r.info[0][0].z0 / want - 1.0),
+                r.s[0][0].norm()
+            );
+        }
     }
 
     #[test]

@@ -1540,7 +1540,12 @@ impl Mesh {
 /// a uniform line uniform. Refined at its ends only, the line's impedance
 /// on the mesh steps there and each step reflects (a plain microstrip read
 /// S11 -25 dB that way, -47 dB on an even mesh of any density).
-fn along_axis(mesh: &Mesh, seeds: &[((u32, u32), usize)], tol: f64) -> Vec<(u32, u32)> {
+///
+/// Each seed carries the stretch along its axis that its line runs (from
+/// `port_run`): past the line's end the column would only fill air (an
+/// antenna's feed ends in a patch; the column through the whole box took
+/// most of the unknowns and left the patch's edges coarse).
+fn along_axis(mesh: &Mesh, seeds: &[Seed], tol: f64) -> Vec<(u32, u32)> {
     if seeds.is_empty() {
         return Vec::new();
     }
@@ -1550,12 +1555,15 @@ fn along_axis(mesh: &Mesh, seeds: &[((u32, u32), usize)], tol: f64) -> Vec<(u32,
         [(p[u] * q).round() as i64, (p[w] * q).round() as i64]
     };
     let pair = |a: [i64; 2], b: [i64; 2]| if a <= b { (a, b) } else { (b, a) };
-    let mut want: std::collections::HashSet<(usize, ([i64; 2], [i64; 2]))> =
-        std::collections::HashSet::new();
+    type Key = (usize, ([i64; 2], [i64; 2]));
+    let mut want: std::collections::HashMap<Key, (f64, f64)> = std::collections::HashMap::new();
     let mut axes: Vec<usize> = Vec::new();
-    for &((a, b), axis) in seeds {
+    for &((a, b), axis, (lo, hi)) in seeds {
         let (pa, pb) = (mesh.nodes[a as usize], mesh.nodes[b as usize]);
-        want.insert((axis, pair(key2(pa, axis), key2(pb, axis))));
+        let r = want
+            .entry((axis, pair(key2(pa, axis), key2(pb, axis))))
+            .or_insert((lo, hi));
+        *r = (r.0.min(lo), r.1.max(hi));
         if !axes.contains(&axis) {
             axes.push(axis);
         }
@@ -1571,17 +1579,112 @@ fn along_axis(mesh: &Mesh, seeds: &[((u32, u32), usize)], tol: f64) -> Vec<(u32,
                 }
                 let (pa, pb) = (mesh.nodes[e.0 as usize], mesh.nodes[e.1 as usize]);
                 for &axis in &axes {
-                    if (pa[axis] - pb[axis]).abs() < tol
-                        && want.contains(&(axis, pair(key2(pa, axis), key2(pb, axis))))
+                    if (pa[axis] - pb[axis]).abs() >= tol {
+                        continue;
+                    }
+                    if let Some(&(lo, hi)) = want.get(&(axis, pair(key2(pa, axis), key2(pb, axis))))
                     {
-                        out.push(e);
-                        break;
+                        if pa[axis] >= lo - tol && pa[axis] <= hi + tol {
+                            out.push(e);
+                            break;
+                        }
                     }
                 }
             }
         }
     }
     out
+}
+
+/// A port-face edge to refine along the port's axis, over a stretch.
+type Seed = ((u32, u32), usize, (f64, f64));
+
+/// The stretch along `port`'s axis that its line runs: from the port's
+/// face to the far end of the driven copper (sheets, conductor solids)
+/// that starts on the face inside the port's rectangle. The whole box when
+/// none does (a waveguide's TE10 port).
+fn port_run(model: &Model, port: &Port) -> (f64, f64) {
+    let ax = port.axis;
+    let (lo, hi) = (model.lo[ax], model.hi[ax]);
+    let face = if port.high { hi } else { lo };
+    let nets: Vec<u32> = match port.mode {
+        Mode::Tem { signal } => vec![signal],
+        Mode::Diff { plus, minus } => vec![plus, minus],
+        Mode::Te10 => return (lo, hi),
+    };
+    let tol = 1e-6 * (hi - lo).abs().max(1e-12);
+    let (u, w) = others(ax);
+    let lateral = |a: [f64; 2], b: [f64; 2]| {
+        // a, b: the shape's (min, max) in axes u and w.
+        a[0] <= port.hi[0] + tol
+            && b[0] >= port.lo[0] - tol
+            && a[1] <= port.hi[1] + tol
+            && b[1] >= port.lo[1] - tol
+    };
+    let mut far = face;
+    let mut any = false;
+    let mut take = |s: f64, e: f64| {
+        if (s - face).abs() <= tol || (e - face).abs() <= tol || (s < face && e > face) {
+            any = true;
+            far = if port.high { far.min(s) } else { far.max(e) };
+        }
+    };
+    for sh in &model.sheets {
+        if !nets.contains(&sh.net) || sh.axis == ax {
+            continue;
+        }
+        let pts: Vec<[f64; 2]> = match sh.disc {
+            Some((c, r)) => vec![[c[0] - r, c[1] - r], [c[0] + r, c[1] + r]],
+            None => sh.poly.clone(),
+        };
+        // The sheet's own axes are others(sh.axis); map them to 3D.
+        let (su, sw) = others(sh.axis);
+        let mut mn = [f64::INFINITY; 3];
+        let mut mx = [f64::NEG_INFINITY; 3];
+        for p in &pts {
+            for (k, v) in [(su, p[0]), (sw, p[1])] {
+                mn[k] = mn[k].min(v);
+                mx[k] = mx[k].max(v);
+            }
+        }
+        mn[sh.axis] = sh.at;
+        mx[sh.axis] = sh.at;
+        if lateral([mn[u], mn[w]], [mx[u], mx[w]]) {
+            take(mn[ax], mx[ax]);
+        }
+    }
+    for so in &model.solids {
+        let Fill::Pec { net } = so.fill else { continue };
+        if !nets.contains(&net) {
+            continue;
+        }
+        let (mn, mx) = match so.shape {
+            Shape::Box { lo, hi } => (lo, hi),
+            Shape::Cyl { axis, c, r, lo, hi } => {
+                let (cu, cw) = others(axis);
+                let mut a = [0.0; 3];
+                let mut b = [0.0; 3];
+                a[axis] = lo;
+                b[axis] = hi;
+                a[cu] = c[0] - r;
+                b[cu] = c[0] + r;
+                a[cw] = c[1] - r;
+                b[cw] = c[1] + r;
+                (a, b)
+            }
+        };
+        if lateral([mn[u], mn[w]], [mx[u], mx[w]]) {
+            take(mn[ax], mx[ax]);
+        }
+    }
+    if !any {
+        return (lo, hi);
+    }
+    if port.high {
+        (far, hi)
+    } else {
+        (lo, far)
+    }
 }
 
 fn split(t: [u32; 4], e: (u32, u32), m: u32) -> ([u32; 4], [u32; 4]) {
@@ -4512,14 +4615,16 @@ pub fn solve(
     let driven: Vec<usize> = (0..model.ports.len())
         .filter(|&i| !model.ports[i].passive)
         .collect();
+    let runs: Vec<(f64, f64)> = model.ports.iter().map(|p| port_run(model, p)).collect();
     for _ in 0..8 {
         let asm = assemble_mesh(model, &mesh, setup.f_adapt, setup.order)?;
         let marked = vec![false; mesh.tets.len()];
-        let mut seeds: Vec<((u32, u32), usize)> = Vec::new();
+        let mut seeds: Vec<Seed> = Vec::new();
         let mut any = false;
         let mut worst_gap = 0.0f64;
         for (pi, pm) in asm.ports.iter().enumerate().filter(|(_, p)| p.gap > 0.02) {
             let axis = model.ports[driven[pi]].axis;
+            let run = runs[driven[pi]];
             any = true;
             worst_gap = worst_gap.max(pm.gap);
             // The third of its triangles where the 2D solve's error is
@@ -4540,7 +4645,7 @@ pub fn solve(
                         best = (e, l);
                     }
                 }
-                seeds.push((best.0, axis));
+                seeds.push((best.0, axis, run));
             }
         }
         let per = asm.n as f64 / mesh.tets.len().max(1) as f64;
@@ -4576,6 +4681,14 @@ pub fn solve(
     // The iterative solver's factor; the last pass's is the final mesh's,
     // so the sweep starts with it.
     let mut cache: Option<Precond> = None;
+    // How much the mesh grows per share of tetrahedra marked: measured
+    // after each pass (closure and the ports' columns add to the marked
+    // ones; 2.3 was assumed throughout, a patch on FR4 measured 7, so 30%
+    // marked tripled the mesh and two passes took the whole budget). The
+    // first pass still starts from 2.3: a smaller first step left the
+    // 40k-unknown microstrip of `microstrip_modal_port_conserves_power`
+    // reading S11 0.023.
+    let mut grow_k = 2.3f64;
     loop {
         let t0 = std::time::Instant::now();
         let (asm, sols, s) = match solve_at(
@@ -4660,14 +4773,16 @@ pub fn solve(
                 break;
             }
         }
-        // Refining a share q of the tetrahedra grows the mesh about
-        // 1 + 2.3 q (closure included); near the limit refine fewer, so a
-        // last pass fits.
+        // Each pass grows the mesh by about 1 + 2.3 `refine` (1.7 times at
+        // the default 0.3, near HFSS's own growth per pass): the share
+        // marked is set from the growth measured so far; near the limit
+        // fewer, so a last pass fits.
         let room = setup.max_unknowns as f64 / asm.n as f64;
         if passes.len() >= setup.max_passes || room < 1.15 {
             break;
         }
-        let frac = setup.refine.min((0.92 * room - 1.0) / 2.3).max(0.05);
+        let grow = (1.0 + 2.3 * setup.refine).min(0.92 * room);
+        let frac = ((grow - 1.0) / grow_k).clamp(0.01, setup.refine.max(0.01));
         let eta = estimate(
             &mesh,
             &asm,
@@ -4684,16 +4799,17 @@ pub fn solve(
         }
         // Ports: refine their own worst triangles too, as their 2D solve
         // sets the mode and Z0; all along the line behind each port, so the
-        // line stays even.
-        let mut seeds: Vec<((u32, u32), usize)> = Vec::new();
-        for (pi, pm) in asm.ports.iter().enumerate() {
+        // line stays even. Only while a port's mode on the mesh is off the
+        // fine 2D solve (by 0.5%, HFSS's port accuracy), and by the pass's
+        // own share: at a fixed 30% the ports' columns alone nearly tripled
+        // a patch's mesh each pass after its Z0 had settled.
+        let mut seeds: Vec<Seed> = Vec::new();
+        for (pi, pm) in asm.ports.iter().enumerate().filter(|(_, p)| p.gap > 0.005) {
             let axis = model.ports[driven[pi]].axis;
+            let run = runs[driven[pi]];
             let mut o: Vec<usize> = (0..pm.err.len()).collect();
             o.sort_by(|a, b| pm.err[*b].partial_cmp(&pm.err[*a]).unwrap());
-            for &i in o
-                .iter()
-                .take(((o.len() as f64) * setup.refine).ceil() as usize)
-            {
+            for &i in o.iter().take(((o.len() as f64) * frac).ceil() as usize) {
                 if pm.err[i] > 0.0 {
                     // Split the triangle's own longest side, so the port's
                     // 2D mesh really gets finer.
@@ -4706,7 +4822,7 @@ pub fn solve(
                             best = (e, l);
                         }
                     }
-                    seeds.push((best.0, axis));
+                    seeds.push((best.0, axis, run));
                 }
             }
         }
@@ -4737,6 +4853,11 @@ pub fn solve(
         if !fits {
             mesh = before;
             break;
+        }
+        let q = take as f64 / eta.len().max(1) as f64;
+        if q > 0.0 {
+            let g = mesh.tets.len() as f64 / before.tets.len().max(1) as f64;
+            grow_k = ((g - 1.0) / q).clamp(1.0, 30.0);
         }
     }
     let sweep = if setup.sweep.is_empty() {

@@ -94,7 +94,20 @@ first, desktop first. Planning notes from earlier work are in PR #1
 ## To do (2026-11-28, in order)
 
 1. (Done in 0.112.0: the solver fix.)
-2. Solver issues seen: the interpolating sweep sometimes returns nonsense
+2. Adaptive mesh on resonant antennas does not converge: on patch245
+   (2.45 GHz inset patch, HFSS 2.4725 GHz) dS stays 0.14-0.24 pass after
+   pass and the dip lands anywhere in 2.35-2.425 GHz (2-5% low) with small
+   changes to pass sizing; first-order elements read lower still, so the
+   patch region stays under-resolved. Work on the error estimator (where
+   each pass refines: the radiating edges and the substrate under the
+   patch), and on convergence at a resonance (dS on S11 near a dip is
+   touchy; HFSS-like: converge on several frequencies or on Z). Try
+   `lambda=12` (finer start) meanwhile: 2.400-2.425 GHz.
+   Done 2026-11-29: the ports' columns stop where their copper ends;
+   passes sized from the measured growth; ports refine in passes only
+   while their Z0 is off by 0.5%, at the pass's share; `trace fem`
+   takes `lambda=` and `refine=`.
+2b. Solver issues seen: the interpolating sweep sometimes returns nonsense
    points (RL below 0 dB); the adaptive mesh can jump (dS 0.03 -> 0.17) on
    a third pass; `trace fem waveguide` defaults to zref=50, which
    renormalises a 499 ohm TE10 port (default to the port's own Z0).

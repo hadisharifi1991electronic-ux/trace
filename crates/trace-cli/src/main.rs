@@ -1363,8 +1363,9 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
         "crossover" => {
             // An X2AS-class SMT crossover on its test board; dimensions in
             // mm by name (trace_core::crossover::Crossover::KEYS).
-            const GENERIC: [&str; 9] = [
-                "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order",
+            const GENERIC: [&str; 11] = [
+                "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
+                "refine",
             ];
             let mut c = trace_core::crossover::Crossover::default();
             for (k, v) in &kv {
@@ -1421,6 +1422,11 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
         delta_s: num("ds", 0.02)?,
         max_passes: num("passes", 10.0)? as usize,
         max_unknowns: num("maxdof", 650_000.0)? as usize,
+        // HFSS's mesh controls: lambda=N the starting mesh's cells per
+        // wavelength in the densest dielectric, refine=Q the share of
+        // tetrahedra refined each pass.
+        per_lambda: num("lambda", fem3d::Setup::default().per_lambda)?,
+        refine: num("refine", fem3d::Setup::default().refine)?,
         // order=1: first-order elements, a finer mesh for the same
         // unknowns (thin gaps, many vias).
         order: match num("order", 2.0)? as usize {

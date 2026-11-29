@@ -79,6 +79,7 @@ pub mod units;
 pub mod validate;
 pub mod variant;
 pub mod viaopt;
+pub mod view3d;
 pub mod walk;
 pub mod zcheck;
 

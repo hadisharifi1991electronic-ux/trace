@@ -298,7 +298,7 @@ USAGE:
                                                 Writes the full N-port and a Smith chart of S11 with the parts.
                                                 --fmin/--points: the sweep (fmin 0: fmax/points to fmax).
     3D view of any FEM model (via --check fem, cutout, planar, fem):
-              --render FILE.png|FILE.gif [--field e|h|j|none] [--field-ghz F] [--field-port N]
+              --render FILE.png|FILE.gif|FILE.html|FILE.glb [--field e|h|j|none] [--field-ghz F] [--field-port N]
               [--view AZ,EL[,ZOOM]] [--cut y=MIL|x=MIL|none] [--phase DEG] [--range 40]
               [--size 1200x800] [--copper 1.4] [--no-laminate] [--frames 24] [--geometry-only] [--vectors]
               [--style cad|dark] [--no-outlines]
@@ -608,6 +608,27 @@ fn render_model(
     let Some(r) = RENDER.get() else {
         return Ok(false);
     };
+    let interactive = |o: &String| {
+        let low = o.to_ascii_lowercase();
+        low.ends_with(".html") || low.ends_with(".htm") || low.ends_with(".glb")
+    };
+    // The interactive view (.html, .glb): the geometry, written before the
+    // solve; with nothing else asked for, stop there.
+    if fields.is_none() {
+        for o in r.out.iter().filter(|o| interactive(o)) {
+            let low = o.to_ascii_lowercase();
+            let bytes = if low.ends_with(".glb") {
+                trace_core::view3d::glb(model, title)
+            } else {
+                trace_core::view3d::html(model, title).into_bytes()
+            };
+            std::fs::write(o, bytes).map_err(|e| e.to_string())?;
+            println!("Saved {o} (interactive 3D view)");
+        }
+        if r.out.iter().all(interactive) {
+            return Ok(true);
+        }
+    }
     // Fields are drawn after the solve.
     if fields.is_none() && !r.only && r.view.overlay != render3d::Overlay::None {
         return Ok(false);
@@ -620,7 +641,7 @@ fn render_model(
         Some(c) => c,
     };
     v.title = title.to_string();
-    for o in &r.out {
+    for o in r.out.iter().filter(|o| !interactive(o)) {
         let low = o.to_ascii_lowercase();
         if low.ends_with(".gif") {
             // Animations: a smaller picture, one ray per pixel.

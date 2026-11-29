@@ -71,7 +71,7 @@
 </div>
 <div id="view"></div>
 <div id="info"></div>
-<div id="help">Drag: rotate · Right-drag: pan · Wheel: zoom · Click a part for its details</div>
+<div id="help">Drag: rotate · Right-drag: pan · Wheel: zoom · Click a part for its details · Click a name in Parts to zoom to it</div>
 <div id="err"></div>
 <script type="module">
 import * as THREE from 'three';
@@ -101,6 +101,10 @@ scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8f99, 0.6));
 const sun = new THREE.DirectionalLight(0xffffff, 1.4);
 sun.position.set(1, -1.5, 2);
 scene.add(sun);
+// A softer light from below, so a connector under the board is lit too.
+const under = new THREE.DirectionalLight(0xffffff, 0.8);
+under.position.set(-1, 1, -2);
+scene.add(under);
 
 const camera = new THREE.PerspectiveCamera(35, 1, 1e-5, 100);
 camera.up.set(0, 0, 1);
@@ -122,9 +126,10 @@ addEventListener('resize', resize);
 
 function hex(c) { return '#' + c.getHexString(); }
 
-function setView(kind) {
-  const c = focus.getCenter(new THREE.Vector3());
-  const s = focus.getSize(new THREE.Vector3());
+function setView(kind, box) {
+  const fb = box || focus;
+  const c = fb.getCenter(new THREE.Vector3());
+  const s = fb.getSize(new THREE.Vector3());
   const r = Math.max(s.x, s.y, s.z) * 0.5 || 0.01;
   const d = r / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2)) * 1.15;
   const dir = { iso: [1, -1.2, 0.9], top: [0, -0.001, 1], bottom: [0, 0.001, -1], front: [0, -1, 0.0001],
@@ -187,7 +192,12 @@ function buildList() {
       l.innerHTML = '<input type="checkbox" checked><span class="sw" style="background:' + p.swatch + '"></span><span class="n" title="' + p.info + '">' + p.name + '</span>';
       const cb = l.querySelector('input');
       cb.onchange = () => { p.obj.visible = cb.checked; if (p.label) p.label.visible = cb.checked && optLabels.checked; };
-      l.querySelector('.n').onclick = e => { e.preventDefault(); highlight(p); showInfo(p); };
+      // Click a name: pick it and zoom to it (Fit goes back to the whole).
+      l.querySelector('.n').onclick = e => {
+        e.preventDefault(); highlight(p); showInfo(p);
+        const b = new THREE.Box3().setFromObject(p.obj);
+        if (!b.isEmpty()) { b.expandByScalar(b.getSize(new THREE.Vector3()).length() * 0.6); setView('', b); }
+      };
       rows.push(cb); host.appendChild(l);
     }
     gcb.onchange = () => rows.forEach(cb => { cb.checked = gcb.checked; cb.onchange(); });

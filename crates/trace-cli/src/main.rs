@@ -1411,6 +1411,39 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
             }
             c.model()?
         }
+        "stacked_patch" => {
+            // A probe-fed (SMA) patch with a parasitic over it; dimensions
+            // in mm by name (trace_core::antenna::StackedPatch::KEYS),
+            // starting from the formulas for band=LO:HI GHz.
+            const GENERIC: [&str; 18] = [
+                "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
+                "refine", "openems", "farfield", "ff_step", "ff_ref", "ff_kind", "ff_f", "band",
+            ];
+            let mut a = match kv.get("band") {
+                Some(b) => {
+                    let p: Vec<f64> = b.split(':').filter_map(|x| x.parse().ok()).collect();
+                    if p.len() != 2 {
+                        return Err("band=LO:HI (GHz)".into());
+                    }
+                    trace_core::antenna::StackedPatch::for_band(p[0], p[1])
+                }
+                None => trace_core::antenna::StackedPatch::default(),
+            };
+            for (k, v) in &kv {
+                if GENERIC.contains(k) {
+                    continue;
+                }
+                let x: f64 = v.parse().map_err(|_| format!("{k}: not a number"))?;
+                if !a.set(k, x) {
+                    return Err(format!(
+                        "stacked_patch: unknown key {k} (keys: {})",
+                        trace_core::antenna::StackedPatch::KEYS.join(", ")
+                    ));
+                }
+            }
+            println!("stacked patch: {}", a.describe());
+            a.model()?
+        }
         _ => return Err(format!("unknown model {kind}")),
     };
     let crossover = kind == "crossover";

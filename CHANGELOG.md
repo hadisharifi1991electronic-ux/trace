@@ -3,6 +3,45 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
+## 0.114.0 (2026-11-29)
+
+3D FEM brought close to HFSS on antennas, a far field, an interactive 3D
+view, an openEMS export and a parametric stacked patch with its SMA.
+
+- **3D FEM, patch resonances:** the starting mesh now refines a band beside
+  every copper edge (the fringing field that sets a patch's length was in
+  10 mm cells); patches read 2-5% low, now 0.1-2% from HFSS.
+- **3D FEM, error estimator:** the field's jump across a copper sheet is
+  the sheet's current, not error; no longer counted.
+- **3D FEM, round metal:** coax pins, vias and screws on their true
+  surface (snapped nodes, 22.5-degree facets as HFSS); a 74.2 ohm coax read
+  +2.5% at any mesh, now +1.1%.
+- **3D FEM, wave ports:** a port's edges are kept in a large model (merged
+  away, a coax port had holes and read 83 ohm instead of 75).
+- **3D FEM, adaptive passes as HFSS:** 30% more tetrahedra per pass, two
+  converged passes in a row; more passes fit in the same memory.
+- **3D FEM, sweep:** interpolated points are checked for passivity too.
+- **Far field** (`trace fem ... farfield=out.csv`): gain, directivity,
+  realised gain, radiation efficiency, polarisation (RHCP/LHCP, axial
+  ratio), beamwidths, in HFSS's CSV layout, compared with an HFSS export
+  (`ff_ref=`). Against HFSS: a 28 GHz patch 8.79 vs 8.84 dBi, a half-wave
+  dipole 2.23 vs 2.20 dBi (0.08 dB rms over the pattern).
+- **Interactive 3D view** (`--render model.html` or `model.glb`): rotate,
+  section cuts, parts to hide, click a part for its size and material,
+  click a name to zoom to it; the exact solver geometry (solid screws,
+  coax shields round their PTFE, plated castellation grooves).
+- **openEMS export** (`trace fem ... openems=out.py`): the same model as an
+  openEMS FDTD script that writes its own Touchstone file.
+- **Stacked patch antenna** (`trace fem stacked_patch key=value`,
+  `band=LO:HI`): a probe-fed patch with a parasitic patch over it, on
+  RO4350B, fed by a 4-hole panel-mount SMA jack, starting dimensions from
+  the formulas.
+- **Crossover:** castellations cut flush (plated, solder-filled grooves),
+  an open top over the test board, smaller clearance and castellations:
+  return loss 19.7 / 18.6 / 18.6 dB in the X2AS bands.
+- New benchmarks from public HFSS projects: an FR4 inset patch and a wire
+  dipole (`trace fem patch_fr4`, `trace fem dipole len=`).
+
 ## 0.113.0 (2026-11-28)
 
 3D FEM checked against HFSS: benchmarks, a coax-port fix, and a sweep and

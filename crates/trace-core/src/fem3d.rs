@@ -1245,6 +1245,11 @@ impl Model {
         out
     }
 
+    /// The complex relative permittivity at a point (later solids win).
+    pub fn eps_at(&self, p: [f64; 3]) -> c64 {
+        self.at(p).0
+    }
+
     /// Material at a point: (complex Er, PEC net).
     fn at(&self, p: [f64; 3]) -> (c64, Option<u32>) {
         let mut eps = c64::new(self.er, 0.0);
@@ -5692,6 +5697,26 @@ pub fn solve(
     } else {
         for f in high.iter().rev().chain(low.iter().rev()) {
             solve_f(*f, &mut solved, &mut progress)?;
+        }
+    }
+    // An interpolated point between two solved ones can overshoot into
+    // more power out than in (a return loss below 0 dB on a passive
+    // model): the solved points are checked, the interpolated ones were
+    // not. Solve each such point (the worst first) and look again, up to
+    // a dozen times.
+    if setup.interp_tol > 0.0 {
+        for _ in 0..12 {
+            let bad = sweep
+                .iter()
+                .filter(|&&f| !solved.iter().any(|p| (p.0 - f).abs() < 1e-9))
+                .map(|&f| (f, max_column_power(&interp_s(&solved, f))))
+                .filter(|&(_, w)| w > PASSIVE_TOL)
+                .max_by(|a, b| a.1.total_cmp(&b.1));
+            let Some((f, w)) = bad else { break };
+            progress(&format!(
+                "sweep: {f:.4} GHz interpolated to |S|² {w:.3} over a column (more out than in): solving it"
+            ));
+            solve_f(f, &mut solved, &mut progress)?;
         }
     }
     let out_s: Vec<Vec<c64>> = sweep.iter().map(|&f| interp_s(&solved, f)).collect();

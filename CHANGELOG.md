@@ -5,8 +5,8 @@ is moved to the Recycle Bin.
 
 ## 0.115.0 (2026-11-30)
 
-Antenna design tools: a PML, parametric antennas with FEM tuning, arrays
-and an Antenna window; far-field pattern pages; exports from the 3D model
+Antenna design tools: a PML, parametric antennas with FEM tuning and
+optimisers, arrays and an Antenna window; far-field pattern pages; exports from the 3D model
 window.
 
 - **Antenna window** (Tools > Antenna…): inset or probe-fed patch,
@@ -15,6 +15,12 @@ window.
   gain, directivity, efficiency, beamwidths and polar cuts; a planar
   array of it; the 3D model; HFSS and openEMS scripts, the pattern page,
   CSV and Touchstone.
+- **Optimisers** (`trace optimize antenna KIND f= band=LO:HI
+  vary=KEY:LO:HI,... [method=] [budget=] [two=1]`, and the Antenna
+  window's Optimise section): Bayesian (Gaussian process, as the
+  bayes_opt library), Nelder-Mead, CMA-ES, genetic algorithm, particle
+  swarm and pattern search, each solve a 3D FEM run, scored on the
+  worst return loss over the band (two=1 rewards two resonances).
 - **Parametric antennas** (`trace fem antenna KIND f=GHZ [key=mm]
   [tune=N]`): `tune` moves the resonant size until the S11 dip sits on f
   (a probe-fed patch went from 2.279 to 2.450 GHz in two solves).

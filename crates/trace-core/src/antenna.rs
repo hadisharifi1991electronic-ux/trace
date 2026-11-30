@@ -48,6 +48,8 @@ pub struct StackedPatch {
     pub sma: bool,
     /// Air round it all (λ/4 at the band's bottom).
     pub air: f64,
+    /// The parasitic and its cover board (false: a plain probe-fed patch).
+    pub parasitic: bool,
 }
 
 impl Default for StackedPatch {
@@ -98,12 +100,49 @@ impl StackedPatch {
             coax: 9.6,
             sma: true,
             air: (0.25 * C0 / (f_lo * 1e9) * 1e3).round(),
+            parasitic: true,
+        }
+    }
+
+    /// A plain probe-fed patch for `f_ghz` on RO4350B 1.524 mm: the
+    /// stacked patch's driven half, its length for the frequency itself
+    /// and the probe where the cavity model gives 50 ohm.
+    pub fn probe_patch(f_ghz: f64) -> StackedPatch {
+        let lam = C0 / (f_ghz * 1e9) * 1e3;
+        let (er, h) = (3.66, 1.524);
+        let (l, w) = patch_size(f_ghz, er, h);
+        StackedPatch {
+            l1: r1(l),
+            w1: r1(w),
+            feed: r1(l / 2.0 - inset_for(l, edge_resistance(w, h, lam), 50.0)),
+            gnd: (w.max(l) + 0.2 * lam).round(),
+            air: (0.25 * lam).round(),
+            parasitic: false,
+            ..StackedPatch::for_band(f_ghz, f_ghz)
         }
     }
 
     pub const KEYS: &'static [&'static str] = &[
-        "er1", "tand1", "h1", "l1", "w1", "gap", "er2", "tand2", "h2", "l2", "w2", "gnd", "feed",
-        "pin_r", "ptfe_r", "er_ptfe", "coax", "air", "sma",
+        "er1",
+        "tand1",
+        "h1",
+        "l1",
+        "w1",
+        "gap",
+        "er2",
+        "tand2",
+        "h2",
+        "l2",
+        "w2",
+        "gnd",
+        "feed",
+        "pin_r",
+        "ptfe_r",
+        "er_ptfe",
+        "coax",
+        "air",
+        "sma",
+        "parasitic",
     ];
 
     /// Sets a dimension by name; false for an unknown name.
@@ -129,6 +168,10 @@ impl StackedPatch {
             "air" => &mut self.air,
             "sma" => {
                 self.sma = v != 0.0;
+                return true;
+            }
+            "parasitic" => {
+                self.parasitic = v != 0.0;
                 return true;
             }
             _ => return false,
@@ -160,7 +203,12 @@ impl StackedPatch {
         if c.l1 <= 0.0 || c.w1 <= 0.0 || c.l2 <= 0.0 || c.w2 <= 0.0 || c.gap <= 0.0 {
             return Err("stacked_patch: sizes must be positive".into());
         }
-        if c.w2.max(c.l2).max(c.w1).max(c.l1) > c.gnd {
+        let (pw, pl) = if c.parasitic {
+            (c.w2, c.l2)
+        } else {
+            (0.0, 0.0)
+        };
+        if pw.max(pl).max(c.w1).max(c.l1) > c.gnd {
             return Err("stacked_patch: a patch is larger than the ground (gnd)".into());
         }
         if c.feed + c.ptfe_r >= c.l1 / 2.0 {
@@ -170,7 +218,7 @@ impl StackedPatch {
         let g = c.gnd / 2.0;
         let fy = -c.feed;
         let z_par = c.h1 + c.gap;
-        let top = z_par + c.h2;
+        let top = if c.parasitic { z_par + c.h2 } else { c.h1 };
         let dbox = |lo: [f64; 3], hi: [f64; 3], er: f64, tand: f64| Solid {
             shape: Shape::Box {
                 lo: lo.map(m),
@@ -208,10 +256,10 @@ impl StackedPatch {
             net,
         };
         let wall = 0.3;
-        let mut solids = vec![
-            dbox([-g, -g, 0.0], [g, g, c.h1], c.er1, c.tand1),
-            dbox([-g, -g, z_par], [g, g, top], c.er2, c.tand2),
-        ];
+        let mut solids = vec![dbox([-g, -g, 0.0], [g, g, c.h1], c.er1, c.tand1)];
+        if c.parasitic {
+            solids.push(dbox([-g, -g, z_par], [g, g, top], c.er2, c.tand2));
+        }
         // The connector's outside: a bare coax's shell, or the SMA's flange
         // (its four mounting holes cut by air after it) and threaded body.
         let (flange, half, body_r, hole_r, hole_at) = (1.6, 6.35, 3.175, 1.3, 4.3);
@@ -253,7 +301,7 @@ impl StackedPatch {
             cyl(c.pin_r, -c.coax, c.h1, Fill::Pec { net: 1 }),
         ]);
         let hole = vec![([0.0, m(fy)], [0.0, m(fy)], m(c.ptfe_r))];
-        let sheets = vec![
+        let mut sheets = vec![
             rect(0.0, -g, -g, g, g, 0, hole),
             rect(
                 c.h1,
@@ -274,6 +322,9 @@ impl StackedPatch {
                 Vec::new(),
             ),
         ];
+        if !c.parasitic {
+            sheets.pop();
+        }
         let a = c.air;
         Ok(Model {
             lo: [m(-g - a), m(-g - a), m(-c.coax - a)],
@@ -299,6 +350,503 @@ impl StackedPatch {
     }
 }
 
+/// Rounds to 0.1 mm.
+fn r1(v: f64) -> f64 {
+    (v * 10.0).round() / 10.0
+}
+
+/// A rectangular patch's length (resonant) and width, mm, for `f_ghz` on
+/// εr, h mm (transmission-line model: Hammerstad's fringe extension).
+pub fn patch_size(f_ghz: f64, er: f64, h: f64) -> (f64, f64) {
+    let lam = C0 / (f_ghz * 1e9) * 1e3;
+    let w = 0.5 * lam * (2.0 / (er + 1.0)).sqrt();
+    let eeff = (er + 1.0) / 2.0 + (er - 1.0) / 2.0 / (1.0 + 12.0 * h / w).sqrt();
+    let dl = 0.412 * h * (eeff + 0.3) * (w / h + 0.264) / ((eeff - 0.258) * (w / h + 0.8));
+    (0.5 * lam / eeff.sqrt() - 2.0 * dl, w)
+}
+
+/// A patch's input resistance at its radiating edge (ohm): one slot's
+/// conductance G1 (Balanis), the far slot's mutual part taken as 0.3 G1.
+pub fn edge_resistance(w: f64, h: f64, lam: f64) -> f64 {
+    let k0h = 2.0 * std::f64::consts::PI * h / lam;
+    let g1 = w / (120.0 * lam) * (1.0 - k0h * k0h / 24.0);
+    1.0 / (2.0 * g1 * 1.3)
+}
+
+/// How far in from the edge (mm) a patch of length `l` reads `r` ohm,
+/// given `r_edge` at the edge (cos² law).
+pub fn inset_for(l: f64, r_edge: f64, r: f64) -> f64 {
+    l / std::f64::consts::PI * (r / r_edge).clamp(0.0, 1.0).sqrt().acos()
+}
+
+/// A microstrip's width (mm) for `z0` ohm on εr, h mm (Hammerstad).
+pub fn microstrip_width(z0: f64, er: f64, h: f64) -> f64 {
+    let a = z0 / 60.0 * ((er + 1.0) / 2.0).sqrt() + (er - 1.0) / (er + 1.0) * (0.23 + 0.11 / er);
+    let wh = 8.0 * a.exp() / ((2.0 * a).exp() - 2.0);
+    let wh = if wh < 2.0 {
+        wh
+    } else {
+        let b = 377.0 * std::f64::consts::PI / (2.0 * z0 * er.sqrt());
+        2.0 / std::f64::consts::PI
+            * (b - 1.0 - (2.0 * b - 1.0).ln()
+                + (er - 1.0) / (2.0 * er) * ((b - 1.0).ln() + 0.39 - 0.61 / er))
+    };
+    wh * h
+}
+
+fn dbox(lo: [f64; 3], hi: [f64; 3], er: f64, tand: f64) -> Solid {
+    Solid {
+        shape: Shape::Box {
+            lo: lo.map(|v| v * MM),
+            hi: hi.map(|v| v * MM),
+        },
+        fill: Fill::Dielectric { er, tand },
+    }
+}
+
+fn rod(r: f64, z0: f64, z1: f64, net: u32) -> Solid {
+    Solid {
+        shape: Shape::Cyl {
+            axis: 2,
+            c: [0.0, 0.0],
+            r: r * MM,
+            lo: z0 * MM,
+            hi: z1 * MM,
+        },
+        fill: Fill::Pec { net },
+    }
+}
+
+fn sheet(z: f64, poly: &[[f64; 2]], net: u32) -> Sheet {
+    Sheet {
+        axis: 2,
+        at: z * MM,
+        poly: poly.iter().map(|p| [p[0] * MM, p[1] * MM]).collect(),
+        holes: Vec::new(),
+        disc: None,
+        net,
+    }
+}
+
+/// An inset-fed microstrip patch, mm: the board centred on the patch, a
+/// 50 ohm line from the board's edge (-y) into a notch, a lumped port at
+/// the edge from the ground to the line.
+#[derive(Clone, Copy, Debug)]
+pub struct InsetPatch {
+    pub er: f64,
+    pub tand: f64,
+    pub h: f64,
+    /// Patch length (y, resonant) and width (x).
+    pub l: f64,
+    pub w: f64,
+    /// Inset depth, the notch's gap each side of the line, the line's
+    /// width and its length from the board's edge to the patch.
+    pub inset: f64,
+    pub gap: f64,
+    pub wf: f64,
+    pub lf: f64,
+    /// Board margin beyond the patch on the other three sides.
+    pub margin: f64,
+    pub air: f64,
+}
+
+impl InsetPatch {
+    /// Starting dimensions for `f_ghz` on εr (tan δ), h mm.
+    pub fn for_freq(f_ghz: f64, er: f64, tand: f64, h: f64) -> InsetPatch {
+        let lam = C0 / (f_ghz * 1e9) * 1e3;
+        let (l, w) = patch_size(f_ghz, er, h);
+        let wf = microstrip_width(50.0, er, h);
+        InsetPatch {
+            er,
+            tand,
+            h,
+            l: r1(l),
+            w: r1(w),
+            inset: r1(inset_for(l, edge_resistance(w, h, lam), 50.0)),
+            gap: r1((wf / 2.0).max(0.3)),
+            wf: (wf * 100.0).round() / 100.0,
+            lf: r1(0.1 * lam),
+            margin: r1(0.1 * lam),
+            air: (0.25 * lam).round(),
+        }
+    }
+
+    pub const KEYS: &'static [&'static str] = &[
+        "er", "tand", "h", "l", "w", "inset", "gap", "wf", "lf", "margin", "air",
+    ];
+
+    pub fn set(&mut self, key: &str, v: f64) -> bool {
+        let f = match key {
+            "er" => &mut self.er,
+            "tand" => &mut self.tand,
+            "h" => &mut self.h,
+            "l" => &mut self.l,
+            "w" => &mut self.w,
+            "inset" => &mut self.inset,
+            "gap" => &mut self.gap,
+            "wf" => &mut self.wf,
+            "lf" => &mut self.lf,
+            "margin" => &mut self.margin,
+            "air" => &mut self.air,
+            _ => return false,
+        };
+        *f = v;
+        true
+    }
+
+    pub fn describe(&self) -> String {
+        format!(
+            "l={} w={} inset={} gap={} wf={} lf={} margin={} h={} er={} tand={} air={}",
+            self.l,
+            self.w,
+            self.inset,
+            self.gap,
+            self.wf,
+            self.lf,
+            self.margin,
+            self.h,
+            self.er,
+            self.tand,
+            self.air
+        )
+    }
+
+    pub fn model(&self) -> Result<Model, String> {
+        let c = *self;
+        if c.l <= 0.0 || c.w <= 0.0 || c.wf <= 0.0 || c.h <= 0.0 {
+            return Err("patch_inset: sizes must be positive".into());
+        }
+        if c.inset >= c.l || c.wf / 2.0 + c.gap >= c.w / 2.0 {
+            return Err("patch_inset: the notch is larger than the patch".into());
+        }
+        let (x0, x1, py, top) = (-c.w / 2.0, c.w / 2.0, -c.l / 2.0, c.l / 2.0);
+        let (bx, by0, by1) = (c.w / 2.0 + c.margin, py - c.lf, top + c.margin);
+        let (n, ins) = (c.wf / 2.0 + c.gap, py + c.inset);
+        let patch = sheet(
+            c.h,
+            &[
+                [x0, py],
+                [-n, py],
+                [-n, ins],
+                [n, ins],
+                [n, py],
+                [x1, py],
+                [x1, top],
+                [x0, top],
+            ],
+            1,
+        );
+        let a = c.air;
+        Ok(Model {
+            lo: [(-bx - a) * MM, (by0 - a) * MM, (-a) * MM],
+            hi: [(bx + a) * MM, (by1 + a) * MM, (c.h + a) * MM],
+            walls: [Wall::Radiation; 6],
+            er: 1.0,
+            solids: vec![dbox([-bx, by0, 0.0], [bx, by1, c.h], c.er, c.tand)],
+            sheets: vec![
+                sheet(0.0, &[[-bx, by0], [bx, by0], [bx, by1], [-bx, by1]], 0),
+                patch,
+                sheet(
+                    c.h,
+                    &[
+                        [-c.wf / 2.0, by0],
+                        [c.wf / 2.0, by0],
+                        [c.wf / 2.0, ins],
+                        [-c.wf / 2.0, ins],
+                    ],
+                    1,
+                ),
+            ],
+            ports: Vec::new(),
+            copper: None,
+            lumped: vec![fem3d::Lumped {
+                name: "P1".into(),
+                axis: 1,
+                z: by0 * MM,
+                // (x, z): the line's width, from the ground up to it.
+                lo: [-c.wf / 2.0 * MM, 0.0],
+                hi: [c.wf / 2.0 * MM, c.h * MM],
+                dir: 1,
+                r: 50.0,
+            }],
+        })
+    }
+}
+
+/// A centre-fed wire dipole along z, mm: two rods, a lumped 50 ohm port
+/// across the gap between them.
+#[derive(Clone, Copy, Debug)]
+pub struct Dipole {
+    pub len: f64,
+    pub r: f64,
+    pub gap: f64,
+    pub air: f64,
+}
+
+impl Dipole {
+    /// 0.455 λ overall (a thin rod's end effect: the public HFSS dipole
+    /// tuned to 56.825 mm at 2.4 GHz), 0.5 mm radius.
+    pub fn for_freq(f_ghz: f64) -> Dipole {
+        let lam = C0 / (f_ghz * 1e9) * 1e3;
+        Dipole {
+            len: r1(0.455 * lam),
+            r: 0.5,
+            gap: 1.0,
+            air: (0.25 * lam).round(),
+        }
+    }
+
+    pub const KEYS: &'static [&'static str] = &["len", "r", "gap", "air"];
+
+    pub fn set(&mut self, key: &str, v: f64) -> bool {
+        let f = match key {
+            "len" => &mut self.len,
+            "r" => &mut self.r,
+            "gap" => &mut self.gap,
+            "air" => &mut self.air,
+            _ => return false,
+        };
+        *f = v;
+        true
+    }
+
+    pub fn describe(&self) -> String {
+        format!(
+            "len={} r={} gap={} air={}",
+            self.len, self.r, self.gap, self.air
+        )
+    }
+
+    pub fn model(&self) -> Result<Model, String> {
+        let c = *self;
+        if c.len <= c.gap || c.r <= 0.0 || c.gap <= 0.0 {
+            return Err("dipole: len > gap > 0 and r > 0".into());
+        }
+        let (half, a) = (c.len / 2.0, c.air);
+        Ok(Model {
+            lo: [(-c.r - a) * MM, (-c.r - a) * MM, (-half - a) * MM],
+            hi: [(c.r + a) * MM, (c.r + a) * MM, (half + a) * MM],
+            walls: [Wall::Radiation; 6],
+            er: 1.0,
+            solids: vec![
+                rod(c.r, -half, -c.gap / 2.0, 0),
+                rod(c.r, c.gap / 2.0, half, 1),
+            ],
+            sheets: Vec::new(),
+            ports: Vec::new(),
+            copper: None,
+            lumped: vec![fem3d::Lumped {
+                name: "P1".into(),
+                axis: 0,
+                z: 0.0,
+                lo: [-c.r * MM, -c.gap / 2.0 * MM],
+                hi: [c.r * MM, c.gap / 2.0 * MM],
+                dir: 1,
+                r: 50.0,
+            }],
+        })
+    }
+}
+
+/// A quarter-wave monopole on a square ground plane, mm: a rod up from
+/// `gap` over the ground, a lumped 50 ohm port across the gap.
+#[derive(Clone, Copy, Debug)]
+pub struct Monopole {
+    pub len: f64,
+    pub r: f64,
+    pub gap: f64,
+    pub gnd: f64,
+    pub air: f64,
+}
+
+impl Monopole {
+    /// 0.235 λ tall, 0.5 mm radius, a ground half a wavelength square.
+    pub fn for_freq(f_ghz: f64) -> Monopole {
+        let lam = C0 / (f_ghz * 1e9) * 1e3;
+        Monopole {
+            len: r1(0.235 * lam),
+            r: 0.5,
+            gap: 1.0,
+            gnd: r1(0.5 * lam),
+            air: (0.25 * lam).round(),
+        }
+    }
+
+    pub const KEYS: &'static [&'static str] = &["len", "r", "gap", "gnd", "air"];
+
+    pub fn set(&mut self, key: &str, v: f64) -> bool {
+        let f = match key {
+            "len" => &mut self.len,
+            "r" => &mut self.r,
+            "gap" => &mut self.gap,
+            "gnd" => &mut self.gnd,
+            "air" => &mut self.air,
+            _ => return false,
+        };
+        *f = v;
+        true
+    }
+
+    pub fn describe(&self) -> String {
+        format!(
+            "len={} r={} gap={} gnd={} air={}",
+            self.len, self.r, self.gap, self.gnd, self.air
+        )
+    }
+
+    pub fn model(&self) -> Result<Model, String> {
+        let c = *self;
+        if c.len <= c.gap || c.r <= 0.0 || c.gap <= 0.0 || c.gnd <= 2.0 * c.r {
+            return Err("monopole: len > gap > 0, r > 0, gnd > 2r".into());
+        }
+        let (g, a) = (c.gnd / 2.0, c.air);
+        Ok(Model {
+            lo: [(-g - a) * MM, (-g - a) * MM, (-a) * MM],
+            hi: [(g + a) * MM, (g + a) * MM, (c.len + a) * MM],
+            walls: [Wall::Radiation; 6],
+            er: 1.0,
+            solids: vec![rod(c.r, c.gap, c.len, 1)],
+            sheets: vec![sheet(0.0, &[[-g, -g], [g, -g], [g, g], [-g, g]], 0)],
+            ports: Vec::new(),
+            copper: None,
+            lumped: vec![fem3d::Lumped {
+                name: "P1".into(),
+                axis: 0,
+                z: 0.0,
+                // (y, z): across the rod, from the ground up to it.
+                lo: [-c.r * MM, 0.0],
+                hi: [c.r * MM, c.gap * MM],
+                dir: 1,
+                r: 50.0,
+            }],
+        })
+    }
+}
+
+/// Any of the parametric antennas, by kind name.
+#[derive(Clone, Copy, Debug)]
+pub enum Antenna {
+    /// Probe-fed patch, with a parasitic over it or without.
+    Stacked(StackedPatch),
+    Inset(InsetPatch),
+    Dipole(Dipole),
+    Monopole(Monopole),
+}
+
+impl Antenna {
+    /// Scales the resonant size(s) by `k` (a patch's length, its inset
+    /// or probe with it; a parasitic's length too; a rod's length).
+    pub fn scale_resonant(&mut self, k: f64) {
+        match self {
+            Antenna::Stacked(a) => {
+                a.l1 = r1(a.l1 * k);
+                a.feed = r1(a.feed * k);
+                if a.parasitic {
+                    a.l2 = r1(a.l2 * k);
+                }
+            }
+            Antenna::Inset(a) => {
+                a.l = r1(a.l * k);
+                a.inset = r1(a.inset * k);
+            }
+            Antenna::Dipole(a) => a.len = r1(a.len * k),
+            Antenna::Monopole(a) => a.len = r1(a.len * k),
+        }
+    }
+
+    /// FEM tuning: solves S11 over f ± 15%, finds the dip and scales the
+    /// resonant size by f_dip / f, up to `iters` times or until the dip is
+    /// within 0.5%. Gives each solve's (dimensions, dip GHz, dip dB).
+    pub fn tune(
+        &mut self,
+        f_ghz: f64,
+        base: &fem3d::Setup,
+        iters: usize,
+        mut progress: impl FnMut(&str) -> bool,
+    ) -> Result<Vec<(String, f64, f64)>, String> {
+        let setup = fem3d::Setup {
+            f_adapt: f_ghz,
+            sweep: (0..31).map(|i| f_ghz * (0.85 + 0.01 * i as f64)).collect(),
+            fields: None,
+            ..base.clone()
+        };
+        let mut out = Vec::new();
+        for _ in 0..iters {
+            let r = fem3d::solve(&self.model()?, &setup, &mut progress)?;
+            let (fd, s) =
+                r.f.iter()
+                    .zip(&r.s)
+                    .map(|(f, s)| (*f, s[0].norm()))
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .ok_or("tune: no sweep points")?;
+            out.push((self.describe(), fd, 20.0 * s.max(1e-12).log10()));
+            if (fd / f_ghz - 1.0).abs() < 0.005 {
+                break;
+            }
+            // At the sweep's end the dip is outside it: step by its edge.
+            self.scale_resonant(fd / f_ghz);
+        }
+        Ok(out)
+    }
+
+    pub const KINDS: &'static [&'static str] = &[
+        "patch_inset",
+        "patch_probe",
+        "stacked_patch",
+        "dipole",
+        "monopole",
+    ];
+
+    /// Starting dimensions of `kind` for `f_ghz` (the inset patch on
+    /// εr, tan δ, h mm; the probe-fed ones on RO4350B).
+    pub fn new(kind: &str, f_ghz: f64, er: f64, tand: f64, h: f64) -> Option<Antenna> {
+        Some(match kind {
+            "patch_inset" => Antenna::Inset(InsetPatch::for_freq(f_ghz, er, tand, h)),
+            "patch_probe" => Antenna::Stacked(StackedPatch::probe_patch(f_ghz)),
+            "stacked_patch" => Antenna::Stacked(StackedPatch::for_band(f_ghz * 0.95, f_ghz * 1.05)),
+            "dipole" => Antenna::Dipole(Dipole::for_freq(f_ghz)),
+            "monopole" => Antenna::Monopole(Monopole::for_freq(f_ghz)),
+            _ => return None,
+        })
+    }
+
+    pub fn keys(&self) -> &'static [&'static str] {
+        match self {
+            Antenna::Stacked(_) => StackedPatch::KEYS,
+            Antenna::Inset(_) => InsetPatch::KEYS,
+            Antenna::Dipole(_) => Dipole::KEYS,
+            Antenna::Monopole(_) => Monopole::KEYS,
+        }
+    }
+
+    pub fn set(&mut self, key: &str, v: f64) -> bool {
+        match self {
+            Antenna::Stacked(a) => a.set(key, v),
+            Antenna::Inset(a) => a.set(key, v),
+            Antenna::Dipole(a) => a.set(key, v),
+            Antenna::Monopole(a) => a.set(key, v),
+        }
+    }
+
+    pub fn describe(&self) -> String {
+        match self {
+            Antenna::Stacked(a) => a.describe(),
+            Antenna::Inset(a) => a.describe(),
+            Antenna::Dipole(a) => a.describe(),
+            Antenna::Monopole(a) => a.describe(),
+        }
+    }
+
+    pub fn model(&self) -> Result<Model, String> {
+        match self {
+            Antenna::Stacked(a) => a.model(),
+            Antenna::Inset(a) => a.model(),
+            Antenna::Dipole(a) => a.model(),
+            Antenna::Monopole(a) => a.model(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,5 +864,30 @@ mod tests {
         // The SMA's PTFE makes a 48-50 ohm coax.
         let z = 60.0 / s.er_ptfe.sqrt() * (s.ptfe_r / s.pin_r).ln();
         assert!((z - 49.0).abs() < 2.0, "{z}");
+    }
+
+    #[test]
+    fn textbook_starting_values() {
+        // 2.45 GHz on FR4 1.57 mm: about 29 x 37 mm, a 3 mm 50 ohm line,
+        // an inset near 9-10 mm (the public HFSS design: 27.8 x 37.3).
+        let p = InsetPatch::for_freq(2.45, 4.4, 0.02, 1.57);
+        assert!(
+            (p.l - 28.8).abs() < 1.0 && (p.w - 37.3).abs() < 1.0,
+            "{p:?}"
+        );
+        assert!((p.wf - 3.0).abs() < 0.2, "{p:?}");
+        assert!(p.inset > 7.0 && p.inset < 11.0, "{p:?}");
+        let w = microstrip_width(50.0, 3.66, 0.508);
+        assert!((w - 1.1).abs() < 0.1, "{w}");
+        for k in Antenna::KINDS {
+            let a = Antenna::new(k, 2.45, 4.4, 0.02, 1.57).unwrap();
+            let m = a.model().unwrap();
+            assert_eq!(m.lumped.len(), 1, "{k}");
+        }
+        let d = Dipole::for_freq(2.4);
+        assert!((d.len - 56.8).abs() < 0.3, "{d:?}");
+        let s = StackedPatch::probe_patch(4.0);
+        assert!(!s.parasitic && s.feed > 2.0 && s.feed < s.l1 / 2.0, "{s:?}");
+        assert_eq!(s.model().unwrap().sheets.len(), 2);
     }
 }

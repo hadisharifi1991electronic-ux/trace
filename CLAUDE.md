@@ -254,9 +254,14 @@ Queued after the crossover, in this order (estimates at the pace of
    15 mm air + radiation 2.470 -18.0; 15 mm air + 12 mm PML 2.470 -23.4
    (HFSS 2.4725 -27.5). Not yet: PML in the openEMS/HFSS exports (they
    use their own radiation boundary there), a default on for antennas.
-3. Parametric antennas with starting dimensions from formulas, then FEM
-   tuning: patch (inset and probe fed), dipole and monopole, PIFA, slot,
-   maybe Vivaldi. `trace fem antenna <kind> key=value`, HFSS export.
+3. Parametric antennas (done 2026-11-30 for patch_inset, patch_probe,
+   stacked_patch, dipole, monopole; PIFA, slot, Vivaldi still to do):
+   `trace fem antenna <kind> f=GHZ [key=mm...] [tune=N]`, antenna.rs
+   `Antenna`. Formulas at 2.45 GHz against Trace's FEM: inset 2.425
+   (-19 dB), dipole 2.375 with 0.47 lambda (now 0.455), monopole 2.40
+   (-7 dB: its 1 mm gap port), probe patch 2.300. tune=N rescales the
+   resonant size by f_dip/f: the probe patch reached 2.450 GHz in 2
+   solves (-14.6 dB; the probe position is not tuned yet).
 4. Arrays: array factor with spacing and phasing, and the pattern from the
    solved element.
 5. An Antenna window in the app: dimensions, S11, pattern plots, 3D view.

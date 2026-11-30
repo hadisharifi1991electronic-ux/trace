@@ -17,6 +17,12 @@ on the board, for boards whose file has none.
 USAGE:
     trace inspect <board|file.SchDoc>           Summary of a board or sheet
     trace pairs <board> [max-skew]              Differential pair lengths and skew (default max-skew 5mil)
+    trace fem antenna <patch_inset|patch_probe|stacked_patch|dipole|monopole> f=GHZ [key=value ...]
+                                                A parametric antenna: starting dimensions for f from the textbook
+                                                formulas (patch_inset on er tand h, FR4 1.6 mm by default), any
+                                                dimension in mm by name; tune=N moves the resonant size until the
+                                                S11 dip sits on f (up to N solves); then the 3D FEM keys below
+                                                (farfield=, pml=, hfss=, openems=...)
     trace fem <waveguide|microstrip|stripline|cpw|cpwg|crossover> [key=value ...] [-o out.s2p]
                                                 3D FEM (HFSS-style): adaptive tetrahedral mesh to dS, wave ports,
                                                 S-parameter sweep. Keys: w h len (mil), er tand, a b (mm, waveguide;
@@ -1317,6 +1323,17 @@ fn pairs(file: &str, max_skew: &str) -> Res {
 }
 
 fn fem(kind: &str, rest: &[&str]) -> Res {
+    // trace fem antenna KIND key=value...
+    if kind == "antenna" {
+        let Some((k, r)) = rest.split_first() else {
+            return Err(format!(
+                "trace fem antenna KIND f=GHZ [key=value...] (kinds: {})",
+                trace_core::antenna::Antenna::KINDS.join(", ")
+            )
+            .into());
+        };
+        return fem_run(&format!("antenna:{k}"), r).map_err(|e| e.into());
+    }
     fem_run(kind, rest).map_err(|e| e.into())
 }
 
@@ -1445,6 +1462,63 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
                 }
             }
             println!("stacked patch: {}", a.describe());
+            a.model()?
+        }
+        k if k.starts_with("antenna:") => {
+            // A parametric antenna: starting dimensions for f (GHz) from the
+            // formulas (patch_inset on er, tand, h: FR4 1.6 mm unless
+            // set), then any dimension in mm by name.
+            let ak = &k["antenna:".len()..];
+            let f0 = kv
+                .get("f")
+                .ok_or("trace fem antenna: give f=GHZ, the design frequency")?
+                .parse::<f64>()
+                .map_err(|_| "f: not a number")?;
+            let mut a = trace_core::antenna::Antenna::new(
+                ak,
+                f0,
+                num("er", 4.4)?,
+                num("tand", 0.02)?,
+                num("h", 1.6)?,
+            )
+            .ok_or_else(|| {
+                format!(
+                    "unknown antenna {ak} (kinds: {})",
+                    trace_core::antenna::Antenna::KINDS.join(", ")
+                )
+            })?;
+            const GENERIC: [&str; 21] = [
+                "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
+                "refine", "openems", "farfield", "ff_step", "ff_ref", "ff_kind", "ff_f", "ff_html",
+                "pml", "shrink", "tune",
+            ];
+            for (k, v) in &kv {
+                if GENERIC.contains(k) {
+                    continue;
+                }
+                let x: f64 = v.parse().map_err(|_| format!("{k}: not a number"))?;
+                if !a.set(k, x) {
+                    return Err(format!(
+                        "{ak}: unknown key {k} (keys: {})",
+                        a.keys().join(", ")
+                    ));
+                }
+            }
+            println!("{ak}: {}", a.describe());
+            // tune=N: up to N solves moving the resonant size until the
+            // S11 dip sits on f.
+            let tune = num("tune", 0.0)? as usize;
+            if tune > 0 {
+                let base = fem3d::Setup {
+                    max_unknowns: num("maxdof", 650_000.0)? as usize,
+                    delta_s: num("ds", 0.02)?,
+                    ..fem3d::Setup::default()
+                };
+                for (i, (d, fd, db)) in a.tune(f0, &base, tune, |_| true)?.iter().enumerate() {
+                    println!("tune {}: {d}: dip {fd:.3} GHz {db:.1} dB", i + 1);
+                }
+                println!("{ak} tuned: {}", a.describe());
+            }
             a.model()?
         }
         _ => return Err(format!("unknown model {kind}")),

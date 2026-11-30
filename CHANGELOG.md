@@ -3,6 +3,36 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
+## 0.115.0 (2026-11-30)
+
+Antenna design tools: a PML, parametric antennas with FEM tuning, arrays
+and an Antenna window; far-field pattern pages; exports from the 3D model
+window.
+
+- **Antenna window** (Tools > Antenna…): inset or probe-fed patch,
+  stacked patch, dipole or monopole from textbook starting dimensions;
+  solve (optionally tuned onto the frequency) for S11, the -10 dB band,
+  gain, directivity, efficiency, beamwidths and polar cuts; a planar
+  array of it; the 3D model; HFSS and openEMS scripts, the pattern page,
+  CSV and Touchstone.
+- **Parametric antennas** (`trace fem antenna KIND f=GHZ [key=mm]
+  [tune=N]`): `tune` moves the resonant size until the S11 dip sits on f
+  (a probe-fed patch went from 2.279 to 2.450 GHz in two solves).
+- **Arrays** (`farfield=... array=4x4 [dx dy] [steer=30:0]
+  [taper=cos]`): the solved element times the array factor, with
+  steering, tapers and a grating-lobe warning (mutual coupling left out).
+- **PML** (`shrink=MM pml=MM`): a perfectly matched layer instead of the
+  first-order radiation wall, so the air box can be thinner; a waveguide
+  into it reflects -45 dB, a 2.45 GHz patch's dip moves from -18 to
+  -23 dB with the same thin air (HFSS -27.5).
+- **Far-field page** (`ff_html=out.html`): the 3D pattern over the model,
+  two polar cuts, peak, beamwidths and efficiency.
+- **3D model window:** export the HFSS script, openEMS script or the 3D
+  page; CAD look (copper by net, outlines) by default.
+- **3D FEM fix:** metal a lumped port drives thinner than the starting
+  mesh (a dipole's 0.5 mm rods at 150k unknowns) could vanish from the
+  mesh and the port read an open (S11 0 dB); it is now refined first.
+
 ## 0.114.0 (2026-11-29)
 
 3D FEM brought close to HFSS on antennas, a far field, an interactive 3D

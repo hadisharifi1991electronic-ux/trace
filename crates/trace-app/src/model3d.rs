@@ -15,6 +15,13 @@ const MAX_SIDE: f64 = 1500.0;
 
 type Solved = Result<Option<FieldGrid>, String>;
 
+#[derive(Clone, Copy)]
+enum Export {
+    Hfss,
+    OpenEms,
+    Html,
+}
+
 struct Run {
     rx: mpsc::Receiver<Solved>,
     line: Arc<Mutex<String>>,
@@ -54,7 +61,12 @@ impl Default for Model3dWindow {
             model: None,
             scene: None,
             fields: None,
-            view: View::default(),
+            // The CAD look (white, green laminate, copper coloured by net),
+            // as `trace --render` draws it.
+            view: View {
+                style: render3d::Style::Cad,
+                ..View::default()
+            },
             cut_on: true,
             cut_axis: 1,
             cut_at: 0.0,
@@ -227,6 +239,21 @@ impl Model3dWindow {
                         .max_decimals(1),
                 );
             }
+            egui::ComboBox::from_id_salt("m3d-style")
+                .selected_text(match self.view.style {
+                    render3d::Style::Cad => "CAD look",
+                    render3d::Style::Dark => "Dark look",
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.view.style, render3d::Style::Cad, "CAD look")
+                        .on_hover_text(
+                            "White with a floor grid, green laminate, ground copper gold                              and each driven net its own colour, a scale bar in mm",
+                        );
+                    ui.selectable_value(&mut self.view.style, render3d::Style::Dark, "Dark look");
+                });
+            if self.view.style == render3d::Style::Cad {
+                ui.checkbox(&mut self.view.outlines, "Outlines");
+            }
             ui.checkbox(&mut self.view.laminate, "Laminate");
             ui.checkbox(&mut self.view.shadows, "Shadows");
             if ui.button("Reset view").clicked() {
@@ -318,6 +345,34 @@ impl Model3dWindow {
                 }
             });
         }
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Export");
+            if ui
+                .button("HFSS script…")
+                .on_hover_text(
+                    "An HFSS IronPython script that builds this model (materials,                      boundaries, ports) with an adaptive setup at the field frequency and                      a sweep to it: Tools > Run Script in ANSYS Electronics Desktop",
+                )
+                .clicked()
+            {
+                self.export(Export::Hfss);
+            }
+            if ui
+                .button("openEMS script…")
+                .on_hover_text(
+                    "An openEMS (FDTD) Python script of this model: run it with python; it                      writes NAME_openems.sNp beside itself",
+                )
+                .clicked()
+            {
+                self.export(Export::OpenEms);
+            }
+            if ui
+                .button("3D page (HTML)…")
+                .on_hover_text("This model in a page any browser turns and cuts open")
+                .clicked()
+            {
+                self.export(Export::Html);
+            }
+        });
         if let Some(n) = &self.note {
             ui.colored_label(egui::Color32::from_rgb(230, 120, 100), n);
         }
@@ -434,6 +489,60 @@ impl Model3dWindow {
                     f.h / 25.4e-6
                 ));
             }
+        });
+    }
+
+    /// Writes the model as an HFSS or openEMS script or a 3D page, to a
+    /// file the user picks; problems go to the note line.
+    fn export(&mut self, kind: Export) {
+        let Some(model) = self.model.clone() else {
+            return;
+        };
+        let (filter, ext, name) = match kind {
+            Export::Hfss => ("HFSS script", "py", "model_hfss.py"),
+            Export::OpenEms => ("openEMS script", "py", "model_openems.py"),
+            Export::Html => ("3D page", "html", "model3d.html"),
+        };
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter(filter, &[ext])
+            .set_file_name(name)
+            .save_file()
+        else {
+            return;
+        };
+        let f = self.f_ghz;
+        // Adapt at the field frequency; sweep up to it (60 points).
+        let setup = fem3d::Setup {
+            f_adapt: f,
+            sweep: (1..=60).map(|i| f * i as f64 / 60.0).collect(),
+            max_unknowns: self.dof,
+            order: self.order,
+            ..fem3d::Setup::default()
+        };
+        let title = format!("Trace {}", self.title);
+        let out: Result<(String, Vec<String>), String> = match kind {
+            Export::Hfss => {
+                let e = trace_core::hfss::script(&model, &setup, &title);
+                Ok((e.script, e.notes))
+            }
+            Export::OpenEms => {
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("model")
+                    .to_string();
+                trace_core::openems3d::script(&model, &setup, &title, &stem)
+                    .map(|e| (e.script, e.notes))
+            }
+            Export::Html => Ok((trace_core::view3d::html(&model, &title), Vec::new())),
+        };
+        self.note = Some(match out {
+            Ok((text, notes)) => match std::fs::write(&path, text) {
+                Ok(()) if notes.is_empty() => format!("Wrote {}", path.display()),
+                Ok(()) => format!("Wrote {}. {}", path.display(), notes.join(" ")),
+                Err(e) => format!("{}: {e}", path.display()),
+            },
+            Err(e) => e,
         });
     }
 

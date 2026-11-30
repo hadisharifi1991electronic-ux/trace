@@ -156,8 +156,9 @@ first, desktop first. Planning notes from earlier work are in PR #1
    at 250k unknowns is useless (base reads RL 10.9 there): tune at 450k.
    Next: shorter/faster internals, the launch capacitance (clear, r_cast),
    the DC line's coupling.
-4. (0.112.0 released.) Still to do: offer the HFSS export from the app's
-   3D model window, and the CAD look and net colours in the app's 3D view.
+4. (Done 2026-11-30.) The app's 3D model window exports HFSS and
+   openEMS scripts and the 3D page (HTML), and draws in the CAD look
+   (net colours, outlines) by default, Dark look selectable.
 5. openEMS export of any FEM model (done 2026-11-29): `trace fem <kind>
    openems=out.py`, run with `python out.py` (writes out_openems.sNp).
    openems3d.rs (openems.rs is the via-transition check). Microstrip wave

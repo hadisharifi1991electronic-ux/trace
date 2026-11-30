@@ -47,6 +47,7 @@ pub mod lcparts;
 pub mod nettie;
 pub mod openems;
 pub mod openems3d;
+pub mod optimize;
 pub mod pairopt;
 pub mod panel;
 pub mod pathloss;

@@ -17,6 +17,11 @@ on the board, for boards whose file has none.
 USAGE:
     trace inspect <board|file.SchDoc>           Summary of a board or sheet
     trace pairs <board> [max-skew]              Differential pair lengths and skew (default max-skew 5mil)
+    trace optimize antenna KIND f=GHZ band=LO:HI vary=KEY:LO:HI[:STEP],... [method=bo|nm|cmaes|ga|pso|pattern]
+                    [budget=N] [two=1] [maxdof=N] [KEY=mm ...]
+                                                Optimise an antenna's dimensions with the 3D FEM: the worst return
+                                                loss over the band (plus a fifth of its mean), two=1 rewarding two
+                                                resonances; Bayesian (GP, UCB) by default
     trace fem antenna <patch_inset|patch_probe|stacked_patch|dipole|monopole> f=GHZ [key=value ...]
                                                 A parametric antenna: starting dimensions for f from the textbook
                                                 formulas (patch_inset on er tand h, FR4 1.6 mm by default), any
@@ -731,6 +736,9 @@ fn main() -> ExitCode {
         ["pairs", file] => pairs(file, "5mil"),
         ["pairs", file, skew] => pairs(file, skew),
         ["fem", kind, rest @ ..] => fem(kind, rest),
+        ["optimize" | "optimise", "antenna", kind, rest @ ..] => {
+            optimize_antenna(kind, rest).map_err(|e| e.into())
+        }
         ["bench", dir, rest @ ..] => bench(dir, rest).map_err(|e| e.into()),
         ["smith", rest @ ..] if !rest.is_empty() => smith(rest),
         ["rules", file] => rules(file),
@@ -1320,6 +1328,221 @@ fn pairs(file: &str, max_skew: &str) -> Res {
         limit.mil(),
         over,
         open
+    );
+    Ok(())
+}
+
+/// The S11 return loss (dB, positive) at each frequency of a solve.
+fn return_loss(r: &trace_core::fem3d::Solution) -> Vec<(f64, f64)> {
+    r.f.iter()
+        .zip(&r.s)
+        .map(|(f, s)| (*f, -20.0 * s[0].norm().max(1e-9).log10()))
+        .collect()
+}
+
+/// trace optimize antenna KIND f=GHZ band=LO:HI vary=KEY:LO:HI[:STEP],...
+/// [method=bo|nm|cmaes|ga|pso|pattern] [budget=N] [two=1] [maxdof=N]
+/// [seed=N] [KEY=mm ...]: maximises the worst return loss over the band
+/// (plus a fifth of its mean); two=1 rewards two resonances in the band.
+fn optimize_antenna(kind: &str, rest: &[&str]) -> Result<(), String> {
+    use trace_core::antenna::Antenna;
+    use trace_core::optimize::{self, Method, Space};
+    let mut kv: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+    for a in rest {
+        let (k, v) = a
+            .split_once('=')
+            .ok_or_else(|| format!("expected key=value, got {a}"))?;
+        kv.insert(k, v);
+    }
+    let num = |k: &str, d: f64| -> Result<f64, String> {
+        kv.get(k)
+            .map(|v| v.parse::<f64>().map_err(|_| format!("{k}: not a number")))
+            .unwrap_or(Ok(d))
+    };
+    let f0 = kv
+        .get("f")
+        .ok_or("give f=GHZ, the design frequency")?
+        .parse::<f64>()
+        .map_err(|_| "f: not a number")?;
+    let band: Vec<f64> = kv
+        .get("band")
+        .map(|b| b.split(':').filter_map(|x| x.parse().ok()).collect())
+        .unwrap_or_else(|| vec![f0 * 0.97, f0 * 1.03]);
+    if band.len() != 2 || band[1] <= band[0] {
+        return Err("band=LO:HI (GHz)".into());
+    }
+    let mut ant = Antenna::new(
+        kind,
+        f0,
+        num("er", 4.4)?,
+        num("tand", 0.02)?,
+        num("h", 1.6)?,
+    )
+    .ok_or_else(|| {
+        format!(
+            "unknown antenna {kind} (kinds: {})",
+            Antenna::KINDS.join(", ")
+        )
+    })?;
+    const OWN: [&str; 9] = [
+        "f", "band", "vary", "method", "budget", "two", "maxdof", "seed", "passes",
+    ];
+    for (k, v) in &kv {
+        if OWN.contains(k) {
+            continue;
+        }
+        let x: f64 = v.parse().map_err(|_| format!("{k}: not a number"))?;
+        if !ant.set(k, x) {
+            return Err(format!(
+                "{kind}: unknown key {k} (keys: {})",
+                ant.keys().join(", ")
+            ));
+        }
+    }
+    let mut space = Space {
+        names: Vec::new(),
+        lo: Vec::new(),
+        hi: Vec::new(),
+        step: Vec::new(),
+    };
+    for item in kv
+        .get("vary")
+        .ok_or("vary=KEY:LO:HI[:STEP],... (mm)")?
+        .split(',')
+    {
+        let p: Vec<&str> = item.split(':').collect();
+        if p.len() < 3 || ant.get(p[0]).is_none() {
+            return Err(format!(
+                "vary: KEY:LO:HI[:STEP] with a key of {kind}, not {item}"
+            ));
+        }
+        let v = |s: &str| {
+            s.parse::<f64>()
+                .map_err(|_| format!("vary: {s} is not a number"))
+        };
+        space.names.push(p[0].to_string());
+        space.lo.push(v(p[1])?);
+        space.hi.push(v(p[2])?);
+        space.step.push(if p.len() > 3 { v(p[3])? } else { 0.1 });
+    }
+    let method = Method::parse(kv.get("method").copied().unwrap_or("bo"))
+        .ok_or("method: bo, nm, cmaes, ga, pso or pattern")?;
+    let budget = num("budget", 30.0)? as usize;
+    let two = num("two", 0.0)? != 0.0;
+    let (blo, bhi) = (band[0], band[1]);
+    let margin = 0.08 * (blo + bhi) / 2.0;
+    let n = (((bhi - blo + 2.0 * margin) / 0.025).round() as usize).max(8) + 1;
+    let setup = trace_core::fem3d::Setup {
+        f_adapt: (blo + bhi) / 2.0,
+        sweep: (0..n)
+            .map(|i| blo - margin + (bhi - blo + 2.0 * margin) * i as f64 / (n - 1) as f64)
+            .collect(),
+        max_unknowns: num("maxdof", 350_000.0)? as usize,
+        max_passes: num("passes", 10.0)? as usize,
+        ..trace_core::fem3d::Setup::default()
+    };
+    let start: Vec<f64> = space
+        .names
+        .iter()
+        .map(|k| ant.get(k).unwrap_or(0.0))
+        .collect();
+    println!(
+        "{kind}: {}\noptimising {} over {blo}-{bhi} GHz with {} ({} solves at most{})",
+        ant.describe(),
+        space.names.join(", "),
+        method.name(),
+        budget,
+        if two { ", two resonances wanted" } else { "" }
+    );
+    let base = ant;
+    let mut count = 0;
+    let mut objective = |p: &[f64]| -> Option<f64> {
+        count += 1;
+        let mut a = base;
+        for (k, v) in space.names.iter().zip(p) {
+            a.set(k, *v);
+        }
+        let dims = space
+            .names
+            .iter()
+            .zip(p)
+            .map(|(k, v)| format!("{k}={v:.2}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let t0 = std::time::Instant::now();
+        let out = a
+            .model()
+            .and_then(|m| trace_core::fem3d::solve(&m, &setup, |_| true));
+        let r = match out {
+            Ok(r) => r,
+            Err(e) => {
+                println!("{count:3} {dims}: {e}");
+                return Some(-50.0);
+            }
+        };
+        let rl = return_loss(&r);
+        let inb: Vec<f64> = rl
+            .iter()
+            .filter(|q| q.0 >= blo - 1e-9 && q.0 <= bhi + 1e-9)
+            .map(|q| q.1)
+            .collect();
+        if inb.is_empty() {
+            return Some(-50.0);
+        }
+        let worst = inb.iter().cloned().fold(f64::MAX, f64::min);
+        let mean = inb.iter().sum::<f64>() / inb.len() as f64;
+        // Resonances: return-loss peaks over 8 dB.
+        let res: Vec<(f64, f64)> = (1..rl.len().saturating_sub(1))
+            .filter(|&i| rl[i].1 >= 8.0 && rl[i].1 >= rl[i - 1].1 && rl[i].1 >= rl[i + 1].1)
+            .map(|i| rl[i])
+            .collect();
+        let mut y = worst + 0.2 * mean;
+        if two {
+            let near: Vec<f64> = res
+                .iter()
+                .map(|q| q.0)
+                .filter(|&f| f >= blo - margin && f <= bhi + margin)
+                .collect();
+            let spread = near.iter().cloned().fold(f64::MIN, f64::max)
+                - near.iter().cloned().fold(f64::MAX, f64::min);
+            if near.len() >= 2 && spread >= 0.35 * (bhi - blo) {
+                y += 3.0;
+            } else if near.len() <= 1 {
+                y -= 3.0;
+            }
+        }
+        println!(
+            "{count:3} {dims}: worst {worst:.2} dB, mean {mean:.2} dB, resonances [{}], objective {y:.2} ({:.0} s)",
+            res.iter()
+                .map(|q| format!("{:.3} GHz {:.0} dB", q.0, q.1))
+                .collect::<Vec<_>>()
+                .join(", "),
+            t0.elapsed().as_secs_f64()
+        );
+        Some(y)
+    };
+    let o = optimize::run(
+        method,
+        &space,
+        Some(&start),
+        &[],
+        budget,
+        num("seed", 11.0)? as u64,
+        &mut objective,
+    );
+    let best = space
+        .names
+        .iter()
+        .zip(&o.best.params)
+        .map(|(k, v)| format!("{k}={v:.2}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    println!(
+        "best after {} solves: {best} (objective {:.2})\nsee it: trace fem antenna {kind} f={f0} {best} sweep={:.3}:{:.3}:{n} farfield=ff.csv ff_html=ff.html -o best.s1p",
+        o.history.len(),
+        o.best.value,
+        blo - margin,
+        bhi + margin
     );
     Ok(())
 }

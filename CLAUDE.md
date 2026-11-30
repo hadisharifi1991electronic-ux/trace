@@ -169,6 +169,15 @@ first, desktop first. Planning notes from earlier work are in PR #1
    5.00 (our model of it may differ: HFSS has 35 um copper).
 6. Antenna tools (below).
 
+6a. Optimisers in Trace (2026-11-30, `trace_core::optimize`, ported from
+   bench/stacked/optimise.py): Bayesian (Matern 5/2 GP, UCB 2.576, as the
+   bayes_opt library that beat my EI version), Nelder-Mead, CMA-ES, GA,
+   PSO, pattern search; box with steps, cache, budget, a 40-calls-per-
+   solve cap (methods circling seen designs hung). CLI: `trace optimize
+   antenna KIND f= band=LO:HI vary=KEY:LO:HI[:STEP],... [method=]
+   [budget=] [two=1]`. Dipole check: 6 solves, best len 56.8 (the
+   formula's). Not yet in the Antenna window.
+
 Then, from the README's "Limits to know" (Hadi, 2026-11-28), in this
 order first:
 

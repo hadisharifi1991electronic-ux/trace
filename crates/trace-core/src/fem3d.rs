@@ -36,6 +36,9 @@ use faer::linalg::solvers::Solve;
 use faer::sparse::{SparseColMat, Triplet};
 
 const C0: f64 = 299_792_458.0;
+/// A PML's attenuation across and back at normal incidence, in nepers
+/// (7: -61 dB before discretisation).
+const PML_LN: f64 = 7.0;
 const ETA0: f64 = 376.730_313_668;
 
 /// Terminates ports of an n-port S (row by row): `loads` gives each
@@ -151,6 +154,30 @@ pub struct Sheet {
 pub enum Wall {
     Pec,
     Radiation,
+    /// A perfectly matched layer this thick (mm) inside the box, backed by
+    /// perfect conductor: absorbs at any angle, so the air before it can
+    /// be thin (the first-order radiation wall wants about λ/4).
+    Pml(f64),
+}
+
+impl Wall {
+    /// Is the box face itself a conductor (a PEC wall, or a PML's back)?
+    pub fn is_conductor(self) -> bool {
+        matches!(self, Wall::Pec | Wall::Pml(_))
+    }
+
+    /// Does the wall let the field out (a radiation wall or a PML)?
+    pub fn is_open(self) -> bool {
+        matches!(self, Wall::Radiation | Wall::Pml(_))
+    }
+
+    /// The PML's thickness (0 for other walls).
+    pub fn pml(self) -> f64 {
+        match self {
+            Wall::Pml(d) => d,
+            _ => 0.0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -747,6 +774,21 @@ impl Model {
             hard[a].push(self.lo[a]);
             hard[a].push(self.hi[a]);
         }
+        // A PML: its inner face and two lines through it (three cells
+        // across, whatever the air's grid step).
+        for f in 0..6 {
+            let d = self.walls[f].pml();
+            if d > 0.0 {
+                let a = f / 2;
+                for t in [1.0, 2.0 / 3.0, 1.0 / 3.0] {
+                    hard[a].push(if f % 2 == 0 {
+                        self.lo[a] + d * t
+                    } else {
+                        self.hi[a] - d * t
+                    });
+                }
+            }
+        }
         for s in &self.solids {
             if let (Fill::Dielectric { .. }, Shape::Box { lo, hi }) = (&s.fill, &s.shape) {
                 for a in 0..3 {
@@ -1250,6 +1292,45 @@ impl Model {
         self.at(p).0
     }
 
+    /// Is a point inside a PML (any wall's)?
+    fn in_pml(&self, p: [f64; 3]) -> bool {
+        (0..6).any(|f| {
+            let d = self.walls[f].pml();
+            let a = f / 2;
+            d > 0.0
+                && if f % 2 == 0 {
+                    p[a] < self.lo[a] + d
+                } else {
+                    p[a] > self.hi[a] - d
+                }
+        })
+    }
+
+    /// The PML's coordinate stretch s along each axis at a point (1 outside
+    /// every PML): s = 1 - jσ(ρ/d)², ρ the depth into the layer, σ set so
+    /// a wave across and back is down exp(-PML_LN) at normal incidence.
+    fn pml_stretch(&self, p: [f64; 3], k0: f64) -> [c64; 3] {
+        let mut s = [c64::new(1.0, 0.0); 3];
+        for f in 0..6 {
+            let d = self.walls[f].pml();
+            if d <= 0.0 {
+                continue;
+            }
+            let a = f / 2;
+            let depth = if f % 2 == 0 {
+                self.lo[a] + d - p[a]
+            } else {
+                p[a] - (self.hi[a] - d)
+            };
+            if depth > 0.0 {
+                let r = (depth / d).min(1.0);
+                let sigma = 3.0 * PML_LN / (2.0 * k0 * d);
+                s[a] = c64::new(1.0, -sigma * r * r);
+            }
+        }
+        s
+    }
+
     /// Material at a point: (complex Er, PEC net).
     fn at(&self, p: [f64; 3]) -> (c64, Option<u32>) {
         let mut eps = c64::new(self.er, 0.0);
@@ -1305,7 +1386,7 @@ impl Model {
             for (side, b) in [(0, self.lo[a]), (1, self.hi[a])] {
                 if 2 * a + side != port_face
                     && (p[a] - b).abs() < tol
-                    && self.walls[2 * a + side] == Wall::Pec
+                    && self.walls[2 * a + side].is_conductor()
                 {
                     return Some(0);
                 }
@@ -2303,6 +2384,8 @@ struct Assembled {
     /// Each tet's node indices, sorted (so local edges point up in index).
     tets: Vec<[u32; 4]>,
     eps: Vec<c64>,
+    /// Tetrahedra in a PML (their centre).
+    pml: Vec<bool>,
     /// Global unknown per local basis function, None where it is PEC.
     dof: Vec<Vec<Option<u32>>>,
     n: usize,
@@ -2375,6 +2458,7 @@ fn assemble_mesh(
     let k0 = 2.0 * std::f64::consts::PI * f_ghz * 1e9 / C0;
     let mut tets = Vec::with_capacity(mesh.tets.len());
     let mut eps = Vec::with_capacity(mesh.tets.len());
+    let mut pml = Vec::with_capacity(mesh.tets.len());
     let mut is_pec_tet = Vec::with_capacity(mesh.tets.len());
     for t in &mesh.tets {
         let mut s = *t;
@@ -2384,6 +2468,7 @@ fn assemble_mesh(
         let (e, pec) = model.at(c);
         tets.push(s);
         eps.push(e);
+        pml.push(model.in_pml(c));
         is_pec_tet.push(pec);
     }
     // The PEC solid (net) each node lies in or on, if any.
@@ -2429,7 +2514,7 @@ fn assemble_mesh(
         for a in 0..3 {
             for (side, b) in [(0, model.lo[a]), (1, model.hi[a])] {
                 if pts.iter().all(|p| (p[a] - b).abs() < tol)
-                    && model.walls[2 * a + side] == Wall::Pec
+                    && model.walls[2 * a + side].is_conductor()
                     && !in_port(a, side, m)
                 {
                     return true;
@@ -2568,6 +2653,7 @@ fn assemble_mesh(
     Ok(Assembled {
         tets,
         eps,
+        pml,
         dof,
         n,
         order,
@@ -3294,19 +3380,46 @@ fn solve_at(
         Vec::new()
     };
     let mut b = Vec::new();
-    let mut stiff = vec![0.0; nb * nb];
-    let mut mass = vec![0.0; nb * nb];
+    let mut stiff = vec![czero(); nb * nb];
+    let mut mass = vec![czero(); nb * nb];
     for (ti, s) in asm.tets.iter().enumerate() {
-        let geo = tet_geo(tet_nodes(mesh, s));
-        stiff.iter_mut().for_each(|v| *v = 0.0);
-        mass.iter_mut().for_each(|v| *v = 0.0);
+        let p = tet_nodes(mesh, s);
+        let geo = tet_geo(p);
+        stiff.iter_mut().for_each(|v| *v = czero());
+        mass.iter_mut().for_each(|v| *v = czero());
         for (l, wq) in &quad {
             basis(&geo.g, l, order, &mut b);
             let w = wq * geo.vol;
-            for a in 0..nb {
-                for c in 0..nb {
-                    stiff[a * nb + c] += w * dot(b[a].1, b[c].1);
-                    mass[a * nb + c] += w * dot(b[a].0, b[c].0);
+            if asm.pml[ti] {
+                // Uniaxial PML: curl term over Λ, mass term times Λ, with
+                // Λ = diag(sy sz / sx, sx sz / sy, sx sy / sz).
+                let x: [f64; 3] = std::array::from_fn(|i| (0..4).map(|j| l[j] * p[j][i]).sum());
+                let st = model.pml_stretch(x, k0);
+                let lam = [
+                    st[1] * st[2] / st[0],
+                    st[0] * st[2] / st[1],
+                    st[0] * st[1] / st[2],
+                ];
+                let inv = lam.map(|v| v.inv());
+                for a in 0..nb {
+                    for c in 0..nb {
+                        let (ea, ca) = b[a];
+                        let (ec, cc) = b[c];
+                        let (mut sv, mut mv) = (czero(), czero());
+                        for i in 0..3 {
+                            sv += inv[i] * (ca[i] * cc[i]);
+                            mv += lam[i] * (ea[i] * ec[i]);
+                        }
+                        stiff[a * nb + c] += sv * w;
+                        mass[a * nb + c] += mv * w;
+                    }
+                }
+            } else {
+                for a in 0..nb {
+                    for c in 0..nb {
+                        stiff[a * nb + c].re += w * dot(b[a].1, b[c].1);
+                        mass[a * nb + c].re += w * dot(b[a].0, b[c].0);
+                    }
                 }
             }
         }
@@ -3316,7 +3429,7 @@ fn solve_at(
             let Some(da) = d[a] else { continue };
             for c in 0..nb {
                 let Some(dc) = d[c] else { continue };
-                let v = c64::new(stiff[a * nb + c], 0.0) - ke * mass[a * nb + c];
+                let v = stiff[a * nb + c] - ke * mass[a * nb + c];
                 let k = trip.at(da, dc);
                 trip.val[k] += v;
                 if iter {
@@ -5012,6 +5125,13 @@ fn estimate(mesh: &Mesh, asm: &Assembled, sols: &[Vec<c64>], f_ghz: f64) -> Vec<
             eta[ts[1].0] += v;
         }
     }
+    // A PML's field is meant to die away, not to be resolved: its residual
+    // (the stretched equation, not this one) is no error to refine for.
+    for (ti, e) in eta.iter_mut().enumerate() {
+        if asm.pml[ti] {
+            *e = 0.0;
+        }
+    }
     eta
 }
 
@@ -6344,6 +6464,26 @@ mod tests {
         eprintln!("S11 {:?} S21 {:?} want {:?}", s[0], s[2], want);
         assert!(s[0].norm() < 0.05, "S11 {}", s[0].norm());
         assert!((s[2] - want).norm() < 0.05, "S21 {:?}", s[2]);
+    }
+
+    #[test]
+    fn pml_absorbs_waveguide_mode() {
+        // WR-90 at 10 GHz ending in a 15 mm PML (a third of λg) on a
+        // conductor: the wave goes in and does not come back.
+        let mut m = waveguide(22.86, 10.16, 40.0, None);
+        m.ports.truncate(1);
+        m.walls[5] = Wall::Pml(15.0 * MM);
+        let setup = Setup {
+            f_adapt: 10.0,
+            max_passes: 6,
+            max_unknowns: 60_000,
+            z_ref: None,
+            ..Setup::default()
+        };
+        let r = solve(&m, &setup, |_| true).unwrap();
+        let s11 = r.s[0][0].norm();
+        eprintln!("PML-terminated S11 {s11:.4}");
+        assert!(s11 < 0.06, "S11 {s11}");
     }
 
     #[test]

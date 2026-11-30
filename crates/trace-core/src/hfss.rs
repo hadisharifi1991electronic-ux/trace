@@ -535,7 +535,9 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
     for f in 0..6 {
         let (k, at) = (f / 2, if f % 2 == 0 { blo[f / 2] } else { bhi[f / 2] });
         match model.walls[f] {
-            Wall::Radiation => {
+            // A PML: HFSS's radiation boundary on the box face (the
+            // layer's space is plain air there).
+            Wall::Radiation | Wall::Pml(_) => {
                 let _ = writeln!(
                     w,
                     "oBnd.AssignRadiation([\"NAME:Rad_{}\", \"Faces:=\", faces_on({k}, {}), \"IsFssReference:=\", False, \"IsForPML:=\", False])",

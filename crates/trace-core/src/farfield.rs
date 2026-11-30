@@ -11,7 +11,7 @@
 //! |L_θ - η N_φ|²) / (32 π² η), N = ∫ J e^{jk r̂·r'} dS, L likewise with M
 //! (Balanis, ch. 12).
 
-use crate::fem3d::{FieldGrid, Model, Wall, C3};
+use crate::fem3d::{FieldGrid, Model, C3};
 use faer::c64;
 
 const C0: f64 = 299_792_458.0;
@@ -305,15 +305,16 @@ pub fn compute(
     let k0 = 2.0 * std::f64::consts::PI * g.f_ghz * 1e9 / C0;
     // The Huygens box: the model box two grid steps in on every side.
     let inset = 2.0 * h;
-    let lo: [f64; 3] = std::array::from_fn(|a| model.lo[a] + inset);
-    let hi: [f64; 3] = std::array::from_fn(|a| model.hi[a] - inset);
+    // (Inside a PML: on its inner face.)
+    let lo: [f64; 3] = std::array::from_fn(|a| model.lo[a] + inset + model.walls[2 * a].pml());
+    let hi: [f64; 3] = std::array::from_fn(|a| model.hi[a] - inset - model.walls[2 * a + 1].pml());
     if (0..3).any(|a| hi[a] <= lo[a]) {
         return Err("the model box is too small for a Huygens surface".into());
     }
     let mut pts: Vec<Pt> = Vec::new();
     for a in 0..3 {
         for side in 0..2 {
-            if model.walls[2 * a + side] != Wall::Radiation {
+            if !model.walls[2 * a + side].is_open() {
                 continue;
             }
             let (u, v) = match a {

@@ -243,8 +243,16 @@ Queued after the crossover, in this order (estimates at the pace of
    (2.410 vs 2.400 GHz). Edge- and coax-fed patches read ~1.7% high:
    next accuracy target, the feed/port region. Report:
    bench/make_report_1129.py -> Trace_validation_2026-11-29.pdf.
-2. A PML (or better absorbing boundary) in `fem3d`, so the air box can be
-   small: the first-order radiation wall needs about lambda/4 of air.
+2. PML (done 2026-11-30): `Wall::Pml(d)`, a uniaxial PML d thick inside
+   the box backed by PEC, s = 1 - j sigma (rho/d)^2 with sigma for
+   exp(-7) across and back; three grid cells across; not refined by the
+   estimator; the Huygens box sits inside it. CLI: `shrink=MM pml=MM`
+   (radiation walls without a port move in, then a PML outside). WR-90
+   into 15 mm of PML: S11 -45.5 dB (test pml_absorbs_waveguide_mode).
+   patch245 at 450k: 35 mm air + radiation wall 2.470 GHz -20.5 dB;
+   15 mm air + radiation 2.470 -18.0; 15 mm air + 12 mm PML 2.470 -23.4
+   (HFSS 2.4725 -27.5). Not yet: PML in the openEMS/HFSS exports (they
+   use their own radiation boundary there), a default on for antennas.
 3. Parametric antennas with starting dimensions from formulas, then FEM
    tuning: patch (inset and probe fed), dipole and monopole, PIFA, slot,
    maybe Vivaldi. `trace fem antenna <kind> key=value`, HFSS export.

@@ -629,6 +629,7 @@ fn parts(model: &Model) -> Vec<Part> {
         .map(|w| match w {
             Wall::Pec => "PEC",
             Wall::Radiation => "radiation",
+            Wall::Pml(_) => "PML",
         })
         .collect();
     let mut p = Part::new(

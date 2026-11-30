@@ -819,6 +819,64 @@ impl Antenna {
         }
     }
 
+    /// A dimension by name (booleans as 0 or 1).
+    pub fn get(&self, key: &str) -> Option<f64> {
+        Some(match (self, key) {
+            (Antenna::Stacked(a), k) => match k {
+                "er1" => a.er1,
+                "tand1" => a.tand1,
+                "h1" => a.h1,
+                "l1" => a.l1,
+                "w1" => a.w1,
+                "gap" => a.gap,
+                "er2" => a.er2,
+                "tand2" => a.tand2,
+                "h2" => a.h2,
+                "l2" => a.l2,
+                "w2" => a.w2,
+                "gnd" => a.gnd,
+                "feed" => a.feed,
+                "pin_r" => a.pin_r,
+                "ptfe_r" => a.ptfe_r,
+                "er_ptfe" => a.er_ptfe,
+                "coax" => a.coax,
+                "air" => a.air,
+                "sma" => a.sma as u8 as f64,
+                "parasitic" => a.parasitic as u8 as f64,
+                _ => return None,
+            },
+            (Antenna::Inset(a), k) => match k {
+                "er" => a.er,
+                "tand" => a.tand,
+                "h" => a.h,
+                "l" => a.l,
+                "w" => a.w,
+                "inset" => a.inset,
+                "gap" => a.gap,
+                "wf" => a.wf,
+                "lf" => a.lf,
+                "margin" => a.margin,
+                "air" => a.air,
+                _ => return None,
+            },
+            (Antenna::Dipole(a), k) => match k {
+                "len" => a.len,
+                "r" => a.r,
+                "gap" => a.gap,
+                "air" => a.air,
+                _ => return None,
+            },
+            (Antenna::Monopole(a), k) => match k {
+                "len" => a.len,
+                "r" => a.r,
+                "gap" => a.gap,
+                "gnd" => a.gnd,
+                "air" => a.air,
+                _ => return None,
+            },
+        })
+    }
+
     pub fn set(&mut self, key: &str, v: f64) -> bool {
         match self {
             Antenna::Stacked(a) => a.set(key, v),
@@ -883,6 +941,14 @@ mod tests {
             let a = Antenna::new(k, 2.45, 4.4, 0.02, 1.57).unwrap();
             let m = a.model().unwrap();
             assert_eq!(m.lumped.len(), 1, "{k}");
+        }
+        // Every key reads back what was set.
+        for k in Antenna::KINDS {
+            let mut a = Antenna::new(k, 2.45, 4.4, 0.02, 1.57).unwrap();
+            for key in a.keys() {
+                assert!(a.set(key, 1.0), "{k} {key}");
+                assert_eq!(a.get(key), Some(1.0), "{k} {key}");
+            }
         }
         let d = Dipole::for_freq(2.4);
         assert!((d.len - 56.8).abs() < 0.3, "{d:?}");

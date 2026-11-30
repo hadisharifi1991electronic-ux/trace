@@ -628,6 +628,9 @@ impl App {
                 if item(ui, true, "Smith chart…", "", "S11 of Touchstone files or of the last via solve on the impedance chart: Z, VSWR and return loss at markers") {
                     self.smith.open = true;
                 }
+                if item(ui, true, "Antenna…", "", "A patch, stacked patch, dipole or monopole from its starting dimensions, solved with the 3D FEM: S11, gain, pattern cuts, arrays, HFSS and openEMS scripts") {
+                    self.antenna.open = true;
+                }
                 if item(ui, true, "Pair cross-sections…", "", "Track widths and gaps on a layer that give the target Zdiff, ranked by loss") {
                     self.pairs.open = true;
                 }

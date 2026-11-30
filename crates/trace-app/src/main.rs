@@ -3,6 +3,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod antwin;
 mod autowin;
 mod bomwin;
 mod buswin;
@@ -128,6 +129,7 @@ pub struct App {
     view3d: view3d::View3d,
     /// The 3D model window for vias and cut-outs picked on the board.
     model3d: model3d::Model3dWindow,
+    antenna: antwin::AntennaWindow,
     /// View > 3D model of an area: the next drag on the board is the box.
     box3d: bool,
     /// The last box drawn on the board (mil) and where the board's context
@@ -250,6 +252,7 @@ impl App {
             mode3d: false,
             view3d: view3d::View3d::default(),
             model3d: Default::default(),
+            antenna: Default::default(),
             box3d: false,
             last_box: None,
             menu_at: None,
@@ -314,7 +317,10 @@ impl App {
         // `TRACE_OPEN=rules[:kind]` opens the rules editor at start (for
         // screenshots and tests).
         if let Ok(w) = std::env::var("TRACE_OPEN") {
-            if let Some(rest) = w.strip_prefix("symedit:") {
+            if let Some(rest) = w.strip_prefix("antenna:") {
+                // antenna:KIND:GHZ[:UNKNOWNS]: the Antenna window, solving.
+                app.antenna.open_spec(rest);
+            } else if let Some(rest) = w.strip_prefix("symedit:") {
                 // symedit:<library>[|component[|tab]]
                 let mut it = rest.split('|');
                 let path = it.next().unwrap_or_default();
@@ -3659,9 +3665,14 @@ impl eframe::App for App {
             self.thermal.show(ctx, &scene.board, self.selected);
             self.bus_sim.show(ctx, &scene.board);
             self.via.show(ctx, &scene.board, self.imp.stackup());
-            self.model3d.show(ctx);
             self.pairs.show(ctx, &scene.board, self.imp.stackup());
         }
+        // The antenna designer and the 3D model window need no board.
+        self.antenna.show(ctx);
+        if let Some((m, title, f)) = self.antenna.take_3d() {
+            self.model3d.set_model(m, &title, f);
+        }
+        self.model3d.show(ctx);
         // The Smith chart needs no board (Touchstone files alone).
         let via_curve = self.via.smith_curve();
         self.smith.show(ctx, via_curve);

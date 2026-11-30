@@ -1292,6 +1292,70 @@ impl Model {
         self.at(p).0
     }
 
+    /// The tetrahedra too big for the metal a lumped port drives (a
+    /// dipole's or monopole's rod): those over its box with an edge
+    /// longer than 2.5 times its smallest size.
+    fn thin_driven_metal(&self, mesh: &Mesh) -> Vec<bool> {
+        let tol = self.tol();
+        let boxes: Vec<([f64; 3], [f64; 3], f64)> = self
+            .solids
+            .iter()
+            .filter(|s| matches!(s.fill, Fill::Pec { .. }))
+            .map(|s| match s.shape {
+                Shape::Box { lo, hi } => {
+                    let d = (0..3).map(|a| hi[a] - lo[a]).fold(f64::MAX, f64::min);
+                    (lo, hi, d)
+                }
+                Shape::Cyl { axis, c, r, lo, hi } => {
+                    let (u, v) = others(axis);
+                    let (mut a, mut b) = ([0.0; 3], [0.0; 3]);
+                    a[axis] = lo;
+                    b[axis] = hi;
+                    a[u] = c[0] - r;
+                    b[u] = c[0] + r;
+                    a[v] = c[1] - r;
+                    b[v] = c[1] + r;
+                    (a, b, 2.0 * r)
+                }
+            })
+            .filter(|(lo, hi, _)| {
+                self.lumped.iter().any(|l| {
+                    let (u, v) = others(l.axis);
+                    let (mut pl, mut ph) = ([0.0; 3], [0.0; 3]);
+                    pl[l.axis] = l.z;
+                    ph[l.axis] = l.z;
+                    pl[u] = l.lo[0];
+                    ph[u] = l.hi[0];
+                    pl[v] = l.lo[1];
+                    ph[v] = l.hi[1];
+                    (0..3).all(|a| pl[a] <= hi[a] + tol && ph[a] >= lo[a] - tol)
+                })
+            })
+            .collect();
+        mesh.tets
+            .iter()
+            .map(|t| {
+                if boxes.is_empty() {
+                    return false;
+                }
+                let p = tet_nodes(mesh, t);
+                let lo: [f64; 3] =
+                    std::array::from_fn(|a| p.iter().map(|q| q[a]).fold(f64::MAX, f64::min));
+                let hi: [f64; 3] =
+                    std::array::from_fn(|a| p.iter().map(|q| q[a]).fold(f64::MIN, f64::max));
+                let mut edge = 0.0f64;
+                for i in 0..4 {
+                    for j in i + 1..4 {
+                        edge = edge.max(dot(sub(p[i], p[j]), sub(p[i], p[j])).sqrt());
+                    }
+                }
+                boxes.iter().any(|(bl, bh, d)| {
+                    edge > 2.5 * d && (0..3).all(|a| lo[a] <= bh[a] && hi[a] >= bl[a])
+                })
+            })
+            .collect()
+    }
+
     /// Is a point inside a PML (any wall's)?
     fn in_pml(&self, p: [f64; 3]) -> bool {
         (0..6).any(|f| {
@@ -5296,6 +5360,17 @@ pub fn solve(
     };
     model.snap_round(&mut mesh);
     model.facet_round(&mut mesh, 2 * max_tets);
+    // Metal a lumped port drives, thinner than the start mesh (a 0.5 mm
+    // dipole rod in a coarse start: no tetrahedron inside it, the port
+    // saw an open, S11 0 dB everywhere): refine about it first.
+    for _ in 0..16 {
+        let marked = model.thin_driven_metal(&mesh);
+        if !marked.iter().any(|&m| m) || mesh.tets.len() > 2 * max_tets {
+            break;
+        }
+        mesh.refine(&marked, &[]);
+        model.snap_round(&mut mesh);
+    }
     // The driven copper must be whole before any solve: when the start
     // ran short of room, refine the driven nets' own copper again with
     // the room the unknowns allow (most of it; the passes add little

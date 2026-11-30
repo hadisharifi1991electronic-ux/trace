@@ -271,7 +271,18 @@ Queued after the crossover, in this order (estimates at the pace of
    theta 26 (the element's pattern pulls it in), 15.7 dBi directivity,
    12.6 dBi gain. Not yet: mutual coupling (a solved sub-array or an
    embedded element pattern), array S-parameters.
-5. An Antenna window in the app: dimensions, S11, pattern plots, 3D view.
+5. Antenna window (done 2026-11-30, Tools > Antenna…, antwin.rs): kind,
+   frequency, laminate, dimensions; solve with optional tune; S11 plot,
+   dip and -10 dB band; gain, directivity, efficiency, beamwidths, polar
+   cuts phi 0/90; array (nx, ny, spacing, steering, taper); 3D model
+   (opens the 3D model window, now shown without a board); HFSS/openEMS
+   scripts, pattern page/CSV, Touchstone. TRACE_OPEN=antenna:KIND:GHZ[:N]
+   opens it solving. Checked in the app: a 2.4 GHz dipole solved at 150k
+   (dip 2.388 GHz -17.9 dB); the polar cuts and array part not looked at.
+   Solver fix found there: metal a lumped port drives thinner than the
+   start mesh (0.5 mm dipole rods at 150k) had no tetrahedra, the port
+   saw an open (S11 0 dB everywhere); now refined about it first (edges
+   under 2.5x its smallest size).
 
 Hadi's PC (3-4 GB free) limits solves to about 250k unknowns: small or
 high-frequency antennas here, large ones through the HFSS export.

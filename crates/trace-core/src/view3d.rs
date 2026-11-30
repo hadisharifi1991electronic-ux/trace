@@ -1042,7 +1042,7 @@ pub fn html(model: &Model, title: &str) -> String {
     VIEWER.replace("__TITLE__", &esc).replace("__GLB__", &data)
 }
 
-fn base64(b: &[u8]) -> String {
+pub(crate) fn base64(b: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut s = String::with_capacity(b.len().div_ceil(3) * 4);
     for c in b.chunks(3) {

@@ -28,7 +28,8 @@ USAGE:
                                                 openems=out.py: write it as an openEMS (FDTD) Python script instead
                                                 farfield=out.csv: the far field (gain, directivity, efficiency,
                                                 polarisation, beamwidths; HFSS's CSV layout); ff_step (deg, 2),
-                                                ff_f (GHz), ff_kind=gain|realized|dir|rhcp|lhcp, ff_ref=hfss.csv
+                                                ff_f (GHz), ff_kind=gain|realized|dir|rhcp|lhcp, ff_ref=hfss.csv,
+                                                ff_html=out.html (3D pattern round the model, polar cuts)
                                                 crossover: an X2AS-class SMT RF/DC crossover (5.08 mm, DC-6 GHz) on a
                                                 50 ohm microstrip test board, graded against the X2AS limits. Keys in
                                                 mm: body thick z_gnd z_strip w_strip w_end taper r_cast clear pcb_h
@@ -1392,9 +1393,9 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
         "crossover" => {
             // An X2AS-class SMT crossover on its test board; dimensions in
             // mm by name (trace_core::crossover::Crossover::KEYS).
-            const GENERIC: [&str; 17] = [
+            const GENERIC: [&str; 18] = [
                 "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
-                "refine", "openems", "farfield", "ff_step", "ff_ref", "ff_kind", "ff_f",
+                "refine", "openems", "farfield", "ff_step", "ff_ref", "ff_kind", "ff_f", "ff_html",
             ];
             let mut c = trace_core::crossover::Crossover::default();
             for (k, v) in &kv {
@@ -1415,9 +1416,10 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
             // A probe-fed (SMA) patch with a parasitic over it; dimensions
             // in mm by name (trace_core::antenna::StackedPatch::KEYS),
             // starting from the formulas for band=LO:HI GHz.
-            const GENERIC: [&str; 18] = [
+            const GENERIC: [&str; 19] = [
                 "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
-                "refine", "openems", "farfield", "ff_step", "ff_ref", "ff_kind", "ff_f", "band",
+                "refine", "openems", "farfield", "ff_step", "ff_ref", "ff_kind", "ff_f", "ff_html",
+                "band",
             ];
             let mut a = match kv.get("band") {
                 Some(b) => {
@@ -1588,6 +1590,7 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
         println!("wrote {o}");
     }
     if let Some(path) = kv.get("farfield") {
+        let kind_name = kind;
         let g = r
             .fields
             .as_ref()
@@ -1618,6 +1621,12 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
         print_farfield(&ff);
         std::fs::write(path, ff.csv(kind)).map_err(|e| format!("{path}: {e}"))?;
         println!("wrote {path}");
+        // ff_html=OUT.html: the 3D pattern round the model, polar cuts.
+        if let Some(h) = kv.get("ff_html") {
+            std::fs::write(h, ff.html(&format!("{kind_name} far field"), Some(&model)))
+                .map_err(|e| format!("{h}: {e}"))?;
+            println!("wrote {h} (interactive far field)");
+        }
         if let Some(rp) = kv.get("ff_ref") {
             let text = std::fs::read_to_string(rp).map_err(|e| format!("{rp}: {e}"))?;
             for l in trace_core::farfield::compare_csv(&ff, &text, kind)? {

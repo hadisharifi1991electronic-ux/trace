@@ -113,6 +113,138 @@ impl FarField {
         20.0 * (a / b).log10()
     }
 
+    /// Half-power beamwidth (degrees) in the plane `phi` (and phi + 180)
+    /// round its own peak; None when the cut has no half-power edges.
+    pub fn beamwidth(&self, phi: f64) -> Option<f64> {
+        let n = self.phi.len();
+        let j = self.phi.iter().position(|&p| (p - phi).abs() < 1e-6)?;
+        let jb = self
+            .phi
+            .iter()
+            .position(|&p| (p - (phi + 180.0) % 360.0).abs() < 1e-6);
+        let mut line: Vec<(f64, f64)> = Vec::new();
+        if let Some(jb) = jb {
+            for (i, t) in self.theta.iter().enumerate().rev() {
+                line.push((-t, self.u[i * n + jb]));
+            }
+        }
+        for (i, t) in self.theta.iter().enumerate() {
+            line.push((*t, self.u[i * n + j]));
+        }
+        let (im, um) = line
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1 .1.total_cmp(&b.1 .1))
+            .map(|(i, p)| (i, p.1))?;
+        let lo = (0..im).rev().find(|&i| line[i].1 < um / 2.0)?;
+        let hi = (im..line.len()).find(|&i| line[i].1 < um / 2.0)?;
+        Some(line[hi].0 - line[lo].0)
+    }
+
+    /// The interactive far-field page: the 3D pattern (round `model`'s
+    /// geometry when given), two polar cuts, the antenna's figures; gain,
+    /// realised gain, directivity and the θ, φ, RHCP and LHCP parts.
+    pub fn html(&self, title: &str, model: Option<&crate::fem3d::Model>) -> String {
+        let n = self.u.len();
+        let series = |f: &dyn Fn(usize) -> f64| -> String {
+            let v: Vec<String> = (0..n).map(|k| format!("{:.3}", db(f(k)))).collect();
+            format!("[{}]", v.join(","))
+        };
+        let values = [
+            ("Gain (dBi)", series(&|k| self.gain(k))),
+            ("Realised gain (dBi)", series(&|k| self.realised_gain(k))),
+            ("Directivity (dBi)", series(&|k| self.directivity(k))),
+            (
+                "Gain, theta part (dBi)",
+                series(&|k| self.gain(k) * self.pol_share(k, 0)),
+            ),
+            (
+                "Gain, phi part (dBi)",
+                series(&|k| self.gain(k) * self.pol_share(k, 1)),
+            ),
+            (
+                "Realised gain, RHCP (dBic)",
+                series(&|k| self.realised_gain(k) * self.pol_share(k, 2)),
+            ),
+            (
+                "Realised gain, LHCP (dBic)",
+                series(&|k| self.realised_gain(k) * self.pol_share(k, 3)),
+            ),
+        ];
+        let k = self.peak();
+        let np = self.phi.len();
+        let mut summary = vec![
+            (
+                "Peak direction".to_string(),
+                format!("theta {} phi {}", self.theta[k / np], self.phi[k % np]),
+            ),
+            (
+                "Directivity".into(),
+                format!("{:.2} dBi", db(self.directivity(k))),
+            ),
+            ("Gain".into(), format!("{:.2} dBi", db(self.gain(k)))),
+            (
+                "Realised gain".into(),
+                format!("{:.2} dBi", db(self.realised_gain(k))),
+            ),
+            (
+                "Radiation efficiency".into(),
+                format!("{:.1}%", 100.0 * self.efficiency()),
+            ),
+            (
+                "Axial ratio at the peak".into(),
+                format!("{:.1} dB", self.axial_ratio_db(k).min(99.0)),
+            ),
+        ];
+        if let Some(s) = self.s11 {
+            summary.push((
+                "|S11| here".into(),
+                format!("{:.1} dB", 20.0 * s.max(1e-9).log10()),
+            ));
+        }
+        for cut in [0.0, 90.0] {
+            summary.push((
+                format!("Beamwidth, phi {cut} plane"),
+                self.beamwidth(cut)
+                    .map_or("-".into(), |b| format!("{b:.0} deg")),
+            ));
+        }
+        let num = |v: &[f64]| {
+            v.iter()
+                .map(|x| format!("{x}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        let data = format!(
+            "{{\"f_ghz\":{},\"theta\":[{}],\"phi\":[{}],\"values\":{{{}}},\"summary\":[{}]}}",
+            self.f_ghz,
+            num(&self.theta),
+            num(&self.phi),
+            values
+                .iter()
+                .map(|(k, v)| format!("\"{}\":{}", esc(k), v))
+                .collect::<Vec<_>>()
+                .join(","),
+            summary
+                .iter()
+                .map(|(a, b)| format!("[\"{}\",\"{}\"]", esc(a), esc(b)))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        let glb = model.map_or(String::new(), |m| {
+            crate::view3d::base64(&crate::view3d::glb(m, title))
+        });
+        let t = title
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        include_str!("farfield.html")
+            .replace("__TITLE__", &t)
+            .replace("__DATA__", &data)
+            .replace("__GLB__", &glb)
+    }
+
     /// HFSS's export layout: Phi[deg],Theta[deg],Gain (dBi), one row per
     /// direction; `kind` 0 gain, 1 realised gain, 2 directivity, 3 RHCP
     /// realised gain, 4 LHCP realised gain.

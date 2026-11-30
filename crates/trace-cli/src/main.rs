@@ -22,7 +22,9 @@ USAGE:
                                                 formulas (patch_inset on er tand h, FR4 1.6 mm by default), any
                                                 dimension in mm by name; tune=N moves the resonant size until the
                                                 S11 dip sits on f (up to N solves); then the 3D FEM keys below
-                                                (farfield=, pml=, hfss=, openems=...)
+                                                (farfield=, pml=, hfss=, openems=...); with farfield=, array=NXxNY
+                                                [dx= dy= mm] [steer=THETA:PHI] [taper=uniform|cos|cos2] gives the
+                                                pattern of a planar array of the element
     trace fem <waveguide|microstrip|stripline|cpw|cpwg|crossover> [key=value ...] [-o out.s2p]
                                                 3D FEM (HFSS-style): adaptive tetrahedral mesh to dS, wave ports,
                                                 S-parameter sweep. Keys: w h len (mil), er tand, a b (mm, waveguide;
@@ -1410,10 +1412,10 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
         "crossover" => {
             // An X2AS-class SMT crossover on its test board; dimensions in
             // mm by name (trace_core::crossover::Crossover::KEYS).
-            const GENERIC: [&str; 20] = [
+            const GENERIC: [&str; 25] = [
                 "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
                 "refine", "openems", "farfield", "ff_step", "ff_ref", "ff_kind", "ff_f", "ff_html",
-                "pml", "shrink",
+                "pml", "shrink", "array", "dx", "dy", "steer", "taper",
             ];
             let mut c = trace_core::crossover::Crossover::default();
             for (k, v) in &kv {
@@ -1434,10 +1436,10 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
             // A probe-fed (SMA) patch with a parasitic over it; dimensions
             // in mm by name (trace_core::antenna::StackedPatch::KEYS),
             // starting from the formulas for band=LO:HI GHz.
-            const GENERIC: [&str; 21] = [
+            const GENERIC: [&str; 26] = [
                 "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
                 "refine", "openems", "farfield", "ff_step", "ff_ref", "ff_kind", "ff_f", "ff_html",
-                "band", "pml", "shrink",
+                "band", "pml", "shrink", "array", "dx", "dy", "steer", "taper",
             ];
             let mut a = match kv.get("band") {
                 Some(b) => {
@@ -1487,10 +1489,10 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
                     trace_core::antenna::Antenna::KINDS.join(", ")
                 )
             })?;
-            const GENERIC: [&str; 21] = [
+            const GENERIC: [&str; 26] = [
                 "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
                 "refine", "openems", "farfield", "ff_step", "ff_ref", "ff_kind", "ff_f", "ff_html",
-                "pml", "shrink", "tune",
+                "pml", "shrink", "tune", "array", "dx", "dy", "steer", "taper",
             ];
             for (k, v) in &kv {
                 if GENERIC.contains(k) {
@@ -1704,7 +1706,54 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
             .ok_or("no S-parameters")?;
         let s11 = r.s[k][0].norm();
         let step = num("ff_step", 2.0)?;
-        let ff = trace_core::farfield::compute(&model, g, Some(s11), step)?;
+        let mut ff = trace_core::farfield::compute(&model, g, Some(s11), step)?;
+        // array=NXxNY [dx dy mm, λ/2 by default] [steer=θ:φ] [taper=
+        // uniform|cos|cos2]: the pattern of a planar array of this element
+        // (pattern multiplication, no mutual coupling).
+        if let Some(a) = kv.get("array") {
+            use trace_core::farfield::{ArraySpec, Taper};
+            let (nx, ny) = a
+                .split_once(['x', 'X'])
+                .and_then(|(x, y)| Some((x.parse::<usize>().ok()?, y.parse::<usize>().ok()?)))
+                .filter(|&(x, y)| x >= 1 && y >= 1)
+                .ok_or("array=NXxNY, e.g. array=4x4")?;
+            let half = 299_792_458.0 / (ff.f_ghz * 1e9) / 2.0 * 1e3;
+            let steer = match kv.get("steer") {
+                Some(v) => {
+                    let p: Vec<f64> = v.split(':').filter_map(|x| x.parse().ok()).collect();
+                    if p.len() != 2 {
+                        return Err("steer=THETA:PHI (degrees)".into());
+                    }
+                    (p[0], p[1])
+                }
+                None => (0.0, 0.0),
+            };
+            let spec = ArraySpec {
+                nx,
+                ny,
+                dx: num("dx", half)? * 1e-3,
+                dy: num("dy", half)? * 1e-3,
+                steer,
+                taper: match kv.get("taper").copied().unwrap_or("uniform") {
+                    "uniform" => Taper::Uniform,
+                    "cos" | "cosine" => Taper::Cosine,
+                    "cos2" => Taper::Cosine2,
+                    o => return Err(format!("taper: uniform, cos or cos2, not {o}")),
+                },
+            };
+            println!(
+                "array {nx} x {ny}, spacing {:.2} x {:.2} mm, steered to theta {} phi {}, {:?} taper",
+                spec.dx * 1e3,
+                spec.dy * 1e3,
+                steer.0,
+                steer.1,
+                spec.taper
+            );
+            if spec.grating_lobe(ff.f_ghz) {
+                println!("Note: the spacing lets a grating lobe into real space at this steering");
+            }
+            ff = ff.array(&spec);
+        }
         let kind = match kv.get("ff_kind").copied().unwrap_or("gain") {
             "gain" => 0,
             "realized" | "realised" => 1,

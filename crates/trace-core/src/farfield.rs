@@ -272,6 +272,110 @@ impl FarField {
         }
         s
     }
+
+    /// The pattern of a planar array of this element (pattern
+    /// multiplication: the element's field times the array factor; the
+    /// isolated element, so mutual coupling is left out). Each element's
+    /// accepted power scales with its excitation's |w|², so the
+    /// efficiency stays the element's.
+    pub fn array(&self, a: &ArraySpec) -> FarField {
+        let k0 = 2.0 * std::f64::consts::PI * self.f_ghz * 1e9 / C0;
+        let w = a.weights(k0);
+        let pw: f64 = w.iter().map(|e| e.2.norm_sqr()).sum();
+        let n = self.phi.len();
+        let mut out = self.clone();
+        for (i, th) in self.theta.iter().enumerate() {
+            let st = th.to_radians().sin();
+            for (j, ph) in self.phi.iter().enumerate() {
+                let (u, v) = (st * ph.to_radians().cos(), st * ph.to_radians().sin());
+                let af: c64 = w
+                    .iter()
+                    .map(|&(x, y, c)| c * c64::from_polar(1.0, k0 * (x * u + y * v)))
+                    .sum();
+                let k = i * n + j;
+                out.u[k] = self.u[k] * af.norm_sqr();
+                out.e_theta[k] = self.e_theta[k] * af;
+                out.e_phi[k] = self.e_phi[k] * af;
+            }
+        }
+        let (dt, dp) = (
+            (self.theta[1] - self.theta[0]).to_radians(),
+            (360.0 / n as f64).to_radians(),
+        );
+        let nt = self.theta.len();
+        out.p_rad = 0.0;
+        for (i, th) in self.theta.iter().enumerate() {
+            let wt = if i == 0 || i == nt - 1 { 0.5 } else { 1.0 };
+            for j in 0..n {
+                out.p_rad += out.u[i * n + j] * th.to_radians().sin() * wt * dt * dp;
+            }
+        }
+        out.p_flux = self.p_flux * pw;
+        out.p_diel = self.p_diel * pw;
+        out
+    }
+}
+
+/// Amplitude taper across an array (per axis).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Taper {
+    Uniform,
+    /// Cosine on a pedestal: 0.5 + 0.5 cos (about -23 dB side lobes).
+    Cosine,
+    /// Cosine squared on a pedestal of 0.1 (lower lobes, wider beam).
+    Cosine2,
+}
+
+/// A planar array in the xy plane, centred on the element's origin.
+#[derive(Clone, Debug)]
+pub struct ArraySpec {
+    pub nx: usize,
+    pub ny: usize,
+    /// Element spacing (m).
+    pub dx: f64,
+    pub dy: f64,
+    /// Main beam toward (θ, φ) degrees, by progressive phase.
+    pub steer: (f64, f64),
+    pub taper: Taper,
+}
+
+impl ArraySpec {
+    /// Each element's position (m) and excitation.
+    pub fn weights(&self, k0: f64) -> Vec<(f64, f64, c64)> {
+        let amp = |i: usize, n: usize| -> f64 {
+            if n < 2 {
+                return 1.0;
+            }
+            // -1..1 across the aperture.
+            let t = 2.0 * i as f64 / (n - 1) as f64 - 1.0;
+            let c = (std::f64::consts::FRAC_PI_2 * t).cos();
+            match self.taper {
+                Taper::Uniform => 1.0,
+                Taper::Cosine => 0.5 + 0.5 * c,
+                Taper::Cosine2 => 0.1 + 0.9 * c * c,
+            }
+        };
+        let (st, sp) = (self.steer.0.to_radians(), self.steer.1.to_radians());
+        let (u0, v0) = (st.sin() * sp.cos(), st.sin() * sp.sin());
+        let mut w = Vec::with_capacity(self.nx * self.ny);
+        for ix in 0..self.nx {
+            for iy in 0..self.ny {
+                let x = (ix as f64 - (self.nx - 1) as f64 / 2.0) * self.dx;
+                let y = (iy as f64 - (self.ny - 1) as f64 / 2.0) * self.dy;
+                let a = amp(ix, self.nx) * amp(iy, self.ny);
+                w.push((x, y, c64::from_polar(a, -k0 * (x * u0 + y * v0))));
+            }
+        }
+        w
+    }
+
+    /// Does a grating lobe come into real space (spacing over
+    /// λ / (1 + sin θ0) along an axis with more than one element)?
+    pub fn grating_lobe(&self, f_ghz: f64) -> bool {
+        let lam = C0 / (f_ghz * 1e9);
+        let lim = lam / (1.0 + self.steer.0.to_radians().sin().abs());
+        (self.nx > 1 && self.dx > lim + 1e-12) || (self.ny > 1 && self.dy > lim + 1e-12)
+    }
 }
 
 pub fn db(v: f64) -> f64 {
@@ -555,6 +659,84 @@ pub fn compare_csv(ff: &FarField, text: &str, kind: usize) -> Result<Vec<String>
 mod tests {
     use super::*;
     use crate::fem3d::{Model, Wall};
+
+    /// An isotropic element, 1 W, on a 1-degree grid at 3 GHz.
+    fn isotropic() -> FarField {
+        let theta: Vec<f64> = (0..=180).map(|i| i as f64).collect();
+        let phi: Vec<f64> = (0..360).map(|j| j as f64).collect();
+        let n = theta.len() * phi.len();
+        FarField {
+            f_ghz: 3.0,
+            theta,
+            phi,
+            u: vec![1.0 / (4.0 * std::f64::consts::PI); n],
+            e_theta: vec![c64::new(1.0, 0.0); n],
+            e_phi: vec![czero(); n],
+            p_rad: 1.0,
+            p_flux: 1.0,
+            p_diel: 0.0,
+            s11: None,
+            points: 0,
+        }
+    }
+
+    #[test]
+    fn array_factor_matches_theory() {
+        let lam = C0 / 3e9;
+        let el = isotropic();
+        // Broadside, N isotropic elements λ/2 apart: directivity N.
+        let mut a = ArraySpec {
+            nx: 4,
+            ny: 1,
+            dx: lam / 2.0,
+            dy: lam / 2.0,
+            steer: (0.0, 0.0),
+            taper: Taper::Uniform,
+        };
+        let ff = el.array(&a);
+        let d = ff.directivity(ff.peak());
+        assert!((d - 4.0).abs() < 0.05, "4-element directivity {d}");
+        assert!((ff.efficiency() - 1.0).abs() < 1e-9);
+        // 4 x 4 isotropic (radiating both ways): between N = 16 and the
+        // two-sided aperture's 2π A / λ² = 25.
+        a.ny = 4;
+        let ff = el.array(&a);
+        let d = ff.directivity(ff.peak());
+        assert!(d > 18.0 && d < 25.0, "16-element directivity {d}");
+        // Steered to theta 30 in the phi = 0 plane: the peak follows.
+        a.steer = (30.0, 0.0);
+        let ff = el.array(&a);
+        // (Isotropic elements beam the same way out of the back too: θ
+        // 30 and its mirror 150 are both the peak.)
+        let n = ff.phi.len();
+        let top = ff.u[ff.peak()];
+        assert!(
+            ff.u[30 * n] > 0.999 * top,
+            "theta 30: {} of {top}",
+            ff.u[30 * n]
+        );
+        assert!(ff.u[n] < 0.5 * top && ff.u[30 * n + 90] < 0.5 * top);
+        assert!(!a.grating_lobe(3.0));
+        a.dx = lam;
+        assert!(a.grating_lobe(3.0));
+        // A cosine taper lowers the side lobes of a broadside 8 x 1.
+        let side = |t: Taper| {
+            let ff = el.array(&ArraySpec {
+                nx: 8,
+                ny: 1,
+                dx: lam / 2.0,
+                dy: lam / 2.0,
+                steer: (0.0, 0.0),
+                taper: t,
+            });
+            // phi = 0 cut beyond the main lobe (first null at 14.5 deg).
+            let peak = ff.u[0];
+            (20..=90).map(|i| ff.u[i * n]).fold(0.0f64, f64::max) / peak
+        };
+        let (su, sc) = (side(Taper::Uniform), side(Taper::Cosine));
+        assert!(db(su) > -14.0 && db(su) < -12.0, "uniform {}", db(su));
+        assert!(db(sc) < db(su) - 6.0, "cosine {}", db(sc));
+    }
 
     /// A small z-directed electric dipole at the box's centre, its exact
     /// fields sampled on a grid: directivity 1.5 (1.76 dBi), the radiated

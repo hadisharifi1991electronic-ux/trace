@@ -262,8 +262,15 @@ Queued after the crossover, in this order (estimates at the pace of
    (-7 dB: its 1 mm gap port), probe patch 2.300. tune=N rescales the
    resonant size by f_dip/f: the probe patch reached 2.450 GHz in 2
    solves (-14.6 dB; the probe position is not tuned yet).
-4. Arrays: array factor with spacing and phasing, and the pattern from the
-   solved element.
+4. Arrays (done 2026-11-30): `FarField::array(&ArraySpec)`, pattern
+   multiplication of the solved (isolated) element by a planar array
+   factor: nx x ny, dx dy, steer (theta, phi) by progressive phase,
+   taper uniform/cos/cos2, grating-lobe note; efficiency stays the
+   element's. CLI: farfield=... array=4x4 [dx= dy= mm] [steer=30:0]
+   [taper=cos]. 4x4 FR4 inset patches at 2.45 GHz steered to 30: peak
+   theta 26 (the element's pattern pulls it in), 15.7 dBi directivity,
+   12.6 dBi gain. Not yet: mutual coupling (a solved sub-array or an
+   embedded element pattern), array S-parameters.
 5. An Antenna window in the app: dimensions, S11, pattern plots, 3D view.
 
 Hadi's PC (3-4 GB free) limits solves to about 250k unknowns: small or

@@ -1332,14 +1332,6 @@ fn pairs(file: &str, max_skew: &str) -> Res {
     Ok(())
 }
 
-/// The S11 return loss (dB, positive) at each frequency of a solve.
-fn return_loss(r: &trace_core::fem3d::Solution) -> Vec<(f64, f64)> {
-    r.f.iter()
-        .zip(&r.s)
-        .map(|(f, s)| (*f, -20.0 * s[0].norm().max(1e-9).log10()))
-        .collect()
-}
-
 /// trace optimize antenna KIND f=GHZ band=LO:HI vary=KEY:LO:HI[:STEP],...
 /// [method=bo|nm|cmaes|ga|pso|pattern] [budget=N] [two=1] [maxdof=N]
 /// [seed=N] [KEY=mm ...]: maximises the worst return loss over the band
@@ -1430,13 +1422,11 @@ fn optimize_antenna(kind: &str, rest: &[&str]) -> Result<(), String> {
     let budget = num("budget", 30.0)? as usize;
     let two = num("two", 0.0)? != 0.0;
     let (blo, bhi) = (band[0], band[1]);
-    let margin = 0.08 * (blo + bhi) / 2.0;
-    let n = (((bhi - blo + 2.0 * margin) / 0.025).round() as usize).max(8) + 1;
+    let sweep = trace_core::antenna::band_sweep(blo, bhi);
+    let (n, s0, s1) = (sweep.len(), sweep[0], sweep[sweep.len() - 1]);
     let setup = trace_core::fem3d::Setup {
         f_adapt: (blo + bhi) / 2.0,
-        sweep: (0..n)
-            .map(|i| blo - margin + (bhi - blo + 2.0 * margin) * i as f64 / (n - 1) as f64)
-            .collect(),
+        sweep,
         max_unknowns: num("maxdof", 350_000.0)? as usize,
         max_passes: num("passes", 10.0)? as usize,
         ..trace_core::fem3d::Setup::default()
@@ -1480,40 +1470,16 @@ fn optimize_antenna(kind: &str, rest: &[&str]) -> Result<(), String> {
                 return Some(-50.0);
             }
         };
-        let rl = return_loss(&r);
-        let inb: Vec<f64> = rl
-            .iter()
-            .filter(|q| q.0 >= blo - 1e-9 && q.0 <= bhi + 1e-9)
-            .map(|q| q.1)
-            .collect();
-        if inb.is_empty() {
+        let Some(sc) = trace_core::antenna::band_score(&r, blo, bhi, two) else {
             return Some(-50.0);
-        }
-        let worst = inb.iter().cloned().fold(f64::MAX, f64::min);
-        let mean = inb.iter().sum::<f64>() / inb.len() as f64;
-        // Resonances: return-loss peaks over 8 dB.
-        let res: Vec<(f64, f64)> = (1..rl.len().saturating_sub(1))
-            .filter(|&i| rl[i].1 >= 8.0 && rl[i].1 >= rl[i - 1].1 && rl[i].1 >= rl[i + 1].1)
-            .map(|i| rl[i])
-            .collect();
-        let mut y = worst + 0.2 * mean;
-        if two {
-            let near: Vec<f64> = res
-                .iter()
-                .map(|q| q.0)
-                .filter(|&f| f >= blo - margin && f <= bhi + margin)
-                .collect();
-            let spread = near.iter().cloned().fold(f64::MIN, f64::max)
-                - near.iter().cloned().fold(f64::MAX, f64::min);
-            if near.len() >= 2 && spread >= 0.35 * (bhi - blo) {
-                y += 3.0;
-            } else if near.len() <= 1 {
-                y -= 3.0;
-            }
-        }
+        };
+        let y = sc.value;
         println!(
-            "{count:3} {dims}: worst {worst:.2} dB, mean {mean:.2} dB, resonances [{}], objective {y:.2} ({:.0} s)",
-            res.iter()
+            "{count:3} {dims}: worst {:.2} dB, mean {:.2} dB, resonances [{}], objective {y:.2} ({:.0} s)",
+            sc.worst,
+            sc.mean,
+            sc.resonances
+                .iter()
                 .map(|q| format!("{:.3} GHz {:.0} dB", q.0, q.1))
                 .collect::<Vec<_>>()
                 .join(", "),
@@ -1541,8 +1507,8 @@ fn optimize_antenna(kind: &str, rest: &[&str]) -> Result<(), String> {
         "best after {} solves: {best} (objective {:.2})\nsee it: trace fem antenna {kind} f={f0} {best} sweep={:.3}:{:.3}:{n} farfield=ff.csv ff_html=ff.html -o best.s1p",
         o.history.len(),
         o.best.value,
-        blo - margin,
-        bhi + margin
+        s0,
+        s1
     );
     Ok(())
 }

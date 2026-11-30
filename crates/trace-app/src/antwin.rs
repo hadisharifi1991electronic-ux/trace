@@ -6,9 +6,10 @@
 use eframe::egui::{self, Color32, Stroke};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use trace_core::antenna::Antenna;
+use trace_core::antenna::{band_score, band_sweep, Antenna};
 use trace_core::farfield::{self, db, ArraySpec, FarField, Taper};
 use trace_core::fem3d::{self, Model, Solution};
+use trace_core::optimize::{self, Method, Space};
 
 const C0: f64 = 299_792_458.0;
 
@@ -53,6 +54,41 @@ pub struct AntennaWindow {
     to_3d: Option<(Model, String, f64)>,
     /// Solve on the next frame (`TRACE_OPEN=antenna:...`).
     autostart: bool,
+    opt: Opt,
+    /// Optimise this dimension on the next frame (tests).
+    opt_key: Option<String>,
+}
+
+/// The Optimise section: method, budget, band, what to vary.
+struct Opt {
+    method: Method,
+    budget: usize,
+    band: (f64, f64),
+    two: bool,
+    /// Per dimension: varied, and its limits (mm).
+    vary: Vec<(String, bool, f64, f64)>,
+    run: Option<OptRun>,
+    /// One line per solve.
+    log: Arc<Mutex<Vec<String>>>,
+}
+
+struct OptRun {
+    rx: mpsc::Receiver<Result<Antenna, String>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Opt {
+    fn new() -> Opt {
+        Opt {
+            method: Method::Bayes,
+            budget: 20,
+            band: (0.0, 0.0),
+            two: false,
+            vary: Vec::new(),
+            run: None,
+            log: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
 }
 
 impl Default for AntennaWindow {
@@ -81,6 +117,8 @@ impl Default for AntennaWindow {
             note: None,
             to_3d: None,
             autostart: false,
+            opt: Opt::new(),
+            opt_key: None,
         }
     }
 }
@@ -109,7 +147,17 @@ impl AntennaWindow {
         }
         self.restart();
         self.open = true;
-        self.autostart = true;
+        // KIND:GHZ:N:opt=KEY:BUDGET optimises KEY (±10%) instead.
+        if let Some((key, budget)) = it
+            .next()
+            .and_then(|o| o.strip_prefix("opt="))
+            .and_then(|o| o.split_once(','))
+        {
+            self.opt.budget = budget.parse().unwrap_or(4);
+            self.opt_key = Some(key.to_string());
+        } else {
+            self.autostart = true;
+        }
     }
 
     fn kind_name(&self) -> &'static str {
@@ -131,6 +179,24 @@ impl AntennaWindow {
         }
         if std::mem::take(&mut self.autostart) {
             self.start(ctx);
+        }
+        if let Some(r) = &self.opt.run {
+            match r.rx.try_recv() {
+                Ok(Ok(best)) => {
+                    // Show the best design solved in full.
+                    self.ant = best;
+                    self.opt.run = None;
+                    self.start(ctx);
+                }
+                Ok(Err(e)) => {
+                    self.note = Some(e);
+                    self.opt.run = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(500))
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.opt.run = None,
+            }
         }
         if let Some(r) = &self.run {
             match r.rx.try_recv() {
@@ -183,7 +249,7 @@ impl AntennaWindow {
     }
 
     fn body(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let busy = self.run.is_some();
+        let busy = self.run.is_some() || self.opt.run.is_some();
         ui.horizontal_wrapped(|ui| {
             ui.label("Kind");
             let before = self.kind;
@@ -299,6 +365,7 @@ impl AntennaWindow {
                 }
             }
         });
+        self.optimise_ui(ui, ctx);
         if let Some(n) = &self.note {
             ui.colored_label(Color32::from_rgb(230, 120, 100), n);
         }
@@ -462,6 +529,225 @@ impl AntennaWindow {
         });
     }
 
+    fn optimise_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        // The dimensions offered, kept per kind: ±10% about the current.
+        let keys = self.ant.keys();
+        if self.opt.vary.len() != keys.len()
+            || self.opt.vary.iter().zip(keys).any(|(v, k)| v.0 != *k)
+        {
+            self.opt.vary = keys
+                .iter()
+                .map(|k| {
+                    let v = self.ant.get(k).unwrap_or(0.0);
+                    (k.to_string(), false, r2(v * 0.9), r2(v * 1.1))
+                })
+                .collect();
+        }
+        if self.opt.band.1 <= self.opt.band.0 {
+            self.opt.band = (r2(self.f_ghz * 0.97), r2(self.f_ghz * 1.03));
+        }
+        let busy = self.opt.run.is_some() || self.run.is_some();
+        if self.opt_key.is_some() && !busy {
+            self.optimise(ctx);
+        }
+        egui::CollapsingHeader::new("Optimise")
+            .default_open(self.opt.run.is_some())
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    egui::ComboBox::from_id_salt("ant-opt-method")
+                        .selected_text(self.opt.method.name())
+                        .show_ui(ui, |ui| {
+                            for m in Method::ALL {
+                                ui.selectable_value(&mut self.opt.method, m, m.name());
+                            }
+                        });
+                    ui.add(
+                        egui::DragValue::new(&mut self.opt.budget)
+                            .range(2..=500)
+                            .prefix("up to ")
+                            .suffix(" solves"),
+                    );
+                    ui.label("band");
+                    ui.add(
+                        egui::DragValue::new(&mut self.opt.band.0)
+                            .speed(0.01)
+                            .suffix(" GHz"),
+                    );
+                    ui.label("to");
+                    ui.add(
+                        egui::DragValue::new(&mut self.opt.band.1)
+                            .speed(0.01)
+                            .suffix(" GHz"),
+                    );
+                    ui.checkbox(&mut self.opt.two, "two resonances")
+                        .on_hover_text(
+                            "Reward designs with two S11 resonances spread over the band \
+                         (stacked patches)",
+                        );
+                });
+                ui.weak(
+                    "Maximises the worst return loss over the band (plus a fifth of its mean). \
+                     Tick the dimensions to vary and set their limits (mm).",
+                );
+                egui::Grid::new("ant-opt-vary")
+                    .num_columns(8)
+                    .show(ui, |ui| {
+                        for (i, (k, on, lo, hi)) in self.opt.vary.iter_mut().enumerate() {
+                            if matches!(k.as_str(), "sma" | "parasitic") {
+                                continue;
+                            }
+                            ui.checkbox(on, k.as_str());
+                            if *on {
+                                ui.add(egui::DragValue::new(lo).speed(0.05).max_decimals(2));
+                                ui.add(egui::DragValue::new(hi).speed(0.05).max_decimals(2));
+                            } else {
+                                ui.label("");
+                                ui.label("");
+                            }
+                            if i % 2 == 1 {
+                                ui.end_row();
+                            }
+                        }
+                    });
+                ui.horizontal(|ui| {
+                    let any = self.opt.vary.iter().any(|v| v.1 && v.3 > v.2);
+                    if ui
+                        .add_enabled(!busy && any, egui::Button::new("Optimise"))
+                        .clicked()
+                    {
+                        self.optimise(ctx);
+                    }
+                    if let Some(r) = &self.opt.run {
+                        ui.spinner();
+                        if ui.button("Stop").clicked() {
+                            r.stop.store(true, Ordering::Relaxed);
+                        }
+                    }
+                });
+                if let Ok(log) = self.opt.log.lock() {
+                    for l in log.iter().rev().take(12) {
+                        ui.weak(l.as_str());
+                    }
+                }
+            });
+    }
+
+    fn optimise(&mut self, ctx: &egui::Context) {
+        if let Some(k) = self.opt_key.take() {
+            for v in self.opt.vary.iter_mut() {
+                v.1 = v.0 == k;
+            }
+        }
+        let chosen: Vec<&(String, bool, f64, f64)> =
+            self.opt.vary.iter().filter(|v| v.1 && v.3 > v.2).collect();
+        let space = Space {
+            names: chosen.iter().map(|v| v.0.clone()).collect(),
+            lo: chosen.iter().map(|v| v.2).collect(),
+            hi: chosen.iter().map(|v| v.3).collect(),
+            step: vec![0.05; chosen.len()],
+        };
+        let start: Vec<f64> = space
+            .names
+            .iter()
+            .map(|k| self.ant.get(k).unwrap_or(0.0))
+            .collect();
+        let (base, method, budget, (lo, hi), two) = (
+            self.ant,
+            self.opt.method,
+            self.opt.budget,
+            self.opt.band,
+            self.opt.two,
+        );
+        let setup = fem3d::Setup {
+            f_adapt: (lo + hi) / 2.0,
+            sweep: band_sweep(lo, hi),
+            max_unknowns: self.dof,
+            ..fem3d::Setup::default()
+        };
+        let log = self.opt.log.clone();
+        if let Ok(mut l) = log.lock() {
+            l.clear();
+        }
+        let (tx, rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (s2, c) = (stop.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let mut count = 0;
+            let mut objective = |p: &[f64]| -> Option<f64> {
+                if s2.load(Ordering::Relaxed) {
+                    return None;
+                }
+                count += 1;
+                let mut a = base;
+                for (k, v) in space.names.iter().zip(p) {
+                    a.set(k, *v);
+                }
+                let dims = space
+                    .names
+                    .iter()
+                    .zip(p)
+                    .map(|(k, v)| format!("{k} {v:.2}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let r = a
+                    .model()
+                    .and_then(|m| fem3d::solve(&m, &setup, |_| !s2.load(Ordering::Relaxed)));
+                let line = match r.as_ref().ok().and_then(|r| band_score(r, lo, hi, two)) {
+                    Some(sc) => {
+                        let res = sc
+                            .resonances
+                            .iter()
+                            .map(|q| format!("{:.3}", q.0))
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        (
+                            format!(
+                                "{count}: {dims}: worst {:.1} dB, mean {:.1} dB, dips at [{res}] GHz, score {:.2}",
+                                sc.worst, sc.mean, sc.value
+                            ),
+                            sc.value,
+                        )
+                    }
+                    None if s2.load(Ordering::Relaxed) => return None,
+                    None => (
+                        format!("{count}: {dims}: {}", r.err().unwrap_or_default()),
+                        -50.0,
+                    ),
+                };
+                if let Ok(mut l) = log.lock() {
+                    l.push(line.0);
+                }
+                c.request_repaint();
+                Some(line.1)
+            };
+            let o = optimize::run(
+                method,
+                &space,
+                Some(&start),
+                &[],
+                budget,
+                11,
+                &mut objective,
+            );
+            let mut best = base;
+            for (k, v) in space.names.iter().zip(&o.best.params) {
+                best.set(k, *v);
+            }
+            if let Ok(mut l) = log.lock() {
+                l.push(format!(
+                    "best after {} solves (score {:.2}): {}",
+                    o.history.len(),
+                    o.best.value,
+                    best.describe()
+                ));
+            }
+            let _ = tx.send(Ok(best));
+            c.request_repaint();
+        });
+        self.note = None;
+        self.opt.run = Some(OptRun { rx, stop });
+    }
+
     fn start(&mut self, ctx: &egui::Context) {
         let (ant, f, dof, tune) = (self.ant, self.f_ghz, self.dof, self.tune);
         let (tx, rx) = mpsc::channel();
@@ -517,6 +803,11 @@ impl AntennaWindow {
         self.note = None;
         self.run = Some(Run { rx, line, stop });
     }
+}
+
+/// Rounds to 0.01.
+fn r2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
 }
 
 fn label(kind: &str) -> &'static str {

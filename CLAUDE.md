@@ -176,7 +176,9 @@ first, desktop first. Planning notes from earlier work are in PR #1
    solve cap (methods circling seen designs hung). CLI: `trace optimize
    antenna KIND f= band=LO:HI vary=KEY:LO:HI[:STEP],... [method=]
    [budget=] [two=1]`. Dipole check: 6 solves, best len 56.8 (the
-   formula's). Not yet in the Antenna window.
+   formula's). In the Antenna window too (Optimise: method, budget, band,
+   dimensions with limits, two resonances; the best is solved in full
+   at the end); TRACE_OPEN=antenna:KIND:GHZ:N:opt=KEY,BUDGET tries it.
 
 Then, from the README's "Limits to know" (Hadi, 2026-11-28), in this
 order first:

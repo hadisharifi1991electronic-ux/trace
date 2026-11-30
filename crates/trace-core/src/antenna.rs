@@ -733,6 +733,74 @@ pub enum Antenna {
     Monopole(Monopole),
 }
 
+/// How well an antenna covers a band: from one S11 sweep.
+#[derive(Clone, Debug)]
+pub struct BandScore {
+    /// Worst and mean return loss (dB, positive) over the band.
+    pub worst: f64,
+    pub mean: f64,
+    /// Return-loss peaks over 8 dB (GHz, dB) in the sweep.
+    pub resonances: Vec<(f64, f64)>,
+    /// worst + mean / 5, with ±3 for two resonances spread over the band
+    /// (or only one) when two are wanted.
+    pub value: f64,
+}
+
+/// The sweep for scoring a band: 8% beyond it each side, 25 MHz steps.
+pub fn band_sweep(lo: f64, hi: f64) -> Vec<f64> {
+    let m = 0.08 * (lo + hi) / 2.0;
+    let n = (((hi - lo + 2.0 * m) / 0.025).round() as usize).max(8) + 1;
+    (0..n)
+        .map(|i| lo - m + (hi - lo + 2.0 * m) * i as f64 / (n - 1) as f64)
+        .collect()
+}
+
+/// Scores a solved sweep against the band `lo`..`hi` GHz.
+pub fn band_score(sol: &fem3d::Solution, lo: f64, hi: f64, two: bool) -> Option<BandScore> {
+    let rl: Vec<(f64, f64)> = sol
+        .f
+        .iter()
+        .zip(&sol.s)
+        .map(|(f, s)| (*f, -20.0 * s[0].norm().max(1e-9).log10()))
+        .collect();
+    let inb: Vec<f64> = rl
+        .iter()
+        .filter(|q| q.0 >= lo - 1e-9 && q.0 <= hi + 1e-9)
+        .map(|q| q.1)
+        .collect();
+    if inb.is_empty() {
+        return None;
+    }
+    let worst = inb.iter().cloned().fold(f64::MAX, f64::min);
+    let mean = inb.iter().sum::<f64>() / inb.len() as f64;
+    let resonances: Vec<(f64, f64)> = (1..rl.len().saturating_sub(1))
+        .filter(|&i| rl[i].1 >= 8.0 && rl[i].1 >= rl[i - 1].1 && rl[i].1 >= rl[i + 1].1)
+        .map(|i| rl[i])
+        .collect();
+    let mut value = worst + 0.2 * mean;
+    if two {
+        let m = 0.08 * (lo + hi) / 2.0;
+        let near: Vec<f64> = resonances
+            .iter()
+            .map(|q| q.0)
+            .filter(|&f| f >= lo - m && f <= hi + m)
+            .collect();
+        let spread = near.iter().cloned().fold(f64::MIN, f64::max)
+            - near.iter().cloned().fold(f64::MAX, f64::min);
+        if near.len() >= 2 && spread >= 0.35 * (hi - lo) {
+            value += 3.0;
+        } else if near.len() <= 1 {
+            value -= 3.0;
+        }
+    }
+    Some(BandScore {
+        worst,
+        mean,
+        resonances,
+        value,
+    })
+}
+
 impl Antenna {
     /// Scales the resonant size(s) by `k` (a patch's length, its inset
     /// or probe with it; a parasitic's length too; a rod's length).

@@ -1694,6 +1694,13 @@ impl Model {
                 if carved(ci, p) {
                     continue;
                 }
+                // Not a node of a lumped port: moved, the port's edge left
+                // the metal it ends on (an SMA's port reaching 0.15 mm into
+                // its shell pulled onto the PTFE's radius: the feed read
+                // open, S11 0 dB, in any start mesh built coarse).
+                if self.lumped.iter().any(|l| l.holds(p, tol)) {
+                    continue;
+                }
                 if best[n].is_none_or(|b| d < b.1) {
                     best[n] = Some((ci, d));
                 }

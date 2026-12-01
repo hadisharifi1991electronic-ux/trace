@@ -361,7 +361,8 @@ impl StackedPatch {
             };
             for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
                 let (x, y) = (sx * at, sy * at);
-                solids.push(post(x, y, c.standoff_r, -2.0, 0.0));
+                // Head (as thick as the SMA's flange), spacer, nut, screw.
+                solids.push(post(x, y, c.standoff_r, -1.6, 0.0));
                 solids.push(post(x, y, c.standoff_r, c.h1, z_par));
                 solids.push(post(x, y, c.standoff_r, top, top + 2.4));
                 solids.push(post(x, y, c.screw_r, 0.0, top));

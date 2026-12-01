@@ -27,7 +27,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use crate::fem3d::{Fill, Mode, Model, Port, Setup, Shape, Sheet, Wall};
+use crate::fem3d::{Fill, Mode, Model, Port, Setup, Shape, Sheet, Solid, Wall};
 
 /// The script, and what the export assumed or could not carry over.
 #[derive(Clone, Debug)]
@@ -404,7 +404,18 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
         })
         .collect();
     let (blo, bhi) = (model.lo, model.hi);
-    let names: Vec<String> = (0..model.solids.len()).map(|i| format!("S{i}")).collect();
+    // Readable names: what each solid is, numbered by kind.
+    let mut count: BTreeMap<&str, usize> = BTreeMap::new();
+    let names: Vec<String> = model
+        .solids
+        .iter()
+        .map(|s| {
+            let kind = solid_kind(s);
+            let n = count.entry(kind).or_insert(0);
+            *n += 1;
+            format!("{kind}{n}")
+        })
+        .collect();
     let pec_mat = if model.copper.is_some() {
         "copper"
     } else {
@@ -431,11 +442,12 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
             Fill::Pec { .. } => (pec_mat.to_string(), false),
         };
         let solve = if solve { "True" } else { "False" };
+        let (col, tr) = look(s);
         match s.shape {
             Shape::Box { .. } => {
                 let _ = writeln!(
                     w,
-                    "box(\"{}\", {}, {}, \"{mat}\", {solve})",
+                    "box(\"{}\", {}, {}, \"{mat}\", {solve}, \"{col}\", {tr})",
                     names[i],
                     pt(lo),
                     pt([hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]])
@@ -451,7 +463,7 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
                 let base = lift(axis, a0.min(a1), c);
                 let _ = writeln!(
                     w,
-                    "cyl(\"{}\", \"{}\", {}, {}, {}, \"{mat}\", {solve})",
+                    "cyl(\"{}\", \"{}\", {}, {}, {}, \"{mat}\", {solve}, \"{col}\", {tr})",
                     names[i],
                     ["X", "Y", "Z"][axis],
                     pt(base),
@@ -484,7 +496,7 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
         .collect();
     let _ = writeln!(
         w,
-        "box(\"Region\", {}, {}, \"{bg}\", True)",
+        "box(\"Region\", {}, {}, \"{bg}\", True, \"{AIR}\", 0.95)",
         pt(blo),
         pt([bhi[0] - blo[0], bhi[1] - blo[1], bhi[2] - blo[2]])
     );
@@ -497,7 +509,11 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
     let _ = writeln!(w, "# Copper sheets (zero thickness)");
     let mut by_net: BTreeMap<u32, Vec<String>> = BTreeMap::new();
     for (i, s) in model.sheets.iter().enumerate() {
-        let name = format!("C{i}_net{}", s.net);
+        let name = if s.net == 0 {
+            format!("Ground{}", i + 1)
+        } else {
+            format!("Copper{}_net{}", i + 1, s.net)
+        };
         write_sheet(w, &name, s);
         by_net.entry(s.net).or_default().push(name);
     }
@@ -579,7 +595,11 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
         let at = if p.high { bhi[p.axis] } else { blo[p.axis] };
         let face = format!("Port{idx}_{}", py_name(&p.name));
         let rect = vec![p.lo, [p.hi[0], p.lo[1]], p.hi, [p.lo[0], p.hi[1]]];
-        let _ = writeln!(w, "poly(\"{face}\", {})", poly_pts(p.axis, at, &rect));
+        let _ = writeln!(
+            w,
+            "poly(\"{face}\", {}, \"{PORT}\", 0.3)",
+            poly_pts(p.axis, at, &rect)
+        );
         let lines: Vec<Option<([f64; 3], [f64; 3])>> = match p.mode {
             Mode::Tem { signal } => vec![int_line(model, p, at, signal, &[0])],
             Mode::Diff { plus, minus } => {
@@ -666,7 +686,11 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
         idx += 1;
         let face = format!("Port{idx}_{}", py_name(&l.name));
         let rect = vec![l.lo, [l.hi[0], l.lo[1]], l.hi, [l.lo[0], l.hi[1]]];
-        let _ = writeln!(w, "poly(\"{face}\", {})", poly_pts(l.axis, l.z, &rect));
+        let _ = writeln!(
+            w,
+            "poly(\"{face}\", {}, \"{PORT}\", 0.3)",
+            poly_pts(l.axis, l.z, &rect)
+        );
         // The integration line along the current, across the middle.
         let (u, v) = plane_axes(l.axis);
         let d = l.dir.min(1);
@@ -727,9 +751,11 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
                 .all(|(i, f)| (f - (sweep[0] + d * i as f64)).abs() < 1e-6 * sweep[n - 1])
         };
         let interp = setup.interp_tol > 0.0;
+        // An interpolating sweep costs HFSS little per point: a fine one.
+        let count = if interp && n > 2 { n.max(1001) } else { n };
         let range = if even || n <= 2 {
             format!(
-                "\"RangeType:=\", \"LinearCount\", \"RangeStart:=\", \"{}GHz\", \"RangeEnd:=\", \"{}GHz\", \"RangeCount:=\", {n}",
+                "\"RangeType:=\", \"LinearCount\", \"RangeStart:=\", \"{}GHz\", \"RangeEnd:=\", \"{}GHz\", \"RangeCount:=\", {count}",
                 sweep[0],
                 sweep[n - 1]
             )
@@ -763,6 +789,17 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
             notes.push("a discrete sweep cannot solve DC: the 0 GHz point is left out".into());
         }
     }
+    if model.walls.iter().any(|x| x.is_open()) {
+        let _ = writeln!(
+            w,
+            "
+# Far field (open walls): a 2 degree sphere"
+        );
+        let _ = writeln!(
+            w,
+            "oDesign.GetModule(\"RadField\").InsertInfiniteSphereSetup([\"NAME:Infinite Sphere1\", \"UseCustomRadiationSurface:=\", False, \"CSDefinition:=\", \"Theta-Phi\", \"Polarization:=\", \"Linear\", \"ThetaStart:=\", \"0deg\", \"ThetaStop:=\", \"180deg\", \"ThetaStep:=\", \"2deg\", \"PhiStart:=\", \"-180deg\", \"PhiStop:=\", \"180deg\", \"PhiStep:=\", \"2deg\", \"UseLocalCS:=\", False])"
+        );
+    }
     let _ = writeln!(w);
     let _ = writeln!(w, "oDesign.ValidateDesign()");
     let _ = writeln!(w, "if RUN:");
@@ -790,6 +827,33 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
         "    oDesktop.AddMessage(\"\", \"\", 0, \"Trace: wrote \" + out)"
     );
     Export { script: o, notes }
+}
+
+/// Colours in the HFSS model: copper orange, laminate white, see-through air.
+const COPPER: &str = "(255 128 0)";
+const AIR: &str = "(200 230 255)";
+const PORT: &str = "(255 0 0)";
+
+/// What a solid is, for its name in HFSS.
+fn solid_kind(s: &Solid) -> &'static str {
+    match (s.fill, &s.shape) {
+        (Fill::Pec { .. }, _) => "Metal",
+        (Fill::Dielectric { er, tand }, _) if (er - 1.0).abs() < 1e-9 && tand == 0.0 => "Air",
+        (Fill::Dielectric { .. }, Shape::Box { .. }) => "Substrate",
+        (Fill::Dielectric { er, .. }, Shape::Cyl { .. }) if er < 2.5 => "PTFE",
+        (Fill::Dielectric { .. }, Shape::Cyl { .. }) => "Insulator",
+    }
+}
+
+/// A solid's colour and transparency in HFSS.
+fn look(s: &Solid) -> (&'static str, f64) {
+    match solid_kind(s) {
+        "Metal" => (COPPER, 0.0),
+        "Air" => (AIR, 0.9),
+        "Substrate" => ("(250 250 245)", 0.3),
+        "PTFE" => ("(245 245 245)", 0.4),
+        _ => ("(215 215 205)", 0.0),
+    }
 }
 
 /// A sheet: a covered polygon or a circle, minus its holes.
@@ -853,9 +917,9 @@ fn py_name(s: &str) -> String {
 /// The script's helpers (IronPython 2.7: no f-strings).
 const PY_HELPERS: &str = r#"
 
-def attrs(name, mat, solve):
-    return ["NAME:Attributes", "Name:=", name, "Flags:=", "", "Color:=", "(143 175 143)",
-            "Transparency:=", 0.6, "PartCoordinateSystem:=", "Global", "UDMId:=", "",
+def attrs(name, mat, solve, color="(143 175 143)", transp=0.6):
+    return ["NAME:Attributes", "Name:=", name, "Flags:=", "", "Color:=", color,
+            "Transparency:=", transp, "PartCoordinateSystem:=", "Global", "UDMId:=", "",
             "MaterialValue:=", "\"" + mat + "\"", "SolveInside:=", solve]
 
 def material(name, er, tand):
@@ -864,15 +928,15 @@ def material(name, er, tand):
                            "BulkOrSurfaceType:=", 1, ["NAME:PhysicsTypes", "set:=", ["Electromagnetic"]],
                            "permittivity:=", str(er), "dielectric_loss_tangent:=", str(tand)])
 
-def box(name, lo, size, mat, solve):
+def box(name, lo, size, mat, solve, color="(143 175 143)", transp=0.6):
     oEditor.CreateBox(["NAME:BoxParameters", "XPosition:=", lo[0], "YPosition:=", lo[1], "ZPosition:=", lo[2],
-                       "XSize:=", size[0], "YSize:=", size[1], "ZSize:=", size[2]], attrs(name, mat, solve))
+                       "XSize:=", size[0], "YSize:=", size[1], "ZSize:=", size[2]], attrs(name, mat, solve, color, transp))
 
-def cyl(name, axis, base, r, h, mat, solve):
+def cyl(name, axis, base, r, h, mat, solve, color="(143 175 143)", transp=0.6):
     oEditor.CreateCylinder(["NAME:CylinderParameters", "XCenter:=", base[0], "YCenter:=", base[1], "ZCenter:=", base[2],
-                            "Radius:=", r, "Height:=", h, "WhichAxis:=", axis, "NumSides:=", "0"], attrs(name, mat, solve))
+                            "Radius:=", r, "Height:=", h, "WhichAxis:=", axis, "NumSides:=", "0"], attrs(name, mat, solve, color, transp))
 
-def poly(name, pts):
+def poly(name, pts, color="(255 128 0)", transp=0):
     pts = pts + [pts[0]]
     points = ["NAME:PolylinePoints"] + [["NAME:PLPoint", "X:=", p[0], "Y:=", p[1], "Z:=", p[2]] for p in pts]
     segs = ["NAME:PolylineSegments"] + [["NAME:PLSegment", "SegmentType:=", "Line", "StartIndex:=", i, "NoOfPoints:=", 2]
@@ -882,12 +946,12 @@ def poly(name, pts):
                             ["NAME:PolylineXSection", "XSectionType:=", "None", "XSectionOrient:=", "Auto",
                              "XSectionWidth:=", "0mm", "XSectionTopWidth:=", "0mm", "XSectionHeight:=", "0mm",
                              "XSectionNumSegments:=", "0", "XSectionBendType:=", "Corner"]],
-                           attrs(name, "vacuum", True))
+                           attrs(name, "vacuum", True, color, transp))
 
-def circle(name, axis, c, r):
+def circle(name, axis, c, r, color="(255 128 0)", transp=0):
     oEditor.CreateCircle(["NAME:CircleParameters", "IsCovered:=", True, "XCenter:=", c[0], "YCenter:=", c[1],
                           "ZCenter:=", c[2], "Radius:=", r, "WhichAxis:=", axis, "NumSegments:=", "0"],
-                         attrs(name, "vacuum", True))
+                         attrs(name, "vacuum", True, color, transp))
 
 def subtract(blank, tools, keep=True):
     try:
@@ -983,9 +1047,9 @@ mod tests {
             },
         );
         let e = script(&m, &fem3d::Setup::default(), "t");
-        assert!(!e.script.contains("box(\"S0\""));
-        assert!(e.script.contains("box(\"S1\""));
-        assert!(e.script.contains("subtract(\"Region\", [\"S1\"])"));
+        assert!(!e.script.contains("box(\"Substrate1\""));
+        assert!(e.script.contains("box(\"Substrate2\""));
+        assert!(e.script.contains("subtract(\"Region\", [\"Substrate2\"])"));
     }
 
     #[test]

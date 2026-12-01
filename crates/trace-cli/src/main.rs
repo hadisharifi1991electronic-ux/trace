@@ -1376,8 +1376,8 @@ fn optimize_antenna(kind: &str, rest: &[&str]) -> Result<(), String> {
             Antenna::KINDS.join(", ")
         )
     })?;
-    const OWN: [&str; 9] = [
-        "f", "band", "vary", "method", "budget", "two", "maxdof", "seed", "passes",
+    const OWN: [&str; 10] = [
+        "f", "band", "vary", "method", "budget", "two", "maxdof", "seed", "passes", "order",
     ];
     for (k, v) in &kv {
         if OWN.contains(k) {
@@ -1429,6 +1429,13 @@ fn optimize_antenna(kind: &str, rest: &[&str]) -> Result<(), String> {
         sweep,
         max_unknowns: num("maxdof", 350_000.0)? as usize,
         max_passes: num("passes", 10.0)? as usize,
+        // order=1: first-order elements, a finer mesh for the same
+        // unknowns; the stacked patch's SMA converges only so.
+        order: match num("order", 2.0)? as usize {
+            1 => 1,
+            2 => 2,
+            _ => return Err("order: 1 or 2".into()),
+        },
         ..trace_core::fem3d::Setup::default()
     };
     let start: Vec<f64> = space

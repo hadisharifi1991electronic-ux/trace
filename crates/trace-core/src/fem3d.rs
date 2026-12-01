@@ -3411,14 +3411,37 @@ fn face_traces(mesh: &Mesh, asm: &Assembled, bf: &BFace) -> (f64, Vec<Vec<(usize
 }
 
 /// Solve at one frequency; per excitation, the unknowns, and the S matrix.
-fn solve_at(
+/// The system at one frequency, before it is solved: the matrix (local
+/// port conditions in it), the ports' low-rank parts and the right-hand
+/// sides (see solve_at).
+struct Built {
+    asm: Assembled,
+    k0: f64,
+    n: usize,
+    iter: bool,
+    trip: Csr,
+    emass: Vec<[f32; 2]>,
+    b0: Vec<Vec<f64>>,
+    be: Vec<Vec<f64>>,
+    dr: Vec<usize>,
+    np: usize,
+    nl: usize,
+    m2: usize,
+    #[allow(dead_code)] // for the fast sweep (next)
+    lsrc: Vec<Vec<c64>>,
+    lvolt: Vec<Vec<f64>>,
+    lcoef: Vec<c64>,
+    lscale: Vec<c64>,
+    cols: faer::Mat<c64>,
+}
+
+fn build_at(
     model: &Model,
     mesh: &Mesh,
     f_ghz: f64,
     order: usize,
     iterative: Option<bool>,
-    pre: Option<(f64, &mut Option<Precond>)>,
-) -> Result<(Assembled, Vec<Vec<c64>>, Vec<c64>), String> {
+) -> Result<Built, String> {
     let tm = std::time::Instant::now();
     let tlog = |what: &str| {
         if std::env::var_os("TRACE_FEM_TIME").is_some() {
@@ -3618,6 +3641,60 @@ fn solve_at(
             cols[(r, m2 + l)] = lsrc[l][r];
         }
     }
+    Ok(Built {
+        asm,
+        k0,
+        n,
+        iter,
+        trip,
+        emass,
+        b0,
+        be,
+        dr,
+        np,
+        nl,
+        m2,
+        lsrc,
+        lvolt,
+        lcoef,
+        lscale,
+        cols,
+    })
+}
+
+fn solve_at(
+    model: &Model,
+    mesh: &Mesh,
+    f_ghz: f64,
+    order: usize,
+    iterative: Option<bool>,
+    pre: Option<(f64, &mut Option<Precond>)>,
+) -> Result<(Assembled, Vec<Vec<c64>>, Vec<c64>), String> {
+    let tm = std::time::Instant::now();
+    let tlog = |what: &str| {
+        if std::env::var_os("TRACE_FEM_TIME").is_some() {
+            eprintln!("  t {what}: {:.1} s", tm.elapsed().as_secs_f64());
+        }
+    };
+    let Built {
+        asm,
+        k0,
+        n,
+        iter,
+        trip,
+        emass,
+        b0,
+        be,
+        dr,
+        np,
+        nl,
+        m2,
+        lvolt,
+        lcoef,
+        lscale,
+        cols,
+        ..
+    } = build_at(model, mesh, f_ghz, order, iterative)?;
     tlog("matrix");
     let y = if iter {
         let (fp, cache) = match pre {

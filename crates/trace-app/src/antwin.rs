@@ -37,6 +37,9 @@ pub struct AntennaWindow {
     h: f64,
     ant: Antenna,
     dof: usize,
+    /// Element order of the 3D FEM: 1 gives a finer mesh for the same
+    /// unknowns (an SMA's pin, thin gaps).
+    order: usize,
     tune: usize,
     run: Option<Run>,
     done: Option<Done>,
@@ -103,6 +106,7 @@ impl Default for AntennaWindow {
             h: 1.6,
             ant: Antenna::new(Antenna::KINDS[0], f, 4.4, 0.02, 1.6).expect("kind"),
             dof: 350_000,
+            order: 2,
             tune: 0,
             run: None,
             done: None,
@@ -147,17 +151,27 @@ impl AntennaWindow {
         }
         self.restart();
         self.open = true;
-        // KIND:GHZ:N:opt=KEY:BUDGET optimises KEY (±10%) instead.
-        if let Some((key, budget)) = it
-            .next()
-            .and_then(|o| o.strip_prefix("opt="))
-            .and_then(|o| o.split_once(','))
-        {
-            self.opt.budget = budget.parse().unwrap_or(4);
-            self.opt_key = Some(key.to_string());
-        } else {
-            self.autostart = true;
+        // Then: opt=KEY,BUDGET optimises KEY (±10%) instead of solving;
+        // order=1|2; nosolve; any other KEY=MM sets a dimension.
+        let mut solve = true;
+        for o in it {
+            if let Some((key, budget)) = o.strip_prefix("opt=").and_then(|o| o.split_once(',')) {
+                self.opt.budget = budget.parse().unwrap_or(4);
+                self.opt_key = Some(key.to_string());
+                solve = false;
+            } else if o == "nosolve" {
+                solve = false;
+            } else if let Some((k, v)) = o.split_once('=') {
+                match (k, v.parse::<f64>()) {
+                    ("order", Ok(n)) if n == 1.0 || n == 2.0 => self.order = n as usize,
+                    (_, Ok(x)) => {
+                        self.ant.set(k, x);
+                    }
+                    _ => {}
+                }
+            }
         }
+        self.autostart = solve;
     }
 
     fn kind_name(&self) -> &'static str {
@@ -331,6 +345,21 @@ impl AntennaWindow {
                     .suffix(" unknowns"),
             )
             .on_hover_text("Mesh limit of the 3D FEM: about 10 kB of memory each");
+            egui::ComboBox::from_id_salt("ant_order")
+                .selected_text(if self.order == 1 {
+                    "order 1"
+                } else {
+                    "order 2"
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.order, 1, "order 1")
+                        .on_hover_text(
+                            "First-order elements: a finer mesh, for coax feeds and thin parts",
+                        );
+                    ui.selectable_value(&mut self.order, 2, "order 2");
+                })
+                .response
+                .on_hover_text("Element order of the 3D FEM");
             ui.add(
                 egui::DragValue::new(&mut self.tune)
                     .range(0..=6)
@@ -473,6 +502,7 @@ impl AntennaWindow {
                 f_adapt: self.f_ghz,
                 sweep: sweep(self.f_ghz),
                 max_unknowns: self.dof,
+                order: self.order,
                 ..fem3d::Setup::default()
             };
             if ui.button("HFSS script…").clicked() {
@@ -662,6 +692,7 @@ impl AntennaWindow {
             f_adapt: (lo + hi) / 2.0,
             sweep: band_sweep(lo, hi),
             max_unknowns: self.dof,
+            order: self.order,
             ..fem3d::Setup::default()
         };
         let log = self.opt.log.clone();
@@ -749,7 +780,7 @@ impl AntennaWindow {
     }
 
     fn start(&mut self, ctx: &egui::Context) {
-        let (ant, f, dof, tune) = (self.ant, self.f_ghz, self.dof, self.tune);
+        let (ant, f, dof, tune, order) = (self.ant, self.f_ghz, self.dof, self.tune, self.order);
         let (tx, rx) = mpsc::channel();
         let line = Arc::new(Mutex::new("meshing".to_string()));
         let stop = Arc::new(AtomicBool::new(false));
@@ -766,6 +797,7 @@ impl AntennaWindow {
                 let mut ant = ant;
                 let base = fem3d::Setup {
                     max_unknowns: dof,
+                    order,
                     ..fem3d::Setup::default()
                 };
                 let steps = if tune > 0 {

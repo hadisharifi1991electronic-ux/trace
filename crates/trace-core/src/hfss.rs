@@ -826,7 +826,43 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
         w,
         "    oDesktop.AddMessage(\"\", \"\", 0, \"Trace: wrote \" + out)"
     );
-    Export { script: o, notes }
+    Export {
+        script: guard_steps(&o),
+        notes,
+    }
+}
+
+/// Boundaries, ports, setups and the far field, each run through step():
+/// one that HFSS refuses is reported in its message window, and the rest
+/// of the model is still built.
+fn guard_steps(script: &str) -> String {
+    let mut out = String::with_capacity(script.len() + 4096);
+    for line in script.lines() {
+        let what = if let Some(r) = line.strip_prefix("oBnd.Assign") {
+            Some(r.split('(').next().unwrap_or("boundary").to_string())
+        } else if line.starts_with("oAna.Insert") {
+            Some("analysis setup".to_string())
+        } else if line.starts_with("oDesign.GetModule(\"RadField\")") {
+            Some("far-field setup".to_string())
+        } else {
+            None
+        };
+        match what {
+            Some(w) => {
+                let name = line
+                    .split("\"NAME:")
+                    .nth(1)
+                    .and_then(|s| s.split('"').next())
+                    .unwrap_or("");
+                out.push_str(&format!("step(\"{w} {name}\", lambda: {line})\n"));
+            }
+            None => {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+    }
+    out
 }
 
 /// Colours in the HFSS model: copper orange, laminate white, see-through air.
@@ -962,17 +998,75 @@ def subtract(blank, tools, keep=True):
         oEditor.Delete(["NAME:Selections", "Selections:=", blank])
 
 def faces_on(axis, at):
-    out = []
-    for o in oEditor.GetObjectsInGroup("Solids"):
-        for f in oEditor.GetFaceIDs(o):
+    # The air box's own faces first (its outer walls), else any solid's.
+    for objs in (["Region"], oEditor.GetObjectsInGroup("Solids")):
+        out = []
+        for o in objs:
             try:
-                c = oEditor.GetFaceCenter(int(f))
+                ids = oEditor.GetFaceIDs(o)
             except Exception:
                 continue
-            if abs(float(c[axis]) - at) < 1e-6:
-                out.append(int(f))
-    return out
+            for f in ids:
+                try:
+                    c = oEditor.GetFaceCenter(int(f))
+                except Exception:
+                    continue
+                if abs(float(c[axis]) - at) < 1e-4:
+                    out.append(int(f))
+        if out:
+            return out
+    raise Exception("no face at %s = %g mm" % ("xyz"[axis], at))
+
+def step(what, f):
+    # One step of the model; a failure is reported and the rest still built.
+    try:
+        return f()
+    except Exception as e:
+        oDesktop.AddMessage("", "", 2, "Trace: " + what + " failed: " + str(e))
 "#;
+
+/// `script` without the integration lines whose points use a variable.
+fn drop_moving_lines(script: &str, vars: &[Var]) -> String {
+    let key = "\"UseIntLine:=\", True, [\"NAME:IntLine\"";
+    let mut out = String::with_capacity(script.len());
+    let mut rest = script;
+    while let Some(i) = rest.find(key) {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        // The list opened at "[\"NAME:IntLine\"" and its closing bracket.
+        let open = tail.find('[').unwrap_or(0);
+        let mut depth = 0;
+        let mut end = tail.len();
+        for (k, ch) in tail[open..].char_indices() {
+            match ch {
+                '[' => depth += 1,
+                ']' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = open + k + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let line = &tail[..end];
+        let moves = vars.iter().any(|v| {
+            line.split('"').any(|t| {
+                t.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .any(|w| w == v.name)
+            })
+        });
+        if moves {
+            out.push_str("\"UseIntLine:=\", False");
+        } else {
+            out.push_str(line);
+        }
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
+}
 
 /// A dimension HFSS may vary: its name, value and limits (mm).
 #[derive(Clone, Debug)]
@@ -1129,6 +1223,10 @@ pub fn parametric(
         }
         out.push_str(t);
     }
+    // HFSS keeps a port's integration line where it was drawn: one that
+    // would have to move with a variable is left out (the port's mode then
+    // has no reference direction; |S| is the same).
+    let out = drop_moving_lines(&out, vars);
     // The first port's name, for S11.
     let port = base
         .split("oBnd.Assign")
@@ -1260,6 +1358,22 @@ mod tests {
             .contains("var(\"gap\", \"7.2mm\", \"3mm\", \"9mm\")"));
         assert!(e.script.contains("dB(S(1_SMA,1_SMA))"));
         assert!(e.notes.is_empty());
+        let s = "x, [\"NAME:Mode1\", \"UseIntLine:=\", True, [\"NAME:IntLine\", \"Start:=\", [\"0mm\", \"-feed\", \"1mm\"], \"End:=\", [\"2mm\", \"-feed\", \"1mm\"]], \"AlignmentGroup:=\", 0]";
+        let feed = vec![Var {
+            name: "feed".into(),
+            value: 6.0,
+            lo: 3.0,
+            hi: 9.0,
+        }];
+        assert_eq!(
+            drop_moving_lines(s, &feed),
+            "x, [\"NAME:Mode1\", \"UseIntLine:=\", False, \"AlignmentGroup:=\", 0]"
+        );
+        let g = guard_steps("oBnd.AssignRadiation([\"NAME:Rad_xlo\", 1])\nbox(1)\n");
+        assert_eq!(
+            g,
+            "step(\"Radiation Rad_xlo\", lambda: oBnd.AssignRadiation([\"NAME:Rad_xlo\", 1]))\nbox(1)\n"
+        );
     }
 
     fn balanced(s: &str) -> bool {

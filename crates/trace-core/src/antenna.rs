@@ -50,6 +50,14 @@ pub struct StackedPatch {
     pub air: f64,
     /// The parasitic and its cover board (false: a plain probe-fed patch).
     pub parasitic: bool,
+    /// Four nylon M3 screws with spacers at the corners holding the cover
+    /// board (spacer radius, screw radius, nylon εr, centre in from the
+    /// board's edge).
+    pub standoffs: bool,
+    pub standoff_r: f64,
+    pub screw_r: f64,
+    pub er_nylon: f64,
+    pub standoff_in: f64,
 }
 
 impl Default for StackedPatch {
@@ -101,6 +109,11 @@ impl StackedPatch {
             sma: true,
             air: (0.25 * C0 / (f_lo * 1e9) * 1e3).round(),
             parasitic: true,
+            standoffs: true,
+            standoff_r: 2.75,
+            screw_r: 1.5,
+            er_nylon: 3.2,
+            standoff_in: 3.5,
         }
     }
 
@@ -143,6 +156,11 @@ impl StackedPatch {
         "air",
         "sma",
         "parasitic",
+        "standoffs",
+        "standoff_r",
+        "screw_r",
+        "er_nylon",
+        "standoff_in",
     ];
 
     /// Sets a dimension by name; false for an unknown name.
@@ -174,6 +192,14 @@ impl StackedPatch {
                 self.parasitic = v != 0.0;
                 return true;
             }
+            "standoffs" => {
+                self.standoffs = v != 0.0;
+                return true;
+            }
+            "standoff_r" => &mut self.standoff_r,
+            "screw_r" => &mut self.screw_r,
+            "er_nylon" => &mut self.er_nylon,
+            "standoff_in" => &mut self.standoff_in,
             _ => return false,
         };
         *f = v;
@@ -210,6 +236,19 @@ impl StackedPatch {
         };
         if pw.max(pl).max(c.w1).max(c.l1) > c.gnd {
             return Err("stacked_patch: a patch is larger than the ground (gnd)".into());
+        }
+        if c.parasitic && c.standoffs {
+            let at = c.gnd / 2.0 - c.standoff_in;
+            let clear = |w: f64, l: f64| {
+                let (dx, dy) = ((at - w / 2.0).max(0.0), (at - l / 2.0).max(0.0));
+                (dx * dx + dy * dy).sqrt() > c.standoff_r
+            };
+            if !clear(c.w1, c.l1) || !clear(c.w2, c.l2) || c.standoff_in < c.standoff_r {
+                return Err(
+                    "stacked_patch: the corner standoffs hit a patch or the board edge (gnd, standoff_in)"
+                        .into(),
+                );
+            }
         }
         if c.feed + c.ptfe_r >= c.l1 / 2.0 {
             return Err("stacked_patch: the feed is off the driven patch".into());
@@ -300,7 +339,35 @@ impl StackedPatch {
             ),
             cyl(c.pin_r, -c.coax, c.h1, Fill::Pec { net: 1 }),
         ]);
-        let hole = vec![([0.0, m(fy)], [0.0, m(fy)], m(c.ptfe_r))];
+        let mut hole = vec![([0.0, m(fy)], [0.0, m(fy)], m(c.ptfe_r))];
+        // The cover board held by four nylon M3 screws through spacers at
+        // the corners: screw head under the ground, spacer in the gap, nut
+        // on the cover; the ground has a clearance hole for each screw.
+        if c.parasitic && c.standoffs {
+            let at = g - c.standoff_in;
+            let nylon = Fill::Dielectric {
+                er: c.er_nylon,
+                tand: 0.015,
+            };
+            let post = |x: f64, y: f64, r: f64, z0: f64, z1: f64| Solid {
+                shape: Shape::Cyl {
+                    axis: 2,
+                    c: [m(x), m(y)],
+                    r: m(r),
+                    lo: m(z0),
+                    hi: m(z1),
+                },
+                fill: nylon,
+            };
+            for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                let (x, y) = (sx * at, sy * at);
+                solids.push(post(x, y, c.standoff_r, -2.0, 0.0));
+                solids.push(post(x, y, c.standoff_r, c.h1, z_par));
+                solids.push(post(x, y, c.standoff_r, top, top + 2.4));
+                solids.push(post(x, y, c.screw_r, 0.0, top));
+                hole.push(([m(x), m(y)], [m(x), m(y)], m(c.screw_r + 0.1)));
+            }
+        }
         let mut sheets = vec![
             rect(0.0, -g, -g, g, g, 0, hole),
             rect(
@@ -911,6 +978,11 @@ impl Antenna {
                 "air" => a.air,
                 "sma" => a.sma as u8 as f64,
                 "parasitic" => a.parasitic as u8 as f64,
+                "standoffs" => a.standoffs as u8 as f64,
+                "standoff_r" => a.standoff_r,
+                "screw_r" => a.screw_r,
+                "er_nylon" => a.er_nylon,
+                "standoff_in" => a.standoff_in,
                 _ => return None,
             },
             (Antenna::Inset(a), k) => match k {

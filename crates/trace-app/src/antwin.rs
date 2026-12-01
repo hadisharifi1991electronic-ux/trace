@@ -304,7 +304,7 @@ impl AntennaWindow {
                 for (i, k) in self.ant.keys().iter().enumerate() {
                     let mut v = self.ant.get(k).unwrap_or(0.0);
                     ui.label(*k);
-                    let changed = if matches!(*k, "sma" | "parasitic") {
+                    let changed = if matches!(*k, "sma" | "parasitic" | "standoffs") {
                         let mut b = v != 0.0;
                         let c = ui.checkbox(&mut b, "").changed();
                         v = b as u8 as f64;
@@ -593,7 +593,7 @@ impl AntennaWindow {
                     .num_columns(8)
                     .show(ui, |ui| {
                         for (i, (k, on, lo, hi)) in self.opt.vary.iter_mut().enumerate() {
-                            if matches!(k.as_str(), "sma" | "parasitic") {
+                            if matches!(k.as_str(), "sma" | "parasitic" | "standoffs") {
                                 continue;
                             }
                             ui.checkbox(on, k.as_str());

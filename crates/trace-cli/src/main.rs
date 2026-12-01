@@ -1554,6 +1554,8 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
             .map(|v| v.parse::<f64>().map_err(|_| format!("{k}: not a number")))
             .unwrap_or(Ok(d))
     };
+    // The parametric antenna, for hfss= with vary= (HFSS design variables).
+    let mut ant_vary: Option<trace_core::antenna::Antenna> = None;
     let mut model = match kind {
         "waveguide" => {
             let slab = match kv.get("slab") {
@@ -1685,10 +1687,11 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
                     trace_core::antenna::Antenna::KINDS.join(", ")
                 )
             })?;
-            const GENERIC: [&str; 26] = [
+            const GENERIC: [&str; 29] = [
                 "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
                 "refine", "openems", "farfield", "ff_step", "ff_ref", "ff_kind", "ff_f", "ff_html",
-                "pml", "shrink", "tune", "array", "dx", "dy", "steer", "taper",
+                "pml", "shrink", "tune", "array", "dx", "dy", "steer", "taper", "vary", "band",
+                "goal",
             ];
             for (k, v) in &kv {
                 if GENERIC.contains(k) {
@@ -1717,6 +1720,7 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
                 }
                 println!("{ak} tuned: {}", a.describe());
             }
+            ant_vary = Some(a);
             a.model()?
         }
         _ => return Err(format!("unknown model {kind}")),
@@ -1725,26 +1729,29 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
     // thick outside each one (the box grows by it), backed by conductor.
     let shrink = num("shrink", 0.0)? * 1e-3;
     let pml = num("pml", 0.0)? * 1e-3;
-    for f in 0..6 {
-        // (Not a face with a wave port on it: the port stays on the box.)
-        let port_face = model
-            .ports
-            .iter()
-            .any(|p| 2 * p.axis + p.high as usize == f);
-        if model.walls[f] != fem3d::Wall::Radiation || port_face {
-            continue;
+    let walls = |model: &mut fem3d::Model| {
+        for f in 0..6 {
+            // (Not a face with a wave port on it: the port stays on the box.)
+            let port_face = model
+                .ports
+                .iter()
+                .any(|p| 2 * p.axis + p.high as usize == f);
+            if model.walls[f] != fem3d::Wall::Radiation || port_face {
+                continue;
+            }
+            let (a, out) = (f / 2, if f % 2 == 0 { -1.0 } else { 1.0 });
+            let at = if f % 2 == 0 {
+                &mut model.lo[a]
+            } else {
+                &mut model.hi[a]
+            };
+            *at += out * (pml - shrink);
+            if pml > 0.0 {
+                model.walls[f] = fem3d::Wall::Pml(pml);
+            }
         }
-        let (a, out) = (f / 2, if f % 2 == 0 { -1.0 } else { 1.0 });
-        let at = if f % 2 == 0 {
-            &mut model.lo[a]
-        } else {
-            &mut model.hi[a]
-        };
-        *at += out * (pml - shrink);
-        if pml > 0.0 {
-            model.walls[f] = fem3d::Wall::Pml(pml);
-        }
-    }
+    };
+    walls(&mut model);
     let crossover = kind == "crossover";
     let f = num("f", if crossover { 6.0 } else { 10.0 })?;
     let sweep_spec = kv
@@ -1810,7 +1817,61 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
     };
     // hfss=OUT.py: the HFSS script of this model and setup, not solved here.
     if let Some(path) = kv.get("hfss") {
-        let e = trace_core::hfss::script(&model, &setup, &format!("Trace {kind} model"));
+        let title = format!("Trace {kind} model");
+        let mut e = trace_core::hfss::script(&model, &setup, &title);
+        // vary=KEY:LO:HI,...: those dimensions as HFSS design variables,
+        // with an Optimetrics optimisation of S11 over band=LO:HI GHz
+        // (f±5% by default) to goal=DB (-15).
+        if let Some(spec) = kv.get("vary") {
+            let a =
+                ant_vary.ok_or("vary= needs a parametric antenna (trace fem antenna KIND ...)")?;
+            const D: f64 = 0.5;
+            let (mut vars, mut plus, mut minus) = (Vec::new(), Vec::new(), Vec::new());
+            for item in spec.split(',') {
+                let p: Vec<&str> = item.split(':').collect();
+                let (lo, hi) = match (
+                    p.get(1).and_then(|x| x.parse::<f64>().ok()),
+                    p.get(2).and_then(|x| x.parse::<f64>().ok()),
+                ) {
+                    (Some(lo), Some(hi)) if p.len() >= 3 && lo < hi => (lo, hi),
+                    _ => return Err(format!("vary: {item}: KEY:LO:HI (mm)")),
+                };
+                let value = a.get(p[0]).ok_or(format!("vary: no dimension {}", p[0]))?;
+                let at = |dv: f64| -> Result<String, String> {
+                    let mut b = a;
+                    b.set(p[0], value + dv);
+                    let mut m = b.model()?;
+                    walls(&mut m);
+                    Ok(trace_core::hfss::script(&m, &setup, &title).script)
+                };
+                plus.push(at(D)?);
+                minus.push(at(-D)?);
+                vars.push(trace_core::hfss::Var {
+                    name: p[0].to_string(),
+                    value,
+                    lo,
+                    hi,
+                });
+            }
+            let (glo, ghi) = match kv.get("band") {
+                Some(b) => {
+                    let p: Vec<f64> = b.split(':').filter_map(|x| x.parse().ok()).collect();
+                    if p.len() != 2 {
+                        return Err("band=LO:HI (GHz)".into());
+                    }
+                    (p[0], p[1])
+                }
+                None => (f * 0.95, f * 1.05),
+            };
+            let goal = trace_core::hfss::Goal {
+                lo_ghz: glo,
+                hi_ghz: ghi,
+                db: num("goal", -15.0)?,
+            };
+            let p = trace_core::hfss::parametric(&e.script, &vars, &plus, &minus, D, &goal)?;
+            e.script = p.script;
+            e.notes.extend(p.notes);
+        }
         std::fs::write(path, &e.script).map_err(|e| format!("{path}: {e}"))?;
         println!("wrote {path} (HFSS IronPython: Tools > Run Script in ANSYS Electronics Desktop)");
         for n in &e.notes {

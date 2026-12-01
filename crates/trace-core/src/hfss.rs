@@ -974,10 +974,293 @@ def faces_on(axis, at):
     return out
 "#;
 
+/// A dimension HFSS may vary: its name, value and limits (mm).
+#[derive(Clone, Debug)]
+pub struct Var {
+    pub name: String,
+    pub value: f64,
+    pub lo: f64,
+    pub hi: f64,
+}
+
+/// What HFSS's optimiser aims at: S11 at most `db` dB over lo..hi GHz.
+#[derive(Clone, Debug)]
+pub struct Goal {
+    pub lo_ghz: f64,
+    pub hi_ghz: f64,
+    pub db: f64,
+}
+
+/// A script cut at its lengths (written "<number>mm"): the text between
+/// them and the numbers.
+fn split_lengths(s: &str) -> (Vec<String>, Vec<f64>) {
+    let (mut text, mut nums) = (Vec::new(), Vec::new());
+    let mut rest = s;
+    let mut cur = String::new();
+    while let Some(i) = rest.find("mm\"") {
+        let head = &rest[..i];
+        let parsed = head
+            .rfind('"')
+            .and_then(|q| head[q + 1..].parse::<f64>().ok().map(|v| (q, v)));
+        match parsed {
+            Some((q, v)) => {
+                cur.push_str(&head[..=q]);
+                text.push(std::mem::take(&mut cur));
+                nums.push(v);
+                cur.push_str("mm\"");
+            }
+            None => {
+                cur.push_str(head);
+                cur.push_str("mm\"");
+            }
+        }
+        rest = &rest[i + 3..];
+    }
+    cur.push_str(rest);
+    text.push(cur);
+    (text, nums)
+}
+
+/// `t` without the coordinates in its faces_on(axis, at) calls.
+fn no_faces(t: &str) -> String {
+    let mut out = String::with_capacity(t.len());
+    let mut rest = t;
+    while let Some(i) = rest.find("faces_on(") {
+        let (head, tail) = rest.split_at(i + "faces_on(".len());
+        out.push_str(head);
+        let end = tail.find(')').unwrap_or(tail.len());
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A number with up to 6 decimals, trailing zeros dropped.
+fn num_str(v: f64) -> String {
+    let mut s = format!("{:.6}", if v.abs() < 5e-7 { 0.0 } else { v });
+    while s.ends_with('0') {
+        s.pop();
+    }
+    if s.ends_with('.') {
+        s.pop();
+    }
+    s
+}
+
+/// The HFSS script `base` with its lengths written in the design
+/// variables `vars`, found from the scripts of the same model with each
+/// variable `delta` mm up (`plus`) and down (`minus`): a length that moves
+/// with them becomes c + a·var. Then the variables (marked for
+/// optimisation within their limits), an Optimetrics optimisation of the
+/// first port's S11 against `goal`, and an S11 report.
+pub fn parametric(
+    base: &str,
+    vars: &[Var],
+    plus: &[String],
+    minus: &[String],
+    delta: f64,
+    goal: &Goal,
+) -> Result<Export, String> {
+    let (text, b) = split_lengths(base);
+    let mut slopes = vec![vec![0.0; vars.len()]; b.len()];
+    let mut bent = 0;
+    for (k, v) in vars.iter().enumerate() {
+        let (tp, p) = split_lengths(&plus[k]);
+        let (tm, m) = split_lengths(&minus[k]);
+        // The walls are found by their place when the script runs (at the
+        // starting design, which it builds): their numbers may differ.
+        let same = |t: &[String]| {
+            t.len() == text.len() && t.iter().zip(&text).all(|(x, y)| no_faces(x) == no_faces(y))
+        };
+        if !same(&tp) || !same(&tm) {
+            return Err(format!(
+                "{}: the model's parts change with it (not one HFSS model over its range)",
+                v.name
+            ));
+        }
+        for i in 0..b.len() {
+            if ((p[i] - b[i]) - (b[i] - m[i])).abs() > 1e-5 {
+                bent += 1;
+            }
+            slopes[i][k] = (p[i] - m[i]) / (2.0 * delta);
+        }
+    }
+    let mut notes = Vec::new();
+    if bent > 0 {
+        notes.push(format!(
+            "{bent} length(s) do not move in proportion to a variable: written as their linear part about the starting design"
+        ));
+    }
+    // Each length: the text before it ends with `"`, the text after it
+    // starts with `mm"`.
+    let mut out = String::with_capacity(base.len() * 2);
+    for (i, t) in text.iter().enumerate() {
+        let t = if i > 0 { &t[2..] } else { &t[..] };
+        if i > 0 {
+            let (bv, a) = (b[i - 1], &slopes[i - 1]);
+            if a.iter().all(|x| x.abs() < 1e-6) {
+                out.push_str(&num_str(bv));
+                out.push_str("mm");
+            } else {
+                let c0 = bv - a.iter().zip(vars).map(|(a, v)| a * v.value).sum::<f64>();
+                let mut e = String::new();
+                if c0.abs() > 1e-6 {
+                    e.push_str(&num_str(c0));
+                    e.push_str("mm");
+                }
+                for (a, v) in a.iter().zip(vars) {
+                    if a.abs() < 1e-6 {
+                        continue;
+                    }
+                    let term = if (a - 1.0).abs() < 1e-6 {
+                        v.name.clone()
+                    } else if (a + 1.0).abs() < 1e-6 {
+                        format!("-{}", v.name)
+                    } else {
+                        format!("{}*{}", num_str(*a), v.name)
+                    };
+                    if !e.is_empty() && !term.starts_with('-') {
+                        e.push('+');
+                    }
+                    e.push_str(&term);
+                }
+                out.push_str(&e);
+            }
+        }
+        out.push_str(t);
+    }
+    // The first port's name, for S11.
+    let port = base
+        .split("oBnd.Assign")
+        .skip(1)
+        .find(|s| s.starts_with("LumpedPort") || s.starts_with("WavePort"))
+        .and_then(|s| s.split("\"NAME:").nth(1))
+        .and_then(|s| s.split('"').next())
+        .ok_or("no port in the script")?
+        .to_string();
+    let mut decl = String::from("\n# Design variables (mm): the dimensions HFSS may optimise\n");
+    decl.push_str(PY_VAR);
+    for v in vars {
+        let _ = writeln!(
+            decl,
+            "var(\"{}\", \"{}mm\", \"{}mm\", \"{}mm\")",
+            v.name,
+            num_str(v.value),
+            num_str(v.lo),
+            num_str(v.hi)
+        );
+    }
+    let anchor = "oAna = oDesign.GetModule(\"AnalysisSetup\")\n";
+    if !out.contains(anchor) {
+        return Err("the script has no analysis module line".into());
+    }
+    let out = out.replacen(anchor, &format!("{anchor}{decl}"), 1);
+    let vars_py: Vec<String> = vars
+        .iter()
+        .map(|v| {
+            let step = ((v.hi - v.lo) / 50.0).max(0.01);
+            format!(
+                "\"{n}:=\", [\"i:=\", True, \"int:=\", False, \"Min:=\", \"{lo}mm\", \"Max:=\", \"{hi}mm\", \"MinStep:=\", \"{st}mm\", \"MaxStep:=\", \"{mx}mm\", \"MinFocus:=\", \"{lo}mm\", \"MaxFocus:=\", \"{hi}mm\", \"UseManufacturableValues:=\", \"false\", \"Level:=\", \"[{lo}: {hi}] mm\"]",
+                n = v.name,
+                lo = num_str(v.lo),
+                hi = num_str(v.hi),
+                st = num_str(step / 10.0),
+                mx = num_str(step * 10.0)
+            )
+        })
+        .collect();
+    let calc = format!("dB(S({port},{port}))");
+    let (glo, ghi, gdb) = (num_str(goal.lo_ghz), num_str(goal.hi_ghz), num_str(goal.db));
+    let mut opt = String::from(
+        "# Optimetrics: HFSS optimises the same dimensions (Optimetrics > OptimizationSetup1 > Analyze)\n",
+    );
+    let _ = writeln!(opt, "try:");
+    let _ = writeln!(
+        opt,
+        "    oDesign.GetModule(\"Optimetrics\").InsertSetup(\"OptiOptimization\", [\"NAME:OptimizationSetup1\", \"IsEnabled:=\", True, [\"NAME:ProdOptiSetupDataV2\", \"SaveFields:=\", False, \"CopyMesh:=\", False, \"SolveWithCopiedMeshOnly:=\", True], [\"NAME:StartingPoint\"], \"Optimizer:=\", \"Quasi Newton\", [\"NAME:AnalysisStopOptions\", \"StopForNumIteration:=\", True, \"StopForElapsTime:=\", False, \"StopForSlowImprovement:=\", False, \"StopForGrdTolerance:=\", False, \"MaxNumIteration:=\", 25, \"MaxSolTimeInSec:=\", 3600, \"RelGradientTolerance:=\", 0, \"MinNumIteration:=\", 10], \"CostFuncNormType:=\", \"L2\", \"PriorPSetup:=\", \"\", \"PreSolvePSetup:=\", True, [\"NAME:Variables\", {vars}], [\"NAME:LCS\"], [\"NAME:Goals\", [\"NAME:Goal\", \"ReportType:=\", \"Modal Solution Data\", \"Solution:=\", \"Setup1 : Sweep1\", [\"NAME:SimValueContext\", \"Domain:=\", \"Sweep\"], \"Calculation:=\", \"{calc}\", \"Name:=\", \"{calc}\", [\"NAME:Ranges\", \"Range:=\", [\"Var:=\", \"Freq\", \"Type:=\", \"rd\", \"Start:=\", \"{glo}GHz\", \"Stop:=\", \"{ghi}GHz\", \"DiscreteValues:=\", \"\"]], \"Condition:=\", \"<=\", [\"NAME:GoalValue\", \"GoalValueType:=\", \"Independent\", \"Format:=\", \"Real/Imag\", \"bG:=\", [\"v:=\", \"[{gdb};]\"]], \"Weight:=\", \"[1;]\"]], \"Acceptable_Cost:=\", 0, \"Noise:=\", 0.0001, \"UpdateDesign:=\", False, \"UpdateIteration:=\", 5, \"KeepReportAxis:=\", True, \"UpdateDesignWhenDone:=\", True])",
+        vars = vars_py.join(", ")
+    );
+    let _ = writeln!(opt, "except Exception as e:");
+    let _ = writeln!(
+        opt,
+        "    oDesktop.AddMessage(\"\", \"\", 1, \"Trace: add the optimisation by hand (Optimetrics > Add > Optimization; goal {calc} <= {gdb} over {glo}-{ghi} GHz): \" + str(e))"
+    );
+    let _ = writeln!(opt, "try:");
+    let _ = writeln!(
+        opt,
+        "    oDesign.GetModule(\"ReportSetup\").CreateReport(\"S11\", \"Modal Solution Data\", \"Rectangular Plot\", \"Setup1 : Sweep1\", [\"Domain:=\", \"Sweep\"], [\"Freq:=\", [\"All\"]], [\"X Component:=\", \"Freq\", \"Y Component:=\", [\"{calc}\"]])"
+    );
+    let _ = writeln!(opt, "except Exception:");
+    let _ = writeln!(opt, "    pass");
+    let _ = writeln!(opt);
+    let tail = "oDesign.ValidateDesign()\n";
+    let out = out.replacen(tail, &format!("{opt}{tail}"), 1);
+    Ok(Export { script: out, notes })
+}
+
+/// A design variable, then (if HFSS takes it) marked for optimisation.
+const PY_VAR: &str = r#"def var(name, value, lo, hi):
+    tab = ["NAME:LocalVariableTab", ["NAME:PropServers", "LocalVariables"]]
+    oDesign.ChangeProperty(["NAME:AllTabs", tab + [["NAME:NewProps", ["NAME:" + name, "PropType:=", "VariableProp", "UserDef:=", True, "Value:=", value]]]])
+    try:
+        oDesign.ChangeProperty(["NAME:AllTabs", tab + [["NAME:ChangedProps", ["NAME:" + name, ["NAME:Optimization", "Included:=", True, "Min:=", lo, "Max:=", hi]]]]])
+    except Exception:
+        oDesktop.AddMessage("", "", 1, "Trace: mark " + name + " for optimisation by hand")
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fem3d::{self, LineKind};
+
+    #[test]
+    fn lengths_become_expressions() {
+        let at = |l1: f64, gap: f64| {
+            format!(
+                "box(\"A\", [\"{}mm\", \"0mm\", \"1.524mm\"], [\"{}mm\", \"5mm\", \"{}mm\"])\noAna = oDesign.GetModule(\"AnalysisSetup\")\noBnd.AssignLumpedPort([\"NAME:1_SMA\", 1])\noDesign.ValidateDesign()\n",
+                num_str(-l1 / 2.0),
+                num_str(l1),
+                num_str(1.524 + gap)
+            )
+        };
+        let vars = vec![
+            Var {
+                name: "l1".into(),
+                value: 20.2,
+                lo: 18.0,
+                hi: 23.0,
+            },
+            Var {
+                name: "gap".into(),
+                value: 7.2,
+                lo: 3.0,
+                hi: 9.0,
+            },
+        ];
+        let plus = vec![at(20.7, 7.2), at(20.2, 7.7)];
+        let minus = vec![at(19.7, 7.2), at(20.2, 6.7)];
+        let goal = Goal {
+            lo_ghz: 3.8,
+            hi_ghz: 4.2,
+            db: -15.0,
+        };
+        let e = parametric(&at(20.2, 7.2), &vars, &plus, &minus, 0.5, &goal).unwrap();
+        assert!(
+            e.script.contains("[\"-0.5*l1\", \"0mm\", \"1.524mm\"]"),
+            "{}",
+            e.script
+        );
+        assert!(
+            e.script.contains("[\"l1\", \"5mm\", \"1.524mm+gap\"]"),
+            "{}",
+            e.script
+        );
+        assert!(e
+            .script
+            .contains("var(\"gap\", \"7.2mm\", \"3mm\", \"9mm\")"));
+        assert!(e.script.contains("dB(S(1_SMA,1_SMA))"));
+        assert!(e.notes.is_empty());
+    }
 
     fn balanced(s: &str) -> bool {
         let mut depth = 0i64;

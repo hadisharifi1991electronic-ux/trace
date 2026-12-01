@@ -51,13 +51,12 @@ first, desktop first. Planning notes from earlier work are in PR #1
 - Screenshots on Linux: Xvfb plus `TRACE_OPEN` (`at:x,y,scale`,
   `schat:...`, `tune:...`), `LIBGL_ALWAYS_SOFTWARE=1`.
 
-## State (2026-11-29)
+## State (2026-12-01)
 
-- `master` is **0.114.0** (3D FEM close to HFSS on antennas, far field,
-  interactive 3D view, openEMS export, stacked patch with SMA), released
-  and installed 2026-11-29; before it 0.113.0 (HFSS benchmarks, `trace
-  sparam compare`, coax wave-port fix). Next work goes on
-  `claude/next-0.115`.
+- `master` is **0.115.0** (antenna tools: PML, parametric antennas,
+  optimisers, arrays, Antenna window), released and installed
+  2026-12-01; before it 0.114.0. Next work goes on `claude/next-0.115`
+  (already has the stacked patch's nylon standoffs, 4aec648).
 - HFSS references in `...\Altium\Trace\bench\hfss-reference` (never
   commit): Hadi's patch-28GHz-Project1, rhcp-2.4GHz, patch-5GHz-inset, and
   public GitHub projects in `github\` (pyaedt-patch-antenna-showcase, MIT:

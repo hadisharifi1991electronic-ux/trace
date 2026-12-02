@@ -58,6 +58,13 @@ pub struct StackedPatch {
     pub screw_r: f64,
     pub er_nylon: f64,
     pub standoff_in: f64,
+    /// Fed from the board's edge (an end-launch connector: a lumped port
+    /// at the edge) by a 50 ohm line `wf` wide into a notch `inset` deep,
+    /// `notch` clear each side, instead of the SMA's pin from below.
+    pub edge: bool,
+    pub inset: f64,
+    pub notch: f64,
+    pub wf: f64,
 }
 
 impl Default for StackedPatch {
@@ -114,6 +121,10 @@ impl StackedPatch {
             screw_r: 1.5,
             er_nylon: 3.2,
             standoff_in: 3.5,
+            edge: false,
+            inset: r1(inset_for(l1, edge_resistance(w1, h1, lam), 50.0)),
+            notch: 1.0,
+            wf: (microstrip_width(50.0, er1, h1) * 100.0).round() / 100.0,
         }
     }
 
@@ -161,6 +172,10 @@ impl StackedPatch {
         "screw_r",
         "er_nylon",
         "standoff_in",
+        "edge",
+        "inset",
+        "notch",
+        "wf",
     ];
 
     /// Sets a dimension by name; false for an unknown name.
@@ -200,6 +215,13 @@ impl StackedPatch {
             "screw_r" => &mut self.screw_r,
             "er_nylon" => &mut self.er_nylon,
             "standoff_in" => &mut self.standoff_in,
+            "edge" => {
+                self.edge = v != 0.0;
+                return true;
+            }
+            "inset" => &mut self.inset,
+            "notch" => &mut self.notch,
+            "wf" => &mut self.wf,
             _ => return false,
         };
         *f = v;
@@ -208,6 +230,24 @@ impl StackedPatch {
 
     /// The dimensions as key=value text.
     pub fn describe(&self) -> String {
+        if self.edge {
+            return format!(
+                "edge-fed: l1={} w1={} gap={} l2={} w2={} gnd={} inset={} notch={} wf={} h1={} h2={} er1={} er2={}",
+                self.l1,
+                self.w1,
+                self.gap,
+                self.l2,
+                self.w2,
+                self.gnd,
+                self.inset,
+                self.notch,
+                self.wf,
+                self.h1,
+                self.h2,
+                self.er1,
+                self.er2
+            );
+        }
         format!(
             "l1={} w1={} gap={} l2={} w2={} gnd={} feed={} h1={} h2={} er1={} er2={}",
             self.l1,
@@ -250,7 +290,17 @@ impl StackedPatch {
                 );
             }
         }
-        if c.feed + c.ptfe_r >= c.l1 / 2.0 {
+        if c.edge {
+            if c.inset <= 0.0
+                || c.inset >= c.l1
+                || c.wf <= 0.0
+                || c.wf / 2.0 + c.notch >= c.w1 / 2.0
+            {
+                return Err(
+                    "stacked_patch: the feed's notch is larger than the driven patch".into(),
+                );
+            }
+        } else if c.feed + c.ptfe_r >= c.l1 / 2.0 {
             return Err("stacked_patch: the feed is off the driven patch".into());
         }
         let m = |v: f64| v * MM;
@@ -302,7 +352,9 @@ impl StackedPatch {
         // The connector's outside: a bare coax's shell, or the SMA's flange
         // (its four mounting holes cut by air after it) and threaded body.
         let (flange, half, body_r, hole_r, hole_at) = (1.6, 6.35, 3.175, 1.3, 4.3);
-        if c.sma {
+        if c.edge {
+            // No connector under the board: the edge port stands for it.
+        } else if c.sma {
             solids.push(Solid {
                 shape: Shape::Box {
                     lo: [m(-half), m(fy - half), m(-flange)],
@@ -326,7 +378,7 @@ impl StackedPatch {
         } else {
             solids.push(cyl(c.ptfe_r + wall, -c.coax, 0.0, Fill::Pec { net: 0 }));
         }
-        solids.extend([
+        let probe = [
             // PTFE and the pin (up through the laminate).
             cyl(
                 c.ptfe_r,
@@ -338,8 +390,12 @@ impl StackedPatch {
                 },
             ),
             cyl(c.pin_r, -c.coax, c.h1, Fill::Pec { net: 1 }),
-        ]);
-        let mut hole = vec![([0.0, m(fy)], [0.0, m(fy)], m(c.ptfe_r))];
+        ];
+        let mut hole = Vec::new();
+        if !c.edge {
+            solids.extend(probe);
+            hole.push(([0.0, m(fy)], [0.0, m(fy)], m(c.ptfe_r)));
+        }
         // The cover board held by four nylon M3 screws through spacers at
         // the corners: screw head under the ground, spacer in the gap, nut
         // on the cover; the ground has a clearance hole for each screw.
@@ -369,17 +425,36 @@ impl StackedPatch {
                 hole.push(([m(x), m(y)], [m(x), m(y)], m(c.screw_r + 0.1)));
             }
         }
+        // The driven patch: with the edge feed, notched round the line.
+        let (x0, x1, py, py1) = (-c.w1 / 2.0, c.w1 / 2.0, -c.l1 / 2.0, c.l1 / 2.0);
+        let driven = if c.edge {
+            let (n, ins) = (c.wf / 2.0 + c.notch, py + c.inset);
+            Sheet {
+                axis: 2,
+                at: m(c.h1),
+                poly: [
+                    [x0, py],
+                    [-n, py],
+                    [-n, ins],
+                    [n, ins],
+                    [n, py],
+                    [x1, py],
+                    [x1, py1],
+                    [x0, py1],
+                ]
+                .iter()
+                .map(|p| [m(p[0]), m(p[1])])
+                .collect(),
+                holes: Vec::new(),
+                disc: None,
+                net: 1,
+            }
+        } else {
+            rect(c.h1, x0, py, x1, py1, 1, Vec::new())
+        };
         let mut sheets = vec![
             rect(0.0, -g, -g, g, g, 0, hole),
-            rect(
-                c.h1,
-                -c.w1 / 2.0,
-                -c.l1 / 2.0,
-                c.w1 / 2.0,
-                c.l1 / 2.0,
-                1,
-                Vec::new(),
-            ),
+            driven,
             rect(
                 z_par,
                 -c.w2 / 2.0,
@@ -394,16 +469,80 @@ impl StackedPatch {
             sheets.pop();
         }
         let a = c.air;
-        Ok(Model {
-            lo: [m(-g - a), m(-g - a), m(-c.coax - a)],
-            hi: [m(g + a), m(g + a), m(top + a)],
-            walls: [Wall::Radiation; 6],
-            er: 1.0,
-            solids,
-            sheets,
-            ports: Vec::new(),
-            copper: None,
-            lumped: vec![fem3d::Lumped {
+        let lumped = if c.edge {
+            // The line from the board's edge into the notch, the port across
+            // its end from the ground up to it (an end-launch connector).
+            sheets.push(rect(
+                c.h1,
+                -c.wf / 2.0,
+                -g,
+                c.wf / 2.0,
+                py + c.inset,
+                1,
+                Vec::new(),
+            ));
+            if c.sma {
+                // An end-launch SMA jack on the board's edge: a 9.5 mm square
+                // flange 1.6 mm thick against the edge (the ground plane
+                // meets it), the coax (shell, PTFE) `coax` long out along
+                // -y, and its pin lying on the line for `tab` mm. The pin's
+                // axis sits a little under pin_r above the copper, so it
+                // cuts into the line rather than only touching it.
+                let (fl, half, tab) = (1.6, 4.75, 2.0);
+                let zc = c.h1 + 0.8 * c.pin_r;
+                let ycyl = |r: f64, y0: f64, y1: f64, fill: Fill| Solid {
+                    shape: Shape::Cyl {
+                        axis: 1,
+                        c: [0.0, m(zc)],
+                        r: m(r),
+                        lo: m(y0),
+                        hi: m(y1),
+                    },
+                    fill,
+                };
+                let y_end = -g - fl - c.coax;
+                solids.push(Solid {
+                    shape: Shape::Box {
+                        lo: [m(-half), m(-g - fl), m(zc - half)],
+                        hi: [m(half), m(-g), m(zc + half)],
+                    },
+                    fill: Fill::Pec { net: 0 },
+                });
+                solids.push(ycyl(c.ptfe_r + wall, y_end, -g - fl, Fill::Pec { net: 0 }));
+                solids.push(ycyl(
+                    c.ptfe_r,
+                    y_end,
+                    -g,
+                    Fill::Dielectric {
+                        er: c.er_ptfe,
+                        tand: 0.0002,
+                    },
+                ));
+                solids.push(ycyl(c.pin_r, y_end, -g + tab, Fill::Pec { net: 1 }));
+                fem3d::Lumped {
+                    name: "SMA".into(),
+                    axis: 1,
+                    z: m(y_end),
+                    // (x, z): across the coax's mouth, the pin's centre into
+                    // the shell's wall, current along x.
+                    lo: [0.0, m(zc - 0.25)],
+                    hi: [m(c.ptfe_r + wall / 2.0), m(zc + 0.25)],
+                    dir: 0,
+                    r: 50.0,
+                }
+            } else {
+                fem3d::Lumped {
+                    name: "Edge".into(),
+                    axis: 1,
+                    z: m(-g),
+                    lo: [m(-c.wf / 2.0), 0.0],
+                    hi: [m(c.wf / 2.0), m(c.h1)],
+                    dir: 1,
+                    r: 50.0,
+                }
+            }
+        } else {
+            fem3d::Lumped {
                 name: "SMA".into(),
                 axis: 2,
                 z: m(-c.coax),
@@ -413,7 +552,34 @@ impl StackedPatch {
                 hi: [m(c.ptfe_r + wall / 2.0), m(fy + 0.25)],
                 dir: 0,
                 r: 50.0,
-            }],
+            }
+        };
+        // Below the ground: the connector, or only the screws' heads.
+        // (An end-launch flange reaches 4.75 mm under the pin's axis.)
+        let bottom = match (c.edge, c.parasitic && c.standoffs) {
+            (false, _) => c.coax,
+            (true, heads) => {
+                let heads: f64 = if heads { 1.6 } else { 0.0 };
+                let flange = if c.sma {
+                    4.75 - c.h1 - 0.8 * c.pin_r
+                } else {
+                    0.0
+                };
+                heads.max(flange)
+            }
+        };
+        // The end-launch connector sticks out past the board's -y edge.
+        let front = if c.edge && c.sma { 1.6 + c.coax } else { 0.0 };
+        Ok(Model {
+            lo: [m(-g - a), m(-g - front - a), m(-bottom - a)],
+            hi: [m(g + a), m(g + a), m(top + a)],
+            walls: [Wall::Radiation; 6],
+            er: 1.0,
+            solids,
+            sheets,
+            ports: Vec::new(),
+            copper: None,
+            lumped: vec![lumped],
         })
     }
 }

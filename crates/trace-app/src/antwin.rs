@@ -60,6 +60,12 @@ pub struct AntennaWindow {
     opt: Opt,
     /// Optimise this dimension on the next frame (tests).
     opt_key: Option<String>,
+    /// Dimensions to tick, with limits, once the list is made
+    /// (`TRACE_OPEN=...:vary=...`), and whether to start then.
+    opt_vary: Option<Vec<(String, f64, f64)>>,
+    opt_go: bool,
+    /// Show the Optimise section open.
+    opt_open: bool,
 }
 
 /// The Optimise section: method, budget, band, what to vary.
@@ -123,6 +129,9 @@ impl Default for AntennaWindow {
             autostart: false,
             opt: Opt::new(),
             opt_key: None,
+            opt_vary: None,
+            opt_go: false,
+            opt_open: false,
         }
     }
 }
@@ -161,9 +170,42 @@ impl AntennaWindow {
                 solve = false;
             } else if o == "nosolve" {
                 solve = false;
+            } else if let Some(list) = o.strip_prefix("vary=") {
+                // vary=KEY/LO/HI+KEY/LO/HI...: those ticked, with limits;
+                // band=LO/HI GHz, budget=N, two=1, method=NAME; optimise=1
+                // starts it.
+                let v: Vec<(String, f64, f64)> = list
+                    .split('+')
+                    .filter_map(|e| {
+                        let p: Vec<&str> = e.split('/').collect();
+                        match (
+                            p.first(),
+                            p.get(1).and_then(|x| x.parse().ok()),
+                            p.get(2).and_then(|x| x.parse().ok()),
+                        ) {
+                            (Some(k), Some(lo), Some(hi)) => Some((k.to_string(), lo, hi)),
+                            _ => None,
+                        }
+                    })
+                    .collect();
+                self.opt_vary = Some(v);
+                solve = false;
+            } else if let Some(b) = o.strip_prefix("band=") {
+                if let Some((lo, hi)) = b.split_once('/') {
+                    if let (Ok(lo), Ok(hi)) = (lo.parse(), hi.parse()) {
+                        self.opt.band = (lo, hi);
+                    }
+                }
+            } else if let Some(m) = o.strip_prefix("method=") {
+                if let Some(m) = Method::parse(m) {
+                    self.opt.method = m;
+                }
             } else if let Some((k, v)) = o.split_once('=') {
                 match (k, v.parse::<f64>()) {
                     ("order", Ok(n)) if n == 1.0 || n == 2.0 => self.order = n as usize,
+                    ("budget", Ok(n)) if n >= 2.0 => self.opt.budget = n as usize,
+                    ("two", Ok(n)) => self.opt.two = n != 0.0,
+                    ("optimise", Ok(n)) => self.opt_go = n != 0.0,
                     (_, Ok(x)) => {
                         self.ant.set(k, x);
                     }
@@ -576,12 +618,22 @@ impl AntennaWindow {
         if self.opt.band.1 <= self.opt.band.0 {
             self.opt.band = (r2(self.f_ghz * 0.97), r2(self.f_ghz * 1.03));
         }
+        if let Some(v) = self.opt_vary.take() {
+            for row in self.opt.vary.iter_mut() {
+                row.1 = false;
+                if let Some((_, lo, hi)) = v.iter().find(|x| x.0 == row.0) {
+                    *row = (row.0.clone(), true, *lo, *hi);
+                }
+            }
+            self.opt_open = true;
+        }
         let busy = self.opt.run.is_some() || self.run.is_some();
-        if self.opt_key.is_some() && !busy {
+        if (self.opt_key.is_some() || self.opt_go) && !busy {
+            self.opt_go = false;
             self.optimise(ctx);
         }
         egui::CollapsingHeader::new("Optimise")
-            .default_open(self.opt.run.is_some())
+            .default_open(self.opt.run.is_some() || self.opt_open)
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     egui::ComboBox::from_id_salt("ant-opt-method")
@@ -623,7 +675,7 @@ impl AntennaWindow {
                     .num_columns(8)
                     .show(ui, |ui| {
                         for (i, (k, on, lo, hi)) in self.opt.vary.iter_mut().enumerate() {
-                            if matches!(k.as_str(), "sma" | "parasitic" | "standoffs") {
+                            if matches!(k.as_str(), "sma" | "parasitic" | "standoffs" | "edge") {
                                 continue;
                             }
                             ui.checkbox(on, k.as_str());

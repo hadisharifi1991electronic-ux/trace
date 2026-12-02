@@ -235,6 +235,17 @@ impl AntennaWindow {
                     ("two", Ok(_)) => {}
                     ("goal", Ok(g)) => self.first_goal().db = -g.abs(),
                     ("optimise", Ok(n)) => self.opt_go = n != 0.0,
+                    // Made-up solves, to look at the Progress card.
+                    ("optdemo", Ok(n)) if n > 0.0 => {
+                        self.opt_open = true;
+                        self.first_goal();
+                        let goals = self.opt.goals.clone();
+                        let vars: Vec<(String, f64, f64)> =
+                            self.opt_vary.iter().flatten().cloned().collect();
+                        if let Ok(mut t) = self.opt.trials.lock() {
+                            *t = demo_trials(&goals, &vars, n as usize);
+                        }
+                    }
                     (_, Ok(x)) => {
                         self.ant.set(k, x);
                     }
@@ -740,7 +751,7 @@ impl AntennaWindow {
                                         let t = if miss <= 0.0 {
                                             format!("{w:.1} dB  ✔ met by {:.1}", -miss)
                                         } else {
-                                            format!("{w:.1} dB  ✘ {miss:.1} dB off")
+                                            format!("{w:.1} dB  ❌ {miss:.1} dB off")
                                         };
                                         pill(ui, &t, goal_colour(miss));
                                     }
@@ -749,7 +760,7 @@ impl AntennaWindow {
                                     }
                                 }
                                 if ui
-                                    .add_enabled(!busy, egui::Button::new("✕").frame(false))
+                                    .add_enabled(!busy, egui::Button::new("🗑").frame(false))
                                     .on_hover_text("Remove this goal")
                                     .clicked()
                                 {
@@ -868,7 +879,7 @@ impl AntennaWindow {
                     }
                     if let Some(r) = &self.opt.run {
                         let stop = egui::Button::new(
-                            egui::RichText::new("■  Stop").strong().color(Color32::WHITE),
+                            egui::RichText::new("⏹  Stop").strong().color(Color32::WHITE),
                         )
                         .fill(Color32::from_rgb(190, 55, 50))
                         .rounding(6.0)
@@ -1185,6 +1196,42 @@ fn ff_summary(ff: &FarField) -> String {
     )
 }
 
+/// `n` made-up solves closing in on two dips (TRACE_OPEN optdemo=N), to
+/// look at the Progress card without solving.
+fn demo_trials(goals: &[S11Goal], vars: &[(String, f64, f64)], n: usize) -> Vec<Trial> {
+    let lo = goals.iter().map(|g| g.lo).fold(f64::MAX, f64::min);
+    let hi = goals.iter().map(|g| g.hi).fold(f64::MIN, f64::max);
+    let mid = (lo + hi) / 2.0;
+    (0..n)
+        .map(|i| {
+            let k = i as f64 / (n.max(2) - 1) as f64;
+            let wob = ((i * 7919) % 13) as f64 / 13.0 - 0.5;
+            let depth = 6.0 + 22.0 * k + 6.0 * wob;
+            let spread = (hi - lo) * (0.1 + 0.25 * k);
+            let curve: Vec<(f64, f64)> = band_sweep(lo, hi)
+                .into_iter()
+                .map(|f| {
+                    let dip = |f0: f64| depth / (1.0 + ((f - f0) / (0.05 * mid)).powi(2));
+                    (f, -(1.0 + dip(mid - spread) + dip(mid + spread)).min(40.0))
+                })
+                .collect();
+            Trial {
+                dims: vars
+                    .iter()
+                    .enumerate()
+                    .map(|(j, (name, a, b))| {
+                        let u = (0.2 + 0.1 * j as f64 + 0.4 * k + 0.2 * wob).clamp(0.0, 1.0);
+                        format!("{name} {:.2}", a + (b - a) * u)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                fit: goal_fit(&curve, goals),
+                curve,
+            }
+        })
+        .collect()
+}
+
 /// A rounded panel with a title, for the Optimise section's parts.
 fn card(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     let v = ui.visuals();
@@ -1330,9 +1377,9 @@ fn goal_view(ui: &mut egui::Ui, t: &[Trial], goals: &[S11Goal]) {
             if before.is_finite() {
                 let d = lf.miss - before;
                 if d < -0.05 {
-                    ui.colored_label(green, format!("▲ last solve {:.1} dB closer", -d));
+                    ui.colored_label(green, format!("⬆ last solve {:.1} dB closer", -d));
                 } else if d > 0.05 {
-                    ui.colored_label(red, format!("▼ last solve {d:.1} dB further than the best"));
+                    ui.colored_label(red, format!("⬇ last solve {d:.1} dB further than the best"));
                 } else {
                     ui.weak("= level with the best");
                 }
@@ -1352,11 +1399,11 @@ fn goal_view(ui: &mut egui::Ui, t: &[Trial], goals: &[S11Goal]) {
         let r = egui::Rect::from_min_max(
             egui::pos2(rect.left() + rect.width() * a as f32, rect.top() + 4.0),
             egui::pos2(
-                rect.left() + rect.width() * (a + 1.0 / n as f64) as f32 + 0.5,
+                rect.left() + rect.width() * (a + 1.0 / n as f64) as f32 + 1.0,
                 rect.bottom() - 4.0,
             ),
         );
-        p.rect_filled(r, 0.0, goal_colour(20.0 - 30.0 * a).gamma_multiply(0.75));
+        p.rect_filled(r, 0.0, goal_colour(20.0 - 30.0 * a));
     }
     p.rect_stroke(
         egui::Rect::from_min_max(
@@ -1410,9 +1457,10 @@ fn goal_view(ui: &mut egui::Ui, t: &[Trial], goals: &[S11Goal]) {
             let w = ui.available_width().max(200.0);
             let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 200.0), egui::Sense::hover());
             let p = ui.painter_at(rect);
-            let plot = rect
-                .shrink2(egui::vec2(28.0, 16.0))
-                .translate(egui::vec2(10.0, -2.0));
+            let plot = egui::Rect::from_min_max(
+                rect.left_top() + egui::vec2(34.0, 20.0),
+                rect.right_bottom() - egui::vec2(8.0, 16.0),
+            );
             let (fa, fb) = (c[0].0, c[c.len() - 1].0);
             p.rect_filled(plot.expand(4.0), 6.0, ui.visuals().extreme_bg_color);
             let lo = -40.0_f64;
@@ -1477,10 +1525,10 @@ fn goal_view(ui: &mut egui::Ui, t: &[Trial], goals: &[S11Goal]) {
                 p.add(egui::Shape::line(pts, Stroke::new(1.2_f32, lc)));
             }
             let pts: Vec<egui::Pos2> = c.iter().map(|q| egui::pos2(x(q.0), y(q.1))).collect();
-            fill_under(&p, &pts, y(0.0), col.gamma_multiply(0.18));
+            fill_under(&p, &pts, y(lo), col.gamma_multiply(0.18));
             p.add(egui::Shape::line(pts, Stroke::new(2.4_f32, strong)));
             p.text(
-                plot.left_top() + egui::vec2(4.0, 2.0),
+                egui::pos2(plot.left() - 4.0, rect.top() + 1.0),
                 egui::Align2::LEFT_TOP,
                 "S11 dB: best bold, latest thin; goals coloured",
                 font.clone(),
@@ -1494,9 +1542,10 @@ fn goal_view(ui: &mut egui::Ui, t: &[Trial], goals: &[S11Goal]) {
         let w = ui.available_width().max(200.0);
         let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 200.0), egui::Sense::hover());
         let p = ui.painter_at(rect);
-        let plot = rect
-            .shrink2(egui::vec2(28.0, 16.0))
-            .translate(egui::vec2(10.0, -2.0));
+        let plot = egui::Rect::from_min_max(
+            rect.left_top() + egui::vec2(34.0, 20.0),
+            rect.right_bottom() - egui::vec2(8.0, 16.0),
+        );
         let n = t.len().max(2) as f64;
         let top = ok.iter().map(|q| q.2.miss).fold(5.0_f64, f64::max).ceil();
         let bot = ok.iter().map(|q| q.2.miss).fold(-3.0_f64, f64::min).floor();
@@ -1546,7 +1595,7 @@ fn goal_view(ui: &mut egui::Ui, t: &[Trial], goals: &[S11Goal]) {
             p.circle_stroke(q, 5.0, Stroke::new(1.2_f32, Color32::WHITE));
         }
         p.text(
-            plot.left_top() + egui::vec2(4.0, 2.0),
+            egui::pos2(plot.left() - 4.0, rect.top() + 1.0),
             egui::Align2::LEFT_TOP,
             "dB off the goals per solve (0 = met); line: closest so far",
             font,

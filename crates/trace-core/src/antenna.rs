@@ -980,6 +980,103 @@ pub struct BandScore {
     pub value: f64,
 }
 
+/// An optimiser goal, as in ADS: S11 at or below `db` from `lo` to `hi`
+/// GHz, with a weight.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct S11Goal {
+    pub lo: f64,
+    pub hi: f64,
+    pub db: f64,
+    pub weight: f64,
+}
+
+/// How a sweep meets its goals.
+#[derive(Clone, Debug)]
+pub struct GoalFit {
+    /// ADS's least-squares error: per goal, its weight times the mean
+    /// square of how far S11 is above the goal (dB) over the goal's band;
+    /// summed. 0 when every goal is met.
+    pub error: f64,
+    /// Per goal: the worst (highest) S11 in its band, dB (NaN: no point).
+    pub worst: Vec<f64>,
+    /// The largest miss over the goals, dB (worst - goal); <= 0: all met.
+    pub miss: f64,
+}
+
+impl GoalFit {
+    /// For maximising: minus the error, plus a small reward for margin
+    /// once every goal is met (so the search keeps going past the goal).
+    pub fn value(&self) -> f64 {
+        if self.error > 0.0 {
+            -self.error
+        } else {
+            0.05 * (-self.miss).min(10.0)
+        }
+    }
+}
+
+/// Scores an S11 curve (GHz, dB) against goals.
+pub fn goal_fit(curve: &[(f64, f64)], goals: &[S11Goal]) -> Option<GoalFit> {
+    let mut error = 0.0;
+    let mut worst = Vec::with_capacity(goals.len());
+    let mut miss = f64::NEG_INFINITY;
+    for g in goals {
+        let inb: Vec<f64> = curve
+            .iter()
+            .filter(|q| q.0 >= g.lo - 1e-9 && q.0 <= g.hi + 1e-9)
+            .map(|q| q.1)
+            .collect();
+        if inb.is_empty() {
+            worst.push(f64::NAN);
+            continue;
+        }
+        let ms = inb.iter().map(|s| (s - g.db).max(0.0).powi(2)).sum::<f64>() / inb.len() as f64;
+        error += g.weight * ms;
+        let w = inb.iter().cloned().fold(f64::MIN, f64::max);
+        miss = miss.max(w - g.db);
+        worst.push(w);
+    }
+    if !miss.is_finite() {
+        return None;
+    }
+    Some(GoalFit { error, worst, miss })
+}
+
+#[cfg(test)]
+mod goal_tests {
+    use super::*;
+
+    #[test]
+    fn every_key_can_be_read_back() {
+        for kind in Antenna::KINDS {
+            let a = Antenna::new(kind, 4.0, 3.66, 0.0037, 1.524).expect("kind");
+            for k in a.keys() {
+                assert!(a.get(k).is_some(), "{kind}: get(\"{k}\") is None");
+            }
+        }
+    }
+
+    #[test]
+    fn goal_error_is_ads_least_squares() {
+        let c = [(3.7, -2.0), (3.8, -6.0), (4.0, -12.0), (4.2, -8.0), (4.3, -3.0)];
+        let g = S11Goal {
+            lo: 3.8,
+            hi: 4.2,
+            db: -10.0,
+            weight: 2.0,
+        };
+        let f = goal_fit(&c, &[g]).expect("points in band");
+        // Misses 4, 0, 2 dB: mean square 20/3, times the weight.
+        assert!((f.error - 2.0 * 20.0 / 3.0).abs() < 1e-9);
+        assert_eq!(f.worst, vec![-6.0]);
+        assert!((f.miss - 4.0).abs() < 1e-9);
+        assert!(f.value() < 0.0);
+        let met = goal_fit(&c, &[S11Goal { db: -5.0, ..g }]).expect("fit");
+        assert_eq!(met.error, 0.0);
+        assert!(met.value() > 0.0);
+    }
+}
+
 /// The sweep for scoring a band: 8% beyond it each side, 25 MHz steps.
 pub fn band_sweep(lo: f64, hi: f64) -> Vec<f64> {
     let m = 0.08 * (lo + hi) / 2.0;
@@ -1150,6 +1247,10 @@ impl Antenna {
                 "screw_r" => a.screw_r,
                 "er_nylon" => a.er_nylon,
                 "standoff_in" => a.standoff_in,
+                "edge" => a.edge as u8 as f64,
+                "inset" => a.inset,
+                "notch" => a.notch,
+                "wf" => a.wf,
                 _ => return None,
             },
             (Antenna::Inset(a), k) => match k {

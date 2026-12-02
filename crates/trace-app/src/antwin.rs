@@ -6,7 +6,7 @@
 use eframe::egui::{self, Color32, Stroke};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use trace_core::antenna::{band_score, band_sweep, Antenna};
+use trace_core::antenna::{band_score, band_sweep, goal_fit, Antenna, GoalFit, S11Goal};
 use trace_core::farfield::{self, db, ArraySpec, FarField, Taper};
 use trace_core::fem3d::{self, Model, Solution};
 use trace_core::optimize::{self, Method, Space};
@@ -68,14 +68,12 @@ pub struct AntennaWindow {
     opt_open: bool,
 }
 
-/// The Optimise section: method, budget, band, what to vary.
+/// The Optimise section: method, budget, goals, what to vary.
 struct Opt {
     method: Method,
     budget: usize,
-    band: (f64, f64),
-    two: bool,
-    /// The goal: S11 at or below this (dB) over the band.
-    goal: f64,
+    /// ADS-style goals: S11 at or below a level over a band, weighted.
+    goals: Vec<S11Goal>,
     /// Per dimension: varied, and its limits (mm).
     vary: Vec<(String, bool, f64, f64)>,
     run: Option<OptRun>,
@@ -88,9 +86,8 @@ struct Opt {
 /// One optimiser solve, for the goal view.
 struct Trial {
     dims: String,
-    /// Worst (highest) S11 in the band, dB; NaN when the solve failed.
-    worst: f64,
-    score: f64,
+    /// Against the goals; None when the solve failed.
+    fit: Option<GoalFit>,
     /// S11 (GHz, dB).
     curve: Vec<(f64, f64)>,
 }
@@ -105,9 +102,7 @@ impl Opt {
         Opt {
             method: Method::Bayes,
             budget: 20,
-            band: (0.0, 0.0),
-            two: false,
-            goal: -10.0,
+            goals: Vec::new(),
             vary: Vec::new(),
             run: None,
             log: Arc::new(Mutex::new(Vec::new())),
@@ -188,7 +183,8 @@ impl AntennaWindow {
                 solve = false;
             } else if let Some(list) = o.strip_prefix("vary=") {
                 // vary=KEY/LO/HI+KEY/LO/HI...: those ticked, with limits;
-                // band=LO/HI GHz, budget=N, two=1, goal=DB, method=NAME; optimise=1
+                // band=LO/HI GHz, goal=DB (one goal) or goals=LO/HI/DB[/W]+...,
+                // budget=N, method=NAME; optimise=1
                 // starts it.
                 let v: Vec<(String, f64, f64)> = list
                     .split('+')
@@ -209,9 +205,24 @@ impl AntennaWindow {
             } else if let Some(b) = o.strip_prefix("band=") {
                 if let Some((lo, hi)) = b.split_once('/') {
                     if let (Ok(lo), Ok(hi)) = (lo.parse(), hi.parse()) {
-                        self.opt.band = (lo, hi);
+                        let g = self.first_goal();
+                        (g.lo, g.hi) = (lo, hi);
                     }
                 }
+            } else if let Some(list) = o.strip_prefix("goals=") {
+                // goals=LO/HI/DB[/WEIGHT]+...
+                self.opt.goals = list
+                    .split('+')
+                    .filter_map(|e| {
+                        let v: Vec<f64> = e.split('/').filter_map(|x| x.parse().ok()).collect();
+                        (v.len() >= 3).then(|| S11Goal {
+                            lo: v[0],
+                            hi: v[1],
+                            db: -v[2].abs(),
+                            weight: v.get(3).copied().unwrap_or(1.0),
+                        })
+                    })
+                    .collect();
             } else if let Some(m) = o.strip_prefix("method=") {
                 if let Some(m) = Method::parse(m) {
                     self.opt.method = m;
@@ -220,8 +231,9 @@ impl AntennaWindow {
                 match (k, v.parse::<f64>()) {
                     ("order", Ok(n)) if n == 1.0 || n == 2.0 => self.order = n as usize,
                     ("budget", Ok(n)) if n >= 2.0 => self.opt.budget = n as usize,
-                    ("two", Ok(n)) => self.opt.two = n != 0.0,
-                    ("goal", Ok(g)) => self.opt.goal = -g.abs(),
+                    // Two resonances: the goals over the band ask for that now.
+                    ("two", Ok(_)) => {}
+                    ("goal", Ok(g)) => self.first_goal().db = -g.abs(),
                     ("optimise", Ok(n)) => self.opt_go = n != 0.0,
                     (_, Ok(x)) => {
                         self.ant.set(k, x);
@@ -231,6 +243,19 @@ impl AntennaWindow {
             }
         }
         self.autostart = solve;
+    }
+
+    /// The first goal, made (S11 <= -10 dB over f ± 3%) if there is none.
+    fn first_goal(&mut self) -> &mut S11Goal {
+        if self.opt.goals.is_empty() {
+            self.opt.goals.push(S11Goal {
+                lo: r2(self.f_ghz * 0.97),
+                hi: r2(self.f_ghz * 1.03),
+                db: -10.0,
+                weight: 1.0,
+            });
+        }
+        &mut self.opt.goals[0]
     }
 
     fn kind_name(&self) -> &'static str {
@@ -632,9 +657,7 @@ impl AntennaWindow {
                 })
                 .collect();
         }
-        if self.opt.band.1 <= self.opt.band.0 {
-            self.opt.band = (r2(self.f_ghz * 0.97), r2(self.f_ghz * 1.03));
-        }
+        self.first_goal();
         if let Some(v) = self.opt_vary.take() {
             for row in self.opt.vary.iter_mut() {
                 row.1 = false;
@@ -666,76 +689,214 @@ impl AntennaWindow {
                             .prefix("up to ")
                             .suffix(" solves"),
                     );
-                    ui.label("band");
-                    ui.add(
-                        egui::DragValue::new(&mut self.opt.band.0)
-                            .speed(0.01)
-                            .suffix(" GHz"),
-                    );
-                    ui.label("to");
-                    ui.add(
-                        egui::DragValue::new(&mut self.opt.band.1)
-                            .speed(0.01)
-                            .suffix(" GHz"),
-                    );
-                    ui.checkbox(&mut self.opt.two, "two resonances")
-                        .on_hover_text(
-                            "Reward designs with two S11 resonances spread over the band \
-                         (stacked patches)",
-                        );
-                    ui.label("goal S11 ≤");
-                    ui.add(
-                        egui::DragValue::new(&mut self.opt.goal)
-                            .range(-60.0..=0.0)
-                            .speed(0.1)
-                            .suffix(" dB"),
-                    );
                 });
-                ui.weak(
-                    "Maximises the worst return loss over the band (plus a fifth of its mean). \
-                     Tick the dimensions to vary and set their limits (mm).",
-                );
-                egui::Grid::new("ant-opt-vary")
-                    .num_columns(8)
-                    .show(ui, |ui| {
-                        for (i, (k, on, lo, hi)) in self.opt.vary.iter_mut().enumerate() {
-                            if matches!(k.as_str(), "sma" | "parasitic" | "standoffs" | "edge") {
-                                continue;
+                let best = self.opt.trials.lock().ok().and_then(|t| {
+                    t.iter()
+                        .filter_map(|q| q.fit.clone())
+                        .max_by(|a, b| a.value().total_cmp(&b.value()))
+                });
+                let mut remove = None;
+                card(ui, "🎯  Goals", |ui| {
+                    egui::Grid::new("ant-opt-goals")
+                        .num_columns(7)
+                        .spacing(egui::vec2(10.0, 6.0))
+                        .show(ui, |ui| {
+                            for h in ["", "S11 ≤", "from", "to", "weight", "best now", ""] {
+                                ui.label(egui::RichText::new(h).small().weak());
                             }
-                            ui.checkbox(on, k.as_str());
-                            if *on {
-                                ui.add(egui::DragValue::new(lo).speed(0.05).max_decimals(2));
-                                ui.add(egui::DragValue::new(hi).speed(0.05).max_decimals(2));
-                            } else {
-                                ui.label("");
-                                ui.label("");
-                            }
-                            if i % 2 == 1 {
+                            ui.end_row();
+                            for (i, g) in self.opt.goals.iter_mut().enumerate() {
+                                let now = best.as_ref().and_then(|f| f.worst.get(i)).copied();
+                                let miss = now.map_or(f64::NAN, |w| w - g.db);
+                                let (r, _) = ui.allocate_exact_size(
+                                    egui::vec2(14.0, 14.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter()
+                                    .circle_filled(r.center(), 6.0, goal_colour(miss));
+                                ui.add(
+                                    egui::DragValue::new(&mut g.db)
+                                        .range(-60.0..=0.0)
+                                        .speed(0.1)
+                                        .suffix(" dB"),
+                                );
+                                ui.add(
+                                    egui::DragValue::new(&mut g.lo)
+                                        .speed(0.01)
+                                        .suffix(" GHz"),
+                                );
+                                ui.add(
+                                    egui::DragValue::new(&mut g.hi)
+                                        .speed(0.01)
+                                        .suffix(" GHz"),
+                                );
+                                ui.add(
+                                    egui::DragValue::new(&mut g.weight)
+                                        .range(0.0..=100.0)
+                                        .speed(0.05),
+                                );
+                                match now {
+                                    Some(w) if w.is_finite() => {
+                                        let t = if miss <= 0.0 {
+                                            format!("{w:.1} dB  ✔ met by {:.1}", -miss)
+                                        } else {
+                                            format!("{w:.1} dB  ✘ {miss:.1} dB off")
+                                        };
+                                        pill(ui, &t, goal_colour(miss));
+                                    }
+                                    _ => {
+                                        ui.weak("waiting");
+                                    }
+                                }
+                                if ui
+                                    .add_enabled(!busy, egui::Button::new("✕").frame(false))
+                                    .on_hover_text("Remove this goal")
+                                    .clicked()
+                                {
+                                    remove = Some(i);
+                                }
                                 ui.end_row();
                             }
+                        });
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(!busy, egui::Button::new("+ Add goal"))
+                            .clicked()
+                        {
+                            let g = self.opt.goals.last().copied().unwrap_or(S11Goal {
+                                lo: r2(self.f_ghz * 0.97),
+                                hi: r2(self.f_ghz * 1.03),
+                                db: -10.0,
+                                weight: 1.0,
+                            });
+                            self.opt.goals.push(g);
                         }
+                        ui.label(
+                            egui::RichText::new(
+                                "error = Σ weight · mean (S11 − goal)² over each band; 0 when all are met",
+                            )
+                            .small()
+                            .weak(),
+                        );
                     });
+                });
+                if let Some(i) = remove {
+                    if self.opt.goals.len() > 1 {
+                        self.opt.goals.remove(i);
+                    }
+                }
+                card(ui, "📐  Variables (mm)", |ui| {
+                    let bests: Vec<(String, f64)> = self
+                        .opt
+                        .trials
+                        .lock()
+                        .ok()
+                        .and_then(|t| {
+                            t.iter()
+                                .filter(|q| q.fit.is_some())
+                                .max_by(|a, b| {
+                                    let v = |q: &Trial| q.fit.as_ref().map_or(f64::MIN, |f| f.value());
+                                    v(a).total_cmp(&v(b))
+                                })
+                                .map(|q| {
+                                    q.dims
+                                        .split(", ")
+                                        .filter_map(|e| {
+                                            let (k, v) = e.split_once(' ')?;
+                                            Some((k.to_string(), v.parse().ok()?))
+                                        })
+                                        .collect()
+                                })
+                        })
+                        .unwrap_or_default();
+                    // The varied ones first, with their range and best value;
+                    // the rest under "more".
+                    egui::Grid::new("ant-opt-vary-on")
+                        .num_columns(5)
+                        .spacing(egui::vec2(10.0, 6.0))
+                        .show(ui, |ui| {
+                            for (k, on, lo, hi) in self.opt.vary.iter_mut().filter(|v| v.1) {
+                                ui.add_enabled(!busy, egui::Checkbox::new(on, k.as_str()));
+                                ui.add_enabled(
+                                    !busy,
+                                    egui::DragValue::new(lo).speed(0.05).max_decimals(2),
+                                );
+                                let b = bests.iter().find(|q| q.0 == *k).map(|q| q.1);
+                                range_bar(ui, *lo, *hi, b);
+                                ui.add_enabled(
+                                    !busy,
+                                    egui::DragValue::new(hi).speed(0.05).max_decimals(2),
+                                );
+                                match b {
+                                    Some(b) => ui.label(egui::RichText::new(format!("best {b:.2}")).strong()),
+                                    None => ui.weak(""),
+                                };
+                                ui.end_row();
+                            }
+                        });
+                    egui::CollapsingHeader::new(
+                        egui::RichText::new("more dimensions").small(),
+                    )
+                    .id_salt("ant-opt-more")
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            for (k, on, _, _) in self.opt.vary.iter_mut() {
+                                if *on
+                                    || matches!(
+                                        k.as_str(),
+                                        "sma" | "parasitic" | "standoffs" | "edge"
+                                    )
+                                {
+                                    continue;
+                                }
+                                ui.add_enabled(!busy, egui::Checkbox::new(on, k.as_str()));
+                            }
+                        });
+                    });
+                });
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     let any = self.opt.vary.iter().any(|v| v.1 && v.3 > v.2);
-                    if ui
-                        .add_enabled(!busy && any, egui::Button::new("Optimise"))
-                        .clicked()
-                    {
+                    let go = egui::Button::new(
+                        egui::RichText::new("▶  Optimise").strong().color(Color32::WHITE),
+                    )
+                    .fill(Color32::from_rgb(45, 120, 210))
+                    .rounding(6.0)
+                    .min_size(egui::vec2(120.0, 28.0));
+                    if ui.add_enabled(!busy && any, go).clicked() {
                         self.optimise(ctx);
                     }
                     if let Some(r) = &self.opt.run {
-                        ui.spinner();
-                        if ui.button("Stop").clicked() {
+                        let stop = egui::Button::new(
+                            egui::RichText::new("■  Stop").strong().color(Color32::WHITE),
+                        )
+                        .fill(Color32::from_rgb(190, 55, 50))
+                        .rounding(6.0)
+                        .min_size(egui::vec2(90.0, 28.0));
+                        if ui.add(stop).clicked() {
                             r.stop.store(true, Ordering::Relaxed);
                         }
+                        ui.spinner();
+                        let n = self.opt.trials.lock().map_or(0, |t| t.len());
+                        ui.weak(format!("solve {} of {}", n + 1, self.opt.budget));
                     }
                 });
                 if let Ok(t) = self.opt.trials.lock() {
-                    goal_view(ui, &t, self.opt.band, self.opt.goal);
+                    if !t.is_empty() {
+                        card(ui, "📈  Progress", |ui| goal_view(ui, &t, &self.opt.goals));
+                    }
                 }
                 if let Ok(log) = self.opt.log.lock() {
-                    for l in log.iter().rev().take(12) {
-                        ui.weak(l.as_str());
+                    if !log.is_empty() {
+                        egui::CollapsingHeader::new(
+                            egui::RichText::new(format!("log ({} lines)", log.len())).small(),
+                        )
+                        .id_salt("ant-opt-log")
+                        .show(ui, |ui| {
+                            for l in log.iter().rev() {
+                                ui.label(egui::RichText::new(l.as_str()).small().monospace().weak());
+                            }
+                        });
                     }
                 }
             });
@@ -760,13 +921,10 @@ impl AntennaWindow {
             .iter()
             .map(|k| self.ant.get(k).unwrap_or(0.0))
             .collect();
-        let (base, method, budget, (lo, hi), two) = (
-            self.ant,
-            self.opt.method,
-            self.opt.budget,
-            self.opt.band,
-            self.opt.two,
-        );
+        let goals = self.opt.goals.clone();
+        let lo = goals.iter().map(|g| g.lo).fold(f64::MAX, f64::min);
+        let hi = goals.iter().map(|g| g.hi).fold(f64::MIN, f64::max);
+        let (base, method, budget) = (self.ant, self.opt.method, self.opt.budget);
         let setup = fem3d::Setup {
             f_adapt: (lo + hi) / 2.0,
             sweep: band_sweep(lo, hi),
@@ -816,39 +974,45 @@ impl AntennaWindow {
                     .model()
                     .and_then(|m| fem3d::solve(&m, &setup, |_| !s2.load(Ordering::Relaxed)));
                 let curve = r.as_ref().map(s11_db).unwrap_or_default();
-                let line = match r.as_ref().ok().and_then(|r| band_score(r, lo, hi, two)) {
-                    Some(sc) => {
-                        let res = sc
-                            .resonances
+                let fit = goal_fit(&curve, &goals);
+                let line = match (&r, &fit) {
+                    (Ok(sol), Some(f)) => {
+                        let res = band_score(sol, lo, hi, false)
+                            .map(|sc| {
+                                sc.resonances
+                                    .iter()
+                                    .map(|q| format!("{:.3}", q.0))
+                                    .collect::<Vec<_>>()
+                                    .join(" ")
+                            })
+                            .unwrap_or_default();
+                        let w = f
+                            .worst
                             .iter()
-                            .map(|q| format!("{:.3}", q.0))
+                            .map(|w| format!("{w:.1}"))
                             .collect::<Vec<_>>()
-                            .join(" ");
+                            .join(" / ");
                         (
                             format!(
-                                "{count}: {dims}: worst {:.1} dB, mean {:.1} dB, dips at [{res}] GHz, score {:.2}",
-                                sc.worst, sc.mean, sc.value
+                                "{count}: {dims}: worst S11 {w} dB, {:.1} dB {}, error {:.2}, dips at [{res}] GHz",
+                                f.miss.abs(),
+                                if f.miss <= 0.0 { "inside the goal" } else { "off the goal" },
+                                f.error
                             ),
-                            sc.value,
+                            f.value(),
                         )
                     }
-                    None if s2.load(Ordering::Relaxed) => return None,
-                    None => (
+                    _ if s2.load(Ordering::Relaxed) => return None,
+                    _ => (
                         format!("{count}: {dims}: {}", r.err().unwrap_or_default()),
-                        -50.0,
+                        -400.0,
                     ),
                 };
-                let worst = curve
-                    .iter()
-                    .filter(|q| q.0 >= lo - 1e-9 && q.0 <= hi + 1e-9)
-                    .map(|q| q.1)
-                    .fold(f64::NAN, f64::max);
                 note(&line.0);
                 if let Ok(mut t) = trials.lock() {
                     t.push(Trial {
                         dims: dims.clone(),
-                        worst,
-                        score: line.1,
+                        fit,
                         curve,
                     });
                 }
@@ -872,7 +1036,7 @@ impl AntennaWindow {
                 best.set(k, *v);
             }
             let last = format!(
-                "best after {} solves (score {:.2}): {}",
+                "best after {} solves (goal value {:.2}): {}",
                 o.history.len(),
                 o.best.value,
                 best.describe()
@@ -1021,6 +1185,82 @@ fn ff_summary(ff: &FarField) -> String {
     )
 }
 
+/// A rounded panel with a title, for the Optimise section's parts.
+fn card(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+    let v = ui.visuals();
+    egui::Frame::none()
+        .fill(v.faint_bg_color)
+        .stroke(Stroke::new(
+            1.0_f32,
+            v.widgets.noninteractive.bg_stroke.color,
+        ))
+        .rounding(8.0)
+        .inner_margin(egui::Margin::same(10.0))
+        .outer_margin(egui::Margin::symmetric(0.0, 4.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(egui::RichText::new(title).size(14.0).strong());
+            ui.add_space(4.0);
+            add(ui);
+        });
+}
+
+/// A small rounded label filled with `c`.
+fn pill(ui: &mut egui::Ui, text: &str, c: Color32) {
+    egui::Frame::none()
+        .fill(c.gamma_multiply(0.85))
+        .rounding(10.0)
+        .inner_margin(egui::Margin::symmetric(8.0, 2.0))
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(text).color(Color32::WHITE).strong());
+        });
+}
+
+/// A variable's range as a slim bar, with its best value marked.
+fn range_bar(ui: &mut egui::Ui, lo: f64, hi: f64, best: Option<f64>) {
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(140.0, 14.0), egui::Sense::hover());
+    let p = ui.painter_at(r);
+    let track = egui::Rect::from_center_size(r.center(), egui::vec2(r.width(), 5.0));
+    p.rect_filled(track, 3.0, ui.visuals().widgets.inactive.bg_fill);
+    if let Some(b) = best {
+        let a = ((b - lo) / (hi - lo).max(1e-9)).clamp(0.0, 1.0) as f32;
+        let x = track.left() + track.width() * a;
+        let fill = egui::Rect::from_min_max(track.left_top(), egui::pos2(x, track.bottom()));
+        p.rect_filled(
+            fill,
+            3.0,
+            Color32::from_rgb(45, 120, 210).gamma_multiply(0.7),
+        );
+        p.circle_filled(
+            egui::pos2(x, r.center().y),
+            5.5,
+            Color32::from_rgb(45, 120, 210),
+        );
+        p.circle_stroke(
+            egui::pos2(x, r.center().y),
+            5.5,
+            Stroke::new(1.5_f32, Color32::WHITE),
+        );
+        if !(0.03..=0.97).contains(&a) {
+            resp.on_hover_text("At the edge of its range: widen the limits");
+        }
+    }
+}
+
+/// Fills under a curve down to `y0` (a strip of quads).
+fn fill_under(p: &egui::Painter, pts: &[egui::Pos2], y0: f32, c: Color32) {
+    let mut m = egui::Mesh::default();
+    for w in pts.windows(2) {
+        let i = m.vertices.len() as u32;
+        for q in [w[0], egui::pos2(w[0].x, y0), w[1], egui::pos2(w[1].x, y0)] {
+            m.colored_vertex(q, c);
+        }
+        m.add_triangle(i, i + 1, i + 2);
+        m.add_triangle(i + 1, i + 3, i + 2);
+    }
+    p.add(egui::Shape::mesh(m));
+}
+
 /// Green when S11 meets the goal (`miss` <= 0 dB), through amber to red
 /// 10 dB or more above it.
 fn goal_colour(miss: f64) -> Color32 {
@@ -1040,16 +1280,16 @@ fn goal_colour(miss: f64) -> Color32 {
     Color32::from_rgb(mix(a.0, b.0, t), mix(a.1, b.1, t), mix(a.2, b.2, t))
 }
 
-/// The optimiser against its goal, as ADS shows it: a coloured meter
+/// The optimiser against its goals, as ADS shows it: a coloured meter
 /// (green met, red far), the trend, the S11 of the best and latest solves
-/// with the goal over the band, and every solve's worst in-band S11.
-fn goal_view(ui: &mut egui::Ui, t: &[Trial], band: (f64, f64), goal: f64) {
-    let ok: Vec<(usize, &Trial)> = t
+/// with each goal over its band, and every solve's distance to the goals.
+fn goal_view(ui: &mut egui::Ui, t: &[Trial], goals: &[S11Goal]) {
+    let ok: Vec<(usize, &Trial, &GoalFit)> = t
         .iter()
         .enumerate()
-        .filter(|q| q.1.worst.is_finite())
+        .filter_map(|(i, q)| q.fit.as_ref().map(|f| (i, q, f)))
         .collect();
-    let Some(&(bi, best)) = ok.iter().max_by(|a, b| a.1.score.total_cmp(&b.1.score)) else {
+    let Some(&(bi, best, bf)) = ok.iter().max_by(|a, b| a.2.value().total_cmp(&b.2.value())) else {
         return;
     };
     let Some(last) = t.last() else {
@@ -1057,75 +1297,113 @@ fn goal_view(ui: &mut egui::Ui, t: &[Trial], band: (f64, f64), goal: f64) {
     };
     let green = Color32::from_rgb(40, 170, 70);
     let red = Color32::from_rgb(215, 50, 45);
-    let miss = best.worst - goal;
-    let col = goal_colour(miss);
-    // Trend: the last solve against the best before it.
-    let before = ok
-        .iter()
-        .filter(|q| q.0 + 1 < t.len())
-        .map(|q| q.1.worst)
-        .fold(f64::INFINITY, f64::min);
+    let col = goal_colour(bf.miss);
+    let strong = ui.visuals().strong_text_color();
     ui.horizontal_wrapped(|ui| {
-        let (r, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
-        ui.painter().circle_filled(r.center(), 8.0, col);
-        let head = if miss <= 0.0 {
-            format!("Goal met: worst S11 {:.1} dB ≤ {goal:.1} dB", best.worst)
+        let head = if bf.miss <= 0.0 {
+            format!("All goals met, by {:.1} dB", -bf.miss)
         } else {
             format!(
-                "Best so far: worst S11 {:.1} dB, {miss:.1} dB above the goal ({goal:.1} dB)",
-                best.worst
+                "Best so far: {:.1} dB off the goals (error {:.2})",
+                bf.miss, bf.error
             )
         };
-        ui.colored_label(col, egui::RichText::new(head).strong());
-        if last.worst.is_finite() && before.is_finite() {
-            let d = last.worst - before;
-            if d < -0.05 {
-                ui.colored_label(green, format!("▲ last solve {:.1} dB closer", -d));
-            } else if d > 0.05 {
-                ui.colored_label(red, format!("▼ last solve {d:.1} dB further than the best"));
-            } else {
-                ui.weak("= level with the best");
+        egui::Frame::none()
+            .fill(col)
+            .rounding(14.0)
+            .inner_margin(egui::Margin::symmetric(14.0, 5.0))
+            .show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(head)
+                        .size(15.0)
+                        .strong()
+                        .color(Color32::WHITE),
+                );
+            });
+        // Trend: the last solve against the closest one before it.
+        let before = ok
+            .iter()
+            .filter(|q| q.0 + 1 < t.len())
+            .map(|q| q.2.miss)
+            .fold(f64::INFINITY, f64::min);
+        if let Some(lf) = &last.fit {
+            if before.is_finite() {
+                let d = lf.miss - before;
+                if d < -0.05 {
+                    ui.colored_label(green, format!("▲ last solve {:.1} dB closer", -d));
+                } else if d > 0.05 {
+                    ui.colored_label(red, format!("▼ last solve {d:.1} dB further than the best"));
+                } else {
+                    ui.weak("= level with the best");
+                }
             }
         }
+        ui.weak(format!("({} solves)", t.len()));
     });
-    // The meter: 0 dB at the left to 10 dB past the goal at the right.
+    // The meter: 20 dB off the goals at the left (red) to 10 dB inside
+    // them at the right (green); the goal is the bold mark.
     let w = ui.available_width().clamp(300.0, 720.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 16.0), egui::Sense::hover());
     let p = ui.painter_at(rect);
-    let span = (-goal + 10.0).max(1.0);
+    let at = |miss: f64| rect.left() + rect.width() * ((20.0 - miss) / 30.0).clamp(0.0, 1.0) as f32;
     let n = 60;
     for i in 0..n {
-        let a = i as f32 / n as f32;
-        let db = -(a as f64) * span;
+        let a = i as f64 / n as f64;
         let r = egui::Rect::from_min_max(
-            egui::pos2(rect.left() + rect.width() * a, rect.top() + 4.0),
+            egui::pos2(rect.left() + rect.width() * a as f32, rect.top() + 4.0),
             egui::pos2(
-                rect.left() + rect.width() * (a + 1.0 / n as f32) + 0.5,
+                rect.left() + rect.width() * (a + 1.0 / n as f64) as f32 + 0.5,
                 rect.bottom() - 4.0,
             ),
         );
-        p.rect_filled(r, 0.0, goal_colour(db - goal).gamma_multiply(0.5));
+        p.rect_filled(r, 0.0, goal_colour(20.0 - 30.0 * a).gamma_multiply(0.75));
     }
-    let xg = rect.left() + rect.width() * (-goal / span) as f32;
-    let strong = ui.visuals().strong_text_color();
+    p.rect_stroke(
+        egui::Rect::from_min_max(
+            egui::pos2(rect.left(), rect.top() + 4.0),
+            egui::pos2(rect.right(), rect.bottom() - 4.0),
+        ),
+        4.0,
+        Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color),
+    );
     p.line_segment(
-        [egui::pos2(xg, rect.top()), egui::pos2(xg, rect.bottom())],
+        [
+            egui::pos2(at(0.0), rect.top()),
+            egui::pos2(at(0.0), rect.bottom()),
+        ],
         Stroke::new(2.0_f32, strong),
     );
-    let xb = rect.left() + rect.width() * (-best.worst / span).clamp(0.0, 1.0) as f32;
-    p.circle_filled(egui::pos2(xb, rect.center().y), 6.0, col);
+    let xb = at(bf.miss);
+    p.circle_filled(egui::pos2(xb, rect.center().y), 7.0, col);
     p.circle_stroke(
         egui::pos2(xb, rect.center().y),
-        6.0,
-        Stroke::new(1.0_f32, strong),
+        7.0,
+        Stroke::new(2.0_f32, Color32::WHITE),
     );
-    ui.weak(format!("best: solve {}: {}", bi + 1, best.dims));
+    let small = egui::FontId::proportional(10.0);
+    let wt = ui.visuals().weak_text_color();
+    let (lr, _) = ui.allocate_exact_size(egui::vec2(w, 12.0), egui::Sense::hover());
+    let lp = ui.painter_at(lr);
+    for (m, t, al) in [
+        (20.0, "20 dB off", egui::Align2::LEFT_TOP),
+        (0.0, "goal", egui::Align2::CENTER_TOP),
+        (-10.0, "10 dB inside", egui::Align2::RIGHT_TOP),
+    ] {
+        lp.text(egui::pos2(at(m), lr.top()), al, t, small.clone(), wt);
+    }
+    ui.label(
+        egui::RichText::new(format!("best: solve {}  ·  {}", bi + 1, best.dims))
+            .small()
+            .weak(),
+    );
+    ui.add_space(4.0);
 
     let grid = ui.visuals().widgets.noninteractive.bg_stroke.color;
     let text = ui.visuals().weak_text_color();
     let font = egui::FontId::proportional(10.0);
     ui.columns(2, |cols| {
-        // S11 of the best (bold) and the latest (thin), the goal over the band.
+        // S11 of the best (bold) and the latest (thin); each goal over its
+        // band, in its colour.
         let c = &best.curve;
         if c.len() >= 2 {
             let ui = &mut cols[0];
@@ -1136,17 +1414,11 @@ fn goal_view(ui: &mut egui::Ui, t: &[Trial], band: (f64, f64), goal: f64) {
                 .shrink2(egui::vec2(28.0, 16.0))
                 .translate(egui::vec2(10.0, -2.0));
             let (fa, fb) = (c[0].0, c[c.len() - 1].0);
+            p.rect_filled(plot.expand(4.0), 6.0, ui.visuals().extreme_bg_color);
             let lo = -40.0_f64;
-            let x = |f: f64| plot.left() + plot.width() * ((f - fa) / (fb - fa)) as f32;
+            let x =
+                |f: f64| plot.left() + plot.width() * ((f - fa) / (fb - fa)).clamp(0.0, 1.0) as f32;
             let y = |d: f64| plot.top() + plot.height() * (d.clamp(lo, 0.0) / lo) as f32;
-            p.rect_filled(
-                egui::Rect::from_min_max(
-                    egui::pos2(x(band.0), plot.top()),
-                    egui::pos2(x(band.1), plot.bottom()),
-                ),
-                0.0,
-                col.gamma_multiply(0.15),
-            );
             for d in [0.0, -10.0, -20.0, -30.0, -40.0] {
                 p.line_segment(
                     [
@@ -1163,7 +1435,27 @@ fn goal_view(ui: &mut egui::Ui, t: &[Trial], band: (f64, f64), goal: f64) {
                     text,
                 );
             }
-            for f in [fa, band.0, band.1, fb] {
+            for (i, g) in goals.iter().enumerate() {
+                let m = bf.worst.get(i).map_or(f64::NAN, |w| w - g.db);
+                let gc = goal_colour(m);
+                p.rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(x(g.lo), y(g.db)),
+                        egui::pos2(x(g.hi), plot.bottom()),
+                    ),
+                    0.0,
+                    gc.gamma_multiply(0.15),
+                );
+                p.line_segment(
+                    [egui::pos2(x(g.lo), y(g.db)), egui::pos2(x(g.hi), y(g.db))],
+                    Stroke::new(3.0_f32, gc),
+                );
+            }
+            let mut ticks = vec![fa, fb];
+            for g in goals {
+                ticks.extend([g.lo, g.hi]);
+            }
+            for f in ticks {
                 p.text(
                     egui::pos2(x(f), plot.bottom() + 2.0),
                     egui::Align2::CENTER_TOP,
@@ -1172,37 +1464,32 @@ fn goal_view(ui: &mut egui::Ui, t: &[Trial], band: (f64, f64), goal: f64) {
                     text,
                 );
             }
-            p.line_segment(
-                [
-                    egui::pos2(x(band.0), y(goal)),
-                    egui::pos2(x(band.1), y(goal)),
-                ],
-                Stroke::new(3.0_f32, col),
-            );
             if !std::ptr::eq(last, best) && last.curve.len() >= 2 {
+                let lc = last
+                    .fit
+                    .as_ref()
+                    .map_or(Color32::GRAY, |f| goal_colour(f.miss));
                 let pts: Vec<egui::Pos2> = last
                     .curve
                     .iter()
                     .map(|q| egui::pos2(x(q.0), y(q.1)))
                     .collect();
-                p.add(egui::Shape::line(
-                    pts,
-                    Stroke::new(1.2_f32, goal_colour(last.worst - goal)),
-                ));
+                p.add(egui::Shape::line(pts, Stroke::new(1.2_f32, lc)));
             }
             let pts: Vec<egui::Pos2> = c.iter().map(|q| egui::pos2(x(q.0), y(q.1))).collect();
-            p.add(egui::Shape::line(pts, Stroke::new(2.2_f32, strong)));
+            fill_under(&p, &pts, y(0.0), col.gamma_multiply(0.18));
+            p.add(egui::Shape::line(pts, Stroke::new(2.4_f32, strong)));
             p.text(
                 plot.left_top() + egui::vec2(4.0, 2.0),
                 egui::Align2::LEFT_TOP,
-                "S11 dB: best bold, latest thin; goal over the band",
+                "S11 dB: best bold, latest thin; goals coloured",
                 font.clone(),
                 text,
             );
         }
 
-        // Every solve's worst in-band S11, coloured by distance to the
-        // goal; the best so far as a line; the goal's side shaded green.
+        // Every solve's distance to the goals (dB above; below 0 = met),
+        // coloured; the closest so far as a line; the met side green.
         let ui = &mut cols[1];
         let w = ui.available_width().max(200.0);
         let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 200.0), egui::Sense::hover());
@@ -1211,31 +1498,28 @@ fn goal_view(ui: &mut egui::Ui, t: &[Trial], band: (f64, f64), goal: f64) {
             .shrink2(egui::vec2(28.0, 16.0))
             .translate(egui::vec2(10.0, -2.0));
         let n = t.len().max(2) as f64;
-        let top = ok.iter().map(|q| q.1.worst).fold(0.0_f64, f64::max).ceil();
-        let bot = ok
-            .iter()
-            .map(|q| q.1.worst)
-            .fold(goal - 5.0, f64::min)
-            .floor();
+        let top = ok.iter().map(|q| q.2.miss).fold(5.0_f64, f64::max).ceil();
+        let bot = ok.iter().map(|q| q.2.miss).fold(-3.0_f64, f64::min).floor();
+        p.rect_filled(plot.expand(4.0), 6.0, ui.visuals().extreme_bg_color);
         let x = |i: f64| plot.left() + plot.width() * ((i - 1.0) / (n - 1.0)) as f32;
-        let y = |d: f64| plot.top() + plot.height() * ((top - d) / (top - bot).max(1.0)) as f32;
+        let y = |d: f64| plot.top() + plot.height() * ((top - d) / (top - bot)) as f32;
         p.rect_filled(
-            egui::Rect::from_min_max(egui::pos2(plot.left(), y(goal)), plot.right_bottom()),
+            egui::Rect::from_min_max(egui::pos2(plot.left(), y(0.0)), plot.right_bottom()),
             0.0,
             green.gamma_multiply(0.15),
         );
         p.line_segment(
             [
-                egui::pos2(plot.left(), y(goal)),
-                egui::pos2(plot.right(), y(goal)),
+                egui::pos2(plot.left(), y(0.0)),
+                egui::pos2(plot.right(), y(0.0)),
             ],
             Stroke::new(1.5_f32, green),
         );
-        for d in [top, goal, bot] {
+        for d in [top, 0.0, bot] {
             p.text(
                 egui::pos2(plot.left() - 3.0, y(d)),
                 egui::Align2::RIGHT_CENTER,
-                format!("{d:.0}"),
+                format!("{d:+.0}"),
                 font.clone(),
                 text,
             );
@@ -1249,24 +1533,22 @@ fn goal_view(ui: &mut egui::Ui, t: &[Trial], band: (f64, f64), goal: f64) {
         );
         let mut run = f64::INFINITY;
         let mut line = Vec::new();
-        for (i, q) in &ok {
-            run = run.min(q.worst);
+        for (i, _, f) in &ok {
+            run = run.min(f.miss);
             line.push(egui::pos2(x(*i as f64 + 1.0), y(run)));
         }
         if line.len() >= 2 {
             p.add(egui::Shape::line(line, Stroke::new(1.5_f32, strong)));
         }
-        for (i, q) in &ok {
-            p.circle_filled(
-                egui::pos2(x(*i as f64 + 1.0), y(q.worst)),
-                4.0,
-                goal_colour(q.worst - goal),
-            );
+        for (i, _, f) in &ok {
+            let q = egui::pos2(x(*i as f64 + 1.0), y(f.miss));
+            p.circle_filled(q, 5.0, goal_colour(f.miss));
+            p.circle_stroke(q, 5.0, Stroke::new(1.2_f32, Color32::WHITE));
         }
         p.text(
             plot.left_top() + egui::vec2(4.0, 2.0),
             egui::Align2::LEFT_TOP,
-            "worst in-band S11 per solve; line: best so far",
+            "dB off the goals per solve (0 = met); line: closest so far",
             font,
             text,
         );

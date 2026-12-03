@@ -185,12 +185,45 @@ pub fn islands(board: &Board) -> HashMap<u32, Vec<Vec<usize>>> {
 struct Traced {
     islands: HashMap<u32, Vec<Vec<usize>>>,
     via_layers: HashMap<usize, (u8, u8)>,
+    groups: Vec<Group>,
+}
+
+/// A board item that carries copper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Src {
+    Track(usize),
+    Arc(usize),
+    Via(usize),
+    Pad(usize),
+    Polygon(usize),
+}
+
+/// One connected piece of a net's copper: the pads, tracks, arcs, vias
+/// and copper areas (polygons) in it, by index.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Group {
+    pub net: u32,
+    pub pads: Vec<usize>,
+    pub tracks: Vec<usize>,
+    pub arcs: Vec<usize>,
+    pub vias: Vec<usize>,
+    pub polygons: Vec<usize>,
+}
+
+/// Every connected piece of copper of every net, as the router and the
+/// design rule check see it.
+pub fn groups(board: &Board) -> Vec<Group> {
+    if board.stackup.copper_layers().count() == 0 {
+        return Vec::new();
+    }
+    trace_nets(board).groups
 }
 
 fn trace_nets(board: &Board) -> Traced {
     let copper = board.stackup.copper_layers().count() as u8;
     let g = &board.geometry;
     let mut pad_of: HashMap<(u32, usize), usize> = HashMap::new();
+    let mut src_of: HashMap<(u32, usize), Src> = HashMap::new();
     let layers_of = |l: &LayerRef| -> Vec<u8> {
         match l {
             LayerRef::Copper(i) => vec![*i],
@@ -201,28 +234,30 @@ fn trace_nets(board: &Board) -> Traced {
 
     // Features grouped by net; each source item gets one union-find slot.
     let mut by_net: HashMap<u32, (Vec<Feature>, usize)> = HashMap::new();
-    let mut add = |net: Option<u32>, layers: Vec<u8>, shapes: Vec<Capsule>, kind: Kind| -> usize {
-        let Some(net) = net else { return 0 };
-        if layers.is_empty() {
-            return 0;
-        }
-        let entry = by_net.entry(net).or_insert_with(|| (Vec::new(), 0));
-        let item = entry.1;
-        entry.1 += 1;
-        for &layer in &layers {
-            for &shape in &shapes {
-                entry.0.push(Feature {
-                    item,
-                    layer,
-                    shape,
-                    kind,
-                });
+    let mut add =
+        |net: Option<u32>, layers: Vec<u8>, shapes: Vec<Capsule>, kind: Kind, src: Src| -> usize {
+            let Some(net) = net else { return 0 };
+            if layers.is_empty() {
+                return 0;
             }
-        }
-        item
-    };
+            let entry = by_net.entry(net).or_insert_with(|| (Vec::new(), 0));
+            let item = entry.1;
+            entry.1 += 1;
+            src_of.insert((net, item), src);
+            for &layer in &layers {
+                for &shape in &shapes {
+                    entry.0.push(Feature {
+                        item,
+                        layer,
+                        shape,
+                        kind,
+                    });
+                }
+            }
+            item
+        };
 
-    for t in &g.tracks {
+    for (ti, t) in g.tracks.iter().enumerate() {
         let c = Capsule {
             x1: t.start.x.mil(),
             y1: t.start.y.mil(),
@@ -230,9 +265,15 @@ fn trace_nets(board: &Board) -> Traced {
             y2: t.end.y.mil(),
             r: t.width.mil() / 2.0,
         };
-        add(t.net, layers_of(&t.layer), vec![c], Kind::Wire);
+        add(
+            t.net,
+            layers_of(&t.layer),
+            vec![c],
+            Kind::Wire,
+            Src::Track(ti),
+        );
     }
-    for a in &g.arcs {
+    for (ai, a) in g.arcs.iter().enumerate() {
         // Flatten to short chords.
         let (cx, cy, r) = (a.center.x.mil(), a.center.y.mil(), a.radius.mil());
         let mut sweep = (a.end_deg - a.start_deg).rem_euclid(360.0);
@@ -256,7 +297,7 @@ fn trace_nets(board: &Board) -> Traced {
                 }
             })
             .collect();
-        add(a.net, layers_of(&a.layer), shapes, Kind::Wire);
+        add(a.net, layers_of(&a.layer), shapes, Kind::Wire, Src::Arc(ai));
     }
     for (vi, v) in g.vias.iter().enumerate() {
         let (lo, hi) = (
@@ -272,6 +313,7 @@ fn trace_nets(board: &Board) -> Traced {
                 v.diameter.mil() / 2.0,
             )],
             Kind::Via(vi),
+            Src::Via(vi),
         );
     }
     for (pi, p) in g.pads.iter().enumerate() {
@@ -296,7 +338,13 @@ fn trace_nets(board: &Board) -> Traced {
                 r,
             }
         };
-        let item = add(p.net, layers_of(&p.layer), vec![shape], Kind::Pad);
+        let item = add(
+            p.net,
+            layers_of(&p.layer),
+            vec![shape],
+            Kind::Pad,
+            Src::Pad(pi),
+        );
         if let (Some(n), false) = (p.net, layers_of(&p.layer).is_empty()) {
             pad_of.insert((n, item), pi);
         }
@@ -330,7 +378,7 @@ fn trace_nets(board: &Board) -> Traced {
         for h in &p.holes {
             shapes.extend(ring(h));
         }
-        let item = add(Some(net), vec![layer], shapes, Kind::Area);
+        let item = add(Some(net), vec![layer], shapes, Kind::Area, Src::Polygon(pi));
         areas.entry(net).or_default().push((item, layer, pi));
     }
     let inside = |x: f64, y: f64, ring: &[crate::Point]| {
@@ -349,6 +397,7 @@ fn trace_nets(board: &Board) -> Traced {
 
     let mut via_layers: HashMap<usize, (u8, u8)> = HashMap::new();
     let mut islands: HashMap<u32, Vec<Vec<usize>>> = HashMap::new();
+    let mut all_groups: Vec<Group> = Vec::new();
     for (net, (features, items)) in &by_net {
         let mut uf = UnionFind((0..*items).collect());
         let mut grid: HashMap<(u8, i64, i64), Vec<usize>> = HashMap::new();
@@ -411,10 +460,31 @@ fn trace_nets(board: &Board) -> Traced {
         let mut list: Vec<Vec<usize>> = groups.into_values().collect();
         list.sort();
         islands.insert(*net, list);
+        // Every item by its piece of copper.
+        let mut pieces: HashMap<usize, Group> = HashMap::new();
+        for it in 0..*items {
+            let Some(&src) = src_of.get(&(*net, it)) else {
+                continue;
+            };
+            let gr = pieces.entry(uf.find(it)).or_insert_with(|| Group {
+                net: *net,
+                ..Default::default()
+            });
+            match src {
+                Src::Track(i) => gr.tracks.push(i),
+                Src::Arc(i) => gr.arcs.push(i),
+                Src::Via(i) => gr.vias.push(i),
+                Src::Pad(i) => gr.pads.push(i),
+                Src::Polygon(i) => gr.polygons.push(i),
+            }
+        }
+        all_groups.extend(pieces.into_values());
     }
+    all_groups.sort_by_key(|g| (g.net, g.pads.first().copied(), g.tracks.first().copied()));
     Traced {
         islands,
         via_layers,
+        groups: all_groups,
     }
 }
 

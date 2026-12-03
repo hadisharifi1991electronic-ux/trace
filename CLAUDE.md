@@ -204,8 +204,7 @@ order first:
    on concentric arcs; pair legs are the mapped centre line offset on the
    board (`route::offset` now trims at arc joins). Angled tracks already
    worked. Not yet: bumps carrying on round a corner across tracks.
-11. Complete Update PCB: remove parts deleted from the sheets, move tracks
-    to their pads' new nets.
+11. (Done 2026-12-03, see Altium parity 1.) Complete Update PCB.
 
 Edge-fed stacked patch with the end-launch SMA (done 2026-12-03, cloud):
 l1=19.3 w1=17.7 l2=23.85 w2=30 gap=6.0 inset=1.9 edge=1 sma=1 order=1.
@@ -221,6 +220,26 @@ inside a metal enclosure (Hadi, 2026-12-02), not parts buried in the
 laminate. Done in the CLI and FEM model (0641d06: `trace cutout
 --edge-plate --coin --enclosure`); still to do: the app's UI for them
 and drawing them in the 3D view.
+
+Altium parity (Hadi, 2026-12-03: "add all the Altium features to
+Trace"). Gaps, in order; one commit each, on the branch:
+1. (Done 2026-12-03, except footprint changes.) Update PCB: parts off
+   the sheets come off the board (`Sources.keep_removed` to keep),
+   tracks/arcs/vias follow pads that all go to one net
+   (`connectivity::groups`, `Change::Copper`), else `Change::Split`.
+2. Tracks follow a moved part (no long diagonals); push that moves arcs.
+3. Polygon pours: hatched pours, Altium negative planes and split
+   planes, a Polygon Manager (list, repour, order).
+4. DRC: Height and Net Antennae rules; the rest of Altium's rule kinds.
+5. Back annotation (pin and part swaps from the board to the sheets).
+6. Footprint wizard (IPC-7351 chips, SOIC, QFN, BGA) and 3D bodies in
+   libraries; STEP export with the parts' own models.
+7. Output Job: a saved set of outputs run in one go (Gerber, drill,
+   ODB++, BOM, PnP, drawings, STEP).
+8. Unions and snippets; component pin and part swap groups in the UI.
+9. Schematic: parameter manager, sheet templates, SPICE simulation from
+   the sheet (if not there).
+10. Multi-board projects.
 
 Also queued (PCB and schematic):
 - Tracks follow a moved part (no long diagonals); push that moves arcs.

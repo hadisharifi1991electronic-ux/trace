@@ -362,6 +362,10 @@ pub struct Schematics {
     edit_tag: String,
     /// Changes waiting to go to the board.
     eco: Option<Plan>,
+    /// Parts taken off the sheets stay on the board.
+    keep_removed: bool,
+    /// The Update PCB plan is to be worked out again.
+    eco_stale: bool,
     note: Option<String>,
     /// Symbol libraries, for placing new parts.
     pub libs: crate::symlib::Libraries,
@@ -1222,6 +1226,7 @@ impl Schematics {
                 after: &after_names,
                 scope: self.scope,
             }),
+            keep_removed: self.keep_removed,
         };
         trace_core::eco::plan_with(&before, &after, &renames, &scene.board, sources)
     }
@@ -2062,7 +2067,10 @@ impl Schematics {
             if let Some(scene) = scene {
                 if ui
                     .button("Update PCB…")
-                    .on_hover_text("Carry the sheet edits to the board: pin nets, new nets, net and part names, new parts")
+                    .on_hover_text(
+                        "Carry the sheet edits to the board: pin nets, new nets, net and part names, \
+                         new and removed parts; tracks follow their pads to new nets",
+                    )
                     .clicked()
                 {
                     let plan = self.plan(scene, library);
@@ -2071,6 +2079,9 @@ impl Schematics {
                     } else {
                         self.eco = Some(plan);
                     }
+                }
+                if std::mem::take(&mut self.eco_stale) && self.eco.is_some() {
+                    self.eco = Some(self.plan(scene, library));
                 }
             }
             if ui
@@ -3588,7 +3599,9 @@ impl Schematics {
                         for c in &plan.changes {
                             let text = c.describe();
                             match c {
-                                Change::NotOnBoard { .. } | Change::Removed { .. } => {
+                                Change::NotOnBoard { .. }
+                                | Change::Removed { .. }
+                                | Change::Split { .. } => {
                                     ui.label(RichText::new(text).color(Color32::from_rgb(240, 180, 90)))
                                 }
                                 Change::AddPart { .. } => {
@@ -3601,11 +3614,19 @@ impl Schematics {
                     ui.separator();
                     ui.label(
                         RichText::new(
-                            "Tracks keep their nets: where a pad changes net, the DRC shows what to reroute.",
+                            "Tracks and vias follow their pads to a new net; copper joining pads that now \
+                             differ stays, and the DRC shows what to reroute.",
                         )
                         .weak()
                         .small(),
                     );
+                    if plan.changes.iter().any(|c| matches!(c, Change::Removed { .. }))
+                        && ui
+                            .checkbox(&mut self.keep_removed, "Keep parts removed from the sheets on the board")
+                            .changed()
+                    {
+                        self.eco_stale = true;
+                    }
                     if plan.changes.iter().any(|c| matches!(c, Change::AddPart { .. })) {
                         ui.label(
                             RichText::new(

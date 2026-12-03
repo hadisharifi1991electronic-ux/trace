@@ -99,9 +99,27 @@ pub enum Change {
         designator: String,
         footprint: String,
     },
-    /// A part taken off the sheets; its footprint stays on the board.
+    /// A part taken off the sheets: its footprint comes off the board
+    /// (or stays, when `Sources::keep_removed`).
     Removed {
         designator: String,
+        kept: bool,
+    },
+    /// Tracks, arcs and vias joined only to pads that all move to another
+    /// net move with them.
+    Copper {
+        from: String,
+        to: String,
+        pins: Vec<String>,
+        tracks: usize,
+        vias: usize,
+    },
+    /// Copper that joins pads now on different nets: left on its net, a
+    /// short for the design rule check to show.
+    Split {
+        net: String,
+        nets: Vec<String>,
+        pins: Vec<String>,
     },
 }
 
@@ -139,9 +157,36 @@ impl Change {
                 designator,
                 footprint,
             } => format!("Add {designator} ({footprint}) beside the board"),
-            Change::Removed { designator } => {
-                format!("{designator} was removed from the sheets; its footprint stays")
+            Change::Removed {
+                designator,
+                kept: true,
+            } => format!("{designator} was removed from the sheets; its footprint stays"),
+            Change::Removed { designator, .. } => {
+                format!("Remove {designator} from the board (removed from the sheets)")
             }
+            Change::Copper {
+                from,
+                to,
+                pins,
+                tracks,
+                vias,
+            } => {
+                let what = match (*tracks, *vias) {
+                    (t, 0) => format!("{t} track{}", if t == 1 { "" } else { "s" }),
+                    (0, v) => format!("{v} via{}", if v == 1 { "" } else { "s" }),
+                    (t, v) => format!(
+                        "{t} track{} and {v} via{}",
+                        if t == 1 { "" } else { "s" },
+                        if v == 1 { "" } else { "s" }
+                    ),
+                };
+                format!("Move {what} at {} from {from} to {to}", pins.join(", "))
+            }
+            Change::Split { net, nets, pins } => format!(
+                "Copper of {net} at {} now joins {}: left on {net}, reroute it",
+                pins.join(", "),
+                nets.join(" and ")
+            ),
         }
     }
 }
@@ -172,6 +217,8 @@ pub struct Sources<'a> {
     /// The sheets' names, before and after, and how they join; without
     /// them every name joins across sheets.
     pub hier: Option<Hier<'a>>,
+    /// Parts taken off the sheets stay on the board.
+    pub keep_removed: bool,
 }
 
 /// The sheet names that let sheet symbols be followed.
@@ -386,6 +433,69 @@ pub fn plan_with(
         }
     }
 
+    // Copper follows its pads: a piece of copper whose pads all move to
+    // one net moves with them; one whose pads now differ is reported.
+    let pad_after: HashMap<usize, Option<u32>> = moves.iter().map(|&(p, _, t)| (p, t)).collect();
+    let pin_name = |pi: usize| -> String {
+        let p = &board.geometry.pads[pi];
+        let d = p
+            .component
+            .and_then(|c| board.components.get(c as usize))
+            .map(|c| c.designator.clone())
+            .unwrap_or_default();
+        format!("{d}-{}", p.name)
+    };
+    let mut copper_moves: Vec<(&crate::connectivity::Group, u32)> = Vec::new();
+    let groups = if moves.is_empty() {
+        Vec::new()
+    } else {
+        crate::connectivity::groups(board)
+    };
+    for g in &groups {
+        if g.tracks.is_empty() && g.arcs.is_empty() && g.vias.is_empty() {
+            continue;
+        }
+        if !g.pads.iter().any(|p| pad_after.contains_key(p)) {
+            continue;
+        }
+        let after: BTreeSet<Option<u32>> = g
+            .pads
+            .iter()
+            .map(|p| pad_after.get(p).copied().unwrap_or(Some(g.net)))
+            .collect();
+        let mut pins: Vec<String> = g
+            .pads
+            .iter()
+            .filter(|p| pad_after.contains_key(p))
+            .map(|&p| pin_name(p))
+            .collect();
+        pins.sort();
+        pins.dedup();
+        let from = board.nets[g.net as usize].name.clone();
+        match after.iter().collect::<Vec<_>>()[..] {
+            [Some(t)] => {
+                changes.push(Change::Copper {
+                    from,
+                    to: name_of(&nets, Some(*t)).unwrap_or_default(),
+                    pins,
+                    tracks: g.tracks.len() + g.arcs.len(),
+                    vias: g.vias.len(),
+                });
+                copper_moves.push((g, *t));
+            }
+            // Left on no net: the copper keeps its net.
+            [None] => {}
+            _ => changes.push(Change::Split {
+                net: from,
+                nets: after
+                    .iter()
+                    .map(|n| name_of(&nets, *n).unwrap_or_else(|| "no net".into()))
+                    .collect(),
+                pins,
+            }),
+        }
+    }
+
     // Renames, and parts only on one side.
     let mut names = Vec::new();
     for (now, was) in renames {
@@ -462,18 +572,30 @@ pub fn plan_with(
         adding.push(np);
     }
     let renamed_from: HashSet<String> = renames.values().map(|v| v.to_ascii_uppercase()).collect();
+    let mut removing: BTreeSet<usize> = BTreeSet::new();
     for d in was.difference(&now) {
         if !renamed_from.contains(d) && board_parts.contains(d) {
             changes.push(Change::Removed {
                 designator: d.clone(),
+                kept: sources.keep_removed,
             });
+            if !sources.keep_removed {
+                removing.extend(
+                    board
+                        .components
+                        .iter()
+                        .position(|c| c.designator.eq_ignore_ascii_case(d)),
+                );
+            }
         }
     }
     changes.sort_by_key(|c| match c {
         Change::Rename { .. } => 0,
         Change::RenameNet { .. } => 1,
         Change::AddPart { .. } => 2,
-        _ => 3,
+        Change::Removed { .. } => 3,
+        Change::Pin { .. } => 4,
+        _ => 5,
     });
     names.sort();
     let renamed_net = nets.iter().zip(&board.nets).any(|(a, b)| a.name != b.name);
@@ -486,6 +608,38 @@ pub fn plan_with(
             names,
         });
     }
+    // Copper to its pads' new nets, in place (indices do not change).
+    for (g, t) in &copper_moves {
+        let g = *g;
+        let geo = &board.geometry;
+        for &i in &g.tracks {
+            let old = geo.tracks[i].clone();
+            let mut new = old.clone();
+            new.net = Some(*t);
+            edits.push(Edit::RemoveTrack {
+                index: i,
+                track: old,
+            });
+            edits.push(Edit::InsertTrack {
+                index: i,
+                track: new,
+            });
+        }
+        for &i in &g.arcs {
+            let old = geo.arcs[i].clone();
+            let mut new = old.clone();
+            new.net = Some(*t);
+            edits.push(Edit::RemoveArc { index: i, arc: old });
+            edits.push(Edit::InsertArc { index: i, arc: new });
+        }
+        for &i in &g.vias {
+            let old = geo.vias[i].clone();
+            let mut new = old.clone();
+            new.net = Some(*t);
+            edits.push(Edit::RemoveVia { index: i, via: old });
+            edits.push(Edit::InsertVia { index: i, via: new });
+        }
+    }
     if !adding.is_empty() {
         // New parts go in after the net list changes, beside the board.
         let mut b = board.clone();
@@ -497,6 +651,18 @@ pub fn plan_with(
             p.at = at;
         }
         edits.extend(add_parts(&b, &adding));
+    }
+    if !removing.is_empty() {
+        // Parts come off last: taking one renumbers the parts after it.
+        let mut b = board.clone();
+        for e in &edits {
+            e.apply(&mut b);
+        }
+        let sel = crate::select::Sel {
+            parts: removing,
+            ..Default::default()
+        };
+        edits.extend(crate::select::delete(&b, &sel));
     }
     Plan { changes, edits }
 }
@@ -666,6 +832,7 @@ mod tests {
             parts: Some(&info),
             library: &[],
             hier: None,
+            keep_removed: false,
         };
         let p = plan_with(&[&d], &[&e], &HashMap::new(), &b, sources);
         let text: Vec<String> = p.changes.iter().map(Change::describe).collect();
@@ -701,5 +868,125 @@ mod tests {
             .changes
             .iter()
             .any(|c| matches!(c, Change::NotOnBoard { .. })));
+    }
+
+    /// The test board with one copper layer, its pads spread out, and a
+    /// track and via on R2-2's net B.
+    fn routed() -> Board {
+        let mut b = board();
+        b.stackup.layers.push(StackLayer {
+            name: "L1".into(),
+            altium_id: None,
+            kind: LayerKind::Copper,
+            thickness: Length::from_mil(1.4),
+            dielectric_constant: None,
+            loss_tangent: None,
+            roughness_um: None,
+            material: None,
+            spec_ghz: None,
+            etch_factor: None,
+        });
+        for (i, p) in b.geometry.pads.iter_mut().enumerate() {
+            p.at = Point::mil(400.0 * i as f64, 0.0);
+            p.size_x = Length::from_mil(20.0);
+            p.size_y = Length::from_mil(20.0);
+        }
+        b.geometry.tracks.push(Track {
+            component: None,
+            layer: LayerRef::Copper(0),
+            net: Some(2),
+            start: Point::mil(1200.0, 0.0),
+            end: Point::mil(1200.0, 300.0),
+            width: Length::from_mil(6.0),
+            text: false,
+        });
+        b.geometry.vias.push(Via {
+            net: Some(2),
+            at: Point::mil(1200.0, 300.0),
+            diameter: Length::from_mil(20.0),
+            hole: Length::from_mil(10.0),
+            from_layer: 0,
+            to_layer: 0,
+            rings: Vec::new(),
+            fab: Default::default(),
+        });
+        b
+    }
+
+    #[test]
+    fn tracks_follow_their_pads() {
+        let d = drawing();
+        let mut e = d.clone();
+        // R2-2 joins net A: its track and via go with it.
+        e.rename_tag(3, "A");
+        let mut b = routed();
+        let p = plan(&[&d], &[&e], &HashMap::new(), &b);
+        let text: Vec<String> = p.changes.iter().map(Change::describe).collect();
+        assert!(
+            text.contains(&"Move 1 track and 1 via at R2-2 from B to A".to_string()),
+            "{text:?}"
+        );
+        let mut h = crate::edit::History::default();
+        h.apply(&mut b, "eco", p.edits);
+        assert_eq!(b.geometry.tracks[0].net, Some(1));
+        assert_eq!(b.geometry.vias[0].net, Some(1));
+        h.undo(&mut b);
+        assert_eq!(b.geometry.tracks[0].net, Some(2));
+        assert_eq!(b.geometry.vias[0].net, Some(2));
+    }
+
+    #[test]
+    fn copper_joining_pads_that_part_is_reported() {
+        let d = drawing();
+        let mut e = d.clone();
+        e.rename_tag(3, "A");
+        // A track joins R2-2 to R1-2 (pad 1 at x = 400): both on A after,
+        // so it moves; then a track to R1-1 (GND) makes it a split.
+        let mut b = routed();
+        b.geometry.tracks.push(Track {
+            component: None,
+            layer: LayerRef::Copper(0),
+            net: Some(2),
+            start: Point::mil(1200.0, 0.0),
+            end: Point::mil(0.0, 0.0),
+            width: Length::from_mil(6.0),
+            text: false,
+        });
+        b.geometry.pads[1].net = Some(2);
+        b.geometry.pads[0].net = Some(2);
+        let p = plan(&[&d], &[&e], &HashMap::new(), &b);
+        assert!(
+            p.changes.iter().any(|c| matches!(c, Change::Split { .. })),
+            "{:?}",
+            p.changes
+        );
+        assert!(!p.changes.iter().any(|c| matches!(c, Change::Copper { .. })));
+    }
+
+    #[test]
+    fn parts_off_the_sheets_come_off_the_board() {
+        let d = drawing();
+        let mut e = d.clone();
+        e.delete_part(1);
+        let mut b = routed();
+        let p = plan(&[&d], &[&e], &HashMap::new(), &b);
+        let text: Vec<String> = p.changes.iter().map(Change::describe).collect();
+        assert!(
+            text.contains(&"Remove R2 from the board (removed from the sheets)".to_string()),
+            "{text:?}"
+        );
+        let mut h = crate::edit::History::default();
+        h.apply(&mut b, "eco", p.edits);
+        assert_eq!(b.components.len(), 1);
+        assert_eq!(b.geometry.pads.len(), 2);
+        h.undo(&mut b);
+        assert_eq!(b.components.len(), 2);
+        // Kept when asked.
+        let keep = Sources {
+            keep_removed: true,
+            ..Default::default()
+        };
+        let p = plan_with(&[&d], &[&e], &HashMap::new(), &b, keep);
+        assert!(p.edits.iter().all(|e| !matches!(e, Edit::Parts { .. })));
     }
 }

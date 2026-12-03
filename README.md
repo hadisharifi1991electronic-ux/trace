@@ -51,8 +51,9 @@ checker and simulator all read.
   Altium `.SchDoc` (with a copy of the `.PrjPcb` that lists them) into a
   folder you pick: what did not change is kept exactly as Altium wrote it,
   hidden parameters, footprint models and all. Update PCB… lists what the edits change on the
-  board (pins moving between nets, renamed nets and parts) and carries
-  them over in one undoable step; pours are poured again
+  board (pins moving between nets, renamed nets and parts, tracks and
+  vias following their pads to a new net, parts added and removed) and
+  carries them over in one undoable step; pours are poured again
 - draw and edit library symbols: Symbol editor… opens a `.SchLib` (or a
   new library) with a canvas for the body and pins (pin, line, rectangle,
   ellipse, polygon and text tools), a pin table (number, name, electrical
@@ -718,11 +719,14 @@ pairs: it reads in about 0.3 s. A 22-layer Allegro board with 2,079 parts and
   ports); across sheets they are matched to the board through part pins.
 - Update PCB and the ERC join the sheets as the project's net identifier
   scope says. Repeat() sheet entries (a bus split across channels) are
-  taken as one net for every channel. Update PCB moves pads between nets only: tracks keep their old nets, so the DRC shows
-  what to reroute. A part new on the sheets is put beside the board with
+  taken as one net for every channel. Update PCB moves tracks, arcs and vias with their pads when every pad
+  they join goes to the same new net; copper that joins pads now on
+  different nets stays, and the DRC shows what to reroute. A part new on the sheets is put beside the board with
   its nets when its footprint is in the open footprint library or on
   another part of the board; otherwise it is listed for placing by hand.
-  Parts deleted from the sheets stay on the board. New parts come from
+  Parts deleted from the sheets come off the board (tick "Keep parts
+  removed from the sheets" to leave them); a changed footprint on the
+  sheets is not carried over yet. New parts come from
   copies or from `.SchLib` and `.IntLib` libraries.
 - Save as Altium writes sheets as `.SchDoc`. Records that still draw what
   they drew are copied from the sheet's own `.SchDoc` unchanged (parts with

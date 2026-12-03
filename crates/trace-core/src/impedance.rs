@@ -123,6 +123,15 @@ pub struct LayerGeometry {
     /// Solder mask over an outer layer, as a slab.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask: Option<crate::field::Slab>,
+    /// Etch factor (thickness over the undercut on each side): the
+    /// tracks are trapezoids, narrower on the face away from the
+    /// dielectric they sit on. None: rectangles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub etch_factor: Option<f64>,
+    /// Frequency (GHz) `er` and `tan_d` are given at, when the dielectric
+    /// next to the layer follows the Djordjevic-Sarkar wideband model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_ghz: Option<f64>,
 }
 
 impl LayerGeometry {
@@ -369,6 +378,18 @@ pub fn layer_geometry(stackup: &crate::Stackup) -> Vec<LayerGeometry> {
                     } else {
                         None
                     },
+                    etch_factor: layers[i].etch_factor.filter(|e| *e > 0.0),
+                    // The wideband model where the dielectric next to the
+                    // layer gives the frequency of its values.
+                    spec_ghz: [
+                        (ci > 0).then(|| coppers[ci - 1] + 1..i),
+                        (ci + 1 < coppers.len()).then(|| i + 1..coppers[ci + 1]),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|r| layers[r].iter())
+                    .filter(|l| l.kind == LayerKind::Dielectric)
+                    .find_map(|l| l.spec_ghz.filter(|g| *g > 0.0)),
                 }
             })
             .collect()
@@ -723,6 +744,8 @@ mod tests {
             loss_tangent: df,
             roughness_um: (kind == LayerKind::Copper).then_some(0.5),
             material: None,
+            spec_ghz: None,
+            etch_factor: None,
         };
         let st = Stackup {
             layers: vec![
@@ -776,6 +799,8 @@ mod tests {
             above: None,
             below: Some(5.5),
             er: 4.2,
+            etch_factor: None,
+            spec_ghz: None,
         };
         let w = g.width_for(50.0).unwrap();
         assert!(near(g.z0(w), 50.0, 0.01));

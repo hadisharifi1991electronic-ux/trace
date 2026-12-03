@@ -166,6 +166,8 @@ impl<'a> Builder<'a> {
                         loss_tangent: None,
                         roughness_um: None,
                         material,
+                        spec_ghz: None,
+                        etch_factor: None,
                     }),
                     None => self.board.stackup.layers.push(StackLayer {
                         name: format!(
@@ -180,6 +182,8 @@ impl<'a> Builder<'a> {
                         loss_tangent: num(&r.loss_tangent).filter(|d| *d > 0.0 && *d < 1.0),
                         roughness_um: None,
                         material,
+                        spec_ghz: None,
+                        etch_factor: None,
                     }),
                 }
             }
@@ -195,6 +199,8 @@ impl<'a> Builder<'a> {
                 loss_tangent: None,
                 roughness_um: None,
                 material: None,
+                spec_ghz: None,
+                etch_factor: None,
             });
         }
     }

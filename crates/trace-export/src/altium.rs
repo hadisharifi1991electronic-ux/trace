@@ -203,6 +203,8 @@ fn two_layer_stack() -> trace_core::Stackup {
         loss_tangent: None,
         roughness_um: None,
         material: None,
+        spec_ghz: None,
+        etch_factor: None,
     };
     trace_core::Stackup {
         layers: vec![
@@ -230,6 +232,8 @@ fn footprint_records(f: &Footprint) -> (u32, Vec<u8>, Vec<String>) {
                 loss_tangent: None,
                 roughness_um: None,
                 material: None,
+                spec_ghz: None,
+                etch_factor: None,
             },
         );
     }

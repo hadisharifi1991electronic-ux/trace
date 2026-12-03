@@ -160,6 +160,8 @@ mod tests {
             slabs_above: vec![[5.0, 3.6, 0.004]],
             slabs_below: vec![[5.0, 3.6, 0.004]],
             mask: None,
+            etch_factor: None,
+            spec_ghz: None,
         }
     }
 

@@ -571,6 +571,7 @@ impl Imp {
                             "Er".into(),
                             "Df".into(),
                             "Roughness µm".into(),
+                            "Er/Df at GHz · etch".into(),
                             format!("{:.0} Ω width", self.se),
                             format!("{:.0} Ω pair w / gap", self.diff),
                             "Delay ps/in".into(),
@@ -648,6 +649,19 @@ impl Imp {
                                     }
                                 }
                                 ui.label("");
+                                edited |= optional(
+                                    ui,
+                                    &mut l.spec_ghz,
+                                    1.0,
+                                    (0.001, 1000.0, " GHz"),
+                                    "Er and Df hold at every frequency. Click to give the frequency \
+                                     the datasheet gives them at (often 1 or 10 GHz): the \
+                                     dielectric then follows the Djordjevic-Sarkar wideband model \
+                                     (Er falls slowly with frequency, Df nearly flat)",
+                                    "The frequency Er and Df are given at (Djordjevic-Sarkar \
+                                     wideband model from there). Right-click to hold them at every \
+                                     frequency",
+                                );
                                 ui.label("");
                                 ui.label("");
                                 ui.label("");
@@ -687,6 +701,18 @@ impl Imp {
                                         }
                                     }
                                 }
+                                edited |= optional(
+                                    ui,
+                                    &mut l.etch_factor,
+                                    2.0,
+                                    (0.2, 20.0, ""),
+                                    "Tracks are rectangles. Click to give the etch factor \
+                                     (thickness / undercut on each side; often 2 to 4): the field \
+                                     solver then takes them as trapezoids",
+                                    "Etch factor: thickness over the undercut on each side; the \
+                                     field solver takes the tracks as trapezoids, narrower on the \
+                                     etched face. Right-click for rectangles",
+                                );
                                 let g = self.geo.get(ci).cloned();
                                 ci += 1;
                                 match g {
@@ -1105,6 +1131,44 @@ fn default_rules(board: &Board) -> Vec<Rule> {
         }
     }
     v
+}
+
+/// An optional value in the stack-up table: a "–" button that sets
+/// `start` while it is unset, a drag value (right-click clears it) once
+/// set. Returns whether it changed.
+fn optional(
+    ui: &mut egui::Ui,
+    v: &mut Option<f64>,
+    start: f64,
+    (lo, hi, suffix): (f64, f64, &str),
+    unset_tip: &str,
+    set_tip: &str,
+) -> bool {
+    match v {
+        Some(x) => {
+            let r = ui
+                .add(
+                    egui::DragValue::new(x)
+                        .speed(0.05)
+                        .range(lo..=hi)
+                        .max_decimals(3)
+                        .suffix(suffix),
+                )
+                .on_hover_text(set_tip);
+            if r.secondary_clicked() {
+                *v = None;
+                return true;
+            }
+            r.changed()
+        }
+        None => {
+            if ui.small_button("–").on_hover_text(unset_tip).clicked() {
+                *v = Some(start);
+                return true;
+            }
+            false
+        }
+    }
 }
 
 #[cfg(test)]

@@ -1692,15 +1692,25 @@ impl Ctx<'_> {
                     let k = rough.map_or(1.0, |r| crate::sim::loss::rough(fh, r));
                     let rac = p.r_odd_ghz * (fh / 1e9).sqrt() * k;
                     let r = rac.hypot(p.single.r_dc);
-                    let tan = p.tan_odd + (p.single.fill - p.single.fill_given).max(0.0) * td;
-                    r / (2.0 * p.z_odd) + std::f64::consts::PI * fh * p.e_odd.sqrt() / C0 * tan
+                    let (c, kd) = p.single.wide_scale(fh);
+                    let tan =
+                        (p.tan_odd + (p.single.fill - p.single.fill_given).max(0.0) * td) * kd;
+                    r / (2.0 * p.z_odd / c.sqrt())
+                        + std::f64::consts::PI * fh * (p.e_odd * c).sqrt() / C0 * tan
                 }
             }
         };
         let m: Vec<Abcd> = self
             .f
             .iter()
-            .map(|&f| line(zc, eeff, *len, alpha(f * 1e9), f))
+            .map(|&f| {
+                // A wideband dielectric moves the impedance and delay too.
+                let (c, _) = match &lm {
+                    Lm::Single(l) => l.wide_scale(f * 1e9),
+                    Lm::Coupled(p) => p.single.wide_scale(f * 1e9),
+                };
+                line(zc / c.sqrt(), eeff * c, *len, alpha(f * 1e9), f)
+            })
             .collect();
         let top = *self.f.last()?;
         let own = 8.686 * alpha(top * 1e9) * len * MIL;

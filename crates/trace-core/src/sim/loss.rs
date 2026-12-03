@@ -407,6 +407,8 @@ mod tests {
             slabs_above: Vec::new(),
             slabs_below: Vec::new(),
             mask: None,
+            etch_factor: None,
+            spec_ghz: None,
         };
         let a = track(Some(&g), 5.0, 1000.0, 50.0, 150e-12);
         let fr4 = Loss {
@@ -445,6 +447,8 @@ mod tests {
             slabs_above: Vec::new(),
             slabs_below: Vec::new(),
             mask: None,
+            etch_factor: None,
+            spec_ghz: None,
         };
         let tau = 4.2f64.sqrt() * 0.0254 / 3e8;
         let a = track(Some(&g), 5.0, 1000.0, 50.0, tau);

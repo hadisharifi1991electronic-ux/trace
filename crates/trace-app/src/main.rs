@@ -428,6 +428,9 @@ impl App {
                     app.needs_fit = false;
                     app.focus = Some(Focus::Point([x, y], s));
                 }
+            } else if w == "imp" {
+                // The layer stack and impedance window.
+                app.imp.open = true;
             } else if w == "mech" {
                 // The edge plating, coins and enclosure window.
                 app.mech.open = true;

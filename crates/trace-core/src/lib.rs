@@ -20,6 +20,7 @@ pub mod connectivity;
 pub mod constraints;
 pub mod crossover;
 pub mod cutout;
+pub mod dielectric;
 pub mod drc;
 pub mod eco;
 pub mod edit;

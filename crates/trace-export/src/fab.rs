@@ -1538,6 +1538,8 @@ pub(crate) mod tests {
                 loss_tangent: None,
                 roughness_um: None,
                 material: None,
+                spec_ghz: None,
+                etch_factor: None,
             });
         }
         for n in ["GND", "SIG_WITH_A_VERY_LONG_NAME"] {
@@ -1853,6 +1855,8 @@ pub(crate) mod tests {
                     loss_tangent: None,
                     roughness_um: None,
                     material: None,
+                    spec_ghz: None,
+                    etch_factor: None,
                 },
             );
         }

@@ -2042,6 +2042,8 @@ mod tests {
             loss_tangent: None,
             roughness_um: None,
             material: None,
+            spec_ghz: None,
+            etch_factor: None,
         });
         for n in ["D1", "D2"] {
             b.nets.push(Net {
@@ -2106,6 +2108,8 @@ mod tests {
             loss_tangent: None,
             roughness_um: None,
             material: None,
+            spec_ghz: None,
+            etch_factor: None,
         });
         b.components.push(Component {
             designator: "X1".into(),

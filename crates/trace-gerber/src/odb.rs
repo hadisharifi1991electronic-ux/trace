@@ -992,6 +992,8 @@ fn stackup(
             loss_tangent: df,
             roughness_um: None,
             material,
+            spec_ghz: None,
+            etch_factor: None,
         });
     }
     Some((st, rows))

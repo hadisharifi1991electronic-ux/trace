@@ -117,6 +117,8 @@ fn frame() -> LayerMap {
         loss_tangent: None,
         roughness_um: None,
         material: None,
+        spec_ghz: None,
+        etch_factor: None,
     };
     LayerMap::new(&Stackup {
         layers: vec![layer(1), layer(32)],

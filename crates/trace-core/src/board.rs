@@ -143,6 +143,15 @@ pub struct StackLayer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roughness_um: Option<f64>,
     pub material: Option<String>,
+    /// Frequency (GHz) the permittivity and loss tangent are given at:
+    /// with it, a dielectric follows the Djordjevic-Sarkar wideband model
+    /// from there; without it, they hold at every frequency.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_ghz: Option<f64>,
+    /// Etch factor of a copper layer (thickness over the undercut on each
+    /// side): its tracks are trapezoids, narrower on the etched face.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub etch_factor: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

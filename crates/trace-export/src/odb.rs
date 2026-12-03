@@ -1098,6 +1098,8 @@ mod tests {
                 loss_tangent: Some(0.015),
                 roughness_um: None,
                 material: Some("FR-4".into()),
+                spec_ghz: None,
+                etch_factor: None,
             },
         );
         let files = odb_files(&b, "Test Job", &FabOptions::default());

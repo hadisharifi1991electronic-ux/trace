@@ -1229,6 +1229,8 @@ mod tests {
                 loss_tangent: None,
                 roughness_um: None,
                 material: None,
+                spec_ghz: None,
+                etch_factor: None,
             });
         }
         b.nets = vec![
@@ -1305,6 +1307,8 @@ mod tests {
                 loss_tangent: None,
                 roughness_um: None,
                 material: None,
+                spec_ghz: None,
+                etch_factor: None,
             });
         }
         b.nets.push(Net {
@@ -1367,6 +1371,8 @@ mod tests {
             loss_tangent: None,
             roughness_um: None,
             material: None,
+            spec_ghz: None,
+            etch_factor: None,
         });
         b.nets = ["D_P", "D_N", "X"]
             .iter()
@@ -1422,6 +1428,8 @@ mod tests {
                 loss_tangent: None,
                 roughness_um: None,
                 material: None,
+                spec_ghz: None,
+                etch_factor: None,
             });
         }
         b.nets = (0..4)
@@ -1544,6 +1552,8 @@ mod tests {
             loss_tangent: None,
             roughness_um: None,
             material: None,
+            spec_ghz: None,
+            etch_factor: None,
         });
         b.nets = ["A", "B", "C", "X"]
             .iter()

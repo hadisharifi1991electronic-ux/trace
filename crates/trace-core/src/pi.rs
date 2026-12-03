@@ -997,6 +997,8 @@ mod tests {
                     loss_tangent: None,
                     roughness_um: None,
                     material: None,
+                    spec_ghz: None,
+                    etch_factor: None,
                 });
             }
             b.stackup.layers.push(StackLayer {
@@ -1008,6 +1010,8 @@ mod tests {
                 loss_tangent: None,
                 roughness_um: None,
                 material: None,
+                spec_ghz: None,
+                etch_factor: None,
             });
         }
         b.nets.push(Net {

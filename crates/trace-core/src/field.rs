@@ -55,9 +55,31 @@ pub struct Line {
     pub tan_eff: f64,
     /// Share of the electric energy in slabs that give a loss tangent.
     pub fill_given: f64,
+    /// The dielectric's permittivity, loss tangent and the frequency
+    /// (Hz) they are given at, when it follows the Djordjevic-Sarkar
+    /// wideband model; None: they hold at every frequency.
+    pub wide: Option<[f64; 3]>,
 }
 
 impl Line {
+    /// How the dielectric at `f` Hz scales the line's capacitance (and so
+    /// its effective permittivity) and its loss tangent, against the
+    /// values the line was solved with: (1, 1) without the wideband model.
+    pub fn wide_scale(&self, f: f64) -> (f64, f64) {
+        let Some([er, df, spec]) = self.wide else {
+            return (1.0, 1.0);
+        };
+        let (e, d) = crate::dielectric::at(er, df, spec / 1e9, f);
+        let c = 1.0 - self.fill + self.fill * e / er;
+        (c, if df > 0.0 { d / df } else { 1.0 })
+    }
+
+    /// Impedance and effective permittivity at `f` Hz.
+    pub fn at(&self, f: f64) -> (f64, f64) {
+        let (c, _) = self.wide_scale(f);
+        (self.z0 / c.sqrt(), self.eeff * c)
+    }
+
     /// Delay, ps per inch.
     pub fn ps_per_in(&self) -> f64 {
         self.eeff.sqrt() / C0 * 0.0254 * 1e12
@@ -69,9 +91,10 @@ impl Line {
         let k = rough_um.map_or(1.0, |r| crate::sim::loss::rough(f, r));
         let rac = self.r_ghz * (f / 1e9).sqrt() * k;
         let r = rac.hypot(self.r_dc);
-        let tan = self.tan_eff + (self.fill - self.fill_given).max(0.0) * tan_d;
-        let alpha_c = r / (2.0 * self.z0);
-        let alpha_d = PI * f * self.eeff.sqrt() / C0 * tan;
+        let (c, kd) = self.wide_scale(f);
+        let tan = (self.tan_eff + (self.fill - self.fill_given).max(0.0) * tan_d) * kd;
+        let alpha_c = r / (2.0 * self.z0 / c.sqrt());
+        let alpha_d = PI * f * (self.eeff * c).sqrt() / C0 * tan;
         8.686 * (alpha_c + alpha_d) * 0.0254
     }
 }
@@ -254,8 +277,10 @@ struct Section {
     top: Option<f64>,
     /// Solder mask over an outer layer: thickness, er, tan_d, given.
     mask: Option<(f64, f64, f64, bool)>,
-    /// Tracks: x0, x1.
+    /// Tracks: x0, x1 at the bottom (y0).
     tracks: Vec<(f64, f64)>,
+    /// Undercut on each side at the top (y1): the tracks are trapezoids.
+    undercut: f64,
     /// Where ground copper on the track's own layer starts, right of the
     /// tracks (mirrored on the left).
     ground: Option<f64>,
@@ -337,6 +362,7 @@ impl Section {
         };
         Some(Section {
             slabs,
+            undercut: undercut(g, w),
             y0,
             y1,
             top,
@@ -368,6 +394,23 @@ impl Section {
             }
         }
         (1.0, 0.0, true)
+    }
+}
+
+/// The layer's dielectric as the wideband model takes it: permittivity,
+/// loss tangent and the frequency (Hz) they are given at.
+fn wide(g: &LayerGeometry) -> Option<[f64; 3]> {
+    g.spec_ghz
+        .filter(|s| *s > 0.0)
+        .map(|s| [g.er, g.tan_d.unwrap_or(0.0).max(0.0), s * 1e9])
+}
+
+/// The undercut on each side of a track `w` mil wide at its etched face,
+/// from the layer's etch factor (thickness / undercut), mil.
+fn undercut(g: &LayerGeometry, w: f64) -> f64 {
+    match g.etch_factor {
+        Some(e) if e > 0.0 && g.t > 0.0 => (g.t / e).min(0.45 * w),
+        _ => 0.0,
     }
 }
 
@@ -488,6 +531,10 @@ fn mesh(sec: &Section, odd: bool) -> Mesh {
     for &(a, b) in &sec.tracks {
         kx.push((a, fine));
         kx.push((b, fine));
+        if sec.undercut > 0.0 {
+            kx.push((a + sec.undercut, fine));
+            kx.push((b - sec.undercut, fine));
+        }
         if let Some((tm, ..)) = sec.mask {
             kx.push((a - tm, fine * 2.0));
             kx.push((b + tm, fine * 2.0));
@@ -533,7 +580,13 @@ fn mesh(sec: &Section, odd: bool) -> Mesh {
                 kind[n] = 1;
             }
             for (k, &(a, b)) in sec.tracks.iter().enumerate() {
-                if x >= a - eps && x <= b + eps && y >= sec.y0 - eps && y <= sec.y1 + eps {
+                // Trapezoid: narrower towards the etched face.
+                let u = if t > 0.0 {
+                    sec.undercut * ((y - sec.y0) / t).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                if x >= a + u - eps && x <= b - u + eps && y >= sec.y0 - eps && y <= sec.y1 + eps {
                     kind[n] = 2 + k as u8;
                 }
             }
@@ -809,6 +862,7 @@ fn line_of(m: &Mesh, phi: &[f64], phi0: &[f64], w: f64, t: f64, l_receded: f64) 
         fill,
         tan_eff: tan,
         fill_given,
+        wide: None,
     }
 }
 
@@ -824,7 +878,8 @@ fn single_uncached(g: &LayerGeometry, w: f64, side: Option<f64>) -> Option<(Line
         false,
     );
     let lr = inductance(&mr, &solve(&mr, &[1.0], true), 2.0);
-    let line = line_of(&m, &phi, &phi0, w, g.t, lr);
+    let mut line = line_of(&m, &phi, &phi0, w - undercut(g, w), g.t, lr);
+    line.wide = wide(g);
     line.z0
         .is_finite()
         .then(|| (line, picture(&sec, &m, phi, false)))
@@ -931,7 +986,7 @@ fn picture(sec: &Section, m: &Mesh, phi: Vec<f64>, odd: bool) -> Picture {
 
 fn key(g: &LayerGeometry, w: f64, s: f64, side: Option<f64>) -> String {
     format!(
-        "{:.4}|{:?}|{:?}|{:.4}|{:?}|{:?}|{:?}|{:?}|{:.4}|{:.4}|{:?}",
+        "{:.4}|{:?}|{:?}|{:.4}|{:?}|{:?}|{:?}|{:?}|{:.4}|{:.4}|{:?}|{:?}",
         g.t,
         g.above,
         g.below,
@@ -942,8 +997,9 @@ fn key(g: &LayerGeometry, w: f64, s: f64, side: Option<f64>) -> String {
         g.mask,
         w,
         s,
-        side.map(|x| (x * 1e4).round())
-    )
+        side.map(|x| (x * 1e4).round()),
+        g.etch_factor,
+    ) + &format!("|{:?}", g.spec_ghz)
 }
 
 type Cache<T> = Mutex<HashMap<String, Option<(T, std::sync::Arc<Picture>)>>>;
@@ -1029,6 +1085,7 @@ fn blend(a: &Line, b: &Line) -> Line {
         fill: mean(a.fill, b.fill),
         tan_eff: mean(a.tan_eff, b.tan_eff),
         fill_given: mean(a.fill_given, b.fill_given),
+        wide: a.wide,
     }
 }
 
@@ -1097,7 +1154,59 @@ mod tests {
             slabs_above: Vec::new(),
             slabs_below: Vec::new(),
             mask: None,
+            etch_factor: None,
+            spec_ghz: None,
         }
+    }
+
+    /// An etched (trapezoid) track sits between the rectangle of its
+    /// bottom width and the rectangle of its top width, nearer the
+    /// bottom (the face on the dielectric carries most of the field), and
+    /// its DC resistance follows the mean width.
+    #[test]
+    fn trapezoid_track_between_its_widths() {
+        let g = layer(None, Some(5.0), 1.4);
+        let mut ge = g.clone();
+        ge.etch_factor = Some(1.0); // 1.4 mil undercut a side at the top
+        let rect = single(&g, 8.0).unwrap();
+        let trap = single(&ge, 8.0).unwrap();
+        let narrow = single(&g, 8.0 - 2.8).unwrap();
+        assert!(
+            trap.z0 > rect.z0 && trap.z0 < narrow.z0,
+            "{} {} {}",
+            rect.z0,
+            trap.z0,
+            narrow.z0
+        );
+        assert!(trap.z0 - rect.z0 < (narrow.z0 - rect.z0) / 2.0);
+        let mean = RHO / ((8.0 - 1.4) * 1.4 * MIL * MIL);
+        assert!((trap.r_dc - mean).abs() < 1e-9 * mean);
+    }
+
+    /// With its values given at 1 GHz, the dielectric follows the
+    /// Djordjevic-Sarkar model: the line is unchanged at 1 GHz, at 10 GHz
+    /// its permittivity is lower (impedance up, delay down) and the loss
+    /// tangent about the same.
+    #[test]
+    fn wideband_dielectric_moves_with_frequency() {
+        let g = layer(Some(5.0), Some(5.0), 0.7);
+        let mut gw = g.clone();
+        gw.spec_ghz = Some(1.0);
+        let (flat, wide) = (single(&g, 5.0).unwrap(), single(&gw, 5.0).unwrap());
+        assert_eq!(flat.wide, None);
+        let (z1, e1) = wide.at(1e9);
+        assert!((z1 - flat.z0).abs() < 1e-9 && (e1 - flat.eeff).abs() < 1e-9);
+        assert!((wide.db_per_in(1e9, 0.0, None) - flat.db_per_in(1e9, 0.0, None)).abs() < 1e-9);
+        let (z10, e10) = wide.at(10e9);
+        let er10 = crate::dielectric::at(4.2, 0.02, 1.0, 10e9).0;
+        // A stripline: all the field in the dielectric.
+        assert!((e10 / flat.eeff - er10 / 4.2).abs() < 0.01, "{e10} {er10}");
+        assert!(z10 > flat.z0 && e10 < flat.eeff);
+        let (d_flat, d_wide) = (
+            flat.db_per_in(10e9, 0.0, None),
+            wide.db_per_in(10e9, 0.0, None),
+        );
+        assert!((d_wide / d_flat - 1.0).abs() < 0.05, "{d_flat} {d_wide}");
     }
 
     /// Exact impedance of a thin centred stripline (Cohn).

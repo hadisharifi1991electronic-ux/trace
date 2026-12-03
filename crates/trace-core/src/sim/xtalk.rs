@@ -242,6 +242,8 @@ mod tests {
             slabs_above: Vec::new(),
             slabs_below: Vec::new(),
             mask: None,
+            etch_factor: None,
+            spec_ghz: None,
         }
     }
 

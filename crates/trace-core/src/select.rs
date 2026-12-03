@@ -1154,6 +1154,8 @@ mod tests {
                 loss_tangent: None,
                 roughness_um: None,
                 material: None,
+                spec_ghz: None,
+                etch_factor: None,
             });
         }
         for (k, x) in [0.0, 300.0, 1000.0].into_iter().enumerate() {

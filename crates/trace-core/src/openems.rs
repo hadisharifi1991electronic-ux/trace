@@ -962,6 +962,8 @@ mod tests {
             loss_tangent: None,
             roughness_um: None,
             material: None,
+            spec_ghz: None,
+            etch_factor: None,
         };
         let cu = |n: &str| layer(n, LayerKind::Copper, 1.4, None);
         let di = |t: f64| layer("core", LayerKind::Dielectric, t, Some(3.7));

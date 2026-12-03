@@ -187,8 +187,12 @@ order first:
 8. (Done 2026-12-03.) Class- and room-aware routing: `drc::route_gaps`
    (Clearance rules between two groups of nets, or in a room) in every
    router's `Obstacles`; the largest gap that applies is kept.
-9. Wideband dielectrics (Djordjevic-Sarkar: Er and Df against frequency)
-   and the etched (trapezoid) copper in the 2D field solver.
+9. (Done 2026-12-03.) Wideband dielectrics and etched copper:
+   `StackLayer.spec_ghz` (Er/Df given there, Djordjevic-Sarkar m1=4
+   m2=12 from there: `dielectric.rs`, `Line::wide_scale/at`, path loss)
+   and `etch_factor` (trapezoid tracks in the 2D solver, R_dc on the mean
+   width). Layer stack window: "Er/Df at GHz · etch" column. Not yet: the
+   stack-up file format, the HFSS/openEMS exports, drawing trapezoids.
 10. Length tuning of a pair as a pair; bumps round arcs and angled tracks.
 11. Complete Update PCB: remove parts deleted from the sheets, move tracks
     to their pads' new nets.

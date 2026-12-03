@@ -2149,6 +2149,8 @@ mod tests {
                     loss_tangent: Some(0.0),
                     roughness_um: None,
                     material: None,
+                    spec_ghz: None,
+                    etch_factor: None,
                 });
             }
             b.stackup.layers.push(StackLayer {
@@ -2160,6 +2162,8 @@ mod tests {
                 loss_tangent: None,
                 roughness_um: None,
                 material: None,
+                spec_ghz: None,
+                etch_factor: None,
             });
         }
         for n in ["VDD_1V0", "GND"] {

@@ -545,6 +545,8 @@ mod tests {
             loss_tangent: None,
             roughness_um: None,
             material: None,
+            spec_ghz: None,
+            etch_factor: None,
         };
         b.stackup.layers = vec![
             layer("Top", LayerKind::Copper, 1.4, None),

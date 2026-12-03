@@ -73,6 +73,8 @@ fn geo(above: Option<f64>, below: Option<f64>, er: f64) -> LayerGeometry {
         slabs_above: Vec::new(),
         slabs_below: Vec::new(),
         mask: None,
+        etch_factor: None,
+        spec_ghz: None,
     }
 }
 
@@ -209,6 +211,8 @@ pub fn ir_checks() -> Vec<Check> {
                 loss_tangent: None,
                 roughness_um: None,
                 material: None,
+                spec_ghz: None,
+                etch_factor: None,
             });
         }
         b.stackup.layers.push(StackLayer {
@@ -220,6 +224,8 @@ pub fn ir_checks() -> Vec<Check> {
             loss_tangent: None,
             roughness_um: None,
             material: None,
+            spec_ghz: None,
+            etch_factor: None,
         });
     }
     b.nets.push(Net {
@@ -334,6 +340,8 @@ pub fn board_of(kinds: &str, core: f64) -> Stackup {
                 loss_tangent: None,
                 roughness_um: None,
                 material: None,
+                spec_ghz: None,
+                etch_factor: None,
             });
         }
         s.layers.push(StackLayer {
@@ -349,6 +357,8 @@ pub fn board_of(kinds: &str, core: f64) -> Stackup {
             loss_tangent: None,
             roughness_um: None,
             material: None,
+            spec_ghz: None,
+            etch_factor: None,
         });
     }
     s
@@ -616,6 +626,8 @@ fn thermal_board(copper: &[(f64, bool)], diel_mm: &[f64], w: f64, h: f64) -> cra
                 loss_tangent: None,
                 roughness_um: None,
                 material: Some("FR-4".into()),
+                spec_ghz: None,
+                etch_factor: None,
             });
         }
         b.stackup.layers.push(StackLayer {
@@ -627,6 +639,8 @@ fn thermal_board(copper: &[(f64, bool)], diel_mm: &[f64], w: f64, h: f64) -> cra
             loss_tangent: None,
             roughness_um: None,
             material: None,
+            spec_ghz: None,
+            etch_factor: None,
         });
         if full {
             b.geometry.polygons.push(Polygon {

@@ -63,6 +63,8 @@ fn board(tracks: Vec<Track>, pads: Vec<Pad>, vias: Vec<Via>, nets: usize) -> Boa
             loss_tangent: None,
             roughness_um: None,
             material: None,
+            spec_ghz: None,
+            etch_factor: None,
         });
     }
     for i in 0..nets {

@@ -69,6 +69,8 @@ pub fn parse(text: &str) -> Result<Stackup, String> {
             loss_tangent: df,
             roughness_um: None,
             material,
+            spec_ghz: None,
+            etch_factor: None,
         });
     }
     if !st.layers.iter().any(|l| l.kind == LayerKind::Copper) {
@@ -189,6 +191,8 @@ mod tests {
                 loss_tangent: None,
                 roughness_um: None,
                 material: None,
+                spec_ghz: None,
+                etch_factor: None,
             });
         }
         apply(&mut b, &st).unwrap();

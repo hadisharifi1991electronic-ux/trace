@@ -1749,6 +1749,8 @@ mod tests {
                 loss_tangent: None,
                 roughness_um: None,
                 material: None,
+                spec_ghz: None,
+                etch_factor: None,
             });
         }
         for n in ["RF_IN", "CLK_P", "CLK_N", "VCC"] {

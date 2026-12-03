@@ -244,6 +244,8 @@ pub fn build_with(
             loss_tangent: None,
             roughness_um: None,
             material: None,
+            spec_ghz: None,
+            etch_factor: None,
         });
     }
 

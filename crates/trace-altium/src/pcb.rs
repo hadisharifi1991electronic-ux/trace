@@ -1179,6 +1179,8 @@ pub(crate) fn parse_stackup(p: &Props) -> Stackup {
             loss_tangent: p.float(&key("DIELLOSSTANGENT")).filter(|d| *d >= 0.0),
             roughness_um: None,
             material,
+            spec_ghz: None,
+            etch_factor: None,
         });
     }
     Stackup { layers }

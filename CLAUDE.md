@@ -53,9 +53,9 @@ first, desktop first. Planning notes from earlier work are in PR #1
 
 ## State (2026-12-01)
 
-- `master` is **0.115.0** (antenna tools: PML, parametric antennas,
-  optimisers, arrays, Antenna window), released and installed
-  2026-12-01; before it 0.114.0. Next work goes on `claude/next-0.115`
+- `master` is **0.116.0** (edge plating, coins, enclosure; class/room
+  routing clearances; wideband dielectrics, etched copper), released
+  2026-12-03; before it 0.115.0 (antenna tools). Next work goes on `claude/next-0.115`
   (already has the stacked patch's nylon standoffs, 4aec648).
 - HFSS references in `...\Altium\Trace\bench\hfss-reference` (never
   commit): Hadi's patch-28GHz-Project1, rhcp-2.4GHz, patch-5GHz-inset, and

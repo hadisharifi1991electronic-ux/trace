@@ -3,6 +3,34 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
+## 0.116.0 (2026-12-03)
+
+Edge plating, copper coins and a metal enclosure; routing with class and
+room clearances; wideband dielectrics and etched copper in the field
+solver; an edge-fed stacked patch with an end-launch SMA.
+
+- **Edge plating, copper coins and enclosure** (Board > Edge plating,
+  coins and enclosure…): plate runs of the outline on a net, add copper
+  coins through the board between chosen copper layers, put the board in
+  a metal box (lid, floor, wall gap). They go to the fab outputs (.GEP,
+  .GCC Gerbers), the 3D FEM cut-out (`trace cutout --edge-plate --coin
+  --enclosure`) and the 3D view; one undo takes an edit back.
+- **Routing** keeps Clearance rules between two groups of nets (class to
+  class) only between those nets, and room rules (`WithinRoom`,
+  `TouchesRoom`) for copper touching the room, in the interactive router,
+  push, autorouter and fan-out.
+- **Wideband dielectrics**: give the frequency a laminate's Er and Df are
+  quoted at (layer stack window, "Er/Df at GHz · etch") and it follows
+  the Djordjevic-Sarkar model: impedance, delay and loss move with
+  frequency, in the impedance window and the path-loss sweep.
+- **Etched copper**: a copper layer's etch factor makes its tracks
+  trapezoids in the 2D field solver.
+- **Stacked patch**: edge feed with an end-launch SMA (`edge=1 sma=1`),
+  nylon standoffs; the optimiser's ADS-style goals and log; HFSS export
+  with design variables and an Optimetrics optimisation.
+- Fixes: butted coplanar sheets of one net join in the 3D FEM (the SMA
+  feed); round-metal snapping leaves lumped-port nodes alone.
+
 ## 0.115.0 (2026-11-30)
 
 Antenna design tools: a PML, parametric antennas with FEM tuning and

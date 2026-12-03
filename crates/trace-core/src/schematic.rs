@@ -56,8 +56,7 @@ impl LibSymbol {
     /// several (LM358 B).
     pub fn title(&self) -> String {
         if self.parts > 1 {
-            let letter = (b'A' + (self.part.clamp(1, 26) - 1) as u8) as char;
-            format!("{} {letter}", self.name)
+            format!("{} {}", self.name, part_suffix(self.part))
         } else {
             self.name.clone()
         }
@@ -498,6 +497,21 @@ pub struct SchPart {
     pub gate: u32,
 }
 
+/// The letters of part `n` of a multi-part component, as Altium and KiCad
+/// write them: A for 1 to Z for 26, then AA, AB and on (a 38-part FPGA
+/// ends at AL).
+pub fn part_suffix(n: u32) -> String {
+    let mut n = n.max(1);
+    let mut out = Vec::new();
+    while n > 0 {
+        n -= 1;
+        out.push(b'A' + (n % 26) as u8);
+        n /= 26;
+    }
+    out.reverse();
+    String::from_utf8(out).unwrap_or_default()
+}
+
 fn is_zero(v: &u32) -> bool {
     *v == 0
 }
@@ -506,11 +520,7 @@ impl SchPart {
     /// The designator with its part letter (U1A), as drawn.
     pub fn full_designator(&self) -> String {
         if self.gate > 0 {
-            format!(
-                "{}{}",
-                self.designator,
-                (b'A' + (self.gate.clamp(1, 26) - 1) as u8) as char
-            )
+            format!("{}{}", self.designator, part_suffix(self.gate))
         } else {
             self.designator.clone()
         }
@@ -956,6 +966,14 @@ impl Drawing {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn part_letters_go_past_z() {
+        let l: Vec<String> = [1, 2, 26, 27, 28, 38, 52, 53]
+            .map(super::part_suffix)
+            .to_vec();
+        assert_eq!(l, ["A", "B", "Z", "AA", "AB", "AL", "AZ", "BA"]);
+    }
+
     use super::*;
 
     #[test]

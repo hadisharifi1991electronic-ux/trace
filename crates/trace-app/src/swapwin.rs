@@ -137,7 +137,7 @@ impl SwapWindow {
                 }
                 let name = |k: Option<usize>| {
                     k.and_then(|k| gs.get(k)).map_or("pick a gate".into(), |g| {
-                        format!("{des}{}", (b'A' + (g.2.clamp(1, 26) - 1) as u8) as char)
+                        format!("{des}{}", trace_core::schematic::part_suffix(g.2))
                     })
                 };
                 ui.horizontal(|ui| {

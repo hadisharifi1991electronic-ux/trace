@@ -265,7 +265,7 @@ fn lib_symbols(recs: &[SchRecord], fonts: &Props) -> Vec<LibSymbol> {
     }
     let name = comp.str("LIBREFERENCE");
     // Altium counts one more part than there are.
-    let parts = (comp.int("PARTCOUNT").unwrap_or(2) - 1).clamp(1, 26) as u32;
+    let parts = (comp.int("PARTCOUNT").unwrap_or(2) - 1).clamp(1, 1000) as u32;
     let mut out = Vec::new();
     for part in 1..=parts {
         let mut list = vec![SchRecord::Text(fonts.clone())];
@@ -798,10 +798,14 @@ fn read_records(records: &[SchRecord], name: String, file_name: &str) -> Sheet {
             if let Some(o) = owner_of(p) {
                 let c = &recs[o];
                 if rec(c) == Some(COMPONENT) && c.int("PARTCOUNT").unwrap_or(0) > 2 {
-                    let id = c.int("CURRENTPARTID").unwrap_or(1).clamp(1, 26) as u8;
+                    let id = c.int("CURRENTPARTID").unwrap_or(1).max(1) as u32;
                     b.comp_params.insert(
                         (o, "DESIGNATOR#".into()),
-                        format!("{}{}", p.str("TEXT"), (b'A' + id - 1) as char),
+                        format!(
+                            "{}{}",
+                            p.str("TEXT"),
+                            trace_core::schematic::part_suffix(id)
+                        ),
                     );
                 }
             }
@@ -1068,7 +1072,7 @@ fn read_records(records: &[SchRecord], name: String, file_name: &str) -> Sheet {
             min,
             max,
             gate: if recs[k].int("PARTCOUNT").unwrap_or(0) > 2 {
-                recs[k].int("CURRENTPARTID").unwrap_or(1).clamp(1, 26) as u32
+                recs[k].int("CURRENTPARTID").unwrap_or(1).max(1) as u32
             } else {
                 0
             },

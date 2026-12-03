@@ -265,7 +265,7 @@ fn def_from_records(recs: &[SchRecord], lib: &SchLibFile) -> SymbolDef {
     };
     d.name = comp.str("LIBREFERENCE");
     d.description = comp.str("COMPONENTDESCRIPTION");
-    d.parts = (comp.int("PARTCOUNT").unwrap_or(2) - 1).clamp(1, 26) as u32;
+    d.parts = (comp.int("PARTCOUNT").unwrap_or(2) - 1).clamp(1, 1000) as u32;
     d.raw = sorted_fields(comp);
     let part_of = |p: &Props| -> u32 {
         match p.int("OWNERPARTID").unwrap_or(1) {

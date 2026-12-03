@@ -421,8 +421,8 @@ impl SymbolDef {
     }
 
     /// The part letter: A for 1.
-    pub fn letter(part: u32) -> char {
-        (b'A' + (part.clamp(1, 26) - 1) as u8) as char
+    pub fn letter(part: u32) -> String {
+        crate::schematic::part_suffix(part)
     }
 
     /// A box holding everything drawn for `part`: (min, max).

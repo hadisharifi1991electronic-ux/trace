@@ -820,8 +820,8 @@ impl Schematics {
     /// the same kind that lacks that unit; otherwise the next free one.
     fn unit_designator(&self, lib: &trace_core::LibSymbol, scene: Option<&Scene>) -> String {
         if lib.parts > 1 {
-            let letter = (b'A' + (lib.part.clamp(1, 26) - 1) as u8) as char;
-            let mut units: std::collections::BTreeMap<String, HashSet<char>> = Default::default();
+            let letter = trace_core::schematic::part_suffix(lib.part);
+            let mut units: std::collections::BTreeMap<String, HashSet<String>> = Default::default();
             for sheet in self.slots.iter().filter_map(|s| s.sheet.as_ref()) {
                 let d = &sheet.drawing;
                 for (i, q) in d.parts.iter().enumerate() {
@@ -835,8 +835,8 @@ impl Schematics {
                     let set = units.entry(q.designator.clone()).or_default();
                     for t in d.texts.iter().filter(|t| t.part == Some(i as u32)) {
                         if let Some(l) = t.text.strip_prefix(q.designator.as_str()) {
-                            if l.len() == 1 {
-                                set.extend(l.chars());
+                            if !l.is_empty() && l.chars().all(|c| c.is_ascii_uppercase()) {
+                                set.insert(l.to_string());
                             }
                         }
                     }

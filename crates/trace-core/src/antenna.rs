@@ -519,6 +519,17 @@ impl StackedPatch {
                     },
                 ));
                 solids.push(ycyl(c.pin_r, y_end, -g + tab, Fill::Pec { net: 1 }));
+                // The solder under the pin's tab, down onto the line: the pin
+                // alone dips only 0.2 pin_r under the copper, and the round
+                // metal's snapping could lift it clear (S11 0 dB: an open
+                // feed, at some meshes only).
+                solids.push(Solid {
+                    shape: Shape::Box {
+                        lo: [m(-0.8 * c.pin_r), m(-g), m(c.h1 - 0.1)],
+                        hi: [m(0.8 * c.pin_r), m(-g + tab), m(zc)],
+                    },
+                    fill: Fill::Pec { net: 1 },
+                });
                 fem3d::Lumped {
                     name: "SMA".into(),
                     axis: 1,
@@ -1058,7 +1069,13 @@ mod goal_tests {
 
     #[test]
     fn goal_error_is_ads_least_squares() {
-        let c = [(3.7, -2.0), (3.8, -6.0), (4.0, -12.0), (4.2, -8.0), (4.3, -3.0)];
+        let c = [
+            (3.7, -2.0),
+            (3.8, -6.0),
+            (4.0, -12.0),
+            (4.2, -8.0),
+            (4.3, -3.0),
+        ];
         let g = S11Goal {
             lo: 3.8,
             hi: 4.2,

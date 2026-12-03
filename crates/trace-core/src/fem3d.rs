@@ -2574,12 +2574,24 @@ fn assemble_mesh(
     // Every point and the centre must be on it, so an edge from a via
     // inside a plane's hole to the plane beyond never shorts the two.
     let on_conductor = |pts: &[[f64; 3]], m: [f64; 3]| -> bool {
+        // Each point on some sheet of one net in one plane, not all on the
+        // same sheet: a line butted against a patch (an inset feed in its
+        // notch) joins it on any mesh, not only one with a node line on the
+        // seam (a coarse start mesh left the feed open, S11 near 0 dB).
         for s in &model.sheets {
-            if pts.iter().all(|p| (p[s.axis] - s.at).abs() < tol)
-                && on_sheet(s, m, tol)
-                && pts.iter().all(|&p| on_sheet(s, p, tol))
-            {
-                return true;
+            if pts.iter().all(|p| (p[s.axis] - s.at).abs() < tol) && on_sheet(s, m, tol) {
+                let on_net = |p: [f64; 3]| {
+                    on_sheet(s, p, tol)
+                        || model.sheets.iter().any(|t| {
+                            t.net == s.net
+                                && t.axis == s.axis
+                                && (t.at - s.at).abs() < tol
+                                && on_sheet(t, p, tol)
+                        })
+                };
+                if pts.iter().all(|&p| on_net(p)) {
+                    return true;
+                }
             }
         }
         for a in 0..3 {
@@ -2790,8 +2802,12 @@ pub fn path_breaks(model: &Model, mesh: &Mesh) -> Vec<String> {
                     }
                     if let Some(list) = by_plane.get(&pk(a, p[a])) {
                         for sh in list {
-                            if on_sheet(sh, p, tol) && on_sheet(sh, q, tol) && on_sheet(sh, m, tol)
-                            {
+                            // As the PEC test: the ends on any sheet of
+                            // the net in this plane.
+                            let on_net = |x: [f64; 3]| {
+                                list.iter().any(|t| t.net == sh.net && on_sheet(t, x, tol))
+                            };
+                            if on_sheet(sh, m, tol) && on_net(p) && on_net(q) {
                                 joined = true;
                                 break 'ax;
                             }
@@ -2940,6 +2956,68 @@ fn conn_report(model: &Model, mesh: &Mesh, pec: &HashMap<Key, bool>, tol: f64) {
                     hi[2] / 25.4e-6
                 );
             }
+        }
+    }
+    // Each lumped port's two ends: the conductor component of the nearest
+    // PEC node to each; the same component is a short across the port.
+    let mut on_pec = vec![false; n];
+    for (k, v) in pec {
+        if *v && k.0 == 0 {
+            on_pec[k.1[0] as usize] = true;
+            on_pec[k.1[1] as usize] = true;
+        }
+    }
+    for l in &model.lumped {
+        let (u, w) = others(l.axis);
+        let ca = l.current_axis();
+        let mid = 0.5 * (l.lo[1 - l.dir] + l.hi[1 - l.dir]);
+        let mut end = |v: f64| {
+            let mut p = [0.0; 3];
+            p[l.axis] = l.z;
+            p[ca] = v;
+            p[if ca == u { w } else { u }] = mid;
+            let mut best: Option<(u32, f64)> = None;
+            for (i, q) in mesh.nodes.iter().enumerate() {
+                let d = sub(*q, p);
+                let d = dot(d, d);
+                if on_pec[i] && best.is_none_or(|b| d < b.1) {
+                    best = Some((i as u32, d));
+                }
+            }
+            best.map(|(i, d)| (find(&mut up, i), d.sqrt() / 1e-3))
+        };
+        let (a, b) = (end(l.lo[l.dir]), end(l.hi[l.dir]));
+        eprintln!(
+            "  conn: lumped {}: low end {:?}, high end {:?} (component, mm away){}",
+            l.name,
+            a,
+            b,
+            if matches!((a, b), (Some(x), Some(y)) if x.0 == y.0) {
+                "  SHORT"
+            } else {
+                ""
+            }
+        );
+        for c in [a, b].into_iter().flatten().map(|x| x.0) {
+            let (mut cnt, mut lo, mut hi) = (0, [f64::MAX; 3], [f64::MIN; 3]);
+            for i in 0..n {
+                if find(&mut up, i as u32) == c {
+                    cnt += 1;
+                    for k in 0..3 {
+                        lo[k] = lo[k].min(mesh.nodes[i][k]);
+                        hi[k] = hi[k].max(mesh.nodes[i][k]);
+                    }
+                }
+            }
+            eprintln!(
+                "    component {c}: {cnt} nodes, x {:.2}..{:.2} y {:.2}..{:.2} z {:.2}..{:.2} mm",
+                lo[0] * 1e3,
+                hi[0] * 1e3,
+                lo[1] * 1e3,
+                hi[1] * 1e3,
+                lo[2] * 1e3,
+                hi[2] * 1e3
+            );
         }
     }
 }

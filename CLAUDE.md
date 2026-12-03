@@ -192,6 +192,10 @@ order first:
 11. Complete Update PCB: remove parts deleted from the sheets, move tracks
     to their pads' new nets.
 
+Next after the edge-fed stacked patch's optimisation (Hadi, 2026-12-02):
+PCB edge plating, copper coins, and embedding the PCB (in the layout,
+the fab outputs and the 3D FEM model).
+
 Also queued (PCB and schematic):
 - Tracks follow a moved part (no long diagonals); push that moves arcs.
 - DRC: Height and Net Antennae rules.

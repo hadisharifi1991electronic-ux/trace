@@ -344,8 +344,8 @@ pub struct TunePreview {
     pub layer: u8,
     pub net: u32,
     pub width: f64,
-    /// Tracks replaced and the pieces that take their place.
-    pub swaps: Vec<(usize, Vec<Piece>)>,
+    /// Tracks and arcs replaced and the pieces that take their place.
+    pub swaps: bus::Swaps,
     pub added: f64,
     pub length: f64,
     pub target: f64,
@@ -355,13 +355,13 @@ pub struct TunePreview {
 }
 
 impl TunePreview {
-    /// Removes the straight tracks and puts the bumps in their place.
+    /// Removes the tracks and arcs and puts the bumps in their place.
     pub fn edits(&self, board: &Board) -> Vec<Edit> {
-        if self
-            .swaps
-            .iter()
-            .any(|(i, _)| *i >= board.geometry.tracks.len())
-        {
+        let g = &board.geometry;
+        if self.swaps.iter().any(|(o, _)| match *o {
+            bus::Old::Track(i) => i >= g.tracks.len(),
+            bus::Old::Arc(i) => i >= g.arcs.len(),
+        }) {
             return Vec::new();
         }
         bus::swap_edits(board, &self.swaps)

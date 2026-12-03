@@ -403,6 +403,278 @@ pub fn tune_pattern(
     (v, got)
 }
 
+/// Where tuning bumps are laid out: along a straight track, or round an
+/// arc. Bumps are built in a straight frame (`[s, across]`: `s` along the
+/// track from its start, `across` to the left of the way it runs) and
+/// mapped onto the track; round an arc, runs along the track become
+/// concentric arcs and runs across it radial lines, so bumps fan out on
+/// the outside of the bend and close up on the inside.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Frame {
+    /// From `a` along the unit vector `u`.
+    Line { a: P, u: P },
+    /// Round centre `c` at radius `r`, from `a0` degrees, counter-
+    /// clockwise when `ccw`, through `sweep` degrees.
+    Arc {
+        c: P,
+        r: f64,
+        a0: f64,
+        sweep: f64,
+        ccw: bool,
+    },
+}
+
+impl Frame {
+    /// The frame of the straight track from `a` to `b` and its length.
+    pub fn line(a: P, b: P) -> Option<(Frame, f64)> {
+        let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+        (len > 1e-6).then(|| {
+            (
+                Frame::Line {
+                    a,
+                    u: [(b[0] - a[0]) / len, (b[1] - a[1]) / len],
+                },
+                len,
+            )
+        })
+    }
+
+    /// The frame of an arc stored counter-clockwise from `start_deg` to
+    /// `end_deg`, and its length.
+    pub fn arc(c: P, r: f64, start_deg: f64, end_deg: f64) -> Option<(Frame, f64)> {
+        let sweep = (end_deg - start_deg).rem_euclid(360.0);
+        let sweep = if sweep < 1e-9 { 360.0 } else { sweep };
+        (r > 1e-6).then(|| {
+            (
+                Frame::Arc {
+                    c,
+                    r,
+                    a0: start_deg,
+                    sweep,
+                    ccw: true,
+                },
+                r * sweep.to_radians(),
+            )
+        })
+    }
+
+    /// The board point at `[s, across]`.
+    pub fn pt(&self, q: P) -> P {
+        match *self {
+            Frame::Line { a, u } => [
+                a[0] + u[0] * q[0] - u[1] * q[1],
+                a[1] + u[1] * q[0] + u[0] * q[1],
+            ],
+            Frame::Arc { c, r, a0, ccw, .. } => {
+                let k = if ccw { 1.0 } else { -1.0 };
+                let t = a0.to_radians() + k * q[0] / r;
+                let rho = r - k * q[1];
+                [c[0] + rho * t.cos(), c[1] + rho * t.sin()]
+            }
+        }
+    }
+
+    /// `[s, across]` of the board point `p`.
+    pub fn local(&self, p: P) -> P {
+        match *self {
+            Frame::Line { a, u } => {
+                let d = [p[0] - a[0], p[1] - a[1]];
+                [d[0] * u[0] + d[1] * u[1], -d[0] * u[1] + d[1] * u[0]]
+            }
+            Frame::Arc {
+                c,
+                r,
+                a0,
+                sweep,
+                ccw,
+            } => {
+                let k = if ccw { 1.0 } else { -1.0 };
+                let t = (p[1] - c[1]).atan2(p[0] - c[0]).to_degrees();
+                let mut d = (k * (t - a0)).rem_euclid(360.0);
+                // Just before the start reads as a little below zero.
+                if d > sweep + (360.0 - sweep) / 2.0 {
+                    d -= 360.0;
+                }
+                let rho = (p[0] - c[0]).hypot(p[1] - c[1]);
+                [r * d.to_radians(), k * (r - rho)]
+            }
+        }
+    }
+
+    /// How far bumps may reach to the left (`left`) or right of a track
+    /// at `across` before they would fold through an arc's centre.
+    pub fn room(&self, across: f64, left: bool) -> f64 {
+        match *self {
+            Frame::Line { .. } => f64::INFINITY,
+            Frame::Arc { r, ccw, .. } => {
+                let rho = r - if ccw { across } else { -across };
+                // Inwards is the left of counter-clockwise travel.
+                if left == ccw {
+                    0.8 * rho
+                } else {
+                    f64::INFINITY
+                }
+            }
+        }
+    }
+
+    /// Pieces built in the straight frame, on the board.
+    pub fn map(&self, pieces: &[Piece]) -> Vec<Piece> {
+        let deg = |p: P, c: P| (p[1] - c[1]).atan2(p[0] - c[0]).to_degrees();
+        pieces
+            .iter()
+            .map(|piece| match (*self, *piece) {
+                (Frame::Line { .. }, Piece::Line(a, b)) => Piece::Line(self.pt(a), self.pt(b)),
+                (
+                    Frame::Line { u, .. },
+                    Piece::Arc {
+                        c,
+                        r,
+                        start_deg,
+                        end_deg,
+                        from,
+                        to,
+                    },
+                ) => {
+                    let phi = u[1].atan2(u[0]).to_degrees();
+                    Piece::Arc {
+                        c: self.pt(c),
+                        r,
+                        start_deg: start_deg + phi,
+                        end_deg: end_deg + phi,
+                        from: self.pt(from),
+                        to: self.pt(to),
+                    }
+                }
+                (Frame::Arc { c, r, ccw, .. }, Piece::Line(a, b)) => {
+                    let (pa, pb) = (self.pt(a), self.pt(b));
+                    if (a[1] - b[1]).abs() < 1e-9 && (a[0] - b[0]).abs() > 1e-9 {
+                        // Along the track: concentric.
+                        let k = if ccw { 1.0 } else { -1.0 };
+                        let rho = r - k * a[1];
+                        let up = k * (b[0] - a[0]) > 0.0;
+                        let (s, e) = if up { (pa, pb) } else { (pb, pa) };
+                        Piece::Arc {
+                            c,
+                            r: rho,
+                            start_deg: deg(s, c),
+                            end_deg: deg(e, c),
+                            from: pa,
+                            to: pb,
+                        }
+                    } else {
+                        Piece::Line(pa, pb)
+                    }
+                }
+                (
+                    Frame::Arc { .. },
+                    Piece::Arc {
+                        c: cb,
+                        r: rb,
+                        start_deg,
+                        from,
+                        to,
+                        ..
+                    },
+                ) => {
+                    // A rounded bend: the circle of its radius through its
+                    // mapped ends, on the side its centre maps to.
+                    let ccw_travel = {
+                        let t = start_deg.to_radians();
+                        let q = [cb[0] + rb * t.cos(), cb[1] + rb * t.sin()];
+                        (q[0] - from[0]).hypot(q[1] - from[1]) < 1e-6 * rb.max(1.0)
+                    };
+                    let (f, t, cm) = (self.pt(from), self.pt(to), self.pt(cb));
+                    let d = (t[0] - f[0]).hypot(t[1] - f[1]);
+                    let rr = rb.max(d / 2.0 + 1e-9);
+                    let mid = [(f[0] + t[0]) / 2.0, (f[1] + t[1]) / 2.0];
+                    let h = (rr * rr - d * d / 4.0).max(0.0).sqrt();
+                    let n = if d > 1e-12 {
+                        [-(t[1] - f[1]) / d, (t[0] - f[0]) / d]
+                    } else {
+                        [0.0, 0.0]
+                    };
+                    let c1 = [mid[0] + n[0] * h, mid[1] + n[1] * h];
+                    let c2 = [mid[0] - n[0] * h, mid[1] - n[1] * h];
+                    let dist = |p: P| (p[0] - cm[0]).hypot(p[1] - cm[1]);
+                    let cc = if dist(c1) <= dist(c2) { c1 } else { c2 };
+                    let (s, e) = if ccw_travel { (f, t) } else { (t, f) };
+                    Piece::Arc {
+                        c: cc,
+                        r: rr,
+                        start_deg: deg(s, cc),
+                        end_deg: deg(e, cc),
+                        from: f,
+                        to: t,
+                    }
+                }
+            })
+            .collect()
+    }
+}
+
+/// Puts the first piece's start at `a` and the last one's end at `b`
+/// exactly (mapping leaves the ends a rounding error off the pads).
+pub fn pin(pieces: &mut [Piece], a: P, b: P) {
+    if let Some(p) = pieces.first_mut() {
+        match p {
+            Piece::Line(s, _) => *s = a,
+            Piece::Arc { from, .. } => *from = a,
+        }
+    }
+    if let Some(p) = pieces.last_mut() {
+        match p {
+            Piece::Line(_, e) => *e = b,
+            Piece::Arc { to, .. } => *to = b,
+        }
+    }
+}
+
+/// Tuning bumps along `frame` from `[from, across]` to `[to, across]` (in
+/// the frame) that add `extra` mil on the board, as [`tune_pattern`]
+/// lays them out. Round an arc the bumps' length changes when they are
+/// bent, so their height is found again until the board length is right.
+#[allow(clippy::too_many_arguments)]
+pub fn tune_on(
+    frame: &Frame,
+    (from, to, across): (f64, f64, f64),
+    extra: f64,
+    amp: f64,
+    space: f64,
+    flip: bool,
+    shape: TuneShape,
+) -> (Vec<Piece>, f64) {
+    let (a, b) = ([from, across], [to, across]);
+    let base = frame.map(&[Piece::Line(a, b)]);
+    let run: f64 = base.iter().map(Piece::length).sum();
+    let amp = amp.min(frame.room(across, !flip));
+    let total = |v: &[Piece]| v.iter().map(Piece::length).sum::<f64>() - run;
+    let mut ask = extra;
+    let mut best = (base, 0.0);
+    for _ in 0..6 {
+        let (v, got_flat) = tune_pattern(a, b, ask, amp, space, flip, shape);
+        if got_flat <= 0.0 {
+            break;
+        }
+        let m = frame.map(&v);
+        let got = total(&m);
+        if got > 0.0 && (best.1 <= 0.0 || (got - extra).abs() < (best.1 - extra).abs()) {
+            best = (m, got);
+        }
+        // Straight, or the bumps already as tall as they go.
+        if matches!(frame, Frame::Line { .. }) || got <= 0.0 || (got - extra).abs() < 0.05 {
+            break;
+        }
+        if got_flat < ask - 0.01 && got < extra {
+            break;
+        }
+        ask *= extra / got;
+    }
+    let (s, e) = (frame.pt(a), frame.pt(b));
+    pin(&mut best.0, s, e);
+    best
+}
+
 /// Straight pieces through `pts`, leaving out empty ones.
 fn polyline(pts: &[P]) -> Vec<Piece> {
     pts.windows(2)
@@ -539,12 +811,130 @@ pub fn offset(pieces: &[Piece], d: f64) -> Vec<Piece> {
                         continue;
                     }
                 }
+                // A break at an arc: meet where the two cross, near the
+                // break, when trimming leaves both pieces running the way
+                // they did.
+                let mid = [(e[0] + s[0]) / 2.0, (e[1] + s[1]) / 2.0];
+                let near = crossings(last, &p)
+                    .into_iter()
+                    .filter(|x| (x[0] - mid[0]).hypot(x[1] - mid[1]) < 2.0 * d.abs() + 1e-6)
+                    .min_by(|x, y| {
+                        let k = |q: &P| (q[0] - mid[0]).hypot(q[1] - mid[1]);
+                        k(x).total_cmp(&k(y))
+                    });
+                if let Some((a, b)) =
+                    near.and_then(|x| Some((with_end(last, x)?, with_start(&p, x)?)))
+                {
+                    *last = a;
+                    out.push(b);
+                    continue;
+                }
                 out.push(Piece::Line(e, s));
             }
         }
         out.push(p);
     }
     out
+}
+
+/// Whether arc piece `p` runs counter-clockwise (from its start angle).
+fn ccw_arc(c: P, r: f64, start_deg: f64, from: P) -> bool {
+    let t = start_deg.to_radians();
+    let q = [c[0] + r * t.cos(), c[1] + r * t.sin()];
+    (q[0] - from[0]).hypot(q[1] - from[1]) < 1e-6 * r.max(1.0)
+}
+
+/// `p` with its end (`end`) or start moved to `x`, unless that turns it
+/// round or wraps an arc the long way.
+fn moved(p: &Piece, x: P, end: bool) -> Option<Piece> {
+    match *p {
+        Piece::Line(a, b) => {
+            let (na, nb) = if end { (a, x) } else { (x, b) };
+            let dot = (nb[0] - na[0]) * (b[0] - a[0]) + (nb[1] - na[1]) * (b[1] - a[1]);
+            (dot > 0.0).then_some(Piece::Line(na, nb))
+        }
+        Piece::Arc {
+            c,
+            r,
+            start_deg,
+            end_deg,
+            from,
+            to,
+        } => {
+            let ang = (x[1] - c[1]).atan2(x[0] - c[0]).to_degrees();
+            let ccw = ccw_arc(c, r, start_deg, from);
+            // Moving the travel end moves the stored end of a counter-
+            // clockwise arc, the stored start of a clockwise one.
+            let (s, e) = if end == ccw {
+                (start_deg, ang)
+            } else {
+                (ang, end_deg)
+            };
+            let old = (end_deg - start_deg).rem_euclid(360.0);
+            let new = (e - s).rem_euclid(360.0);
+            if new < 1e-9 || new > old + 90.0 || new > 359.0 {
+                return None;
+            }
+            let (f, t) = if end { (from, x) } else { (x, to) };
+            Some(Piece::Arc {
+                c,
+                r,
+                start_deg: s,
+                end_deg: e,
+                from: f,
+                to: t,
+            })
+        }
+    }
+}
+
+fn with_end(p: &Piece, x: P) -> Option<Piece> {
+    moved(p, x, true)
+}
+
+fn with_start(p: &Piece, x: P) -> Option<Piece> {
+    moved(p, x, false)
+}
+
+/// Where the lines and circles that pieces `a` and `b` lie on cross.
+fn crossings(a: &Piece, b: &Piece) -> Vec<P> {
+    let circle_line = |c: P, r: f64, p: P, q: P| -> Vec<P> {
+        let d = [q[0] - p[0], q[1] - p[1]];
+        let f = [p[0] - c[0], p[1] - c[1]];
+        let (aa, bb, cc) = (
+            d[0] * d[0] + d[1] * d[1],
+            2.0 * (f[0] * d[0] + f[1] * d[1]),
+            f[0] * f[0] + f[1] * f[1] - r * r,
+        );
+        let disc = bb * bb - 4.0 * aa * cc;
+        if aa < 1e-18 || disc < 0.0 {
+            return vec![];
+        }
+        let sq = disc.sqrt();
+        [(-bb - sq) / (2.0 * aa), (-bb + sq) / (2.0 * aa)]
+            .iter()
+            .map(|t| [p[0] + d[0] * t, p[1] + d[1] * t])
+            .collect()
+    };
+    match (*a, *b) {
+        (Piece::Line(p, q), Piece::Line(s, t)) => line_cross(p, q, s, t).into_iter().collect(),
+        (Piece::Arc { c, r, .. }, Piece::Line(p, q))
+        | (Piece::Line(p, q), Piece::Arc { c, r, .. }) => circle_line(c, r, p, q),
+        (Piece::Arc { c: c1, r: r1, .. }, Piece::Arc { c: c2, r: r2, .. }) => {
+            let dd = (c2[0] - c1[0]).hypot(c2[1] - c1[1]);
+            if dd < 1e-12 || dd > r1 + r2 || dd < (r1 - r2).abs() {
+                return vec![];
+            }
+            let x = (dd * dd + r1 * r1 - r2 * r2) / (2.0 * dd);
+            let h = (r1 * r1 - x * x).max(0.0).sqrt();
+            let u = [(c2[0] - c1[0]) / dd, (c2[1] - c1[1]) / dd];
+            let m = [c1[0] + u[0] * x, c1[1] + u[1] * x];
+            vec![
+                [m[0] - u[1] * h, m[1] + u[0] * h],
+                [m[0] + u[1] * h, m[1] - u[0] * h],
+            ]
+        }
+    }
 }
 
 /// Where the infinite lines through a-b and c-d meet, unless parallel.

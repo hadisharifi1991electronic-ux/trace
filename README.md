@@ -186,8 +186,8 @@ checker and simulator all read.
   menu, an Active Bar over the board for the tools, and layer tabs under
   it (click to make a layer current, right-click to hide; LS or Shift+S
   single layer mode; + / - next and previous layer)
-- tune lengths (the Tune button, or T): click a straight track to add
-  meanders until the net meets its target from the Constraint Manager, its
+- tune lengths (the Tune button, or T): click a track or an arc to add
+  meanders (round an arc the bumps bend with it) until the net meets its target from the Constraint Manager, its
   pair partner or the Target box; Space puts them on the other side. The
   tuning bar picks what to tune (Shift+T): one net, both legs of a pair
   together (its mean length), or a pair's phase (small bumps on the
@@ -670,17 +670,20 @@ pairs: it reads in about 0.3 s. A 22-layer Allegro board with 2,079 parts and
   than part parameters are left out. The BOM groups parts by value, part
   number, maker, description and footprint; it does not know variants or
   parts not fitted.
-- Length tuning places one row of bumps on one straight track (or one
-  straight coupled run of a pair) at a time; pick another track if one is
-  too short for the length needed. Bumps are not drawn round arcs or
-  along tracks at an angle to each other.
+- Length tuning places one row of bumps on one track or arc (or one
+  coupled run of a pair: two parallel tracks, or two arcs round one
+  centre) at a time; pick another if one is too short for the length
+  needed. Bumps do not carry on round a corner from one track to the
+  next. Round an arc, miters and sawtooth slopes are straight chords of
+  the bent shape.
 - Matching a bus (Match bus, `trace match`) tunes each net on its own,
   longest straight tracks first: a meander keeps the clearance from other
   copper and from the meanders placed for the other nets, and may stay as
   close as the straight track already was to a neighbour inside the
   clearance (a pair partner at the pair gap). Where no meander fits, as
   between the inner tracks of a tight bus, the net is reported short.
-  Nets of a pair are tuned one at a time, not as a pair. The bus router
+  Both legs of a pair meander together, at their gap, to the pair's
+  mean length. The bus router
   walks round obstacles as one band and checks each track against the
   other lanes' pads; bring the bus in square to its far pads (a corner
   first) so the jogs can land.

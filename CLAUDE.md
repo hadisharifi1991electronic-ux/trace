@@ -197,7 +197,13 @@ order first:
    and `etch_factor` (trapezoid tracks in the 2D solver, R_dc on the mean
    width). Layer stack window: "Er/Df at GHz · etch" column. Not yet: the
    stack-up file format, the HFSS/openEMS exports, drawing trapezoids.
-10. Length tuning of a pair as a pair; bumps round arcs and angled tracks.
+10. (Done 2026-12-03.) Length tuning of a pair as a pair (it already was:
+   `bus::tune_pair`, `tune_pair_at`); bumps round arcs: `route::Frame`
+   (bumps built straight, mapped onto a track or round an arc),
+   `route::tune_on`, `bus::Old` (track or arc) / `Run` / `runs_of`; pairs
+   on concentric arcs; pair legs are the mapped centre line offset on the
+   board (`route::offset` now trims at arc joins). Angled tracks already
+   worked. Not yet: bumps carrying on round a corner across tracks.
 11. Complete Update PCB: remove parts deleted from the sheets, move tracks
     to their pads' new nets.
 

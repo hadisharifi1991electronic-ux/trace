@@ -117,7 +117,7 @@ impl Cm {
         &mut self,
         board: &Board,
         net: u32,
-        track: &trace_core::Track,
+        (layer, width): (u8, f64),
         partner: bool,
     ) -> Option<(f64, String)> {
         let groups = self.set.groups.clone();
@@ -129,13 +129,10 @@ impl Cm {
             }
         };
         let length = board.net_length(net).mil();
-        let ps_per_mil = match track.layer {
-            trace_core::LayerRef::Copper(l) => board
-                .layer_geometry()
-                .get(l as usize)
-                .map(|g| g.delay_ps_per_in(track.width.mil()) / 1000.0),
-            _ => None,
-        };
+        let ps_per_mil = board
+            .layer_geometry()
+            .get(layer as usize)
+            .map(|g| g.delay_ps_per_in(width) / 1000.0);
         for (g, r) in groups.iter().zip(&results) {
             if !g.enabled {
                 continue;
@@ -827,7 +824,13 @@ mod tests {
             source: String::new(),
         });
         let t = b.geometry.tracks[1].clone();
-        let (target, why) = cm.tune_target(&b, 1, &t, true).expect("a target");
+        let layer = match t.layer {
+            trace_core::LayerRef::Copper(l) => l,
+            _ => 0,
+        };
+        let (target, why) = cm
+            .tune_target(&b, 1, (layer, t.width.mil()), true)
+            .expect("a target");
         // Same layer, so the same speed: B goes to A's length.
         assert!((target - 1000.0).abs() < 0.01, "{target} {why}");
         assert!(why.contains("ps"), "{why}");

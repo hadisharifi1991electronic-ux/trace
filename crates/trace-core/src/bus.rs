@@ -8,13 +8,127 @@
 //! narrower than the lanes, as a fan-out does.
 
 use crate::edit::Edit;
-use crate::route::{self, seg_seg, Obstacles, Piece, TuneShape, P};
+use crate::route::{self, seg_seg, Frame, Obstacles, Piece, TuneShape, P};
+use crate::{Arc, Board, LayerRef, Length, Point, Track};
 
 /// A pair meander tried: its skew, the two legs and their lengths.
 type PairTry = (f64, Vec<Piece>, Vec<Piece>, f64, f64);
-/// Tracks to replace, each with the pieces that take its place.
-pub type Swaps = Vec<(usize, Vec<Piece>)>;
-use crate::{Arc, Board, LayerRef, Length, Point, Track};
+
+/// A track or an arc of the board, by index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Old {
+    Track(usize),
+    Arc(usize),
+}
+
+/// Tracks and arcs to replace, each with the pieces that take its place.
+pub type Swaps = Vec<(Old, Vec<Piece>)>;
+
+/// A track or arc as tuning sees it: its copper layer, net and width, the
+/// frame bumps are laid out in, its length, and the piece it is.
+#[derive(Clone, Copy, Debug)]
+pub struct Run {
+    pub layer: u8,
+    pub net: Option<u32>,
+    pub width: f64,
+    pub frame: Frame,
+    pub len: f64,
+    pub piece: Piece,
+}
+
+/// The track or arc `old` as a [`Run`], unless it is part of a footprint,
+/// text, off the copper or empty.
+pub fn run_of(board: &Board, old: Old) -> Option<Run> {
+    let g = &board.geometry;
+    let mil = |p: &Point| [p.x.mil(), p.y.mil()];
+    match old {
+        Old::Track(i) => {
+            let t = g.tracks.get(i)?;
+            let LayerRef::Copper(layer) = t.layer else {
+                return None;
+            };
+            if t.component.is_some() || t.text {
+                return None;
+            }
+            let (a, b) = (mil(&t.start), mil(&t.end));
+            let (frame, len) = Frame::line(a, b)?;
+            Some(Run {
+                layer,
+                net: t.net,
+                width: t.width.mil(),
+                frame,
+                len,
+                piece: Piece::Line(a, b),
+            })
+        }
+        Old::Arc(i) => {
+            let t = g.arcs.get(i)?;
+            let LayerRef::Copper(layer) = t.layer else {
+                return None;
+            };
+            if t.component.is_some() {
+                return None;
+            }
+            let (c, r) = (mil(&t.center), t.radius.mil());
+            let (frame, len) = Frame::arc(c, r, t.start_deg, t.end_deg)?;
+            let at = |d: f64| {
+                let d = d.to_radians();
+                [c[0] + r * d.cos(), c[1] + r * d.sin()]
+            };
+            Some(Run {
+                layer,
+                net: t.net,
+                width: t.width.mil(),
+                frame,
+                len,
+                piece: Piece::Arc {
+                    c,
+                    r,
+                    start_deg: t.start_deg,
+                    end_deg: t.end_deg,
+                    from: at(t.start_deg),
+                    to: at(t.end_deg),
+                },
+            })
+        }
+    }
+}
+
+/// Every track and arc of `net` that tuning may bend.
+pub fn runs_of(board: &Board, net: u32) -> Vec<(Old, Run)> {
+    let g = &board.geometry;
+    (0..g.tracks.len())
+        .map(Old::Track)
+        .chain((0..g.arcs.len()).map(Old::Arc))
+        .filter_map(|o| Some((o, run_of(board, o)?)))
+        .filter(|(_, r)| r.net == Some(net))
+        .collect()
+}
+
+/// The closest other copper that `piece` (net `net`, width `w`) is
+/// already nearer to than `clearance`.
+fn nearest_hit(
+    obstacles: &Obstacles,
+    layer: u8,
+    piece: &Piece,
+    w: f64,
+    net: u32,
+    clearance: f64,
+) -> Option<route::Hit> {
+    piece
+        .chords()
+        .into_iter()
+        .filter_map(|(s, e)| obstacles.check_track(layer, s, e, w, Some(net), clearance))
+        .min_by(|a, b| a.gap.total_cmp(&b.gap))
+}
+
+/// Whether `q` lies on `piece`.
+fn on_piece(q: P, piece: &Piece) -> bool {
+    match *piece {
+        Piece::Line(a, b) => route::point_seg(q, a, b) < 1e-6,
+        Piece::Arc { c, r, .. } => ((q[0] - c[0]).hypot(q[1] - c[1]) - r).abs() < 1e-6,
+    }
+}
 
 /// Orders bus starts (pad centre, net) across the bus: along the line the
 /// pads lie on (their principal axis), so neighbouring pads get
@@ -185,7 +299,7 @@ pub fn match_lengths(board: &Board, nets: &[u32], target: Option<f64>, o: &TuneO
     // New copper so far: layer, ends, half width, net.
     let mut placed: Vec<(u8, P, P, f64, u32)> = Vec::new();
     // Tracks replaced and their meanders.
-    let mut swaps: Vec<(usize, Vec<Piece>)> = Vec::new();
+    let mut swaps: Swaps = Vec::new();
     let mut report = Vec::new();
     for &(p, n) in &pairs {
         let (lp, ln) = (len_of(p), len_of(n));
@@ -256,72 +370,64 @@ pub fn pairs_in(board: &Board, nets: &[u32]) -> Vec<(u32, u32)> {
         .collect()
 }
 
-/// Two tracks of a pair running side by side: the positive's index, the
-/// negative's, the layer, the run along the positive track (from its
-/// start, mil), the positive's direction, its start, and the signed
-/// distance across to the negative (left positive).
+/// Two tracks (or two concentric arcs) of a pair running side by side:
+/// the positive's, the negative's, the layer, the positive's frame and
+/// length, the run along it they share, the signed distance across to the
+/// negative (left positive), and the negative's ends in order along the
+/// frame with where they fall along it.
 struct Coupled {
-    ip: usize,
-    jn: usize,
+    ip: Old,
+    jn: Old,
     layer: u8,
+    frame: Frame,
+    len: f64,
     span: (f64, f64),
-    u: P,
-    a: P,
     d: f64,
+    nends: ((P, f64), (P, f64)),
+    widths: (f64, f64),
 }
 
-fn coupled(board: &Board, p: u32, n: u32, used: &std::collections::HashSet<usize>) -> Vec<Coupled> {
-    let g = &board.geometry;
-    let line = |i: usize| {
-        let t = &g.tracks[i];
-        let l = match t.layer {
-            LayerRef::Copper(l) => l,
-            _ => return None,
-        };
-        (t.component.is_none() && !t.text).then_some((
-            l,
-            [t.start.x.mil(), t.start.y.mil()],
-            [t.end.x.mil(), t.end.y.mil()],
-            t.width.mil(),
-        ))
-    };
-    let of = |net: u32| -> Vec<usize> {
-        (0..g.tracks.len())
-            .filter(|&i| g.tracks[i].net == Some(net) && !used.contains(&i))
+fn coupled(board: &Board, p: u32, n: u32, used: &std::collections::HashSet<Old>) -> Vec<Coupled> {
+    let free = |net: u32| -> Vec<(Old, Run)> {
+        runs_of(board, net)
+            .into_iter()
+            .filter(|(o, _)| !used.contains(o))
             .collect()
     };
-    let (ps, ns) = (of(p), of(n));
+    let (ps, ns) = (free(p), free(n));
     let mut out = Vec::new();
-    for &i in &ps {
-        let Some((lp, a, b, wp)) = line(i) else {
-            continue;
-        };
-        let len = (b[0] - a[0]).hypot(b[1] - a[1]);
-        if len < 1.0 {
+    for (i, rp) in &ps {
+        if rp.len < 1.0 {
             continue;
         }
-        let u = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
-        let nrm = [-u[1], u[0]];
         let mut best: Option<Coupled> = None;
-        for &j in &ns {
-            let Some((ln, c, e, wn)) = line(j) else {
-                continue;
-            };
-            if ln != lp {
+        for (j, rn) in &ns {
+            if rn.layer != rp.layer {
                 continue;
             }
-            let along = |q: P| (q[0] - a[0]) * u[0] + (q[1] - a[1]) * u[1];
-            let across = |q: P| (q[0] - a[0]) * nrm[0] + (q[1] - a[1]) * nrm[1];
-            let (dc, de) = (across(c), across(e));
+            // Both straight, or both round one centre.
+            match (rp.frame, rn.frame) {
+                (Frame::Line { .. }, Frame::Line { .. }) => {}
+                (Frame::Arc { c: a, .. }, Frame::Arc { c: b, .. })
+                    if (a[0] - b[0]).hypot(a[1] - b[1]) < 0.05 => {}
+                _ => continue,
+            }
+            let (wp, wn) = (rp.width, rn.width);
+            let (c, e) = (rn.piece.start(), rn.piece.end());
+            let (lc, le) = (rp.frame.local(c), rp.frame.local(e));
             // Parallel, and as close as a pair runs.
-            if (dc - de).abs() > 0.05
-                || dc.abs() < (wp + wn) / 2.0
-                || dc.abs() > 3.0 * (wp + wn) + 20.0
+            if (lc[1] - le[1]).abs() > 0.05
+                || lc[1].abs() < (wp + wn) / 2.0
+                || lc[1].abs() > 3.0 * (wp + wn) + 20.0
             {
                 continue;
             }
-            let (t0, t1) = (along(c).min(along(e)), along(c).max(along(e)));
-            let span = (t0.max(0.0), t1.min(len));
+            let ends = if lc[0] <= le[0] {
+                ((c, lc[0]), (e, le[0]))
+            } else {
+                ((e, le[0]), (c, lc[0]))
+            };
+            let span = (ends.0 .1.max(0.0), ends.1 .1.min(rp.len));
             if span.1 - span.0 < 1.0 {
                 continue;
             }
@@ -330,13 +436,15 @@ fn coupled(board: &Board, p: u32, n: u32, used: &std::collections::HashSet<usize
                 .is_none_or(|b| span.1 - span.0 > b.span.1 - b.span.0)
             {
                 best = Some(Coupled {
-                    ip: i,
-                    jn: j,
-                    layer: lp,
+                    ip: *i,
+                    jn: *j,
+                    layer: rp.layer,
+                    frame: rp.frame,
+                    len: rp.len,
                     span,
-                    u,
-                    a,
-                    d: dc,
+                    d: lc[1],
+                    nends: ends,
+                    widths: (wp, wn),
                 });
             }
         }
@@ -369,10 +477,10 @@ struct PairRun {
 /// Meanders the coupled run `c` of pair (p, n) to add `need` to the pair's
 /// mean length, trying the sides in `flips` and lower bumps where full ones
 /// do not fit; of those that keep clear, the one that leaves the least skew
-/// (`skew` now, positive minus negative) wins.
+/// (`skew` now, positive minus negative) wins. Round an arc both legs bend
+/// round its centre, the inner one tighter.
 #[allow(clippy::too_many_arguments)]
 fn pair_run(
-    board: &Board,
     obstacles: &Obstacles,
     c: &Coupled,
     (p, n): (u32, u32),
@@ -382,23 +490,20 @@ fn pair_run(
     placed: &[(u8, P, P, f64, u32)],
     flips: &[bool],
 ) -> Option<PairRun> {
-    let g = &board.geometry;
     let skip = [Some(p), Some(n)];
-    let pt = |s: f64, across: f64| {
-        let nrm = [-c.u[1], c.u[0]];
-        [
-            c.a[0] + c.u[0] * s + nrm[0] * across,
-            c.a[1] + c.u[1] * s + nrm[1] * across,
-        ]
-    };
-    let (wp, wn) = (g.tracks[c.ip].width.mil(), g.tracks[c.jn].width.mil());
+    let f = &c.frame;
+    let (wp, wn) = c.widths;
     let w = wp.max(wn);
     // Bumps wide enough that the inner leg's stays open.
     let step = o
         .space
         .unwrap_or(4.0 * w)
         .max(c.d.abs() + 2.0 * w + o.clearance);
-    let (c0, c1) = (pt(c.span.0, c.d / 2.0), pt(c.span.1, c.d / 2.0));
+    let sum = |v: &[Piece]| v.iter().map(Piece::length).sum::<f64>();
+    let (s0, s1) = c.span;
+    let run_p = sum(&f.map(&[Piece::Line([s0, 0.0], [s1, 0.0])]));
+    let run_n = sum(&f.map(&[Piece::Line([s0, c.d], [s1, c.d])]));
+    let straight = matches!(f, Frame::Line { .. });
     let mut best: Option<PairTry> = None;
     for k in [1.0, 0.7, 0.5, 0.35, 0.25] {
         let h = o.amp * k;
@@ -406,16 +511,49 @@ fn pair_run(
             break;
         }
         for &flip in flips {
-            let (centre, add) = route::tune_pattern(c0, c1, need, h, step, flip, o.shape);
-            if add <= 0.0 {
+            // Not through an arc's centre.
+            if h + c.d.abs() / 2.0 > f.room(c.d / 2.0, !flip) {
                 continue;
             }
-            // The positive runs at 0 across, the negative at d.
-            let lp = route::offset(&centre, -c.d / 2.0);
-            let ln = route::offset(&centre, c.d / 2.0);
-            let run = c.span.1 - c.span.0;
-            let sum = |v: &[Piece]| v.iter().map(Piece::length).sum::<f64>();
-            let (ap, an) = (sum(&lp) - run, sum(&ln) - run);
+            // Round an arc the legs' length changes as they bend: ask
+            // again until the mean is right.
+            let mut ask = need;
+            let mut got: Option<(Vec<Piece>, Vec<Piece>, f64, f64)> = None;
+            for _ in 0..if straight { 1 } else { 6 } {
+                let (centre, add) = route::tune_pattern(
+                    [s0, c.d / 2.0],
+                    [s1, c.d / 2.0],
+                    ask,
+                    h,
+                    step,
+                    flip,
+                    o.shape,
+                );
+                if add <= 0.0 {
+                    break;
+                }
+                // The positive runs at 0 across, the negative at d: the
+                // legs are the centre line shifted on the board, so they
+                // keep their gap where bumps close up inside an arc.
+                let centre = f.map(&centre);
+                let lp = route::offset(&centre, -c.d / 2.0);
+                let ln = route::offset(&centre, c.d / 2.0);
+                let (ap, an) = (sum(&lp) - run_p, sum(&ln) - run_n);
+                let mean = (ap + an) / 2.0;
+                let closer = got
+                    .as_ref()
+                    .is_none_or(|g| (mean - need).abs() < ((g.2 + g.3) / 2.0 - need).abs());
+                if mean > 0.0 && closer {
+                    got = Some((lp, ln, ap, an));
+                }
+                if mean <= 0.0 || (mean - need).abs() < 0.05 || (add < ask - 0.01 && mean < need) {
+                    break;
+                }
+                ask *= need / mean;
+            }
+            let Some((lp, ln, ap, an)) = got else {
+                continue;
+            };
             let clear = |leg: &[Piece], wl: f64, net: u32| {
                 leg.iter().flat_map(Piece::chords).all(|(s, e)| {
                     obstacles
@@ -438,7 +576,7 @@ fn pair_run(
                 .as_ref()
                 .is_none_or(|b| new_skew.abs() < (skew + b.3 - b.4).abs())
             {
-                best = Some((add, lp, ln, ap, an));
+                best = Some((0.0, lp, ln, ap, an));
             }
         }
         if best.is_some() {
@@ -447,36 +585,26 @@ fn pair_run(
     }
     let (_, lp, ln, ap, an) = best?;
     // Whole new tracks: the untouched ends, then the legs.
-    let tp = &g.tracks[c.ip];
-    let tn = &g.tracks[c.jn];
-    let ps = [tp.start.x.mil(), tp.start.y.mil()];
-    let pe = [tp.end.x.mil(), tp.end.y.mil()];
     let mut newp = Vec::new();
-    if c.span.0 > 1e-6 {
-        newp.push(Piece::Line(ps, pt(c.span.0, 0.0)));
+    if s0 > 1e-6 {
+        newp.extend(f.map(&[Piece::Line([0.0, 0.0], [s0, 0.0])]));
     }
     newp.extend(lp.iter().copied());
-    if pt(c.span.1, 0.0) != pe {
-        newp.push(Piece::Line(pt(c.span.1, 0.0), pe));
+    if s1 < c.len - 1e-6 {
+        newp.extend(f.map(&[Piece::Line([s1, 0.0], [c.len, 0.0])]));
     }
-    let along = |q: P| (q[0] - c.a[0]) * c.u[0] + (q[1] - c.a[1]) * c.u[1];
-    let (ns, ne) = {
-        let s = [tn.start.x.mil(), tn.start.y.mil()];
-        let e = [tn.end.x.mil(), tn.end.y.mil()];
-        if along(s) <= along(e) {
-            (s, e)
-        } else {
-            (e, s)
-        }
-    };
+    let (ps, pe) = (f.pt([0.0, 0.0]), f.pt([c.len, 0.0]));
+    route::pin(&mut newp, ps, pe);
+    let ((ns, ns_at), (ne, ne_at)) = c.nends;
     let mut newn = Vec::new();
-    if along(ns) < c.span.0 - 1e-6 {
-        newn.push(Piece::Line(ns, pt(c.span.0, c.d)));
+    if ns_at < s0 - 1e-6 {
+        newn.extend(f.map(&[Piece::Line([ns_at, c.d], [s0, c.d])]));
     }
     newn.extend(ln.iter().copied());
-    if along(ne) > c.span.1 + 1e-6 {
-        newn.push(Piece::Line(pt(c.span.1, c.d), ne));
+    if ne_at > s1 + 1e-6 {
+        newn.extend(f.map(&[Piece::Line([s1, c.d], [ne_at, c.d])]));
     }
+    route::pin(&mut newn, ns, ne);
     Some(PairRun {
         newp,
         newn,
@@ -499,29 +627,19 @@ fn tune_pair(
     mut skew: f64,
     o: &TuneOpts,
     placed: &mut Vec<(u8, P, P, f64, u32)>,
-    swaps: &mut Vec<(usize, Vec<Piece>)>,
+    swaps: &mut Swaps,
 ) -> (f64, f64) {
-    let g = &board.geometry;
     let mut used = std::collections::HashSet::new();
     let mut added = (0.0, 0.0);
     while need > 0.5 {
         let runs = coupled(board, p, n, &used);
         let mut done = false;
         for c in &runs {
-            let Some(r) = pair_run(
-                board,
-                obstacles,
-                c,
-                (p, n),
-                need,
-                skew,
-                o,
-                placed,
-                &[false, true],
-            ) else {
+            let Some(r) = pair_run(obstacles, c, (p, n), need, skew, o, placed, &[false, true])
+            else {
                 continue;
             };
-            let (wp, wn) = (g.tracks[c.ip].width.mil(), g.tracks[c.jn].width.mil());
+            let (wp, wn) = c.widths;
             for (s, e) in r.lp.iter().flat_map(Piece::chords) {
                 placed.push((c.layer, s, e, wp / 2.0, p));
             }
@@ -548,14 +666,14 @@ fn tune_pair(
 }
 
 /// Interactive pair tuning: meanders the coupled run of pair (p, n) that
-/// track `track` (of either leg) belongs to, on the side `flip`, to add
-/// `need` to the pair's mean length. Returns the tracks replaced with
-/// their new pieces, and the length each leg gains.
+/// track or arc `track` (of either leg) belongs to, on the side `flip`, to
+/// add `need` to the pair's mean length. Returns the tracks and arcs
+/// replaced with their new pieces, and the length each leg gains.
 pub fn tune_pair_at(
     board: &Board,
     obstacles: &Obstacles,
     (p, n): (u32, u32),
-    track: usize,
+    track: Old,
     need: f64,
     flip: bool,
     o: &TuneOpts,
@@ -563,40 +681,25 @@ pub fn tune_pair_at(
     let runs = coupled(board, p, n, &Default::default());
     let c = runs.iter().find(|c| c.ip == track || c.jn == track)?;
     let skew = board.net_length(p).mil() - board.net_length(n).mil();
-    let r = pair_run(board, obstacles, c, (p, n), need, skew, o, &[], &[flip])?;
+    let r = pair_run(obstacles, c, (p, n), need, skew, o, &[], &[flip])?;
     Some((vec![(c.ip, r.newp), (c.jn, r.newn)], r.added))
 }
 
-/// Which side tuning bumps on track `track` go to keep away from the
-/// tracks of net `partner` beside it: the `flip` for [`route::tune_pattern`],
-/// or `None` when no partner track runs alongside.
-pub fn away_from(board: &Board, track: usize, partner: u32) -> Option<bool> {
-    let g = &board.geometry;
-    let t = g.tracks.get(track)?;
-    let (a, b) = (
-        [t.start.x.mil(), t.start.y.mil()],
-        [t.end.x.mil(), t.end.y.mil()],
-    );
-    let len = (b[0] - a[0]).hypot(b[1] - a[1]);
-    if len < 1e-6 {
-        return None;
-    }
-    let u = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
-    let nrm = [-u[1], u[0]];
-    let reach = 3.0 * t.width.mil() + 40.0;
+/// Which side tuning bumps on track or arc `track` go to keep away from
+/// the copper of net `partner` beside it: the `flip` for
+/// [`route::tune_pattern`], or `None` when none runs alongside.
+pub fn away_from(board: &Board, track: Old, partner: u32) -> Option<bool> {
+    let t = run_of(board, track)?;
+    let reach = 3.0 * t.width + 40.0;
     let mut best: Option<(f64, f64)> = None;
-    for o in g
-        .tracks
-        .iter()
-        .filter(|o| o.net == Some(partner) && o.layer == t.layer)
+    for (_, o) in runs_of(board, partner)
+        .into_iter()
+        .filter(|(_, o)| o.layer == t.layer)
     {
-        for q in [
-            [o.start.x.mil(), o.start.y.mil()],
-            [o.end.x.mil(), o.end.y.mil()],
-        ] {
-            let along = (q[0] - a[0]) * u[0] + (q[1] - a[1]) * u[1];
-            let across = (q[0] - a[0]) * nrm[0] + (q[1] - a[1]) * nrm[1];
-            let off = (-along).max(along - len).max(0.0);
+        let mid = o.frame.pt([o.len / 2.0, 0.0]);
+        for q in [o.piece.start(), o.piece.end(), mid] {
+            let [along, across] = t.frame.local(q);
+            let off = (-along).max(along - t.len).max(0.0);
             let d = across.abs() + off;
             if d < reach && best.is_none_or(|(bd, _)| d < bd) {
                 best = Some((d, across));
@@ -607,7 +710,7 @@ pub fn away_from(board: &Board, track: usize, partner: u32) -> Option<bool> {
     best.map(|(_, across)| across > 0.0)
 }
 
-/// Adds up to `need` mil to `net` with bumps on its straight tracks,
+/// Adds up to `need` mil to `net` with bumps on its tracks and arcs,
 /// longest first, keeping clear of other copper and of `placed`. With
 /// `partner` (a pair leg being phase tuned), bumps go away from the
 /// partner first. Returns the length added.
@@ -620,40 +723,25 @@ fn tune_net(
     o: &TuneOpts,
     partner: Option<u32>,
     placed: &mut Vec<(u8, P, P, f64, u32)>,
-    swaps: &mut Vec<(usize, Vec<Piece>)>,
+    swaps: &mut Swaps,
 ) -> f64 {
-    let g = &board.geometry;
     let start = need;
-    let taken: std::collections::HashSet<usize> = swaps.iter().map(|s| s.0).collect();
-    let mut tracks: Vec<(usize, u8, P, P, f64)> = g
-        .tracks
-        .iter()
-        .enumerate()
-        .filter(|(i, t)| {
-            t.net == Some(net) && !t.text && t.component.is_none() && !taken.contains(i)
-        })
-        .filter_map(|(i, t)| match t.layer {
-            LayerRef::Copper(l) => Some((
-                i,
-                l,
-                [t.start.x.mil(), t.start.y.mil()],
-                [t.end.x.mil(), t.end.y.mil()],
-                t.width.mil(),
-            )),
-            _ => None,
-        })
+    let taken: std::collections::HashSet<Old> = swaps.iter().map(|s| s.0).collect();
+    let mut runs: Vec<(Old, Run)> = runs_of(board, net)
+        .into_iter()
+        .filter(|(i, _)| !taken.contains(i))
         .collect();
-    let len = |a: P, b: P| (b[0] - a[0]).hypot(b[1] - a[1]);
-    tracks.sort_by(|x, y| len(y.2, y.3).total_cmp(&len(x.2, x.3)));
-    for (ti, layer, a, b, w) in tracks {
+    runs.sort_by(|x, y| y.1.len.total_cmp(&x.1.len));
+    for (ti, run) in runs {
         if need <= 0.5 {
             break;
         }
+        let (layer, w) = (run.layer, run.width);
         let step = o.space.unwrap_or(4.0 * w).max(w + o.clearance);
         // Copper the track is already closer to than the clearance (a
         // pair's partner at the pair gap): a meander may stay as close
         // to it, no closer.
-        let base = obstacles.check_track(layer, a, b, w, Some(net), o.clearance);
+        let base = nearest_hit(obstacles, layer, &run.piece, w, net, o.clearance);
         let skip = [Some(net), base.as_ref().and_then(|h| h.net)];
         let floor = base.as_ref().map_or(o.clearance, |h| h.gap - 0.01);
         let away = partner.and_then(|q| away_from(board, ti, q));
@@ -668,10 +756,19 @@ fn tune_net(
                 break;
             }
             for flip in flips {
-                let (pieces, added) = route::tune_pattern(a, b, need, h, step, flip, o.shape);
+                let (mut pieces, added) = route::tune_on(
+                    &run.frame,
+                    (0.0, run.len, 0.0),
+                    need,
+                    h,
+                    step,
+                    flip,
+                    o.shape,
+                );
                 if added <= 0.0 {
                     continue;
                 }
+                route::pin(&mut pieces, run.piece.start(), run.piece.end());
                 let clear = pieces.iter().flat_map(Piece::chords).all(|(s, e)| {
                     let own = obstacles.check_track(layer, s, e, w, Some(net), o.clearance);
                     own.is_none_or(|h| h.net == skip[1] && h.gap >= floor)
@@ -684,10 +781,17 @@ fn tune_net(
                                 || seg_seg(s, e, c, d) - r - w / 2.0 >= o.clearance - 1e-3
                         })
                 });
-                if clear {
+                // The first side that adds enough; else the side that
+                // adds most (bumps inside an arc add less than outside).
+                if clear && best.as_ref().is_none_or(|b| added > b.1 + 0.01) {
                     best = Some((pieces, added));
-                    break 'search;
+                    if added >= need - 0.5 {
+                        break 'search;
+                    }
                 }
+            }
+            if best.is_some() {
+                break;
             }
         }
         if let Some((pieces, added)) = best {
@@ -701,27 +805,26 @@ fn tune_net(
     start - need
 }
 
-/// The first place where `pieces`, put in for net `net`'s straight track
-/// a-b of width `w`, come closer to other copper than `clearance`. Copper
-/// the track was already closer to (a pair partner at its gap) may stay
-/// as close, no closer.
+/// The first place where `pieces`, put in for net `net`'s track or arc
+/// `orig` of width `w`, come closer to other copper than `clearance`.
+/// Copper the track was already closer to (a pair partner at its gap) may
+/// stay as close, no closer.
 #[allow(clippy::too_many_arguments)]
 pub fn bumps_hit(
     obstacles: &Obstacles,
     layer: u8,
     net: u32,
-    (a, b): (P, P),
+    orig: &Piece,
     w: f64,
     pieces: &[Piece],
     clearance: f64,
 ) -> Option<route::Hit> {
-    let base = obstacles.check_track(layer, a, b, w, Some(net), clearance);
+    let base = nearest_hit(obstacles, layer, orig, w, net, clearance);
     let skip = [Some(net), base.as_ref().and_then(|h| h.net)];
     let floor = base.as_ref().map_or(clearance, |h| h.gap - 0.01);
-    // Stretches still on the old track are where it was already.
-    let on_track = |q: P| route::point_seg(q, a, b) < 1e-6;
     for (s, e) in pieces.iter().flat_map(Piece::chords) {
-        if on_track(s) && on_track(e) {
+        // Stretches still on the old track are where it was already.
+        if on_piece(s, orig) && on_piece(e, orig) {
             continue;
         }
         if let Some(h) = obstacles.check_track(layer, s, e, w, Some(net), clearance) {
@@ -736,37 +839,65 @@ pub fn bumps_hit(
     None
 }
 
-/// Edits that replace each track of `swaps` with its new pieces (tracks,
-/// and arcs for round corners) on the same layer, net and width: removals
-/// from the highest index down, then the new copper at the end.
-pub fn swap_edits(board: &Board, swaps: &[(usize, Vec<Piece>)]) -> Vec<Edit> {
+/// Edits that replace each track or arc of `swaps` with its new pieces
+/// (tracks, and arcs for round corners and bends round arcs) on the same
+/// layer, net and width: removals from the highest index down, then the
+/// new copper at the end.
+pub fn swap_edits(board: &Board, swaps: &[(Old, Vec<Piece>)]) -> Vec<Edit> {
     let g = &board.geometry;
-    let mut swaps: Vec<&(usize, Vec<Piece>)> = swaps.iter().collect();
+    let mut swaps: Vec<&(Old, Vec<Piece>)> = swaps.iter().collect();
+    // Arcs, then tracks, each from the highest index down.
     swaps.sort_by_key(|x| std::cmp::Reverse(x.0));
     let mut edits = Vec::new();
-    for (ti, _) in &swaps {
-        edits.push(Edit::RemoveTrack {
-            index: *ti,
-            track: g.tracks[*ti].clone(),
-        });
+    let (mut tracks, mut arcs) = (0, 0);
+    for (old, _) in &swaps {
+        match *old {
+            Old::Track(i) => {
+                tracks += 1;
+                edits.push(Edit::RemoveTrack {
+                    index: i,
+                    track: g.tracks[i].clone(),
+                });
+            }
+            Old::Arc(i) => {
+                arcs += 1;
+                edits.push(Edit::RemoveArc {
+                    index: i,
+                    arc: g.arcs[i].clone(),
+                });
+            }
+        }
     }
-    let mut at = g.tracks.len() - swaps.len();
-    let mut ai = g.arcs.len();
+    let mut at = g.tracks.len() - tracks;
+    let mut ai = g.arcs.len() - arcs;
     let pt = |p: P| Point {
         x: Length::from_mil(p[0]),
         y: Length::from_mil(p[1]),
     };
-    for (ti, pieces) in &swaps {
-        let old = &g.tracks[*ti];
+    for (old, pieces) in &swaps {
+        let (layer, net, width) = match *old {
+            Old::Track(i) => {
+                let t = &g.tracks[i];
+                (t.layer.clone(), t.net, t.width)
+            }
+            Old::Arc(i) => {
+                let a = &g.arcs[i];
+                (a.layer.clone(), a.net, a.width)
+            }
+        };
         for p in pieces {
             match *p {
                 Piece::Line(s, e) => {
                     edits.push(Edit::InsertTrack {
                         index: at,
                         track: Track {
+                            component: None,
+                            layer: layer.clone(),
+                            net,
                             start: pt(s),
                             end: pt(e),
-                            ..old.clone()
+                            width,
+                            text: false,
                         },
                     });
                     at += 1;
@@ -782,13 +913,13 @@ pub fn swap_edits(board: &Board, swaps: &[(usize, Vec<Piece>)]) -> Vec<Edit> {
                         index: ai,
                         arc: Arc {
                             component: None,
-                            layer: old.layer.clone(),
-                            net: old.net,
+                            layer: layer.clone(),
+                            net,
                             center: pt(c),
                             radius: Length::from_mil(r),
                             start_deg,
                             end_deg,
-                            width: old.width,
+                            width,
                         },
                     });
                     ai += 1;
@@ -961,6 +1092,151 @@ mod tests {
         assert_eq!(m.short(1.0).count(), 0);
     }
 
+    /// Every straight chord of net `net`'s copper (arcs as chords).
+    fn chords_of(b: &Board, net: u32) -> Vec<(P, P)> {
+        let g = &b.geometry;
+        (0..g.tracks.len())
+            .map(Old::Track)
+            .chain((0..g.arcs.len()).map(Old::Arc))
+            .filter_map(|o| run_of(b, o))
+            .filter(|r| r.net == Some(net))
+            .flat_map(|r| r.piece.chords())
+            .collect()
+    }
+
+    /// An arc of `net` round the origin.
+    fn arc(net: u32, r: f64, from: f64, to: f64) -> Arc {
+        Arc {
+            component: None,
+            layer: LayerRef::Copper(0),
+            net: Some(net),
+            center: Point::mil(0.0, 0.0),
+            radius: Length::from_mil(r),
+            start_deg: from,
+            end_deg: to,
+            width: Length::from_mil(5.0),
+        }
+    }
+
+    #[test]
+    fn bumps_follow_an_arc() {
+        // D0 is a quarter circle of 500 mil radius (785 mil); D1 a
+        // straight 1000 mil far away.
+        let mut b = board();
+        b.geometry.tracks.retain(|t| t.net != Some(0));
+        for (i, t) in b.geometry.tracks.iter_mut().enumerate() {
+            t.start.y = Length::from_mil(2000.0 + 200.0 * i as f64);
+            t.end.y = t.start.y;
+        }
+        b.geometry.arcs.push(arc(0, 500.0, 0.0, 90.0));
+        crate::connectivity::analyse(&mut b);
+        let before = b.net_length(0).mil();
+        assert!(
+            (before - 500.0 * std::f64::consts::FRAC_PI_2).abs() < 0.5,
+            "{before}"
+        );
+        for style in route::TuneStyle::ALL {
+            for round in [false, true] {
+                // One trombone needs a taller detour.
+                let amp = if style == route::TuneStyle::Trombone {
+                    100.0
+                } else {
+                    40.0
+                };
+                let mut o = opts(amp, 5.0);
+                o.shape.style = style;
+                o.shape.round = round;
+                let m = match_lengths(&b, &[0, 1], Some(950.0), &o);
+                let mut t = b.clone();
+                let mut h = crate::edit::History::default();
+                h.apply(&mut t, "tune", m.edits);
+                crate::connectivity::analyse(&mut t);
+                let l = t.net_length(0).mil();
+                assert!((l - 950.0).abs() < 2.0, "{style:?} {round}: {l}");
+                // Bent round the arc: every new piece stays near its circle,
+                // and the copper is one connected run from end to end.
+                let ch = chords_of(&t, 0);
+                for &(s, _) in &ch {
+                    let rho = s[0].hypot(s[1]);
+                    assert!(
+                        (rho - 500.0).abs() < amp + 1.0,
+                        "{style:?} {round}: {s:?} at {rho}"
+                    );
+                }
+                let ends: Vec<P> = ch.iter().flat_map(|&(s, e)| [s, e]).collect();
+                let free = |q: P| {
+                    ends.iter()
+                        .filter(|e| (e[0] - q[0]).hypot(e[1] - q[1]) < 0.01)
+                        .count()
+                };
+                let odd: Vec<&P> = ends.iter().filter(|q| free(**q) % 2 == 1).collect();
+                assert_eq!(odd.len(), 2, "{style:?} {round}: loose ends {odd:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn pairs_meander_round_arcs() {
+        // D0 and D1 run as a pair on concentric quarter circles 8 mil
+        // apart; D2 is a straight 1100 mil.
+        let mut b = board();
+        b.geometry.tracks.retain(|t| t.net == Some(2));
+        b.geometry.tracks[0].start = Point::mil(0.0, 2000.0);
+        b.geometry.tracks[0].end = Point::mil(1100.0, 2000.0);
+        b.geometry.arcs.push(arc(0, 500.0, 0.0, 90.0));
+        b.geometry.arcs.push(arc(1, 508.0, 0.0, 90.0));
+        b.diff_pairs.push(crate::DiffPair {
+            name: "D".into(),
+            positive: "D0".into(),
+            negative: "D1".into(),
+        });
+        crate::connectivity::analyse(&mut b);
+        let (p0, n0) = (b.net_length(0).mil(), b.net_length(1).mil());
+        for flip_side in [false, true] {
+            let mut o = opts(60.0, 5.0);
+            o.shape.round = flip_side;
+            let m = match_lengths(&b, &[0, 1, 2], None, &o);
+            assert_eq!(m.pairs, vec![(0, 1)]);
+            let mut t = b.clone();
+            let mut h = crate::edit::History::default();
+            h.apply(&mut t, "tune", m.edits);
+            crate::connectivity::analyse(&mut t);
+            let (p, n) = (t.net_length(0).mil(), t.net_length(1).mil());
+            assert!(((p + n) / 2.0 - 1100.0).abs() < 2.0, "{p} {n}");
+            // Bending round the arc keeps the pair's skew (the inner leg
+            // stays shorter by about what it was).
+            assert!(
+                ((p - n) - (p0 - n0)).abs() < 15.0,
+                "skew {} was {}",
+                p - n,
+                p0 - n0
+            );
+            for (a0, a1) in chords_of(&t, 0) {
+                for (b0, b1) in chords_of(&t, 1) {
+                    assert!(
+                        seg_seg(a0, a1, b0, b1) > 8.0 - 0.3,
+                        "{a0:?}-{a1:?} vs {b0:?}-{b1:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn angled_tracks_take_bumps() {
+        // D0 runs at 30 degrees.
+        let mut b = board();
+        let (c, s) = (30f64.to_radians().cos(), 30f64.to_radians().sin());
+        b.geometry.tracks[0].start = Point::mil(0.0, -300.0);
+        b.geometry.tracks[0].end = Point::mil(1000.0 * c, -300.0 + 1000.0 * s);
+        crate::connectivity::analyse(&mut b);
+        let m = match_lengths(&b, &[0], Some(1150.0), &opts(40.0, 5.0));
+        let mut h = crate::edit::History::default();
+        h.apply(&mut b, "tune", m.edits);
+        crate::connectivity::analyse(&mut b);
+        assert!((b.net_length(0).mil() - 1150.0).abs() < 1.0);
+    }
+
     #[test]
     fn pairs_meander_together() {
         let mut b = board();
@@ -1028,7 +1304,7 @@ mod tests {
         b.geometry.tracks[2].start = Point::mil(0.0, 400.0);
         b.geometry.tracks[2].end = Point::mil(1200.0, 400.0);
         crate::connectivity::analyse(&mut b);
-        assert_eq!(away_from(&b, 0, 1), Some(true));
+        assert_eq!(away_from(&b, Old::Track(0), 1), Some(true));
         for style in route::TuneStyle::ALL {
             let mut o = opts(25.0, 5.0);
             o.shape.style = style;

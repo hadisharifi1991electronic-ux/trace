@@ -477,16 +477,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 .pick(x, y, tol, app.active, true)
                 .map(|i| &scene.prims[i])
                 .and_then(|p| match (p.source, p.slot) {
-                    (Source::Track(t), Slot::Copper(l)) => Some((t, l)),
+                    (Source::Track(t), Slot::Copper(_)) => Some(trace_core::bus::Old::Track(t)),
+                    (Source::Arc(a), Slot::Copper(_)) => Some(trace_core::bus::Old::Arc(a)),
                     _ => None,
                 });
-            if let Some((ti, layer)) = picked {
+            if let Some(ti) = picked {
                 tune_preview(
                     &mut app.router,
                     &mut app.cm,
                     scene,
                     ti,
-                    layer,
                     [x as f64, y as f64],
                 );
             }
@@ -1840,15 +1840,15 @@ fn tune_gauge(
     shapes.push(Shape::rect_filled(fill, 2.0, color));
 }
 
-/// Bumps on the straight track a-b that add `need`, placed about the
+/// Bumps on the track or arc `run` that add `need`, placed about the
 /// cursor (as Altium builds them where you point) on as short a stretch as
-/// holds them, the rest of the track left straight. Where the full height
+/// holds them, the rest of the track left as it was. Where the full height
 /// would come too close to other copper, lower bumps are tried; failing
 /// all, the full height is returned with the place it hits.
 fn local_bumps(
     obstacles: &trace_core::route::Obstacles,
-    (layer, net, width, clearance): (u8, u32, f64, f64),
-    (a, b): ([f64; 2], [f64; 2]),
+    (net, clearance): (u32, f64),
+    run: &trace_core::bus::Run,
     cursor: [f64; 2],
     need: f64,
     (amp, space, flip, shape): (f64, f64, bool, trace_core::route::TuneShape),
@@ -1857,40 +1857,41 @@ fn local_bumps(
     f64,
     Option<trace_core::route::Hit>,
 ) {
-    use trace_core::route::{tune_pattern, Piece, TuneStyle};
+    use trace_core::route::{pin, tune_on, TuneStyle};
     let style = shape.style;
-    let len = (b[0] - a[0]).hypot(b[1] - a[1]);
-    if len < 1e-6 {
-        return (vec![Piece::Line(a, b)], 0.0, None);
-    }
-    let u = [(b[0] - a[0]) / len, (b[1] - a[1]) / len];
-    let at = |t: f64| [a[0] + u[0] * t, a[1] + u[1] * t];
-    let mid = ((cursor[0] - a[0]) * u[0] + (cursor[1] - a[1]) * u[1]).clamp(0.0, len);
+    let (f, len, width, layer) = (&run.frame, run.len, run.width, run.layer);
+    let (a, b) = (run.piece.start(), run.piece.end());
+    let mid = f.local(cursor)[0].clamp(0.0, len);
     let pitch = if style == TuneStyle::Sawtooth {
         space
     } else {
         2.0 * space
     };
-    let build = |h: f64| -> (Vec<Piece>, f64) {
+    let build = |h: f64| -> (Vec<trace_core::route::Piece>, f64) {
         if style == TuneStyle::Trombone {
-            return tune_pattern(a, b, need, h, space, flip, shape);
+            let (mut v, added) = tune_on(f, (0.0, len, 0.0), need, h, space, flip, shape);
+            pin(&mut v, a, b);
+            return (v, added);
         }
-        let mut best = (vec![Piece::Line(a, b)], 0.0);
+        let mut best = (vec![run.piece], 0.0);
         let mut n = 1.0;
         loop {
             let span = (n * pitch + space).min(len);
             let s0 = (mid - span / 2.0).clamp(0.0, len - span);
             let s1 = s0 + span;
-            let (v, added) = tune_pattern(at(s0), at(s1), need, h, space, flip, shape);
+            let (v, added) = tune_on(f, (s0, s1, 0.0), need, h, space, flip, shape);
             if added > best.1 {
+                let line =
+                    |x: f64, y: f64| f.map(&[trace_core::route::Piece::Line([x, 0.0], [y, 0.0])]);
                 let mut out = Vec::new();
                 if s0 > 1e-6 {
-                    out.push(Piece::Line(a, at(s0)));
+                    out.extend(line(0.0, s0));
                 }
                 out.extend(v);
                 if s1 < len - 1e-6 {
-                    out.push(Piece::Line(at(s1), b));
+                    out.extend(line(s1, len));
                 }
+                pin(&mut out, a, b);
                 best = (out, added);
             }
             if best.1 >= need - 0.01 || span >= len {
@@ -1910,7 +1911,8 @@ fn local_bumps(
         if added <= 0.0 {
             continue;
         }
-        let hit = trace_core::bus::bumps_hit(obstacles, layer, net, (a, b), width, &v, clearance);
+        let hit =
+            trace_core::bus::bumps_hit(obstacles, layer, net, &run.piece, width, &v, clearance);
         match hit {
             None => return (v, added, None),
             Some(h) if first_hit.is_none() => first_hit = Some(h),
@@ -1920,35 +1922,31 @@ fn local_bumps(
     (full.0, full.1, first_hit)
 }
 
-/// Works out the tuning bumps for track `ti` in the tuning mode chosen:
+/// Works out the tuning bumps for track or arc `ti` in the tuning mode chosen:
 /// meanders that bring its net (or its pair's mean) to the target, or
 /// phase bumps that bring its pair's skew to zero.
 fn tune_preview(
     router: &mut crate::router::Router,
     cm: &mut crate::cm::Cm,
     scene: &Scene,
-    ti: usize,
-    layer: u8,
+    ti: trace_core::bus::Old,
     cursor: [f64; 2],
 ) {
     use crate::router::{Gauge, TuneMode, TunePreview};
     use trace_core::bus::{self, TuneOpts};
     let board = &scene.board;
-    let Some(t) = board.geometry.tracks.get(ti) else {
+    let Some(run) = bus::run_of(board, ti) else {
         return;
     };
-    let Some(net) = t.net else {
+    let layer = run.layer;
+    let Some(net) = run.net else {
         router.message = Some("That track has no net.".into());
         return;
     };
     let name = |n: u32| board.nets[n as usize].name.clone();
     let len = |n: u32| board.net_length(n).mil();
     let length = len(net);
-    let width = t.width.mil();
-    let (a, b) = (
-        [t.start.x.mil(), t.start.y.mil()],
-        [t.end.x.mil(), t.end.y.mil()],
-    );
+    let width = run.width;
     // The pair the net is a leg of: (pair name, positive, negative, partner).
     let pair = scene.pair_of.get(&name(net)).and_then(|(pname, _)| {
         let d = board.diff_pairs.iter().find(|d| &d.name == pname)?;
@@ -1980,7 +1978,7 @@ fn tune_preview(
     // The target length from the box or the Constraint Manager.
     let target_of = |cm: &mut crate::cm::Cm, n: u32, partner: bool| match router.tune.target {
         Some(v) => Some((v, "your target".to_string())),
-        None => cm.tune_target(board, n, t, partner),
+        None => cm.tune_target(board, n, (layer, width), partner),
     };
     let preview = match (mode, &pair) {
         (TuneMode::Phase, Some((pname, p, n, partner))) => {
@@ -2005,8 +2003,8 @@ fn tune_preview(
             let obstacles = router.obstacles(board);
             let (pieces, added, hit) = local_bumps(
                 obstacles,
-                (layer, net, width, clearance),
-                (a, b),
+                (net, clearance),
+                &run,
                 cursor,
                 need,
                 (amp, space, flip, opts.shape),
@@ -2121,8 +2119,8 @@ fn tune_preview(
             let obstacles = router.obstacles(board);
             let (pieces, added, hit) = local_bumps(
                 obstacles,
-                (layer, net, width, clearance),
-                (a, b),
+                (net, clearance),
+                &run,
                 cursor,
                 extra,
                 (opts.amp, space, flip, opts.shape),

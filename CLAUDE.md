@@ -193,6 +193,13 @@ order first:
 11. Complete Update PCB: remove parts deleted from the sheets, move tracks
     to their pads' new nets.
 
+Edge-fed stacked patch with the end-launch SMA (done 2026-12-03, cloud):
+l1=19.3 w1=17.7 l2=23.85 w2=30 gap=6.0 inset=1.9 edge=1 sma=1 order=1.
+S11 <= -10.6 dB over 3.8-4.2 GHz (-10 dB band 3.78-4.27), realised gain
+7.7 dBi, efficiency 96% (570k unknowns, 6 passes, dS 0.03: not fully
+converged; pass 4 always jumps, dS 1.1). Found by two BO rounds (25 each:
+w1 had to vary; one resonance can't cover 10%) and two 1% length steps.
+
 Next after the edge-fed stacked patch's optimisation (Hadi, 2026-12-02):
 PCB edge plating, copper coins, and embedding the PCB (in the layout,
 the fab outputs and the 3D FEM model). "Embedding" means the board

@@ -57,8 +57,10 @@ first, desktop first. Planning notes from earlier work are in PR #1
 
 - `master` is **0.116.1** (one exe; 0.116.0: edge plating, coins, enclosure; class/room
   routing clearances; wideband dielectrics, etched copper), released
-  2026-12-03; before it 0.115.0 (antenna tools). Next work goes on `claude/next-0.115`
-  (already has the stacked patch's nylon standoffs, 4aec648).
+  and installed by Hadi 2026-12-03 (a cloud session cannot reach the PC:
+  Hadi runs a PowerShell install script; SmartScreen warns on the
+  unsigned exe, Unblock-File after checking the hash); before it 0.115.0
+  (antenna tools). Next work goes on `claude/next-0.115`.
 - HFSS references in `...\Altium\Trace\bench\hfss-reference` (never
   commit): Hadi's patch-28GHz-Project1, rhcp-2.4GHz, patch-5GHz-inset, and
   public GitHub projects in `github\` (pyaedt-patch-antenna-showcase, MIT:

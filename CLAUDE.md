@@ -194,7 +194,11 @@ order first:
 
 Next after the edge-fed stacked patch's optimisation (Hadi, 2026-12-02):
 PCB edge plating, copper coins, and embedding the PCB (in the layout,
-the fab outputs and the 3D FEM model).
+the fab outputs and the 3D FEM model). "Embedding" means the board
+inside a metal enclosure (Hadi, 2026-12-02), not parts buried in the
+laminate. Done in the CLI and FEM model (0641d06: `trace cutout
+--edge-plate --coin --enclosure`); still to do: the app's UI for them
+and drawing them in the 3D view.
 
 Also queued (PCB and schematic):
 - Tracks follow a moved part (no long diagonals); push that moves arcs.

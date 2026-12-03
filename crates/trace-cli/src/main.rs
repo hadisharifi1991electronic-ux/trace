@@ -292,7 +292,12 @@ USAGE:
                                                 stack-up, without a board
     trace cutout <board> <x0,y0,x1,y1 | via:NET[,HALF]> [--fmin 0] [--fmax 6] [--points 100] [--fem-dof 400000]
               [--lossless] [--order 1|2] [--drive NET[,NET]...] [--all-ports]
-              [--value C1=2.2pF]... [out.sNp] [smith.svg]
+              [--value C1=2.2pF]... [--edge-plate [NET]] [--coin X0,Y0,X1,Y1[,TOP:BOTTOM]]...
+              [--enclosure LID,FLOOR,GAP] [out.sNp] [smith.svg]
+                                                --edge-plate: the board's whole edge plated (GND by default);
+                                                --coin: a copper coin (mil; copper layers, 0 the top, through
+                                                by default); --enclosure: a metal box, mm (lid over the top
+                                                copper, floor under the bottom, walls clear of the outline)
                                                 3D FEM cut-out of a board window through every layer, with
                                                 every net in it: traces, arcs, pads and pours on each layer,
                                                 vias and pins as barrels with their real nets. Each trace that
@@ -5698,7 +5703,7 @@ fn zcheck_cmd(file: &str, rest: &[&str]) -> Res {
 /// put in (or `--value R=V` in their place).
 fn planar(file: &str, layer: &str, win: &str, rest: &[&str]) -> Res {
     use trace_core::{fem3d, planar, smith};
-    let b = board(file)?;
+    let mut b = board(file)?;
     let geo = b.layer_geometry();
     // "all": a cut-out through every layer.
     let all = layer.eq_ignore_ascii_case("all");
@@ -5795,6 +5800,89 @@ fn planar(file: &str, layer: &str, win: &str, rest: &[&str]) -> Res {
                 }
             }
             "--all-ports" => focus.clear(),
+            "--edge-plate" => {
+                // An optional net name follows.
+                let net = match it.clone().next() {
+                    Some(n)
+                        if !n.starts_with("--")
+                            && b.nets.iter().any(|x| x.name.eq_ignore_ascii_case(n)) =>
+                    {
+                        it.next();
+                        b.nets.iter().position(|x| x.name.eq_ignore_ascii_case(n))
+                    }
+                    _ => b
+                        .nets
+                        .iter()
+                        .position(|x| x.name.to_ascii_uppercase().contains("GND")),
+                };
+                let o = &b.geometry.outline;
+                if o.len() < 3 {
+                    return Err("--edge-plate: the board has no outline".into());
+                }
+                let segs: Vec<_> = (0..o.len())
+                    .map(|i| trace_core::EdgePlating {
+                        from: o[i],
+                        to: o[(i + 1) % o.len()],
+                        net: net.map(|n| n as u32),
+                    })
+                    .collect();
+                b.edge_plating.extend(segs);
+            }
+            "--coin" => {
+                let s = it.next().ok_or("--coin X0,Y0,X1,Y1[,TOP:BOTTOM]")?;
+                let v: Vec<&str> = s.split(',').collect();
+                let n: Vec<f64> = v
+                    .iter()
+                    .take(4)
+                    .map(|x| x.trim().parse())
+                    .collect::<Result<_, _>>()
+                    .map_err(|_| "--coin X0,Y0,X1,Y1 (mil)")?;
+                if n.len() != 4 {
+                    return Err("--coin X0,Y0,X1,Y1 (mil)".into());
+                }
+                let last = b.stackup.copper_layers().count().saturating_sub(1) as u8;
+                let (top, bottom) = match v.get(4) {
+                    Some(l) => {
+                        let (t, u) = l.split_once(':').ok_or("--coin ...,TOP:BOTTOM")?;
+                        (
+                            t.parse().map_err(|_| "--coin TOP")?,
+                            u.parse().map_err(|_| "--coin BOTTOM")?,
+                        )
+                    }
+                    None => (0, last),
+                };
+                let gnd = b
+                    .nets
+                    .iter()
+                    .position(|x| x.name.to_ascii_uppercase().contains("GND"));
+                b.coins.push(trace_core::Coin {
+                    outline: vec![
+                        trace_core::Point::mil(n[0], n[1]),
+                        trace_core::Point::mil(n[2], n[1]),
+                        trace_core::Point::mil(n[2], n[3]),
+                        trace_core::Point::mil(n[0], n[3]),
+                    ],
+                    top,
+                    bottom,
+                    net: gnd.map(|g| g as u32),
+                });
+            }
+            "--enclosure" => {
+                let s = it.next().ok_or("--enclosure LID,FLOOR,GAP (mm)")?;
+                let n: Vec<f64> = s
+                    .split(',')
+                    .map(|x| x.trim().parse())
+                    .collect::<Result<_, _>>()
+                    .map_err(|_| "--enclosure LID,FLOOR,GAP (mm)")?;
+                if n.len() != 3 || n.iter().any(|x| *x <= 0.0) {
+                    return Err("--enclosure LID,FLOOR,GAP: three sizes in mm".into());
+                }
+                b.enclosure = Some(trace_core::Enclosure {
+                    lid_mm: n[0],
+                    floor_mm: n[1],
+                    gap_mm: n[2],
+                });
+            }
             "--hfss" => hfss_out = Some(*it.next().ok_or("--hfss OUT.py")?),
             "--value" => {
                 let x = it.next().ok_or("--value REF=VALUE")?;

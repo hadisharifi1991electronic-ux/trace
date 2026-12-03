@@ -36,6 +36,45 @@ pub struct Board {
     /// Rigid-flex: where the flex folds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bends: Vec<crate::flex::Bend>,
+    /// Plated board edges: copper over the edge from top to bottom copper.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edge_plating: Vec<EdgePlating>,
+    /// Copper coins pressed into the board (heat sinks under parts).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coins: Vec<Coin>,
+    /// The metal enclosure the board sits in, for the 3D field solvers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enclosure: Option<Enclosure>,
+}
+
+/// A plated stretch of the board's edge, from `from` to `to` along the
+/// outline (a straight run), its copper on `net` (ground, as a rule).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EdgePlating {
+    pub from: crate::Point,
+    pub to: crate::Point,
+    pub net: Option<u32>,
+}
+
+/// A copper coin: solid copper through the board under `outline`, from
+/// copper layer `top` down to copper layer `bottom` (0 the top layer),
+/// joined to the copper of `net` on the layers it passes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Coin {
+    pub outline: Vec<crate::Point>,
+    pub top: u8,
+    pub bottom: u8,
+    pub net: Option<u32>,
+}
+
+/// A metal box round the board: its lid `lid_mm` over the top copper, its
+/// floor `floor_mm` under the bottom copper, its walls `gap_mm` clear of
+/// the board's outline all round.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Enclosure {
+    pub lid_mm: f64,
+    pub floor_mm: f64,
+    pub gap_mm: f64,
 }
 
 /// How a panel's nets and parts follow from its board: `nets` nets and

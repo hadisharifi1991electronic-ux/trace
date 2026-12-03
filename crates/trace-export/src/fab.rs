@@ -158,6 +158,12 @@ pub fn fab_files(board: &Board, stem: &str, opt: &FabOptions) -> Vec<FabFile> {
     if board.geometry.outline.len() >= 3 {
         put("GKO".into(), outline(board).into_bytes());
     }
+    if !board.edge_plating.is_empty() {
+        put("GEP".into(), edge_plating(board).into_bytes());
+    }
+    if !board.coins.is_empty() {
+        put("GCC".into(), coins(board).into_bytes());
+    }
     for (m, text) in mechanical(board) {
         put(format!("GM{m}"), text.into_bytes());
     }
@@ -957,6 +963,27 @@ fn outline(board: &Board) -> String {
     g.finish()
 }
 
+/// The plated stretches of the board's edge, drawn 0.5 mm wide along it
+/// (the fab plates the edge between the top and bottom copper there).
+fn edge_plating(board: &Board) -> String {
+    let mut g = Gerber::new("Other,EdgePlating", "Edge plating", false);
+    let w = Length::from_mm(0.5).0;
+    for e in &board.edge_plating {
+        g.line(w, "Other,EdgePlating", e.from, e.to);
+    }
+    g.finish()
+}
+
+/// The copper coins' outlines, filled (each spans the copper layers
+/// named in the fab notes).
+fn coins(board: &Board) -> String {
+    let mut g = Gerber::new("Other,CopperCoin", "Copper coins", false);
+    for c in board.coins.iter().filter(|c| c.outline.len() >= 3) {
+        g.polygon(&c.outline, &[]);
+    }
+    g.finish()
+}
+
 /// Mechanical layers that have something on them, by number.
 fn mechanical(board: &Board) -> Vec<(u8, String)> {
     mechanical_layers(board)
@@ -1741,6 +1768,50 @@ pub(crate) mod tests {
             bom(&b).lines().nth(1),
             Some("1,2,R2 R10,10k,RC0603,,\"Resistor, 1%\",0603")
         );
+    }
+
+    #[test]
+    fn edge_plating_and_coins_get_their_own_layers() {
+        let mut b = board();
+        b.edge_plating.push(trace_core::EdgePlating {
+            from: Point::mil(0.0, 0.0),
+            to: Point::mil(0.0, 1000.0),
+            net: Some(0),
+        });
+        b.coins.push(trace_core::Coin {
+            outline: vec![
+                Point::mil(100.0, 100.0),
+                Point::mil(200.0, 100.0),
+                Point::mil(200.0, 200.0),
+                Point::mil(100.0, 200.0),
+            ],
+            top: 0,
+            bottom: 1,
+            net: Some(0),
+        });
+        let files = fab_files(&b, "t", &FabOptions::default());
+        let get = |ext: &str| {
+            files
+                .iter()
+                .find(|f| f.name.ends_with(ext))
+                .map(|f| String::from_utf8_lossy(&f.data).to_string())
+                .unwrap_or_else(|| panic!("no {ext}"))
+        };
+        let gep = get(".GEP");
+        assert!(
+            gep.contains("Other,EdgePlating") && gep.contains("D01*"),
+            "{gep}"
+        );
+        let gcc = get(".GCC");
+        assert!(
+            gcc.contains("Other,CopperCoin") && gcc.contains("G36*"),
+            "{gcc}"
+        );
+        // Not written for a board without them.
+        let plain = fab_files(&board(), "t", &FabOptions::default());
+        assert!(!plain
+            .iter()
+            .any(|f| f.name.ends_with(".GEP") || f.name.ends_with(".GCC")));
     }
 
     #[test]

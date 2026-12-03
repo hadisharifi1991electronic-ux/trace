@@ -132,14 +132,40 @@ pub fn model(
     let t_top = st.slabs[0].1 - st.slabs[0].0;
     let t_bot = st.slabs[st.slabs.len() - 1].1 - st.slabs[st.slabs.len() - 1].0;
     let (air_top, air_bot) = (5.0 * t_top * MIL, 5.0 * t_bot * MIL);
-    let lo = [0.0, 0.0, z(nl - 1) - air_bot];
-    let hi = [wx, wy, z(0) + air_top];
+    let mut lo = [0.0, 0.0, z(nl - 1) - air_bot];
+    let mut hi = [wx, wy, z(0) + air_top];
+    // The board's extent in the window: the dielectric stops at its edge.
+    let geo = &board.geometry;
+    let (mut bx0, mut by0, mut bx1, mut by1) = (0.0, 0.0, wx, wy);
+    if geo.outline.len() >= 3 {
+        let (ox, oy): (Vec<f64>, Vec<f64>) =
+            geo.outline.iter().map(|p| (p.x.mil(), p.y.mil())).unzip();
+        let (ox0, ox1) = ox
+            .iter()
+            .fold((f64::MAX, f64::MIN), |a, &v| (a.0.min(v), a.1.max(v)));
+        let (oy0, oy1) = oy
+            .iter()
+            .fold((f64::MAX, f64::MIN), |a, &v| (a.0.min(v), a.1.max(v)));
+        bx0 = ((ox0 - x0) * MIL).clamp(0.0, wx);
+        bx1 = ((ox1 - x0) * MIL).clamp(0.0, wx);
+        by0 = ((oy0 - y0) * MIL).clamp(0.0, wy);
+        by1 = ((oy1 - y0) * MIL).clamp(0.0, wy);
+        if bx1 <= bx0 || by1 <= by0 {
+            (bx0, by0, bx1, by1) = (0.0, 0.0, wx, wy);
+        } else if bx0 > 0.0 || by0 > 0.0 || bx1 < wx || by1 < wy {
+            notes.push("the window runs past the board's edge: air beyond it".into());
+        }
+    }
+    if let Some(e) = board.enclosure {
+        lo[2] = z(nl - 1) - e.floor_mm * 1e-3;
+        hi[2] = z(0) + e.lid_mm * 1e-3;
+    }
     let mut solids = Vec::new();
     for s in &st.slabs {
         solids.push(Solid {
             shape: Shape::Box {
-                lo: [0.0, 0.0, -s.1 * MIL],
-                hi: [wx, wy, -s.0 * MIL],
+                lo: [bx0, by0, -s.1 * MIL],
+                hi: [bx1, by1, -s.0 * MIL],
             },
             fill: Fill::Dielectric {
                 er: s.2,
@@ -148,7 +174,6 @@ pub fn model(
         });
     }
     // Ground: the net with the most poured copper, and nets named GND/VSS.
-    let geo = &board.geometry;
     let mut poured: HashMap<u32, usize> = HashMap::new();
     for p in &geo.polygons {
         if matches!(p.layer, LayerRef::Copper(_)) {
@@ -805,6 +830,127 @@ pub fn model(
         p.port = nd + k;
     }
     lumped.extend(pins);
+    // Plated edges: copper over the edge from the bottom copper to the top.
+    let (zb, zt) = (z(nl - 1), z(0));
+    let mut skipped = 0;
+    for ep in &board.edge_plating {
+        let (a, b) = (
+            xy(ep.from.x.mil(), ep.from.y.mil()),
+            xy(ep.to.x.mil(), ep.to.y.mil()),
+        );
+        let tol = 1e-3 * MIL;
+        // A straight run along y (constant x) is a sheet in the plane x =
+        // a[0], its polygon in (y, z); along x, in the plane y, in (x, z).
+        let (axis, at, s0, s1, span) = if (a[0] - b[0]).abs() < tol {
+            (0, a[0], a[1].min(b[1]), a[1].max(b[1]), wy)
+        } else if (a[1] - b[1]).abs() < tol {
+            (1, a[1], a[0].min(b[0]), a[0].max(b[0]), wx)
+        } else {
+            skipped += 1;
+            continue;
+        };
+        let (s0, s1) = (s0.max(0.0), s1.min(span));
+        let lim = if axis == 0 { wx } else { wy };
+        if s1 <= s0 || at < -tol || at > lim + tol {
+            continue;
+        }
+        sheets.push(Sheet {
+            axis,
+            at: at.clamp(0.0, lim),
+            poly: vec![[s0, zb], [s1, zb], [s1, zt], [s0, zt]],
+            holes: Vec::new(),
+            disc: None,
+            net: mnet(ep.net),
+        });
+    }
+    if skipped > 0 {
+        notes.push(format!(
+            "{skipped} plated edge(s) not along x or y left out"
+        ));
+    }
+    // Copper coins: solid copper between their layers; round ones as a
+    // cylinder, others as their bounding box.
+    for c in &board.coins {
+        if c.outline.len() < 3 || c.top as usize >= nl || c.bottom as usize >= nl {
+            continue;
+        }
+        let pts: Vec<[f64; 2]> = c.outline.iter().map(|p| xy(p.x.mil(), p.y.mil())).collect();
+        let (mut p0, mut p1) = ([f64::MAX; 2], [f64::MIN; 2]);
+        for p in &pts {
+            for k in 0..2 {
+                p0[k] = p0[k].min(p[k]);
+                p1[k] = p1[k].max(p[k]);
+            }
+        }
+        if p1[0] <= 0.0 || p0[0] >= wx || p1[1] <= 0.0 || p0[1] >= wy {
+            continue;
+        }
+        let (zl, zh) = (
+            z(c.top.max(c.bottom) as usize),
+            z(c.top.min(c.bottom) as usize),
+        );
+        let cen = [0.5 * (p0[0] + p1[0]), 0.5 * (p0[1] + p1[1])];
+        let rs: Vec<f64> = pts
+            .iter()
+            .map(|p| ((p[0] - cen[0]).powi(2) + (p[1] - cen[1]).powi(2)).sqrt())
+            .collect();
+        let rm = rs.iter().sum::<f64>() / rs.len() as f64;
+        let round = pts.len() >= 8 && rs.iter().all(|r| (r - rm).abs() < 0.05 * rm);
+        let shape = if round {
+            Shape::Cyl {
+                axis: 2,
+                c: cen,
+                r: rm,
+                lo: zl,
+                hi: zh,
+            }
+        } else {
+            Shape::Box {
+                lo: [p0[0].max(0.0), p0[1].max(0.0), zl],
+                hi: [p1[0].min(wx), p1[1].min(wy), zh],
+            }
+        };
+        solids.push(Solid {
+            shape,
+            fill: Fill::Pec { net: mnet(c.net) },
+        });
+    }
+    // The enclosure's walls inside the window: metal from the window's side
+    // to the wall (its lid and floor are the box's top and bottom).
+    if let Some(e) = board.enclosure {
+        let g = e.gap_mm * 1e-3;
+        let mut walls = 0;
+        let pec = |lo: [f64; 3], hi: [f64; 3]| Solid {
+            shape: Shape::Box { lo, hi },
+            fill: Fill::Pec { net: 0 },
+        };
+        if geo.outline.len() >= 3 {
+            let (ex0, ey0) = (bx0 - g, by0 - g);
+            let (ex1, ey1) = (bx1 + g, by1 + g);
+            // Only where the board's own edge is inside the window.
+            let outline_in = |v: f64, edge: f64| (v - edge).abs() > 1e-9;
+            if ex0 > 0.0 && outline_in(bx0, 0.0) {
+                solids.push(pec([0.0, 0.0, lo[2]], [ex0, wy, hi[2]]));
+                walls += 1;
+            }
+            if ey0 > 0.0 && outline_in(by0, 0.0) {
+                solids.push(pec([0.0, 0.0, lo[2]], [wx, ey0, hi[2]]));
+                walls += 1;
+            }
+            if ex1 < wx && outline_in(bx1, wx) {
+                solids.push(pec([ex1, 0.0, lo[2]], [wx, wy, hi[2]]));
+                walls += 1;
+            }
+            if ey1 < wy && outline_in(by1, wy) {
+                solids.push(pec([0.0, ey1, lo[2]], [wx, wy, hi[2]]));
+                walls += 1;
+            }
+        }
+        notes.push(format!(
+            "enclosure: lid {} mm over the top copper, floor {} mm under the bottom, {walls} wall(s) in the window",
+            e.lid_mm, e.floor_mm
+        ));
+    }
     notes.insert(
         0,
         format!(
@@ -908,6 +1054,80 @@ mod tests {
             });
         }
         b
+    }
+
+    /// A window past the board's left edge, that edge plated, a copper
+    /// coin and an enclosure: the plating a vertical ground sheet on the
+    /// edge, the dielectric stopping there, the coin solid copper through
+    /// the board, the enclosure's wall metal and its lid at its height.
+    #[test]
+    fn edge_plating_coin_and_enclosure() {
+        let mut b = board();
+        b.geometry.outline = vec![
+            Point::mil(-100.0, -100.0),
+            Point::mil(300.0, -100.0),
+            Point::mil(300.0, 220.0),
+            Point::mil(-100.0, 220.0),
+        ];
+        b.edge_plating.push(crate::EdgePlating {
+            from: Point::mil(-100.0, -100.0),
+            to: Point::mil(-100.0, 220.0),
+            net: Some(0),
+        });
+        b.coins.push(crate::Coin {
+            outline: vec![
+                Point::mil(150.0, 20.0),
+                Point::mil(180.0, 20.0),
+                Point::mil(180.0, 40.0),
+                Point::mil(150.0, 40.0),
+            ],
+            top: 0,
+            bottom: 3,
+            net: Some(0),
+        });
+        b.enclosure = Some(crate::Enclosure {
+            lid_mm: 2.0,
+            floor_mm: 1.0,
+            gap_mm: 0.5,
+        });
+        let (m, _, notes) = model(&b, [-150.0, 0.0, 200.0, 120.0], false, 0.0, &[]).unwrap();
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let edge = 50.0 * MIL;
+        // The plating: a ground sheet in the plane x = the edge.
+        assert!(
+            m.sheets
+                .iter()
+                .any(|s| s.axis == 0 && near(s.at, edge) && s.net == 0),
+            "no plating sheet"
+        );
+        // The dielectric starts at the edge.
+        let die: Vec<_> = m
+            .solids
+            .iter()
+            .filter(|s| matches!(s.fill, Fill::Dielectric { .. }))
+            .collect();
+        assert!(die
+            .iter()
+            .all(|s| matches!(s.shape, Shape::Box { lo, .. } if near(lo[0], edge))));
+        // The coin: copper from the bottom copper to the top.
+        let st = crate::fdtd::stack(&b.stackup);
+        let (zt, zb) = (-st.sheet[0] * MIL, -st.sheet[st.sheet.len() - 1] * MIL);
+        assert!(m
+            .solids
+            .iter()
+            .any(|s| matches!(s.fill, Fill::Pec { net: 0 })
+                && matches!(s.shape, Shape::Box { lo, hi }
+                if near(lo[0], 300.0 * MIL) && near(hi[0], 330.0 * MIL) && near(lo[2], zb))));
+        // The wall: metal from the window's side to 0.5 mm past the edge.
+        assert!(m
+            .solids
+            .iter()
+            .any(|s| matches!(s.shape, Shape::Box { lo, hi }
+            if near(lo[0], 0.0) && near(hi[0], edge - 0.5e-3))));
+        // The lid 2 mm over the top copper, the floor 1 mm under the bottom.
+        assert!((m.hi[2] - (zt + 2e-3)).abs() < 1e-9, "lid at {}", m.hi[2]);
+        assert!((m.lo[2] - (zb - 1e-3)).abs() < 1e-9, "floor at {}", m.lo[2]);
+        assert!(notes.iter().any(|n| n.contains("1 wall(s)")), "{notes:?}");
     }
 
     /// The via's net ending on a bottom pad inside the window (a BGA

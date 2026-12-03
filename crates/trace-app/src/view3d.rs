@@ -1009,6 +1009,8 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
         }
     }
 
+    mechanical(&mut bld, board, &st, &ring);
+
     bld.tag = TAG_MISC;
     bld.shine = BODY_GLOSS;
     if opt.parts {
@@ -1027,6 +1029,99 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
 
 /// Plating thickness of a barrel, mm.
 const PLATING: f32 = 0.025;
+
+/// Inside of a metal enclosure: bare aluminium.
+const ENCLOSURE: [u8; 3] = [176, 180, 186];
+
+/// Edge plating (copper over the edge, top to bottom copper), copper
+/// coins (solid copper between their layers) and the enclosure's floor
+/// and walls (its lid left off so the board stays in sight). `ring` is
+/// the board's outline, mm, board centred.
+fn mechanical(bld: &mut Builder, board: &trace_core::Board, st: &Stack, ring: &[[f32; 2]]) {
+    let mil = |l: trace_core::Length| l.mil() as f32;
+    let (zb, zt) = (st.cu[st.cu.len() - 1][0], st.cu[0][1]);
+    bld.tag = TAG_MISC;
+    bld.shine = METAL;
+    // Plating sits just outside the edge, seen from both sides.
+    let k = ring.len().max(1) as f32;
+    let mid = ring
+        .iter()
+        .fold([0.0, 0.0], |m, p| [m[0] + p[0] / k, m[1] + p[1] / k]);
+    for e in &board.edge_plating {
+        let a = bld.pt(mil(e.from.x), mil(e.from.y));
+        let b = bld.pt(mil(e.to.x), mil(e.to.y));
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let l = dx.hypot(dy);
+        if l < 1e-6 {
+            continue;
+        }
+        let mut nrm = [dy / l, -dx / l];
+        let half = [(a[0] + b[0]) / 2.0 - mid[0], (a[1] + b[1]) / 2.0 - mid[1]];
+        if nrm[0] * half[0] + nrm[1] * half[1] < 0.0 {
+            nrm = [-nrm[0], -nrm[1]];
+        }
+        let o = PLATING;
+        let (a, b) = (
+            [a[0] + nrm[0] * o, a[1] + nrm[1] * o],
+            [b[0] + nrm[0] * o, b[1] + nrm[1] * o],
+        );
+        bld.wall(a, b, zb, zt, FINISH);
+        bld.wall(b, a, zb, zt, shade(FINISH, 0.8));
+    }
+    for c in &board.coins {
+        let pts: Vec<[f32; 2]> = c
+            .outline
+            .iter()
+            .map(|p| bld.pt(mil(p.x), mil(p.y)))
+            .collect();
+        let (top, bot) = (c.top as usize, c.bottom as usize);
+        let (Some(t), Some(u)) = (st.cu.get(top.min(bot)), st.cu.get(top.max(bot))) else {
+            continue;
+        };
+        let (v, tr) = tessellate(&[pts]);
+        bld.slab(&v, &tr, u[0], t[1], COPPER, shade(COPPER, 0.72), None);
+    }
+    if let Some(e) = board.enclosure {
+        let (lo, hi) = ring
+            .iter()
+            .fold(([f32::MAX; 2], [f32::MIN; 2]), |(lo, hi), p| {
+                (
+                    [lo[0].min(p[0]), lo[1].min(p[1])],
+                    [hi[0].max(p[0]), hi[1].max(p[1])],
+                )
+            });
+        if lo[0] <= hi[0] {
+            let g = e.gap_mm as f32;
+            let (x0, y0, x1, y1) = (lo[0] - g, lo[1] - g, hi[0] + g, hi[1] + g);
+            let (z0, z1) = (zb - e.floor_mm as f32, zt + e.lid_mm as f32);
+            bld.shine = BODY_GLOSS;
+            // Floor facing up (inside) and down (outside).
+            let floor = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+            for (pts, nz, c) in [
+                (floor, 1.0, ENCLOSURE),
+                (
+                    [floor[3], floor[2], floor[1], floor[0]],
+                    -1.0,
+                    shade(ENCLOSURE, 0.7),
+                ),
+            ] {
+                let i0 = bld.m.verts.len() as u32;
+                for p in pts {
+                    bld.vert([p[0], p[1], z0], [0.0, 0.0, nz], c);
+                }
+                bld.m
+                    .idx
+                    .extend_from_slice(&[i0, i0 + 1, i0 + 2, i0, i0 + 2, i0 + 3]);
+            }
+            for i in 0..4 {
+                let (a, b) = (floor[i], floor[(i + 1) % 4]);
+                bld.wall(a, b, z0, z1, shade(ENCLOSURE, 0.85));
+                bld.wall(b, a, z0, z1, shade(ENCLOSURE, 0.95));
+            }
+        }
+    }
+    bld.shine = MATTE;
+}
 
 /// A plated barrel lining a drill of radius r from z0 to z1.
 fn barrel(bld: &mut Builder, c: [f32; 2], r: f32, z0: f32, z1: f32) {

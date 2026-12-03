@@ -514,6 +514,15 @@ impl App {
         ) {
             self.flex.open = true;
         }
+        if item(
+            ui,
+            has,
+            "Edge plating, coins and enclosure…",
+            "",
+            "Plated board edges, copper coins through the board, and the metal box it sits in",
+        ) {
+            self.mech.open = true;
+        }
         ui.separator();
         if item(
             ui,

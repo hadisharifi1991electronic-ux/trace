@@ -80,6 +80,30 @@ impl Shapes {
     }
 }
 
+/// A board's edge plating, copper coins and enclosure, as one edit.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Mechanical {
+    pub edge_plating: Vec<crate::EdgePlating>,
+    pub coins: Vec<crate::Coin>,
+    pub enclosure: Option<crate::Enclosure>,
+}
+
+impl Mechanical {
+    pub fn of(board: &Board) -> Mechanical {
+        Mechanical {
+            edge_plating: board.edge_plating.clone(),
+            coins: board.coins.clone(),
+            enclosure: board.enclosure,
+        }
+    }
+
+    fn put(&self, board: &mut Board) {
+        board.edge_plating = self.edge_plating.clone();
+        board.coins = self.coins.clone();
+        board.enclosure = self.enclosure;
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Edit {
     /// Moves a part and its pads. Tracks stay where they are.
@@ -163,6 +187,11 @@ pub enum Edit {
         before: Box<(Vec<crate::flex::Zone>, Vec<crate::flex::Bend>)>,
         after: Box<(Vec<crate::flex::Zone>, Vec<crate::flex::Bend>)>,
     },
+    /// Replaces the board's edge plating, copper coins and enclosure.
+    Mechanical {
+        before: Box<Mechanical>,
+        after: Box<Mechanical>,
+    },
 }
 
 fn insert<T: Clone>(list: &mut Vec<T>, index: usize, item: &T) {
@@ -209,6 +238,7 @@ impl Edit {
                 board.zones = after.0.clone();
                 board.bends = after.1.clone();
             }
+            Edit::Mechanical { after, .. } => after.put(board),
             Edit::Fab { pads, vias } => {
                 for &(i, _, f) in pads {
                     if let Some(p) = board.geometry.pads.get_mut(i) {
@@ -318,6 +348,10 @@ impl Edit {
                 before: after.clone(),
                 after: before.clone(),
             },
+            Edit::Mechanical { before, after } => Edit::Mechanical {
+                before: after.clone(),
+                after: before.clone(),
+            },
             Edit::Fab { pads, vias } => Edit::Fab {
                 pads: pads.iter().map(|&(i, a, b)| (i, b, a)).collect(),
                 vias: vias.iter().map(|&(i, a, b)| (i, b, a)).collect(),
@@ -409,6 +443,46 @@ impl History {
 mod tests {
     use super::*;
     use crate::*;
+
+    /// Edge plating, coins and the enclosure change as one step and undo
+    /// and redo whole.
+    #[test]
+    fn mechanical_edit_undoes() {
+        let mut b = Board::default();
+        let mut h = History::default();
+        let after = Mechanical {
+            edge_plating: vec![EdgePlating {
+                from: Point::mil(0.0, 0.0),
+                to: Point::mil(100.0, 0.0),
+                net: Some(0),
+            }],
+            coins: vec![Coin {
+                outline: crate::flex::rect(10.0, 10.0, 50.0, 50.0),
+                top: 0,
+                bottom: 1,
+                net: None,
+            }],
+            enclosure: Some(Enclosure {
+                lid_mm: 5.0,
+                floor_mm: 2.0,
+                gap_mm: 1.0,
+            }),
+        };
+        let before = Mechanical::of(&b);
+        h.apply(
+            &mut b,
+            "mech",
+            vec![Edit::Mechanical {
+                before: Box::new(before),
+                after: Box::new(after.clone()),
+            }],
+        );
+        assert_eq!(Mechanical::of(&b), after);
+        h.undo(&mut b);
+        assert_eq!(Mechanical::of(&b), Mechanical::default());
+        h.redo(&mut b);
+        assert_eq!(Mechanical::of(&b), after);
+    }
 
     fn board() -> Board {
         let mut b = Board::default();

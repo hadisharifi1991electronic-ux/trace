@@ -21,6 +21,7 @@ mod flexwin;
 mod fpview;
 mod imp;
 mod jobs;
+mod mechwin;
 mod menus;
 mod model3d;
 mod overlay;
@@ -175,6 +176,7 @@ pub struct App {
     compare: comparewin::CompareWindow,
     pub(crate) bom: bomwin::BomWindow,
     pub(crate) flex: flexwin::FlexWindow,
+    pub(crate) mech: mechwin::MechWindow,
     pub(crate) rules_win: rulewin::RulesWindow,
     pairs: pairwin::PairWindow,
     stitch: stitchwin::StitchWindow,
@@ -291,6 +293,7 @@ impl App {
                     .unwrap_or_default(),
             ),
             flex: flexwin::FlexWindow::default(),
+            mech: mechwin::MechWindow::default(),
             rules_win: rulewin::RulesWindow::default(),
             pairs: pairwin::PairWindow::default(),
             stitch: stitchwin::StitchWindow::default(),
@@ -3818,6 +3821,21 @@ impl eframe::App for App {
         match flexed {
             Some(flexwin::FlexAct::Edit(label, edits)) => self.apply_edits(&label, edits),
             Some(flexwin::FlexAct::Show(at, text)) => {
+                let p = [at[0] as f32, at[1] as f32];
+                self.focus = Some(Focus::Point(p, 3.0));
+                self.needs_fit = false;
+                self.marker = Some(p);
+                self.message = Some((text, false));
+            }
+            None => {}
+        }
+        let mech = self
+            .scene
+            .as_ref()
+            .and_then(|scene| self.mech.show(ctx, &scene.board));
+        match mech {
+            Some(mechwin::MechAct::Edit(label, edits)) => self.apply_edits(&label, edits),
+            Some(mechwin::MechAct::Show(at, text)) => {
                 let p = [at[0] as f32, at[1] as f32];
                 self.focus = Some(Focus::Point(p, 3.0));
                 self.needs_fit = false;

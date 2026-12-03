@@ -221,6 +221,14 @@ laminate. Done in the CLI and FEM model (0641d06: `trace cutout
 --edge-plate --coin --enclosure`); still to do: the app's UI for them
 and drawing them in the 3D view.
 
+Real project (Hadi, 2026-12-03): redo SDR_Card_Final in Trace step by
+step from the beginning (schematic, stack-up and rules, placement,
+routing, checks, fab outputs), the Altium design as the reference; its
+files never change. A copy goes in a private GitHub repo
+(hadisharifi1991electronic-ux/sdr-card-final) attached to the cloud
+session; the Trace work goes there, never in this public repo. Missing
+Trace features found on the way go to the top of the Altium parity list.
+
 Altium parity (Hadi, 2026-12-03: "add all the Altium features to
 Trace"). Gaps, in order; one commit each, on the branch:
 1. (Done 2026-12-03, except footprint changes.) Update PCB: parts off

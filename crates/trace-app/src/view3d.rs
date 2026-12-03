@@ -1060,13 +1060,18 @@ fn mechanical(bld: &mut Builder, board: &trace_core::Board, st: &Stack, ring: &[
         if nrm[0] * half[0] + nrm[1] * half[1] < 0.0 {
             nrm = [-nrm[0], -nrm[1]];
         }
-        let o = PLATING;
-        let (a, b) = (
-            [a[0] + nrm[0] * o, a[1] + nrm[1] * o],
-            [b[0] + nrm[0] * o, b[1] + nrm[1] * o],
+        // Outer face PLATING out, inner face half way (not on the
+        // laminate's edge, where the two would fight).
+        let off = |p: [f32; 2], o: f32| [p[0] + nrm[0] * o, p[1] + nrm[1] * o];
+        bld.wall(off(a, PLATING), off(b, PLATING), zb, zt, FINISH);
+        bld.wall(off(b, PLATING), off(a, PLATING), zb, zt, FINISH);
+        bld.wall(
+            off(b, PLATING / 2.0),
+            off(a, PLATING / 2.0),
+            zb,
+            zt,
+            shade(FINISH, 0.8),
         );
-        bld.wall(a, b, zb, zt, FINISH);
-        bld.wall(b, a, zb, zt, shade(FINISH, 0.8));
     }
     for c in &board.coins {
         let pts: Vec<[f32; 2]> = c
@@ -1095,28 +1100,40 @@ fn mechanical(bld: &mut Builder, board: &trace_core::Board, st: &Stack, ring: &[
             let (x0, y0, x1, y1) = (lo[0] - g, lo[1] - g, hi[0] + g, hi[1] + g);
             let (z0, z1) = (zb - e.floor_mm as f32, zt + e.lid_mm as f32);
             bld.shine = BODY_GLOSS;
-            // Floor facing up (inside) and down (outside).
+            // Floor and walls 1 mm thick, inside and outside faces apart.
+            let t = 1.0;
             let floor = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
-            for (pts, nz, c) in [
-                (floor, 1.0, ENCLOSURE),
-                (
-                    [floor[3], floor[2], floor[1], floor[0]],
-                    -1.0,
-                    shade(ENCLOSURE, 0.7),
-                ),
-            ] {
+            let outer = [
+                [x0 - t, y0 - t],
+                [x1 + t, y0 - t],
+                [x1 + t, y1 + t],
+                [x0 - t, y1 + t],
+            ];
+            let quad = |bld: &mut Builder, pts: [[f32; 2]; 4], z: f32, nz: f32, c: [u8; 3]| {
                 let i0 = bld.m.verts.len() as u32;
                 for p in pts {
-                    bld.vert([p[0], p[1], z0], [0.0, 0.0, nz], c);
+                    bld.vert([p[0], p[1], z], [0.0, 0.0, nz], c);
                 }
                 bld.m
                     .idx
                     .extend_from_slice(&[i0, i0 + 1, i0 + 2, i0, i0 + 2, i0 + 3]);
-            }
+            };
+            quad(bld, floor, z0, 1.0, ENCLOSURE);
+            quad(
+                bld,
+                [outer[3], outer[2], outer[1], outer[0]],
+                z0 - t,
+                -1.0,
+                shade(ENCLOSURE, 0.7),
+            );
             for i in 0..4 {
                 let (a, b) = (floor[i], floor[(i + 1) % 4]);
-                bld.wall(a, b, z0, z1, shade(ENCLOSURE, 0.85));
-                bld.wall(b, a, z0, z1, shade(ENCLOSURE, 0.95));
+                let (c, d) = (outer[i], outer[(i + 1) % 4]);
+                // Inside faces the board, outside faces away.
+                bld.wall(b, a, z0, z1, shade(ENCLOSURE, 0.9));
+                bld.wall(c, d, z0 - t, z1, shade(ENCLOSURE, 0.8));
+                // The rim on top of the wall.
+                quad(bld, [a, b, d, c], z1, 1.0, shade(ENCLOSURE, 1.05));
             }
         }
     }

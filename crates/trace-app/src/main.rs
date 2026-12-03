@@ -428,6 +428,9 @@ impl App {
                     app.needs_fit = false;
                     app.focus = Some(Focus::Point([x, y], s));
                 }
+            } else if w == "mech" {
+                // The edge plating, coins and enclosure window.
+                app.mech.open = true;
             } else if let Some(rest) = w.strip_prefix("rules") {
                 let kind = rest.strip_prefix(':').filter(|k| !k.is_empty());
                 app.rules_win.open_at(kind);

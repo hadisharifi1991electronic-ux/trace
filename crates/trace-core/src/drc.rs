@@ -292,6 +292,166 @@ pub fn rooms(board: &Board) -> Vec<(String, Vec<[f64; 2]>)> {
         .collect()
 }
 
+/// Clearance rules the routers keep between two particular groups of nets
+/// (net classes, nets) or inside a room, beyond one gap per net.
+#[derive(Clone, Debug, Default)]
+pub struct RouteGaps {
+    /// (nets on one side, nets on the other, gap mil).
+    pub pairs: Vec<(Vec<bool>, Vec<bool>, f64)>,
+    /// (room outline and its box, nets on one side, nets on the other,
+    /// gap mil): applies to copper that touches the room.
+    pub rooms: Vec<RoomGap>,
+}
+
+/// A room's outline and box, the nets on each side, the gap (mil).
+pub type RoomGap = (Vec<P>, [f64; 4], Vec<bool>, Vec<bool>, f64);
+
+impl RouteGaps {
+    pub fn is_empty(&self) -> bool {
+        self.pairs.is_empty() && self.rooms.is_empty()
+    }
+
+    /// The largest gap any of these rules asks.
+    pub fn max_gap(&self) -> f64 {
+        self.pairs
+            .iter()
+            .map(|p| p.2)
+            .chain(self.rooms.iter().map(|r| r.4))
+            .fold(0.0, f64::max)
+    }
+
+    /// The gap the rules ask between copper of `a` (being placed, its
+    /// extent `bb`, mil) and copper of `b`: the largest that applies.
+    pub fn between(&self, a: Option<u32>, b: Option<u32>, bb: [f64; 4]) -> f64 {
+        let (Some(a), Some(b)) = (a, b) else {
+            return 0.0;
+        };
+        let (a, b) = (a as usize, b as usize);
+        let hit = |s: &[bool], t: &[bool]| {
+            (s.get(a) == Some(&true) && t.get(b) == Some(&true))
+                || (s.get(b) == Some(&true) && t.get(a) == Some(&true))
+        };
+        let mut g: f64 = 0.0;
+        for (s, t, gap) in &self.pairs {
+            if *gap > g && hit(s, t) {
+                g = *gap;
+            }
+        }
+        for (ring, rb, s, t, gap) in &self.rooms {
+            if *gap > g
+                && bb[0] <= rb[2]
+                && bb[2] >= rb[0]
+                && bb[1] <= rb[3]
+                && bb[3] >= rb[1]
+                && hit(s, t)
+                && touches_ring(ring, bb)
+            {
+                g = *gap;
+            }
+        }
+        g
+    }
+}
+
+/// Whether a box touches a ring: a corner of either inside the other, or
+/// the box's centre inside the ring.
+fn touches_ring(ring: &[P], b: [f64; 4]) -> bool {
+    let c = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
+    crate::route::inside(c, ring)
+        || [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]]
+            .iter()
+            .any(|&p| crate::route::inside(p, ring))
+        || ring
+            .iter()
+            .any(|p| p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3])
+}
+
+/// The Clearance rules that name two groups of nets (neither side `All`)
+/// or a room, for the routers. Rules for one net against everything are
+/// left to [`net_rules`].
+pub fn route_gaps(board: &Board) -> RouteGaps {
+    let mut out = RouteGaps::default();
+    let gaps: Vec<&Rule> = board
+        .rules
+        .iter()
+        .filter(|r| r.enabled && r.kind.eq_ignore_ascii_case("Clearance"))
+        .collect();
+    let scope = |r: &Rule, k: usize| {
+        r.scope
+            .get(k)
+            .map(String::as_str)
+            .unwrap_or("All")
+            .trim()
+            .to_string()
+    };
+    // Most boards: one gap for everything, or per net against everything.
+    if !gaps.iter().any(|r| {
+        let (a, b) = (scope(r, 0), scope(r, 1));
+        let all = |s: &str| s.eq_ignore_ascii_case("All");
+        (!all(&a) && !all(&b))
+            || a.to_ascii_lowercase().contains("room")
+            || b.to_ascii_lowercase().contains("room")
+    }) {
+        return out;
+    }
+    let roomy = |s: &str| s.to_ascii_lowercase().contains("room");
+    let gap_of = |r: &Rule| {
+        param(r, "GAP")
+            .and_then(Length::parse)
+            .map(Length::mil)
+            .filter(|&v| v > 0.0)
+    };
+    let scopes = Scopes::new(board);
+    let n = board.nets.len();
+    let side = |s: &str, bbox: Option<[f64; 4]>| -> Vec<bool> {
+        (0..n)
+            .map(|i| {
+                s.eq_ignore_ascii_case("All")
+                    || scopes.judge(
+                        s,
+                        &Thing {
+                            net: Some(i as u32),
+                            obj: Obj::Track,
+                            component: None,
+                            hole: None,
+                            layer: None,
+                            bbox,
+                        },
+                    ) == Some(true)
+            })
+            .collect()
+    };
+    let rooms = Room::all(board);
+    for r in gaps {
+        let Some(gap) = gap_of(r) else { continue };
+        let (s0, s1) = (scope(r, 0), scope(r, 1));
+        if roomy(&s0) || roomy(&s1) {
+            for room in &rooms {
+                // A small box well inside the room stands for copper in it.
+                let c = room
+                    .ring
+                    .iter()
+                    .fold([0.0, 0.0], |a, p| [a[0] + p[0], a[1] + p[1]])
+                    .map(|v| v / room.ring.len() as f64);
+                if !crate::route::inside(c, &room.ring) {
+                    continue;
+                }
+                let bb = Some([c[0] - 0.01, c[1] - 0.01, c[0] + 0.01, c[1] + 0.01]);
+                let (a, b) = (side(&s0, bb), side(&s1, bb));
+                if a.iter().any(|&x| x) && b.iter().any(|&x| x) {
+                    out.rooms.push((room.ring.clone(), room.bb, a, b, gap));
+                }
+            }
+        } else if !s0.eq_ignore_ascii_case("All") && !s1.eq_ignore_ascii_case("All") {
+            let (a, b) = (side(&s0, None), side(&s1, None));
+            if a.iter().any(|&x| x) && b.iter().any(|&x| x) {
+                out.pairs.push((a, b, gap));
+            }
+        }
+    }
+    out
+}
+
 /// An Altium room: a named area that rule scopes can ask about.
 pub(crate) struct Room {
     name: String,
@@ -662,8 +822,8 @@ impl Scopes {
 
 /// What the rules ask of each net's tracks (mil): the preferred width of
 /// the first Width rule by priority that takes them, and the largest gap of
-/// the Clearance rules that name them (a scope other than `All`) or apply
-/// to everything.
+/// the Clearance rules that name them against everything (the other scope
+/// `All`) or apply to everything.
 pub fn net_rules(board: &Board) -> Vec<(Option<f64>, Option<f64>)> {
     let scopes = Scopes::new(board);
     let of = |kind: &str| {
@@ -705,7 +865,11 @@ pub fn net_rules(board: &Board) -> Vec<(Option<f64>, Option<f64>)> {
                 .iter()
                 .filter(|r| {
                     let all = |k| scope(r, k).eq_ignore_ascii_case("All");
-                    (all(0) && all(1)) || (0..2).any(|k| !all(k) && takes(r, k))
+                    // Rules between two groups of nets or in a room are
+                    // the routers' `route_gaps`.
+                    (all(0) && all(1))
+                        || (all(1) && !all(0) && takes(r, 0))
+                        || (all(0) && !all(1) && takes(r, 1))
                 })
                 .filter_map(|r| mil(r, &["GAP"]))
                 .fold(None, |a: Option<f64>, v| Some(a.map_or(v, |a| a.max(v))));
@@ -1815,6 +1979,55 @@ mod tests {
             &[("MINLIMIT", "5mil"), ("MAXLIMIT", "50mil")],
         ));
         b
+    }
+
+    /// The routers keep a class-to-class gap only between those nets, and
+    /// a room's gap only in the room.
+    #[test]
+    fn route_gaps_between_classes_and_in_rooms() {
+        let mut b = board();
+        b.net_classes.push(NetClass {
+            name: "HV".into(),
+            members: vec!["A".into()],
+        });
+        b.rules.push(rule(
+            "Clearance",
+            ["InNetClass('HV')", "InNet('B')"],
+            0,
+            &[("GAP", "40mil")],
+        ));
+        let mut room = rule("RoomDefinition", ["All", "All"], 1, &[]);
+        room.name = "DAC".into();
+        for (i, (x, y)) in [(0, 0), (100, 0), (100, 100), (0, 100), (0, 0)]
+            .into_iter()
+            .enumerate()
+        {
+            room.params.insert(format!("VX{i}"), format!("{x}mil"));
+            room.params.insert(format!("VY{i}"), format!("{y}mil"));
+        }
+        b.rules.push(room);
+        b.rules.push(rule(
+            "Clearance",
+            ["WithinRoom('DAC')", "All"],
+            0,
+            &[("GAP", "60mil")],
+        ));
+        let g = route_gaps(&b);
+        assert_eq!((g.pairs.len(), g.rooms.len()), (1, 1));
+        // The class rule is not a gap of A against everything.
+        assert_eq!(net_rules(&b)[0].1, Some(8.0));
+        let mut obs = crate::route::Obstacles::new(&b);
+        // Net B along y = 0, 10 mil wide.
+        obs.add(Some(0), [0.0, 0.0], [1000.0, 0.0], 5.0, Some(1));
+        // 20 mil from B, far from the room: A (HV) needs 40, CLK_P 8.
+        let (p, q) = ([400.0, 30.0], [600.0, 30.0]);
+        assert!(obs.check_track(0, p, q, 10.0, Some(0), 8.0).is_some());
+        assert!(obs.check_track(0, p, q, 10.0, Some(2), 8.0).is_none());
+        // 40 mil from B inside the room: 60 asked of every net.
+        let (p, q) = ([20.0, 50.0], [80.0, 50.0]);
+        assert!(obs.check_track(0, p, q, 10.0, Some(2), 8.0).is_some());
+        let (p, q) = ([420.0, 50.0], [480.0, 50.0]);
+        assert!(obs.check_track(0, p, q, 10.0, Some(2), 8.0).is_none());
     }
 
     #[test]

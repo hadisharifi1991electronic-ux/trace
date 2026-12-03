@@ -184,8 +184,9 @@ order first:
 
 7. Check the 3D FEM against another solver (openEMS, or HFSS scripts run
    elsewhere): self-checks missed the port-refinement bug.
-8. Class- and room-aware routing: the router uses one clearance for the
-   whole board.
+8. (Done 2026-12-03.) Class- and room-aware routing: `drc::route_gaps`
+   (Clearance rules between two groups of nets, or in a room) in every
+   router's `Obstacles`; the largest gap that applies is kept.
 9. Wideband dielectrics (Djordjevic-Sarkar: Er and Df against frequency)
    and the etched (trapezoid) copper in the 2D field solver.
 10. Length tuning of a pair as a pair; bumps round arcs and angled tracks.

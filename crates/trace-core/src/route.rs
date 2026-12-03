@@ -889,6 +889,8 @@ pub struct Obstacles {
     /// Nets whose rules ask more room of everything near them.
     net_gap: HashMap<u32, f64>,
     max_gap: f64,
+    /// Clearance rules between two groups of nets, or in rooms.
+    pair_gap: crate::drc::RouteGaps,
 }
 
 /// The grid layer of items on every copper layer.
@@ -1091,13 +1093,25 @@ impl Obstacles {
             top,
             net_gap: HashMap::new(),
             max_gap: 0.0,
+            pair_gap: crate::drc::route_gaps(board),
         }
+        .with_max_gap()
+    }
+
+    /// Takes the rules' pair and room gaps into `max_gap`, how far a
+    /// check looks.
+    fn with_max_gap(mut self) -> Self {
+        self.max_gap = self.max_gap.max(self.pair_gap.max_gap());
+        self
     }
 
     /// Makes everything keep at least `gap` (mil) from the copper of each
     /// net listed, whatever clearance a check asks for.
     pub fn set_net_gaps(&mut self, gaps: HashMap<u32, f64>) {
-        self.max_gap = gaps.values().copied().fold(0.0, f64::max);
+        self.max_gap = gaps
+            .values()
+            .copied()
+            .fold(self.pair_gap.max_gap(), f64::max);
         self.net_gap = gaps;
     }
 
@@ -1384,10 +1398,21 @@ impl Obstacles {
                             continue;
                         }
                         let gap = o.shape.gap(a, b, r);
-                        let need = match o.net.and_then(|n| self.net_gap.get(&n)) {
+                        let mut need = match o.net.and_then(|n| self.net_gap.get(&n)) {
                             Some(&g) => g.max(clearance),
                             None => clearance,
                         };
+                        if !self.pair_gap.is_empty() {
+                            let bb = [
+                                a[0].min(b[0]) - r,
+                                a[1].min(b[1]) - r,
+                                a[0].max(b[0]) + r,
+                                a[1].max(b[1]) + r,
+                            ];
+                            for &m in nets {
+                                need = need.max(self.pair_gap.between(m, o.net, bb));
+                            }
+                        }
                         if gap < need - 1e-3 {
                             f(o, gap);
                         }

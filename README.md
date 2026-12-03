@@ -473,8 +473,11 @@ pairs: it reads in about 0.3 s. A 22-layer Allegro board with 2,079 parts and
   not define holds nothing). Rooms are drawn as dashed outlines with their
   names. A rule whose scope it still cannot judge is taken as possibly
   applying, and the smaller gap of it and the rule that surely applies is
-  used, so it errs towards fewer reports. Routing uses one clearance for
-  the whole board, not room or class rules. Component clearance takes each part as the rectangle around its
+  used, so it errs towards fewer reports. Routing (interactive, push and
+  autorouter) keeps each net's own clearance rule against everything,
+  rules between two groups of nets (class to class, net to class) only
+  between those nets, and room rules for copper touching the room; where
+  several apply it keeps the largest. Component clearance takes each part as the rectangle around its
   pads (turned with the part), not its 3D body, so a part whose pins
   spread wide reaches further than its body does; a part wholly inside
   another's rectangle (under a shield can) is not reported, and heights

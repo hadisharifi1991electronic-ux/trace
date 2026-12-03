@@ -1,6 +1,6 @@
 name: Release
 # Each version in Cargo.toml gets the Windows build, trace-app-<version>.exe
-# and trace.exe, built the same way as the hand-made releases (cross-compiled
+# (the app, and the command line: `trace-app-<version>.exe fem ...`), built the same way as the hand-made releases (cross-compiled
 # with MinGW, so the exe has its icon). The files go on the `dist` branch, a
 # single commit replaced for each version, so they download from
 # https://github.com/<owner>/trace/raw/dist/<file> without signing in. A
@@ -35,7 +35,7 @@ jobs:
       - if: steps.v.outputs.exists != 'true'
         run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
       - if: steps.v.outputs.exists != 'true'
-        run: cargo build --release --target x86_64-pc-windows-gnu -p trace-app -p trace
+        run: cargo build --release --target x86_64-pc-windows-gnu -p trace-app
       - if: steps.v.outputs.exists != 'true'
         name: Publish
         run: |
@@ -43,9 +43,8 @@ jobs:
           out=target/x86_64-pc-windows-gnu/release
           d=$(mktemp -d)
           cp "$out/trace-app.exe" "$d/trace-app-$v.exe"
-          cp "$out/trace.exe" "$d/trace.exe"
           awk -v h="## $v " 'index($0, h) == 1 {f = 1; next} /^## / {if (f) exit} f' CHANGELOG.md > "$d/NOTES.md"
-          (cd "$d" && sha256sum "trace-app-$v.exe" trace.exe > SHA256SUMS)
+          (cd "$d" && sha256sum "trace-app-$v.exe" > SHA256SUMS)
           cat "$d/SHA256SUMS"
           git -C "$d" init -q -b dist
           git -C "$d" add -A
@@ -56,7 +55,7 @@ jobs:
           git -C "$d" -c "http.https://github.com/.extraheader=$(git config --get http.https://github.com/.extraheader)" \
             push -f "$(git config --get remote.origin.url)" dist
           gh release create "v$v" --target "$GITHUB_SHA" --title "Trace $v" \
-            --notes-file "$d/NOTES.md" "$d/trace-app-$v.exe" "$d/trace.exe" ||
+            --notes-file "$d/NOTES.md" "$d/trace-app-$v.exe" ||
             echo "::warning::GitHub release not created; the build is on the dist branch"
         env:
           GH_TOKEN: ${{ github.token }}

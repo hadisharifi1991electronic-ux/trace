@@ -42,9 +42,11 @@ first, desktop first. Planning notes from earlier work are in PR #1
 - Release: bump `version` in the root `Cargo.toml` (and the workspace
   crates in `Cargo.lock`), add a `## X.Y.Z (date)` entry at the top of
   `CHANGELOG.md`, push to `master`. `release.yml` then builds the Windows
-  exes onto the `dist` branch (`trace-app-<version>.exe`, `trace.exe`,
-  `SHA256SUMS`).
-- Install on Hadi's PC: copy `trace-app-<version>.exe` and `trace.exe` from
+  exe onto the `dist` branch (`trace-app-<version>.exe`, `SHA256SUMS`).
+  Since 0.116.1 it is the only exe (Hadi, 2026-12-03: one file): given a
+  command, it runs the CLI (`trace_cli::main`) in the console it was
+  started from; there is no separate `trace.exe` any more.
+- Install on Hadi's PC: copy `trace-app-<version>.exe` from
   `dist` into the Trace folder under `...\Altium\Trace`, check the hashes,
   point `Desktop\Trace.lnk` (TargetPath and IconLocation) at the new exe,
   move the old `trace-app-*.exe` to the Recycle Bin.
@@ -53,7 +55,7 @@ first, desktop first. Planning notes from earlier work are in PR #1
 
 ## State (2026-12-01)
 
-- `master` is **0.116.0** (edge plating, coins, enclosure; class/room
+- `master` is **0.116.1** (one exe; 0.116.0: edge plating, coins, enclosure; class/room
   routing clearances; wideband dielectrics, etched copper), released
   2026-12-03; before it 0.115.0 (antenna tools). Next work goes on `claude/next-0.115`
   (already has the stacked patch's nylon standoffs, 4aec648).

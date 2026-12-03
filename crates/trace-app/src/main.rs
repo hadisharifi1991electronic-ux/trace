@@ -60,7 +60,47 @@ use scene::{Scene, Slot};
 use std::path::PathBuf;
 use trace_core::Side;
 
-fn main() -> eframe::Result {
+/// Whether the arguments ask for a command-line run (`trace-app.exe fem
+/// ...`, `--help`) rather than the app opening a file.
+fn is_command(args: &[String]) -> bool {
+    match args.first() {
+        None => false,
+        Some(a) => !std::path::Path::new(a).exists() && !a.starts_with("-psn"),
+    }
+}
+
+/// A windowed exe has no console: write to the one it was started from.
+#[cfg(windows)]
+fn attach_console() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn AttachConsole(pid: u32) -> i32;
+    }
+    // ATTACH_PARENT_PROCESS
+    unsafe {
+        AttachConsole(u32::MAX);
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_console() {}
+
+fn main() -> std::process::ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if is_command(&args) {
+        attach_console();
+        return trace_cli::main();
+    }
+    match app_main() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn app_main() -> eframe::Result {
     let start_file = std::env::args().nth(1).map(PathBuf::from);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

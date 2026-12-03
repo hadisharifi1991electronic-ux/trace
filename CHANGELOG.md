@@ -3,6 +3,12 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
+## 0.116.1 (2026-12-03)
+
+- **One exe**: `trace-app-<version>.exe` now also runs the command line
+  (`trace-app-0.116.1.exe fem ...`, `--help`), writing to the console it
+  was started from; the release has no separate `trace.exe` any more.
+
 ## 0.116.0 (2026-12-03)
 
 Edge plating, copper coins and a metal enclosure; routing with class and

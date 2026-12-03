@@ -5,6 +5,16 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+# The commands are a library too, so the desktop app's one exe runs them
+# (`trace-app.exe fem ...`); `trace` stays a binary for Linux and CI.
+[lib]
+name = "trace_cli"
+path = "src/main.rs"
+
+[[bin]]
+name = "trace"
+path = "src/bin.rs"
+
 [dependencies]
 trace-core.workspace = true
 trace-altium.workspace = true

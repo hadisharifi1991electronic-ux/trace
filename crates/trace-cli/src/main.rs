@@ -1,4 +1,5 @@
-//! `trace`: command-line front end until the editor exists.
+//! `trace`: the command-line front end (also run by `trace-app.exe`
+//! when it is given a command).
 
 mod view;
 
@@ -688,7 +689,8 @@ static STACKUP: std::sync::OnceLock<trace_core::Stackup> = std::sync::OnceLock::
 /// The assembly variant outputs are made for (`--variant`).
 static VARIANT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-fn main() -> ExitCode {
+/// Runs the command in the process's arguments (after the program name).
+pub fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     match RenderOpts::take(&mut args) {
         Ok(Some(r)) => {

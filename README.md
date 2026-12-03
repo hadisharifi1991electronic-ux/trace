@@ -750,7 +750,7 @@ pairs: it reads in about 0.3 s. A 22-layer Allegro board with 2,079 parts and
 | `crates/trace-gerber` | Gerber, Excellon, IPC-356 and ODB++ import with layer detection and net tracing |
 | `crates/trace-export` | Writes boards in other tools' formats (KiCad, Altium) and fab outputs (Gerber X2, Excellon, IPC-356, pick-and-place, BOM, ODB++) |
 | `crates/trace-step` | STEP part models to coloured triangle meshes (geometry via the `truck` crates) |
-| `crates/trace-cli` | The `trace` command |
+| `crates/trace-cli` | The `trace` command (a library too: the app's exe runs its commands) |
 | `crates/trace-app` | The desktop app (egui) |
 
 ## Build
@@ -762,6 +762,14 @@ cargo build --release
 target\release\trace.exe inspect path\to\board.PcbDoc     (Windows)
 ./target/release/trace inspect path/to/board.PcbDoc       (Linux, macOS)
 ```
+
+The Windows release is one file, `trace-app-<version>.exe`: run without
+arguments (or with a file) it opens the app; given a command it runs it as
+`trace` would, writing to the console it was started from
+(`trace-app-0.116.1.exe fem antenna dipole f=2.4`). The prompt may come
+back before the output ends, as for any windowed program; in PowerShell
+`& .\trace-app-0.116.1.exe ... | Out-Default`, or `start /wait` in cmd,
+waits for it.
 
 ## Licence
 

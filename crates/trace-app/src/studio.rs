@@ -23,10 +23,12 @@ pub enum Pane {
     Layers,
     Properties,
     Messages,
+    /// What clicks on the board pick, as Allegro's Find panel.
+    Find,
 }
 
 impl Pane {
-    pub const ALL: [Pane; 7] = [
+    pub const ALL: [Pane; 8] = [
         Pane::Projects,
         Pane::Navigator,
         Pane::Pcb,
@@ -34,6 +36,7 @@ impl Pane {
         Pane::Layers,
         Pane::Properties,
         Pane::Messages,
+        Pane::Find,
     ];
 
     pub fn label(self) -> &'static str {
@@ -45,6 +48,7 @@ impl Pane {
             Pane::Layers => "Layers",
             Pane::Properties => "Properties",
             Pane::Messages => "Messages",
+            Pane::Find => "Find",
         }
     }
 
@@ -57,6 +61,7 @@ impl Pane {
             Pane::Layers => "Show and hide layers, pick the current layer",
             Pane::Properties => "What is selected, with its settings to change",
             Pane::Messages => "What Trace has said this session",
+            Pane::Find => "What a click on the board picks: parts, pins, vias, tracks, pours (Allegro's Find)",
         }
     }
 
@@ -69,6 +74,7 @@ impl Pane {
             Pane::Layers => "layers",
             Pane::Properties => "properties",
             Pane::Messages => "messages",
+            Pane::Find => "find",
         }
     }
 
@@ -79,7 +85,7 @@ impl Pane {
     /// The dock it goes to when opened from the Panels menu.
     fn home_side(self) -> DockSide {
         match self {
-            Pane::Properties | Pane::Messages => DockSide::Right,
+            Pane::Properties | Pane::Messages | Pane::Find => DockSide::Right,
             _ => DockSide::Left,
         }
     }
@@ -120,6 +126,9 @@ pub struct Studio {
     pub home_tab: bool,
     pub mm: bool,
     pub dark: bool,
+    /// The PCB view drawn as Allegro draws it: solid colours on black,
+    /// grid dots, Allegro's function keys and command line.
+    pub allegro: bool,
     /// Messages shown this session, newest last.
     pub log: Vec<(String, bool)>,
     last_msg: Option<(String, bool)>,
@@ -154,6 +163,7 @@ impl Default for Studio {
             home_tab: true,
             mm: false,
             dark: true,
+            allegro: false,
             log: Vec::new(),
             last_msg: None,
             last_modes: (false, false, false),
@@ -181,6 +191,7 @@ impl Studio {
                 "ro" => st.right.open = v == "1",
                 "mm" => st.mm = v == "1",
                 "dark" => st.dark = v != "0",
+                "allegro" => st.allegro = v == "1",
                 _ => {}
             }
         }
@@ -197,7 +208,7 @@ impl Studio {
         };
         let on = |d: &Dock| d.on.map(|p| p.key()).unwrap_or("");
         format!(
-            "L={};R={};l={};r={};lo={};ro={};mm={};dark={}",
+            "L={};R={};l={};r={};lo={};ro={};mm={};dark={};allegro={}",
             list(&self.left),
             list(&self.right),
             on(&self.left),
@@ -205,7 +216,8 @@ impl Studio {
             self.left.open as u8,
             self.right.open as u8,
             self.mm as u8,
-            self.dark as u8
+            self.dark as u8,
+            self.allegro as u8
         )
     }
 

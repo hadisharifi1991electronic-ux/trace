@@ -267,6 +267,19 @@ impl App {
         if item(ui, board, "Zoom out", "", "") {
             self.zoom_by(1.0 / 1.5);
         }
+        if ui
+            .checkbox(&mut self.studio.allegro, "Allegro look")
+            .on_hover_text(
+                "Draw the board as Allegro does: solid colours on black, grid dots (F10), \
+                 F2 fit, F11/F12 zoom, F6 done, F9 cancel, a command line and the Find panel",
+            )
+            .changed()
+        {
+            if self.studio.allegro {
+                self.studio.show(crate::studio::Pane::Find);
+            }
+            ui.close_menu();
+        }
         if item(
             ui,
             board,

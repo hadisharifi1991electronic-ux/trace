@@ -115,6 +115,78 @@ pub struct Prim {
     pub component: Option<u32>,
 }
 
+/// What a click may pick, as Allegro's Find panel sets it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Find {
+    /// Parts (by their pads).
+    pub comps: bool,
+    /// Pads alone (their net), when parts are off.
+    pub pins: bool,
+    pub vias: bool,
+    /// Tracks and arcs (Allegro's clines).
+    pub clines: bool,
+    /// Copper pours (Allegro's shapes).
+    pub shapes: bool,
+}
+
+impl Default for Find {
+    fn default() -> Self {
+        Find {
+            comps: true,
+            pins: true,
+            vias: true,
+            clines: true,
+            shapes: true,
+        }
+    }
+}
+
+impl Find {
+    pub fn takes(&self, p: &Prim) -> bool {
+        match p.source {
+            Source::Track(_) | Source::Arc(_) => self.clines,
+            Source::Via(_) => self.vias,
+            Source::Pad(_) => self.pins || (self.comps && p.component.is_some()),
+        }
+    }
+}
+
+/// A layer's colour: Trace's own, or the Allegro look's solid colours on
+/// black (`copper` is the number of copper layers).
+pub fn layer_color(slot: Slot, copper: u8, allegro: bool) -> [u8; 3] {
+    const ALLEGRO: [[u8; 3]; 10] = [
+        [255, 255, 0],
+        [255, 0, 255],
+        [0, 160, 255],
+        [255, 128, 0],
+        [128, 255, 128],
+        [255, 96, 96],
+        [160, 128, 255],
+        [0, 224, 224],
+        [255, 192, 128],
+        [128, 160, 255],
+    ];
+    let last = copper.saturating_sub(1);
+    match (slot, allegro) {
+        (Slot::Copper(0), false) => [229, 72, 77],
+        (Slot::Copper(i), false) if i == last => [62, 156, 240],
+        (Slot::Copper(i), false) => PALETTE[(i as usize - 1) % PALETTE.len()],
+        (Slot::Copper(0), true) => [0, 200, 0],
+        (Slot::Copper(i), true) if i == last => [255, 0, 0],
+        (Slot::Copper(i), true) => ALLEGRO[(i as usize - 1) % ALLEGRO.len()],
+        (Slot::Vias, false) => [201, 180, 88],
+        (Slot::Vias, true) => [0, 255, 255],
+        (Slot::Pours, false) => [120, 130, 150],
+        (Slot::Pours, true) => [96, 96, 96],
+        (Slot::TopSilk, false) => [230, 230, 230],
+        (Slot::TopSilk, true) => [255, 255, 255],
+        (Slot::BottomSilk, false) => [180, 140, 255],
+        (Slot::BottomSilk, true) => [255, 160, 255],
+        (Slot::Mechanical, _) => [236, 170, 90],
+        (Slot::Other, _) => [128, 128, 128],
+    }
+}
+
 pub struct Layer {
     pub slot: Slot,
     pub name: String,
@@ -149,6 +221,8 @@ pub struct Scene {
     pub body_tris: Vec<u32>,
     /// How each file was read, for boards rebuilt from Gerber or ODB++.
     pub import: Option<ImportInfo>,
+    /// What clicks pick (set from the app's Find panel each frame).
+    pub find: Find,
 }
 
 pub struct ImportInfo {
@@ -382,13 +456,7 @@ impl Scene {
             .iter()
             .enumerate()
             .map(|(i, name)| {
-                let color = if i == 0 {
-                    [229, 72, 77]
-                } else if i as u8 == n - 1 {
-                    [62, 156, 240]
-                } else {
-                    PALETTE[(i - 1) % PALETTE.len()]
-                };
+                let color = layer_color(Slot::Copper(i as u8), n, false);
                 Layer {
                     slot: Slot::Copper(i as u8),
                     name: name.clone(),
@@ -512,6 +580,7 @@ impl Scene {
             body_verts,
             body_tris,
             import: None,
+            find: Find::default(),
             board,
             prims,
             layers,
@@ -556,6 +625,9 @@ impl Scene {
     /// A visible pour containing a point: on the active layer only, or on
     /// any other layer.
     pub fn pick_fill(&self, x: f32, y: f32, active: Slot, on_active: bool) -> Option<usize> {
+        if !self.find.shapes {
+            return None;
+        }
         self.fills.iter().position(|f| {
             let b = f.bbox;
             if x < b[0]
@@ -595,7 +667,7 @@ impl Scene {
         let mut best: Option<(f32, usize)> = None;
         for &i in self.grid.get(&cell)? {
             let p = &self.prims[i];
-            if self.on_active(p, active) != on_active || !self.shows(p) {
+            if self.on_active(p, active) != on_active || !self.shows(p) || !self.find.takes(p) {
                 continue;
             }
             let d = p.geom.distance(x, y);

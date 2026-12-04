@@ -3,6 +3,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod allegro;
 mod antwin;
 mod autowin;
 mod bomwin;
@@ -177,6 +178,13 @@ pub struct App {
     /// menu was opened.
     last_box: Option<[f64; 4]>,
     menu_at: Option<[f32; 2]>,
+    /// What clicks on the board pick (the Find panel).
+    find: scene::Find,
+    /// Grid dots on the board (F10 in the Allegro look).
+    grid_dots: bool,
+    /// The command line (Allegro look): what is typed, and a point it
+    /// picks as if clicked there.
+    cmd: allegro::Cmd,
     cm: cm::Cm,
     imp: imp::Imp,
     mode_sch: bool,
@@ -298,6 +306,9 @@ impl App {
             box3d: false,
             last_box: None,
             menu_at: None,
+            find: scene::Find::default(),
+            grid_dots: true,
+            cmd: allegro::Cmd::default(),
             cm: cm::Cm::new(cc.storage.and_then(|s| s.get_string(cm::STORE_KEY))),
             imp: imp::Imp::new(cc.storage.and_then(|s| s.get_string(imp::STORE_KEY))),
             mode_sch: false,
@@ -354,6 +365,11 @@ impl App {
             studio,
             panes: panes::PaneState::default(),
         };
+        // `TRACE_LOOK=allegro` starts in the Allegro look (for screenshots).
+        if std::env::var("TRACE_LOOK").is_ok_and(|v| v.eq_ignore_ascii_case("allegro")) {
+            app.studio.allegro = true;
+            app.studio.show(studio::Pane::Find);
+        }
         if let Some(f) = start_file {
             app.open(f);
         }
@@ -3273,6 +3289,8 @@ impl eframe::App for App {
                     !typing && plain_key(i, egui::Key::S),
                 )
             });
+        // Allegro's function keys, in the Allegro look.
+        self.allegro_keys(ctx);
         // Editing and routing keys.
         if board2d && self.scene.is_some() && !typing {
             let (cycle, smaller, larger, mode_key) = ctx.input_mut(|i| {
@@ -3637,7 +3655,21 @@ impl eframe::App for App {
                 )
                 .show(ctx, |ui| self.layer_tabs(ui));
         }
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::from_rgb(15, 17, 21))).show(ctx, |ui| {
+        if board2d && self.studio.allegro {
+            egui::TopBottomPanel::bottom("command_line")
+                .frame(
+                    egui::Frame::none()
+                        .fill(Color32::from_rgb(12, 12, 12))
+                        .inner_margin(egui::Margin::symmetric(6.0, 3.0)),
+                )
+                .show(ctx, |ui| self.command_line(ui));
+        }
+        let canvas_fill = if board2d && self.studio.allegro {
+            allegro::BLACK
+        } else {
+            Color32::from_rgb(15, 17, 21)
+        };
+        egui::CentralPanel::default().frame(egui::Frame::none().fill(canvas_fill)).show(ctx, |ui| {
             if self.studio.home {
                 self.home_page(ui);
                 return;

@@ -95,6 +95,7 @@ impl App {
             Pane::Layers => self.layers_pane(ui),
             Pane::Properties => self.properties_pane(ui),
             Pane::Messages => self.messages_pane(ui),
+            Pane::Find => self.find_pane(ui),
         }
     }
 

@@ -54,6 +54,14 @@ checker and simulator all read.
   board (pins moving between nets, renamed nets and parts, tracks and
   vias following their pads to a new net, parts added and removed) and
   carries them over in one undoable step; pours are poured again
+- work in the Allegro look (View → Allegro look): the board drawn flat
+  in solid colours on black with grid dots, Allegro's function keys (F2
+  fit, F10 grid, F11/F12 zoom, F6 done, F9 cancel), Done/Oops/Cancel on
+  the right-click menu while routing, a Find panel that sets what a click
+  picks (comps, pins, vias, clines, shapes) and a command line under the
+  board (`x 100 200` picks a point as a click, `ix`/`iy`/`ixy` relative,
+  `zoom fit|in|out|center X Y`, `grid`, `add connect`, `done`, `oops`,
+  `cancel`, `help`)
 - set PCB rules from the schematic, as Altium's directives do: the
   Directive tool puts a marker on a wire that gives its net a net class
   and rules (impedance, differential impedance, width, gap, clearance,

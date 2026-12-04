@@ -174,6 +174,17 @@ pub(crate) fn grow(g: &Geom, e: f32) -> Geom {
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let (rect, resp) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
     app.view.rect = rect;
+    // The Find panel and the look's colours reach the scene.
+    let allegro = app.studio.allegro;
+    if let Some(s) = app.scene.as_mut() {
+        s.find = app.find;
+        let n = s.copper_count;
+        for l in &mut s.layers {
+            l.color = crate::scene::layer_color(l.slot, n, allegro);
+        }
+    }
+    // A point typed on the command line is a click there.
+    let typed = app.cmd.pick.take();
     let Some(scene) = &app.scene else { return };
     if app.needs_fit {
         app.view.fit_rect(scene.bounds, 0.92);
@@ -242,7 +253,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 app.edit.boxing = Some([x, y]);
             } else if in_sel && !single_part {
                 app.edit.dragging = Some([x, y]);
-            } else if let Some(c) = hit.and_then(|i| scene.prims[i].component) {
+            } else if let Some(c) = hit
+                .and_then(|i| scene.prims[i].component)
+                .filter(|_| app.find.comps)
+            {
                 app.moving =
                     crate::placing::Moving::start(&scene.board, c as usize, [x as f64, y as f64]);
                 if let Some(d) = scene.board.components.get(c as usize) {
@@ -360,7 +374,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         let tol = 4.0 / app.view.scale as f64;
         via_at(&scene.board, [x as f64, y as f64], tol)
     });
+    let routing = app.router.active.is_some();
+    let mut route_act: Option<u8> = None;
     resp.context_menu(|ui| {
+        if routing {
+            for (k, name, tip) in [
+                (0u8, "Done", "Finish the route here (F6, Enter)"),
+                (1, "Oops", "Take back the last segment (Backspace)"),
+                (2, "Cancel", "Drop the route (F9, Escape)"),
+            ] {
+                if ui.button(name).on_hover_text(tip).clicked() {
+                    route_act = Some(k);
+                    ui.close_menu();
+                }
+            }
+            ui.separator();
+        }
         if ui
             .add_enabled(
                 via_here.is_some(),
@@ -409,7 +438,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if let Some(layer) = app.router.active.as_ref().map(|a| a.layer()) {
         app.active = Slot::Copper(layer);
     }
-    let pointer = resp.hover_pos().map(|p| view.to_board(p));
+    let pointer = typed.or_else(|| resp.hover_pos().map(|p| view.to_board(p)));
     app.cursor = pointer;
     app.hover = None;
     let tol = 3.0 / view.scale;
@@ -465,6 +494,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // A shape drawn to its end, to put on the board.
     let mut shape_ring: Option<Vec<[f64; 2]>> = None;
     let mut pending_label = "Routed a track".to_string();
+    // Done, Oops and Cancel from the right-click menu.
+    match route_act {
+        Some(0) => pending = app.router.finish(&scene.board),
+        Some(1) => app.router.back(),
+        Some(2) => app.router.cancel(),
+        _ => {}
+    }
     if let Some((label, edits)) = placed {
         pending_label = label;
         pending = Some(edits);
@@ -492,7 +528,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         }
     }
-    if resp.clicked() {
+    if resp.clicked() || typed.is_some() {
         if let (Some([x, y]), Some(at)) = (pointer, snapped) {
             match app.tool {
                 Tool::Tune => {
@@ -661,7 +697,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 
     // Board body: laminate with a soft shadow under it, so the copper sits
     // on a board instead of floating on the background.
-    if !scene.body_tris.is_empty() {
+    // The Allegro look: no laminate, the outline alone, grid dots.
+    let base = if allegro { [0, 0, 0] } else { LAMINATE };
+    if allegro && app.grid_dots {
+        crate::allegro::draw_grid(&mut shapes, &view, rect, 25.0);
+    }
+    if !scene.body_tris.is_empty() && !allegro {
         for (off, color) in [
             (5.0, Color32::from_black_alpha(90)),
             (
@@ -685,7 +726,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             .collect();
         shapes.push(Shape::closed_line(
             pts,
-            Stroke::new(1.5_f32, Color32::from_rgb(217, 194, 122)),
+            Stroke::new(
+                1.5_f32,
+                if allegro {
+                    Color32::from_rgb(255, 255, 0)
+                } else {
+                    Color32::from_rgb(217, 194, 122)
+                },
+            ),
         ));
     }
     for slot in scene.slots.iter().filter(|s| s.len() >= 3) {
@@ -744,28 +792,30 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         .iter()
         .filter(|(s, _)| matches!(s, Slot::Copper(_)) && *s != app.active)
     {
-        let k = 0.2 * dim;
-        let [r, g, b] = mix(LAMINATE, *color, k);
+        let k = if allegro { 0.35 } else { 0.2 } * dim;
+        let [r, g, b] = mix(base, *color, k);
         draw_fills(&mut shapes, scene, &view, visible, |f| {
             (f.slot == *slot).then_some(Color32::from_rgb(r, g, b))
         });
     }
     for (slot, color) in &order {
+        // Allegro draws every visible layer solid, the active one on top.
         let alpha = match slot {
+            _ if allegro => 1.0,
             Slot::Copper(_) if *slot == app.active => 0.95,
             Slot::Copper(_) => 0.6,
             _ => 0.9,
         } * dim;
         if *slot == app.active {
             // The active layer's pours: solid copper under its tracks.
-            let [r, g, b] = mix(LAMINATE, *color, 0.45 * dim);
+            let [r, g, b] = mix(base, *color, if allegro { 0.6 } else { 0.45 } * dim);
             draw_fills(&mut shapes, scene, &view, visible, |f| {
                 (f.slot == *slot).then_some(Color32::from_rgb(r, g, b))
             });
         }
         // The active layer and the vias are drawn as solid metal: a dark
         // edge, the copper, and a lighter sheen down the middle.
-        let relief = *slot == app.active || *slot == Slot::Vias;
+        let relief = !allegro && (*slot == app.active || *slot == Slot::Vias);
         let mut metal: Vec<(&Geom, [u8; 3], f32)> = Vec::new();
         for p in scene
             .prims
@@ -780,7 +830,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 continue;
             }
             let (c, a) = match p.source {
-                Source::Via(vi) => (via_color(scene, vi), 0.95 * dim),
+                Source::Via(vi) => (via_color(scene, vi, allegro), 0.95 * dim),
                 _ => (*color, alpha),
             };
             if relief {
@@ -797,14 +847,25 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             .find(|(s, _)| matches!(s, Slot::Copper(_)))
             .map(|(s, _)| *s);
         if Some(*slot) == last_copper {
+            let th_color = if allegro {
+                crate::scene::layer_color(Slot::Copper(0), scene.copper_count, true)
+            } else {
+                [201, 180, 88]
+            };
             let th: Vec<(&Geom, [u8; 3], f32)> = scene
                 .prims
                 .iter()
                 .filter(|p: &&Prim| p.all_layers && p.slot != Slot::Vias && any_copper)
                 .filter(|p| !lifted(p) && overlaps(p.geom.bbox(), visible))
-                .map(|p| (&p.geom, [201, 180, 88], 0.95 * dim))
+                .map(|p| (&p.geom, th_color, 0.95 * dim))
                 .collect();
-            draw_metal(&mut shapes, &view, &th);
+            if allegro {
+                for (g, c, a) in &th {
+                    draw(&mut shapes, &view, g, rgba(*c, *a));
+                }
+            } else {
+                draw_metal(&mut shapes, &view, &th);
+            }
         }
     }
 
@@ -951,7 +1012,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
 
     let lifted_part = moving.map(|m| m.index as u32);
-    draw_holes(&mut shapes, scene, &view, visible, lifted_part);
+    draw_holes(&mut shapes, scene, &view, visible, lifted_part, allegro);
     if let Some(m) = moving {
         // The moving part's holes, where it goes.
         let t = m.transform(&scene.board);
@@ -1458,7 +1519,7 @@ fn draw_measure(
 
 /// Colour of a via: gold for through vias, and one colour per layer span
 /// for blind and buried ones, so staggered vias are told apart at a glance.
-fn via_color(scene: &Scene, vi: usize) -> [u8; 3] {
+fn via_color(scene: &Scene, vi: usize, allegro: bool) -> [u8; 3] {
     const SPANS: [[u8; 3]; 8] = [
         [236, 112, 99],
         [93, 173, 226],
@@ -1473,7 +1534,7 @@ fn via_color(scene: &Scene, vi: usize) -> [u8; 3] {
     let (a, z) = (v.from_layer.min(v.to_layer), v.from_layer.max(v.to_layer));
     let last = scene.copper_count.saturating_sub(1);
     if a == 0 && z >= last {
-        [201, 180, 88]
+        crate::scene::layer_color(Slot::Vias, scene.copper_count, allegro)
     } else {
         SPANS[(a as usize * 7 + z as usize * 3) % SPANS.len()]
     }
@@ -1486,8 +1547,13 @@ fn draw_holes(
     view: &View,
     visible: [f32; 4],
     lifted: Option<u32>,
+    flat: bool,
 ) {
-    let hole_color = Color32::from_rgb(58, 54, 46);
+    let hole_color = if flat {
+        Color32::BLACK
+    } else {
+        Color32::from_rgb(58, 54, 46)
+    };
     let g = &scene.board.geometry;
     let vias_on = scene.layer_visible(Slot::Vias);
     for p in scene
@@ -1512,7 +1578,7 @@ fn draw_holes(
         // darker towards the bottom.
         let (c, rs) = (view.to_screen(x, y), r * view.scale);
         shapes.push(Shape::circle_filled(c, rs, hole_color));
-        if rs > 2.5 {
+        if rs > 2.5 && !flat {
             shapes.push(Shape::circle_filled(
                 c,
                 rs * 0.78,

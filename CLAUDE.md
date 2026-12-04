@@ -265,6 +265,14 @@ Trace"). Gaps, in order; one commit each, on the branch:
    DiffPairsRouting in `rules::Resolver` (closed-form width on the
    layer's stack-up).
 
+14. (Done 2026-12-04, Hadi: "make the PCB view just like Allegro".)
+   Allegro look (`allegro.rs`, `Studio.allegro`, View menu,
+   `TRACE_LOOK=allegro`): flat colours on black (`scene::layer_color`,
+   my own palette, not Allegro's defaults), grid dots (display only, no
+   snap), F2/F6/F9/F10/F11/F12, Find pane (`scene::Find` in `pick`),
+   command line, Done/Oops/Cancel menu. Not yet: Allegro's Options and
+   Visibility panes, its colour dialog, strokes, a snap grid.
+
 Also queued (PCB and schematic):
 - Tracks follow a moved part (no long diagonals); push that moves arcs.
 - DRC: Height and Net Antennae rules.

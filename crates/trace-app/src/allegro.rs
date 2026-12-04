@@ -294,6 +294,175 @@ impl App {
     }
 }
 
+impl App {
+    /// The Options panel: the active command's settings, Allegro's way.
+    pub(crate) fn options_pane(&mut self, ui: &mut egui::Ui) {
+        let Some(scene) = &self.scene else {
+            ui.label(RichText::new("No board open.").weak());
+            return;
+        };
+        let tool = match self.tool {
+            Tool::Select => "Select",
+            Tool::Measure => "Measure",
+            Tool::Route => "Add connect (route)",
+            Tool::Tune => "Delay tune",
+            Tool::Text => "Add text",
+            Tool::Dimension => "Dimension",
+            Tool::Shape => "Shape",
+        };
+        ui.label(RichText::new(tool).strong());
+        // The active etch subclass.
+        let copper: Vec<(crate::scene::Slot, String)> = scene
+            .layers
+            .iter()
+            .filter(|l| matches!(l.slot, crate::scene::Slot::Copper(_)))
+            .map(|l| (l.slot, l.name.clone()))
+            .collect();
+        let current = copper
+            .iter()
+            .find(|(s, _)| *s == self.active)
+            .map(|(_, n)| n.clone())
+            .unwrap_or_default();
+        egui::Grid::new("allegro_options").num_columns(2).show(ui, |ui| {
+            ui.label("Etch");
+            egui::ComboBox::from_id_salt("opt_layer")
+                .selected_text(current)
+                .show_ui(ui, |ui| {
+                    for (slot, name) in &copper {
+                        ui.selectable_value(&mut self.active, *slot, name);
+                    }
+                });
+            ui.end_row();
+            if matches!(self.tool, Tool::Route) {
+                let r = &mut self.router;
+                ui.label("Line width");
+                ui.add(egui::DragValue::new(&mut r.width).speed(0.1).range(0.5..=500.0).suffix(" mil"));
+                ui.end_row();
+                ui.label("Clearance");
+                ui.add(egui::DragValue::new(&mut r.clearance).speed(0.1).range(0.0..=500.0).suffix(" mil"));
+                ui.end_row();
+                ui.label("Sizes from rules");
+                ui.checkbox(&mut r.rule_sizes, "")
+                    .on_hover_text("Each route starts at its net's width, clearance and via from the design rules");
+                ui.end_row();
+                ui.label("Corners");
+                egui::ComboBox::from_id_salt("opt_corner")
+                    .selected_text(r.corner.label())
+                    .show_ui(ui, |ui| {
+                        let mut c = trace_core::route::Corner::Line45;
+                        for _ in 0..5 {
+                            ui.selectable_value(&mut r.corner, c, c.label());
+                            c = c.next();
+                        }
+                    });
+                ui.end_row();
+                ui.label("Arc size");
+                ui.add(egui::Slider::new(&mut r.arc, 0.1..=1.0));
+                ui.end_row();
+                ui.label("Obstacles");
+                egui::ComboBox::from_id_salt("opt_mode")
+                    .selected_text(r.mode.label())
+                    .show_ui(ui, |ui| {
+                        for m in crate::router::Mode::ALL {
+                            ui.selectable_value(&mut r.mode, m, m.label());
+                        }
+                    });
+                ui.end_row();
+                ui.label("Through via");
+                ui.label(format!("{:.1} / {:.1} mil", r.via_d, r.via_hole));
+                ui.end_row();
+                ui.label("Pairs together");
+                ui.checkbox(&mut r.pairs, "");
+                ui.end_row();
+            }
+            ui.label("Grid dots");
+            ui.checkbox(&mut self.grid_dots, "F10");
+            ui.end_row();
+        });
+        if !matches!(self.tool, Tool::Route) {
+            ui.label(
+                RichText::new(
+                    "Add connect (X, or the command add connect) shows the routing options here.",
+                )
+                .weak()
+                .small(),
+            );
+        }
+    }
+
+    /// The Visibility panel: etch and pins per copper layer, and the rest.
+    pub(crate) fn visibility_pane(&mut self, ui: &mut egui::Ui) {
+        let Some(scene) = &mut self.scene else {
+            ui.label(RichText::new("No board open.").weak());
+            return;
+        };
+        let vis = &mut self.vis;
+        let toggle = |list: &mut Vec<u8>, i: u8, on: bool| {
+            list.retain(|&x| x != i);
+            if !on {
+                list.push(i);
+            }
+        };
+        ui.horizontal(|ui| {
+            if ui.button("All on").clicked() {
+                vis.etch_off.clear();
+                vis.pins_off.clear();
+                for l in scene.layers.iter_mut() {
+                    l.visible = true;
+                }
+            }
+            if ui.button("All off").clicked() {
+                for l in scene.layers.iter_mut() {
+                    l.visible = false;
+                }
+            }
+        });
+        egui::Grid::new("allegro_vis")
+            .num_columns(5)
+            .striped(true)
+            .show(ui, |ui| {
+                ui.label(RichText::new("Conductors").small().strong());
+                ui.label(RichText::new("Etch").small());
+                ui.label(RichText::new("Pin").small());
+                ui.label(RichText::new("All").small());
+                ui.label("");
+                ui.end_row();
+                for l in scene.layers.iter_mut() {
+                    let crate::scene::Slot::Copper(i) = l.slot else {
+                        continue;
+                    };
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                    ui.painter().rect_filled(
+                        rect,
+                        1.0,
+                        Color32::from_rgb(l.color[0], l.color[1], l.color[2]),
+                    );
+                    let mut etch = !vis.etch_off.contains(&i);
+                    let mut pin = !vis.pins_off.contains(&i);
+                    if ui.checkbox(&mut etch, "").changed() {
+                        toggle(&mut vis.etch_off, i, etch);
+                    }
+                    if ui.checkbox(&mut pin, "").changed() {
+                        toggle(&mut vis.pins_off, i, pin);
+                    }
+                    ui.checkbox(&mut l.visible, "");
+                    ui.label(&l.name);
+                    ui.end_row();
+                }
+            });
+        ui.separator();
+        for l in scene
+            .layers
+            .iter_mut()
+            .filter(|l| !matches!(l.slot, crate::scene::Slot::Copper(_)))
+        {
+            ui.checkbox(&mut l.visible, &l.name);
+        }
+        ui.checkbox(&mut self.drc.markers, "DRC markers");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

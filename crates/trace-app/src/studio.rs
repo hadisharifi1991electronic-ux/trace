@@ -25,10 +25,14 @@ pub enum Pane {
     Messages,
     /// What clicks on the board pick, as Allegro's Find panel.
     Find,
+    /// The active command's settings, as Allegro's Options panel.
+    Options,
+    /// Etch, pins, vias, DRC per layer, as Allegro's Visibility panel.
+    Visibility,
 }
 
 impl Pane {
-    pub const ALL: [Pane; 8] = [
+    pub const ALL: [Pane; 10] = [
         Pane::Projects,
         Pane::Navigator,
         Pane::Pcb,
@@ -37,6 +41,8 @@ impl Pane {
         Pane::Properties,
         Pane::Messages,
         Pane::Find,
+        Pane::Options,
+        Pane::Visibility,
     ];
 
     pub fn label(self) -> &'static str {
@@ -49,6 +55,8 @@ impl Pane {
             Pane::Properties => "Properties",
             Pane::Messages => "Messages",
             Pane::Find => "Find",
+            Pane::Options => "Options",
+            Pane::Visibility => "Visibility",
         }
     }
 
@@ -62,6 +70,8 @@ impl Pane {
             Pane::Properties => "What is selected, with its settings to change",
             Pane::Messages => "What Trace has said this session",
             Pane::Find => "What a click on the board picks: parts, pins, vias, tracks, pours (Allegro's Find)",
+            Pane::Options => "The active command's settings: layer, width, corners, obstacles, via (Allegro's Options)",
+            Pane::Visibility => "Etch and pins per layer, vias, pours, silk and DRC markers (Allegro's Visibility)",
         }
     }
 
@@ -75,6 +85,8 @@ impl Pane {
             Pane::Properties => "properties",
             Pane::Messages => "messages",
             Pane::Find => "find",
+            Pane::Options => "options",
+            Pane::Visibility => "visibility",
         }
     }
 
@@ -85,7 +97,9 @@ impl Pane {
     /// The dock it goes to when opened from the Panels menu.
     fn home_side(self) -> DockSide {
         match self {
-            Pane::Properties | Pane::Messages | Pane::Find => DockSide::Right,
+            Pane::Properties | Pane::Messages | Pane::Find | Pane::Options | Pane::Visibility => {
+                DockSide::Right
+            }
             _ => DockSide::Left,
         }
     }
@@ -163,7 +177,7 @@ impl Default for Studio {
             home_tab: true,
             mm: false,
             dark: true,
-            allegro: false,
+            allegro: true,
             log: Vec::new(),
             last_msg: None,
             last_modes: (false, false, false),

@@ -270,8 +270,13 @@ Trace"). Gaps, in order; one commit each, on the branch:
    `TRACE_LOOK=allegro`): flat colours on black (`scene::layer_color`,
    my own palette, not Allegro's defaults), grid dots (display only, no
    snap), F2/F6/F9/F10/F11/F12, Find pane (`scene::Find` in `pick`),
-   command line, Done/Oops/Cancel menu. Not yet: Allegro's Options and
-   Visibility panes, its colour dialog, strokes, a snap grid.
+   command line, Done/Oops/Cancel menu. Hadi (2026-12-04): "keep
+   features from Altium but only the PCB side make it like Allegro": the
+   Allegro look is the default (`Studio.allegro` true), the schematic
+   stays Altium's, all Altium tools and keys stay; Options and
+   Visibility panes (`scene::Vis`: etch/pins off per copper layer, in
+   `Scene::shows`), docked right once a session. Not yet: Allegro's
+   colour dialog, strokes, a snap grid.
 
 Also queued (PCB and schematic):
 - Tracks follow a moved part (no long diagonals); push that moves arcs.

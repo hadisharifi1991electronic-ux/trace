@@ -54,7 +54,11 @@ checker and simulator all read.
   board (pins moving between nets, renamed nets and parts, tracks and
   vias following their pads to a new net, parts added and removed) and
   carries them over in one undoable step; pours are poured again
-- work in the Allegro look (View → Allegro look): the board drawn flat
+- the PCB view works as Allegro does by default (View → Allegro look turns it
+  off; the schematic side stays as Altium's, and every Altium tool and key
+  still works on the board): Options (the active command's layer, width,
+  clearance, corners, obstacles, via), Find and Visibility (etch and pins
+  per layer, vias, pours, silk, DRC markers) panels on the right; the board drawn flat
   in solid colours on black with grid dots, Allegro's function keys (F2
   fit, F10 grid, F11/F12 zoom, F6 done, F9 cancel), Done/Oops/Cancel on
   the right-click menu while routing, a Find panel that sets what a click

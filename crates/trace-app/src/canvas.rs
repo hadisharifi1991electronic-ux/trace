@@ -178,6 +178,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let allegro = app.studio.allegro;
     if let Some(s) = app.scene.as_mut() {
         s.find = app.find;
+        s.vis = app.vis.clone();
         let n = s.copper_count;
         for l in &mut s.layers {
             l.color = crate::scene::layer_color(l.slot, n, allegro);
@@ -821,6 +822,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             .prims
             .iter()
             .filter(|p| p.slot == *slot && !(p.all_layers && p.slot != Slot::Vias))
+            .filter(|p| p.slot == Slot::Vias || scene.shows(p))
             .filter(|p| !matches!(p.source, Source::Track(t) if shoved_away.contains(&t)))
             .filter(|p| !matches!(p.source, Source::Via(v) if vias_away.contains(&v)))
             .filter(|p| !lifted(p))
@@ -856,6 +858,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 .prims
                 .iter()
                 .filter(|p: &&Prim| p.all_layers && p.slot != Slot::Vias && any_copper)
+                .filter(|p| scene.shows(p))
                 .filter(|p| !lifted(p) && overlaps(p.geom.bbox(), visible))
                 .map(|p| (&p.geom, th_color, 0.95 * dim))
                 .collect();

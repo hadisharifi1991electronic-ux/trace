@@ -151,6 +151,14 @@ impl Find {
     }
 }
 
+/// Allegro's Visibility subclasses per copper layer: etch (tracks, arcs
+/// and pours) and pins (pads), each off for the layers listed.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct Vis {
+    pub etch_off: Vec<u8>,
+    pub pins_off: Vec<u8>,
+}
+
 /// A layer's colour: Trace's own, or the Allegro look's solid colours on
 /// black (`copper` is the number of copper layers).
 pub fn layer_color(slot: Slot, copper: u8, allegro: bool) -> [u8; 3] {
@@ -223,6 +231,8 @@ pub struct Scene {
     pub import: Option<ImportInfo>,
     /// What clicks pick (set from the app's Find panel each frame).
     pub find: Find,
+    /// Etch and pins hidden per layer (the Visibility panel).
+    pub vis: Vis,
 }
 
 pub struct ImportInfo {
@@ -581,6 +591,7 @@ impl Scene {
             body_tris,
             import: None,
             find: Find::default(),
+            vis: Vis::default(),
             board,
             prims,
             layers,
@@ -609,17 +620,27 @@ impl Scene {
             return false;
         }
         if p.all_layers && p.slot != Slot::Vias {
-            return self
-                .layers
-                .iter()
-                .any(|l| matches!(l.slot, Slot::Copper(_)) && l.visible);
+            return self.layers.iter().any(|l| {
+                matches!(l.slot, Slot::Copper(i) if !self.vis.pins_off.contains(&i)) && l.visible
+            });
+        }
+        if let Slot::Copper(i) = p.slot {
+            let off = match p.source {
+                Source::Pad(_) => &self.vis.pins_off,
+                _ => &self.vis.etch_off,
+            };
+            if off.contains(&i) {
+                return false;
+            }
         }
         self.layer_visible(p.slot)
     }
 
     /// Whether a pour shows with the current layer settings.
     pub fn fill_shows(&self, f: &Fill) -> bool {
-        self.layer_visible(Slot::Pours) && self.layer_visible(f.slot)
+        self.layer_visible(Slot::Pours)
+            && self.layer_visible(f.slot)
+            && !matches!(f.slot, Slot::Copper(i) if self.vis.etch_off.contains(&i))
     }
 
     /// A visible pour containing a point: on the active layer only, or on

@@ -180,6 +180,10 @@ pub struct App {
     menu_at: Option<[f32; 2]>,
     /// What clicks on the board pick (the Find panel).
     find: scene::Find,
+    /// Etch and pins hidden per layer (the Visibility panel).
+    vis: scene::Vis,
+    /// The Allegro panels were put in the right dock this session.
+    allegro_docked: bool,
     /// Grid dots on the board (F10 in the Allegro look).
     grid_dots: bool,
     /// The command line (Allegro look): what is typed, and a point it
@@ -308,6 +312,8 @@ impl App {
             menu_at: None,
             find: scene::Find::default(),
             grid_dots: true,
+            vis: scene::Vis::default(),
+            allegro_docked: false,
             cmd: allegro::Cmd::default(),
             cm: cm::Cm::new(cc.storage.and_then(|s| s.get_string(cm::STORE_KEY))),
             imp: imp::Imp::new(cc.storage.and_then(|s| s.get_string(imp::STORE_KEY))),
@@ -3654,6 +3660,18 @@ impl eframe::App for App {
                         .inner_margin(egui::Margin::symmetric(6.0, 3.0)),
                 )
                 .show(ctx, |ui| self.layer_tabs(ui));
+        }
+        // The PCB side is Allegro's: Options, Find and Visibility on the
+        // right, put there once a session (closing them keeps them closed).
+        if board2d && self.studio.allegro && !self.allegro_docked {
+            self.allegro_docked = true;
+            for p in [
+                studio::Pane::Visibility,
+                studio::Pane::Find,
+                studio::Pane::Options,
+            ] {
+                self.studio.show(p);
+            }
         }
         if board2d && self.studio.allegro {
             egui::TopBottomPanel::bottom("command_line")

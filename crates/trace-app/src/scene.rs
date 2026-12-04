@@ -96,7 +96,7 @@ impl Geom {
 }
 
 /// The board item a primitive was drawn from.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Source {
     Track(usize),
     Arc(usize),

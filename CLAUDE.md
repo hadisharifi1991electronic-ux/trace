@@ -278,6 +278,16 @@ Trace"). Gaps, in order; one commit each, on the branch:
    `Scene::shows`), docked right once a session. Not yet: Allegro's
    colour dialog, strokes, a snap grid.
 
+15. (Done 2026-12-04, Hadi: "make the DRC like Altium".) `drc.rs`:
+   Design Rule Checker dialog (Online/Batch per `drc::Kind`, stop at N =
+   500, HTML report via a save dialog: `report_html`), Rules and
+   Violations panel (class / rule / violations), Reset Error Markers,
+   green violation overlay (`drc::OVERLAY`) on the items' prims, ring and
+   found/need text at the gap. TRACE_OPEN=drc[:dialog]. The core check
+   still runs every kind (CORE_LIMIT 20000), filtered afterwards. On the
+   SDR card copy it lists 374 shorts and 126 clearance violations: not
+   looked into yet (unnamed N5347_* nets touching pads).
+
 Also queued (PCB and schematic):
 - Tracks follow a moved part (no long diagonals); push that moves arcs.
 - DRC: Height and Net Antennae rules.

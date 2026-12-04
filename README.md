@@ -54,6 +54,14 @@ checker and simulator all read.
   board (pins moving between nets, renamed nets and parts, tracks and
   vias following their pads to a new net, parts added and removed) and
   carries them over in one undoable step; pours are poured again
+- check design rules as Altium does: Tools → Design Rule Check… opens the
+  Design Rule Checker (each rule kind on or off for Online DRC and for a
+  batch run, stop after N violations, default 500, an HTML Design Rule
+  Verification Report), Tools → Rules and Violations (D) the panel under
+  the board (rule classes, the rules of a class, their violations; a click
+  zooms there), Tools → Reset Error Markers. On the board the objects in
+  violation are overlaid in green, with a ring at the gap and what was
+  found against what the rule asks
 - the PCB view works as Allegro does by default (View → Allegro look turns it
   off; the schematic side stays as Altium's, and every Altium tool and key
   still works on the board): Options (the active command's layer, width,

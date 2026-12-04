@@ -1238,13 +1238,62 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
     app.overlays.draw(&mut shapes, &painter, view);
 
-    // Design rule violations on the layers shown: an X in the colour of
-    // its kind, the one picked in the list larger.
-    if app.drc.markers {
-        for (i, v) in app.drc.list.iter().enumerate() {
-            if v.layer
+    // Design rule violations, as Altium shows them: the objects in
+    // violation overlaid in green, and at each violation a detail ring with
+    // what was found against what the rule asks, once zoomed in.
+    if app.drc.markers && !app.drc.list.is_empty() {
+        use trace_core::drc::Item;
+        let shown = |v: &trace_core::drc::Violation| {
+            !v.layer
                 .is_some_and(|l| !scene.layer_visible(Slot::Copper(l)))
+        };
+        let mut sources: std::collections::HashSet<Source> = Default::default();
+        let mut parts: std::collections::HashSet<u32> = Default::default();
+        for v in app.drc.list.iter().filter(|v| shown(v)) {
+            for it in v.items.iter().flatten() {
+                match *it {
+                    Item::Track(i) => {
+                        sources.insert(Source::Track(i));
+                    }
+                    Item::Arc(i) => {
+                        sources.insert(Source::Arc(i));
+                    }
+                    Item::Via(i) => {
+                        sources.insert(Source::Via(i));
+                    }
+                    Item::Pad(i) => {
+                        sources.insert(Source::Pad(i));
+                    }
+                    Item::Part(c) => {
+                        parts.insert(c as u32);
+                    }
+                    Item::Polygon(_) | Item::Area(_) => {}
+                }
+            }
+        }
+        let fill = Color32::from_rgba_unmultiplied(0, 255, 0, 120);
+        let edge = Stroke::new(1.0_f32, crate::drc::OVERLAY);
+        for p in scene.prims.iter() {
+            let hit =
+                sources.contains(&p.source) || p.component.is_some_and(|c| parts.contains(&c));
+            if !hit
+                || !overlaps(p.geom.bbox(), visible)
+                || !(scene.shows(p) || p.slot == Slot::Vias)
             {
+                continue;
+            }
+            draw(&mut shapes, &view, &p.geom, fill);
+            if let Geom::Circle { x, y, r } = p.geom {
+                shapes.push(Shape::circle_stroke(
+                    view.to_screen(x, y),
+                    r * view.scale,
+                    edge,
+                ));
+            }
+        }
+        let font = egui::FontId::monospace(11.0);
+        for (i, v) in app.drc.list.iter().enumerate() {
+            if !shown(v) {
                 continue;
             }
             let p = view.to_screen(v.at[0] as f32, v.at[1] as f32);
@@ -1252,19 +1301,46 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 continue;
             }
             let big = app.drc.current == Some(i);
-            let r = if big { 9.0 } else { 5.0 };
-            let st = Stroke::new(
-                if big { 2.5_f32 } else { 1.8_f32 },
-                crate::drc::color(v.kind),
-            );
-            shapes.push(Shape::line_segment(
-                [p + egui::vec2(-r, -r), p + egui::vec2(r, r)],
-                st,
-            ));
-            shapes.push(Shape::line_segment(
-                [p + egui::vec2(-r, r), p + egui::vec2(r, -r)],
-                st,
-            ));
+            let c = crate::drc::color(v.kind);
+            let has_items = v.items.iter().any(|it| {
+                matches!(
+                    it,
+                    Some(
+                        Item::Track(_) | Item::Arc(_) | Item::Via(_) | Item::Pad(_) | Item::Part(_)
+                    )
+                )
+            });
+            if has_items {
+                // The gap: a ring at the closest point, with the numbers.
+                let r = if big { 9.0 } else { 5.0 };
+                shapes.push(Shape::circle_stroke(
+                    p,
+                    r,
+                    Stroke::new(if big { 2.5_f32 } else { 1.5_f32 }, c),
+                ));
+                if (view.scale > 1.0 || big) && v.need > 0.0 {
+                    shapes.push(Shape::text(
+                        &ui.fonts(|f| f.clone()),
+                        p + egui::vec2(r + 3.0, -r - 3.0),
+                        egui::Align2::LEFT_BOTTOM,
+                        format!("{:.2} < {:.2} mil", v.found, v.need),
+                        font.clone(),
+                        c,
+                    ));
+                }
+            } else {
+                // Nothing to overlay (an unrouted net, a pour): an X.
+                let r = if big { 9.0 } else { 5.0 };
+                let st = Stroke::new(if big { 2.5_f32 } else { 1.8_f32 }, c);
+                shapes.push(Shape::line_segment(
+                    [p + egui::vec2(-r, -r), p + egui::vec2(r, r)],
+                    st,
+                ));
+                shapes.push(Shape::line_segment(
+                    [p + egui::vec2(-r, r), p + egui::vec2(r, -r)],
+                    st,
+                ));
+            }
         }
     }
     if let Some([x, y]) = app.marker {

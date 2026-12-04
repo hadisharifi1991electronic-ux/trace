@@ -598,8 +598,26 @@ impl App {
     }
 
     fn tools_menu(&mut self, ui: &mut egui::Ui, has: bool) {
-        if item(ui, has, "Design Rule Check…", "D", "Clearance, shorts, width, unrouted nets, manufacturing and SI checks, live as you edit") {
+        if item(ui, has, "Design Rule Check…", "", "Altium's Design Rule Checker: which rules run online and in a batch run, the report, Run Design Rule Check") {
+            self.drc.dialog = true;
+        }
+        if item(
+            ui,
+            has,
+            "Rules and Violations",
+            "D",
+            "The violations by rule class and rule; click one to zoom there",
+        ) {
             self.drc.open = true;
+        }
+        if item(
+            ui,
+            has,
+            "Reset Error Markers",
+            "",
+            "Clear the violations shown until the next check",
+        ) {
+            self.drc.reset_markers();
         }
         if item(
             ui,

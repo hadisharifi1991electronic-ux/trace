@@ -490,6 +490,11 @@ impl App {
                     app.needs_fit = false;
                     app.focus = Some(Focus::Point([x, y], s));
                 }
+            } else if let Some(rest) = w.strip_prefix("drc") {
+                // drc[:dialog]: the Rules and Violations panel (and the
+                // checker dialog).
+                app.drc.open = true;
+                app.drc.dialog = rest == ":dialog";
             } else if w == "imp" {
                 // The layer stack and impedance window.
                 app.imp.open = true;
@@ -3632,9 +3637,19 @@ impl eframe::App for App {
         }
         if !self.mode_sch && !self.mode_fp {
             let hit = match &self.scene {
-                Some(scene) if self.drc.open => {
-                    let lengths = self.cm.failures(&scene.board);
-                    self.drc.show(ctx, &scene.board, &lengths)
+                Some(scene) if self.drc.open || self.drc.dialog => {
+                    let lengths = if self.drc.open {
+                        self.cm.failures(&scene.board)
+                    } else {
+                        Vec::new()
+                    };
+                    let stem = scene
+                        .path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "board".into());
+                    let report = Some(PathBuf::from(format!("{stem} - DRC.html")));
+                    self.drc.show(ctx, &scene.board, &lengths, report)
                 }
                 _ => None,
             };

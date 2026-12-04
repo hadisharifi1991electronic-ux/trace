@@ -62,6 +62,10 @@ checker and simulator all read.
   zooms there), Tools → Reset Error Markers. On the board the objects in
   violation are overlaid in green, with a ring at the gap and what was
   found against what the rule asks
+- see clearances while moving a part, as in Altium: the part's
+  ComponentClearance zone (green, red when another part is too close,
+  with the gap against the rule) and each pad's copper clearance (red
+  with the copper of another net that comes inside it)
 - the PCB view works as Allegro does by default (View → Allegro look turns it
   off; the schematic side stays as Altium's, and every Altium tool and key
   still works on the board): Options (the active command's layer, width,

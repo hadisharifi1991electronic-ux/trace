@@ -673,6 +673,21 @@ impl Scene {
         p.slot == active || p.slot == Slot::Vias || p.all_layers
     }
 
+    /// Primitives whose grid cells meet the box `b` (each once).
+    pub fn near(&self, b: [f32; 4]) -> Vec<usize> {
+        let mut out: Vec<usize> = Vec::new();
+        for gx in (b[0] / CELL).floor() as i32..=(b[2] / CELL).floor() as i32 {
+            for gy in (b[1] / CELL).floor() as i32..=(b[3] / CELL).floor() as i32 {
+                if let Some(list) = self.grid.get(&(gx, gy)) {
+                    out.extend(list);
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     /// The primitive under a board point, on the active layer only or on
     /// any other visible layer. Copper the point is inside of beats copper
     /// merely near it; part pads win ties so a click can select the part.

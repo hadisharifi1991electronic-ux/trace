@@ -946,6 +946,48 @@ fn parts(board: &Board, info: &NetInfo, out: &mut Vec<Violation>) {
     }
 }
 
+/// What part `index` must keep from the other parts under the board's
+/// ComponentClearance rules, for showing while it is moved: every part's
+/// outline (the rectangle round its pads, turned with it) and side, and
+/// the gap the rule asks between `index` and each part, with whether the
+/// rule holds across the two sides. `None` when the board has no such
+/// rule.
+#[derive(Clone, Debug)]
+pub struct PartRoom {
+    pub outlines: Vec<Option<(crate::Side, Vec<P>)>>,
+    pub need: Vec<Option<(f64, bool)>>,
+}
+
+pub fn part_room(board: &Board, index: usize) -> Option<PartRoom> {
+    let info = NetInfo::new(board);
+    let mut rules = Rules::new(board, &info, "ComponentClearance");
+    if rules.list.is_empty() {
+        return None;
+    }
+    let outlines = part_outlines(board);
+    let wa = (None, Obj::Part, Some(index as u32));
+    let need = (0..outlines.len())
+        .map(|j| {
+            if j == index || outlines[j].is_none() {
+                return None;
+            }
+            let wb = (None, Obj::Part, Some(j as u32));
+            let list = rules.deciding(|s, r| s.pair(r, wa, wb));
+            let &r = list.last()?;
+            let gap = rules.mil(r, "GAP")?;
+            let all = param(rules.list[r], "LAYERKIND")
+                .is_some_and(|v| v.eq_ignore_ascii_case("AllLayers"));
+            (gap > 0.0).then_some((gap, all))
+        })
+        .collect();
+    Some(PartRoom { outlines, need })
+}
+
+/// The gap between two closed outlines, mil (negative when they overlap).
+pub fn outline_gap(a: &[P], b: &[P]) -> f64 {
+    shape_gap(&Shape::Poly(a.to_vec()), &Shape::Poly(b.to_vec()))
+}
+
 /// The heights (mm) a part's Height rule allows, and the rule's name.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeightRule {
@@ -1659,5 +1701,13 @@ mod tests {
             describe(&b, &v[0]),
             "Parts R1 and R2 are 5.00 mil apart, need 10.00 (ComponentClearance3)"
         );
+        // What the app shows while R1 or J1 is moved: the same gaps.
+        let room = part_room(&b, 1).unwrap();
+        assert_eq!(room.need[2], Some((10.0, false)));
+        assert_eq!(room.need[3], None, "the washer may touch");
+        let outline = |i: usize| room.outlines[i].as_ref().unwrap().1.clone();
+        assert!((outline_gap(&outline(1), &outline(2)) - 5.0).abs() < 1e-6);
+        let room = part_room(&b, 7).unwrap();
+        assert_eq!(room.need[8], Some((30.0, false)));
     }
 }

@@ -873,7 +873,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
 
     if let Some(m) = moving {
-        draw_moving(&mut shapes, scene, &view, m);
+        draw_moving(&mut shapes, scene, &view, m, &ui.fonts(|f| f.clone()));
     }
 
     // Selected net on top, in white with a dark edge, over a veil that
@@ -2303,7 +2303,13 @@ fn tune_preview(
 
 /// The part being dragged where it will go, the tracks that stretch to
 /// it, and its ratsnest.
-fn draw_moving(shapes: &mut Vec<Shape>, scene: &Scene, view: &View, m: &crate::placing::Moving) {
+fn draw_moving(
+    shapes: &mut Vec<Shape>,
+    scene: &Scene,
+    view: &View,
+    m: &crate::placing::Moving,
+    fonts: &egui::epaint::Fonts,
+) {
     let board = &scene.board;
     let t = m.transform(board);
     let color_of = |slot: Slot| -> Option<Color32> {
@@ -2349,6 +2355,7 @@ fn draw_moving(shapes: &mut Vec<Shape>, scene: &Scene, view: &View, m: &crate::p
             draw(shapes, view, &geom, c);
         }
     }
+    draw_clearance(shapes, scene, view, m, &t, fonts);
     for (_, tr) in m.stretched(board) {
         let LayerRef::Copper(l) = tr.layer else {
             continue;
@@ -2373,6 +2380,226 @@ fn draw_moving(shapes: &mut Vec<Shape>, scene: &Scene, view: &View, m: &crate::p
             ],
             rats,
         ));
+    }
+}
+
+/// A closed outline moved out by `d` on every side (mitred corners; the
+/// outline runs either way round).
+fn offset(pts: &[[f64; 2]], d: f64) -> Vec<[f64; 2]> {
+    let n = pts.len();
+    let area: f64 = (0..n)
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % n]);
+            a[0] * b[1] - b[0] * a[1]
+        })
+        .sum();
+    let sign = if area >= 0.0 { 1.0 } else { -1.0 };
+    let normal = |a: [f64; 2], b: [f64; 2]| {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let l = dx.hypot(dy).max(1e-9);
+        [sign * dy / l, -sign * dx / l]
+    };
+    (0..n)
+        .map(|i| {
+            let (p, c, q) = (pts[(i + n - 1) % n], pts[i], pts[(i + 1) % n]);
+            let (n1, n2) = (normal(p, c), normal(c, q));
+            let m = [n1[0] + n2[0], n1[1] + n2[1]];
+            let dot = 1.0 + n1[0] * n2[0] + n1[1] * n2[1];
+            let k = if dot > 1e-6 { d / dot } else { d };
+            [c[0] + m[0] * k, c[1] + m[1] * k]
+        })
+        .collect()
+}
+
+/// Points round the edge of a shape (and its middle), for a quick
+/// overlap test.
+fn samples(g: &Geom) -> Vec<[f32; 2]> {
+    let mut out = Vec::with_capacity(18);
+    match *g {
+        Geom::Circle { x, y, r } => {
+            out.push([x, y]);
+            for k in 0..16 {
+                let a = k as f32 * std::f32::consts::TAU / 16.0;
+                out.push([x + r * a.cos(), y + r * a.sin()]);
+            }
+        }
+        Geom::Rect { x, y, sx, sy, rot } => {
+            out.push([x, y]);
+            let (s, c) = rot.to_radians().sin_cos();
+            for k in 0..16 {
+                let t = k as f32 / 4.0;
+                let (u, v) = match k / 4 {
+                    0 => (-0.5 + t.fract(), -0.5),
+                    1 => (0.5, -0.5 + t.fract()),
+                    2 => (0.5 - t.fract(), 0.5),
+                    _ => (-0.5, 0.5 - t.fract()),
+                };
+                let (u, v) = (u * sx, v * sy);
+                out.push([x + u * c - v * s, y + u * s + v * c]);
+            }
+        }
+        Geom::Seg { x1, y1, x2, y2, w } => {
+            let (dx, dy) = (x2 - x1, y2 - y1);
+            let l = dx.hypot(dy).max(1e-6);
+            let (nx, ny) = (-dy / l * w / 2.0, dx / l * w / 2.0);
+            for k in 0..=4 {
+                let t = k as f32 / 4.0;
+                let (cx, cy) = (x1 + dx * t, y1 + dy * t);
+                out.extend([[cx, cy], [cx + nx, cy + ny], [cx - nx, cy - ny]]);
+            }
+        }
+    }
+    out
+}
+
+/// The clearance round a part being moved, as Altium shows it: the part's
+/// ComponentClearance zone (red where another part comes too close, with
+/// the gap), and each pad's copper clearance (red where copper of another
+/// net is inside it).
+fn draw_clearance(
+    shapes: &mut Vec<Shape>,
+    scene: &Scene,
+    view: &View,
+    m: &crate::placing::Moving,
+    t: &trace_core::place::Move,
+    fonts: &egui::epaint::Fonts,
+) {
+    let ok_fill = Color32::from_rgba_unmultiplied(80, 220, 120, 28);
+    let ok_edge = Color32::from_rgba_unmultiplied(80, 220, 120, 170);
+    let bad_fill = Color32::from_rgba_unmultiplied(255, 50, 50, 70);
+    let bad_edge = Color32::from_rgb(255, 70, 70);
+    let to_screen = |q: &[f64; 2]| view.to_screen(q[0] as f32, q[1] as f32);
+    let font = egui::FontId::monospace(11.0);
+    let visible = view.visible();
+
+    // Part to part.
+    if let Some(room) = &m.room {
+        if let Some(Some((side, outline))) = room.outlines.get(m.index) {
+            let side = if t.flips() {
+                match side {
+                    trace_core::Side::Top => trace_core::Side::Bottom,
+                    trace_core::Side::Bottom => trace_core::Side::Top,
+                }
+            } else {
+                *side
+            };
+            let mine: Vec<[f64; 2]> = outline.iter().map(|&q| t.xy(q)).collect();
+            let most = room.need.iter().flatten().map(|n| n.0).fold(0.0, f64::max);
+            let mut hit = false;
+            for (j, need) in room.need.iter().enumerate() {
+                let (Some((gap_need, all)), Some(Some((s2, other)))) = (need, room.outlines.get(j))
+                else {
+                    continue;
+                };
+                if *s2 != side && !all {
+                    continue;
+                }
+                let gap = trace_core::drc::outline_gap(&mine, other);
+                if gap > gap_need + most.max(10.0) * 2.0 {
+                    continue;
+                }
+                let pts: Vec<Pos2> = other.iter().map(to_screen).collect();
+                if gap < gap_need - 0.01 {
+                    hit = true;
+                    shapes.push(Shape::convex_polygon(
+                        pts,
+                        bad_fill,
+                        Stroke::new(1.5_f32, bad_edge),
+                    ));
+                    let c = other
+                        .iter()
+                        .fold([0.0, 0.0], |a, q| [a[0] + q[0], a[1] + q[1]]);
+                    let c = [c[0] / other.len() as f64, c[1] / other.len() as f64];
+                    shapes.push(Shape::text(
+                        fonts,
+                        to_screen(&c),
+                        egui::Align2::CENTER_CENTER,
+                        format!("{:.1} < {:.1}", gap.max(0.0), gap_need),
+                        font.clone(),
+                        Color32::WHITE,
+                    ));
+                } else {
+                    shapes.push(Shape::closed_line(pts, Stroke::new(1.0_f32, ok_edge)));
+                }
+            }
+            if most > 0.0 {
+                let zone: Vec<Pos2> = offset(&mine, most).iter().map(to_screen).collect();
+                let (f, e) = if hit {
+                    (bad_fill, bad_edge)
+                } else {
+                    (ok_fill, ok_edge)
+                };
+                shapes.push(Shape::convex_polygon(zone, f, Stroke::new(1.5_f32, e)));
+            }
+        }
+    }
+
+    // Copper: each pad grown by its clearance, red where other copper is
+    // inside. Skipped when the clearance is under a pixel or two.
+    let at = |x: f32, y: f32| {
+        let q = t.xy([x as f64, y as f64]);
+        (q[0] as f32, q[1] as f32)
+    };
+    for p in scene
+        .prims
+        .iter()
+        .filter(|p| p.component == Some(m.index as u32))
+    {
+        let Source::Pad(pi) = p.source else { continue };
+        let c = m.pad_gap.get(&pi).copied().unwrap_or(0.0) as f32;
+        if c * view.scale < 1.5 {
+            continue;
+        }
+        let g = match p.geom {
+            Geom::Circle { x, y, r } => {
+                let (x, y) = at(x, y);
+                Geom::Circle { x, y, r }
+            }
+            Geom::Rect { x, y, sx, sy, rot } => {
+                let (x, y) = at(x, y);
+                Geom::Rect {
+                    x,
+                    y,
+                    sx,
+                    sy,
+                    rot: t.angle(rot as f64) as f32,
+                }
+            }
+            Geom::Seg { x1, y1, x2, y2, w } => {
+                let ((x1, y1), (x2, y2)) = (at(x1, y1), at(x2, y2));
+                Geom::Seg { x1, y1, x2, y2, w }
+            }
+        };
+        let halo = grow(&g, c);
+        let b = halo.bbox();
+        if !overlaps(b, visible) {
+            continue;
+        }
+        let slot = match p.slot {
+            Slot::Copper(i) => Slot::Copper(t.copper(i)),
+            s => s,
+        };
+        let ring = samples(&halo);
+        let mut bad = false;
+        for qi in scene.near(b) {
+            let q = &scene.prims[qi];
+            if q.component == Some(m.index as u32)
+                || (q.net.is_some() && q.net == p.net)
+                || !(p.all_layers || q.all_layers || q.slot == slot || q.slot == Slot::Vias)
+                || !scene.shows(q) && q.slot != Slot::Vias
+            {
+                continue;
+            }
+            let inside = ring.iter().any(|s| q.geom.distance(s[0], s[1]) < 0.0)
+                || samples(&q.geom)
+                    .iter()
+                    .any(|s| halo.distance(s[0], s[1]) < 0.0);
+            if inside {
+                bad = true;
+                draw(shapes, view, &q.geom, bad_fill);
+            }
+        }
+        draw(shapes, view, &halo, if bad { bad_fill } else { ok_fill });
     }
 }
 

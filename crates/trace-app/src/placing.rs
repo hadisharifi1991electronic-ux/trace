@@ -29,6 +29,11 @@ pub struct Moving {
     /// A part just placed from a library: it follows the cursor without a
     /// button held, a click drops it and Escape takes it away again.
     pub floating: bool,
+    /// What the part must keep from other parts (ComponentClearance), and
+    /// each of its pads' copper clearance, for the halo drawn while it
+    /// moves.
+    pub room: Option<trace_core::drc::PartRoom>,
+    pub pad_gap: HashMap<usize, f64>,
 }
 
 /// Whether pad `p` has copper on copper layer `l`.
@@ -86,6 +91,19 @@ impl Moving {
                 add(t.net, xy(t.end));
             }
         }
+        // Each pad's clearance: its net's Clearance rule, else the board's.
+        let resolver = trace_core::rules::Resolver::new(board);
+        let fallback = trace_core::route::board_clearance(board);
+        let pad_gap = pads
+            .iter()
+            .map(|&i| {
+                let c = g.pads[i]
+                    .net
+                    .and_then(|n| resolver.clearance(n))
+                    .map_or(fallback, |c| c.0);
+                (i, c)
+            })
+            .collect();
         Some(Moving {
             index,
             from,
@@ -94,6 +112,8 @@ impl Moving {
             ends,
             targets,
             floating: false,
+            room: trace_core::drc::part_room(board, index),
+            pad_gap,
         })
     }
 

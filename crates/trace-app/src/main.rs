@@ -242,6 +242,9 @@ pub struct App {
     swap: swapwin::SwapWindow,
     /// The part being dragged.
     moving: Option<placing::Moving>,
+    /// `TRACE_OPEN=move:REF,dx,dy,scale`: a part to pick up once the board
+    /// is open, moved by (dx, dy) mil (for screenshots of the clearance halo).
+    open_move: Option<(String, f64, f64, f32)>,
     /// The next board edit joins the last step (a part placed then dropped).
     join_next: bool,
     /// Layers (from 1) of a via span being added in the route bar.
@@ -363,6 +366,7 @@ impl App {
             fan: fanwin::FanoutWindow::default(),
             swap: swapwin::SwapWindow::default(),
             moving: None,
+            open_move: None,
             join_next: false,
             new_span: (1, 2),
             edit: editing::Editing::default(),
@@ -477,6 +481,13 @@ impl App {
                     if let (Ok(x), Ok(y), Ok(s)) = (x.parse(), y.parse(), s.parse()) {
                         app.needs_fit = false;
                         app.focus = Some(Focus::Point([x, y], s));
+                    }
+                }
+            } else if let Some(rest) = w.strip_prefix("move:") {
+                let v: Vec<&str> = rest.split(',').collect();
+                if let [r, dx, dy, sc] = v[..] {
+                    if let (Ok(dx), Ok(dy), Ok(sc)) = (dx.parse(), dy.parse(), sc.parse()) {
+                        app.open_move = Some((r.to_string(), dx, dy, sc));
                     }
                 }
             } else if let Some(rest) = w.strip_prefix("at:") {
@@ -3168,6 +3179,22 @@ impl eframe::App for App {
             }
         }
         self.apply_single();
+        if let (Some(scene), Some(_)) = (&self.scene, &self.open_move) {
+            let (r, dx, dy, sc) = self.open_move.take().unwrap();
+            let b = &scene.board;
+            if let Some(i) = b.components.iter().position(|c| c.designator == r) {
+                if let Some(p) = trace_core::place::Placement::of(b, i) {
+                    let at = [p.x.mil(), p.y.mil()];
+                    self.moving = placing::Moving::start(b, i, at).map(|mut m| {
+                        m.follow([at[0] + dx, at[1] + dy]);
+                        m.floating = true;
+                        m
+                    });
+                    self.needs_fit = false;
+                    self.focus = Some(Focus::Point([(at[0] + dx) as f32, (at[1] + dy) as f32], sc));
+                }
+            }
+        }
         // Keys while dragging a part, as in Altium: Space turns it, L flips
         // it to the other side, Escape puts it back.
         if self.moving.is_some() {

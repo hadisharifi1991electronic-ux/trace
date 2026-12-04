@@ -288,6 +288,15 @@ Trace"). Gaps, in order; one commit each, on the branch:
    SDR card copy it lists 374 shorts and 126 clearance violations: not
    looked into yet (unnamed N5347_* nets touching pads).
 
+16. (Done 2026-12-04, Hadi: "when a clearance is set and I move a part,
+   highlight the clearance round it".) While a part is dragged
+   (`canvas::draw_clearance`): its ComponentClearance zone (outline
+   mitred out by the largest gap; `drc::part_room`, `drc::outline_gap`),
+   red with the other part and "gap < need" when closer than the rule;
+   each pad grown by its net's Clearance rule (`Moving.pad_gap`), red with
+   other-net copper inside it (`Scene::near`, 16-point samples, so an
+   approximation). TRACE_OPEN=move:REF,dx,dy,scale for screenshots.
+
 Also queued (PCB and schematic):
 - Tracks follow a moved part (no long diagonals); push that moves arcs.
 - DRC: Height and Net Antennae rules.

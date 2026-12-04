@@ -38,7 +38,7 @@ fn touches(w: &[Pt], p: Pt) -> bool {
 
 /// What hangs on the spot `tip`: wires followed from it, the tags on
 /// them, and whether it reaches a pin of anything but these pins.
-fn island(d: &Drawing, tip: Pt, mine: &[usize]) -> (Vec<usize>, Vec<usize>, bool) {
+pub(crate) fn island(d: &Drawing, tip: Pt, mine: &[usize]) -> (Vec<usize>, Vec<usize>, bool) {
     let mut pts = vec![tip];
     let mut wires: Vec<usize> = Vec::new();
     let mut k = 0;

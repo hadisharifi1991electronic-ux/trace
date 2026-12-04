@@ -14,6 +14,9 @@
 //!   symbols, longer pins, stacked pins drawn once; one- and two-pin parts
 //!   lose their pin names and numbers; ports fit their names (`sch_tidy`).
 //! - `movetext SHEET DX DY | TEXT`: move free texts reading TEXT.
+//! - `attach REF...` or `attach *`: wire resistors, capacitors and
+//!   inductors joined to an IC pin only by a label beside that pin, where
+//!   there is room (`sch_attach`).
 
 use crate::sch_select::SchSel;
 use crate::{SchFile, Sheet};
@@ -261,6 +264,14 @@ pub fn run(file: &mut SchFile, script: &str) -> Result<Vec<String>, String> {
                     }
                 }
                 log.push(format!("{n} symbols tidied, {ports} ports widened"));
+            }
+            "attach" => {
+                let only: Vec<&str> = args.iter().copied().filter(|a| *a != "*").collect();
+                let mut n = 0;
+                for sv in file.sheets.iter_mut() {
+                    n += crate::sch_attach::attach(&mut sv.sheet.drawing, &only);
+                }
+                log.push(format!("{n} parts wired to their pins"));
             }
             "movetext" => {
                 let rest = line.split_once('|').map(|x| x.1.trim()).unwrap_or("");

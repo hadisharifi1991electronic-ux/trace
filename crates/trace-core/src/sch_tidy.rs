@@ -210,13 +210,17 @@ pub fn tidy_part(d: &mut Drawing, i: usize) -> bool {
     // on a pin is redrawn there as a bar with its name outward (the
     // vertical arrows on a 100 mil pitch run into each other).
     let mut stubs: Vec<usize> = Vec::new();
+    let mut reach = 0.0f64;
     let mut bars: Vec<(usize, Pt, bool)> = Vec::new();
     for (&(is_left, x, y), pins) in &spots {
         let old = [x as f64, y as f64];
+        // Each pin keeps its own length, so its end stays on the wire.
+        let len = (old[0] - d.pins[pins[0]].base[0]).abs().max(100.0);
+        reach = reach.max(len);
         let new = if is_left {
-            [left - PIN, old[1]]
+            [left - len, old[1]]
         } else {
-            [right + PIN, old[1]]
+            [right + len, old[1]]
         };
         for &j in pins {
             d.pins[j].at = new;
@@ -243,7 +247,7 @@ pub fn tidy_part(d: &mut Drawing, i: usize) -> bool {
             bars.push((tags[0], new, is_left));
         } else if foreign || (wires.is_empty() && tags.is_empty()) {
             if foreign {
-                d.wires.push(vec![new, old]);
+                d.add_wire(vec![new, old]);
             }
         } else {
             let xf = Xf::Shift([new[0] - old[0], 0.0]);
@@ -380,8 +384,8 @@ pub fn tidy_part(d: &mut Drawing, i: usize) -> bool {
             .push(text([(p.base[0] + p.at[0]) / 2.0, y + 8.0], num, NUM, 1));
     }
     if let Some(q) = d.parts.get_mut(i) {
-        q.min[0] = q.min[0].min(left - PIN);
-        q.max[0] = q.max[0].max(right + PIN);
+        q.min[0] = q.min[0].min(left - reach);
+        q.max[0] = q.max[0].max(right + reach);
     }
     d.connect();
     true
@@ -604,9 +608,11 @@ mod tests {
             .unwrap();
         // Both names fit side by side.
         assert!(body >= width("VERY_LONG_LEFT_NAME", 100.0) * 2.0, "{body}");
-        // The left pin is 200 mil and its label moved out with it.
-        assert_eq!(d.pins[0].at, [-100.0, 300.0]);
-        assert_eq!(d.tags[0].at, vec![[-100.0, 300.0]]);
+        // The left pin keeps its 100 mil and its label stays on its end.
+        assert_eq!(d.pins[0].at, [0.0, 300.0]);
+        assert_eq!(d.tags[0].at, vec![[0.0, 300.0]]);
+        // The stretched wire is drawn.
+        assert_eq!(d.shapes.iter().filter(|s| s.wire.is_some()).count(), 1);
         // The right pins (stacked) are drawn once with a count, and still
         // reach R1 through a stretched wire.
         assert!(d.texts.iter().any(|t| t.text == "2,3"));

@@ -471,6 +471,10 @@ pub enum TagKind {
     Power,
     Port,
     SheetEntry,
+    /// A directive (Altium's Parameter Set): the net it touches belongs to
+    /// the net class named by its text (none when empty) and takes the PCB
+    /// rules in its `params`. It never names or joins nets.
+    Directive,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -483,6 +487,11 @@ pub struct NetTag {
     /// text, or the name drawn on a port, power port or sheet entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graphic: Option<u32>,
+    /// A directive's parameters, name and value, in order: the PCB rules
+    /// it sets (`Impedance`, `DiffImpedance`, `Width`, `Gap`, `Clearance`,
+    /// `MaxLength`; see [`DirectiveRule`]) and any others kept as read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -753,7 +762,7 @@ impl Drawing {
         // both have a CLK entry), and through their sheet's ports.
         let mut by_name: std::collections::HashMap<&str, usize> = Default::default();
         for (i, t) in self.tags.iter().enumerate() {
-            if t.text.is_empty() || t.kind == TagKind::SheetEntry {
+            if t.text.is_empty() || matches!(t.kind, TagKind::SheetEntry | TagKind::Directive) {
                 continue;
             }
             match by_name.get(t.text.as_str()) {
@@ -819,13 +828,13 @@ impl Drawing {
                 TagKind::Power => 0,
                 TagKind::Label => 1,
                 TagKind::Port => 2,
-                TagKind::SheetEntry => 3,
+                TagKind::SheetEntry | TagKind::Directive => 3,
             };
             n.name = n
                 .tags
                 .iter()
                 .map(|&t| &self.tags[t as usize])
-                .filter(|t| !t.text.is_empty())
+                .filter(|t| !t.text.is_empty() && t.kind != TagKind::Directive)
                 .min_by_key(|t| rank(t.kind))
                 .map(|t| t.text.clone());
         }
@@ -942,13 +951,13 @@ impl Drawing {
                 TagKind::Port => 0,
                 TagKind::SheetEntry => 1,
                 TagKind::Label => 2,
-                TagKind::Power => 3,
+                TagKind::Power | TagKind::Directive => 3,
             };
             b.name = b
                 .tags
                 .iter()
                 .map(|&t| &self.tags[t as usize])
-                .filter(|t| !t.text.trim().is_empty())
+                .filter(|t| !t.text.trim().is_empty() && t.kind != TagKind::Directive)
                 .min_by_key(|t| rank(t.kind))
                 .map(|t| t.text.trim().to_string())
                 .or_else(|| {
@@ -1029,12 +1038,14 @@ mod tests {
                     text: "A".into(),
                     kind: TagKind::Label,
                     graphic: None,
+                    params: Vec::new(),
                 },
                 NetTag {
                     at: vec![[250.0, 0.0]],
                     text: "A".into(),
                     kind: TagKind::Label,
                     graphic: None,
+                    params: Vec::new(),
                 },
             ],
             ..Default::default()

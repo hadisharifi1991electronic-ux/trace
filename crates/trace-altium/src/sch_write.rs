@@ -1487,6 +1487,51 @@ pub fn write_schdoc(sheet: &Sheet, original: Option<&Path>) -> Result<Vec<u8>> {
                 body.push(r);
             }
             TagKind::Power => body.push(power_rec(&mut pool, &mut fonts, tag, loc)),
+            TagKind::Directive => {
+                // A Parameter Set directive with a ClassName parameter, as
+                // Altium's Place > Directives > Net Class makes.
+                let si = body.len();
+                // Its stem and ring are the record's own drawing.
+                for (i, sh) in d.shapes.iter().enumerate() {
+                    if sh.tag == Some(ti as u32) {
+                        pool.shape_used[i] = true;
+                    }
+                }
+                let mut r = Rec::new(PARAMETER_SET);
+                r.set("OWNERPARTID", "-1")
+                    .at(loc)
+                    .set("ORIENTATION", directive_orientation(d, ti, loc))
+                    .set("COLOR", "255")
+                    .set(
+                        "NAME",
+                        if tag.text.is_empty() {
+                            "Directive".to_string()
+                        } else {
+                            tag.text.clone()
+                        },
+                    );
+                if let Some(g) = tag
+                    .graphic
+                    .map(|g| g as usize)
+                    .filter(|&g| g < d.texts.len())
+                {
+                    pool.text_used[g] = true;
+                }
+                body.push(r);
+                let class =
+                    (!tag.text.trim().is_empty()).then_some(("ClassName", tag.text.as_str()));
+                let rest = tag.params.iter().map(|(n, v)| (n.as_str(), v.as_str()));
+                for (name, text) in class.into_iter().chain(rest) {
+                    let mut c = Rec::new(PARAMETER);
+                    c.owner(si)
+                        .set("OWNERPARTID", "-1")
+                        .at(loc)
+                        .set("NAME", name.to_string())
+                        .set("TEXT", text.to_string())
+                        .set("ISHIDDEN", "T");
+                    body.push(c);
+                }
+            }
             TagKind::Port => {
                 let mut r = port_rec(&mut pool, &mut fonts, tag);
                 if let Some(kind) = harness_type_of(d, ti) {
@@ -2181,6 +2226,27 @@ fn shape_rec(s: &SchShape) -> Rec {
     r
 }
 
+/// Which way a directive's stem points (Altium's ORIENTATION: 0 right, 1
+/// up, 2 left, 3 down), from its drawn stem; up when it has none.
+fn directive_orientation(d: &Drawing, t: usize, loc: Pt) -> String {
+    let stem = d.shapes.iter().find_map(|s| match &s.geom {
+        SchGeom::Line(p) if s.tag == Some(t as u32) && p.len() == 2 => Some(p[1]),
+        _ => None,
+    });
+    let o = match stem.map(|p| [p[0] - loc[0], p[1] - loc[1]]) {
+        Some([x, y]) if x.abs() > y.abs() => {
+            if x > 0.0 {
+                0
+            } else {
+                2
+            }
+        }
+        Some([_, y]) if y < 0.0 => 3,
+        _ => 1,
+    };
+    o.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2194,6 +2260,44 @@ mod tests {
         let back = crate::read_schdoc(&p).unwrap();
         std::fs::remove_file(&p).ok();
         back
+    }
+
+    #[test]
+    fn directives_keep_their_class_and_rules() {
+        let mut sheet = Sheet::default();
+        sheet.drawing.size = [11000.0, 8500.0];
+        sheet
+            .drawing
+            .add_wire(vec![[1000.0, 1000.0], [2000.0, 1000.0]]);
+        let params = vec![
+            ("Impedance".to_string(), "50".to_string()),
+            ("Width".to_string(), "8mil".to_string()),
+        ];
+        sheet
+            .drawing
+            .add_directive([1500.0, 1000.0], "RF50", &params);
+        sheet
+            .drawing
+            .add_directive([2000.0, 1000.0], "", &params[..1]);
+        let back = round_trip(&sheet, "directive");
+        let dirs: Vec<&NetTag> = back
+            .drawing
+            .tags
+            .iter()
+            .filter(|t| t.kind == TagKind::Directive)
+            .collect();
+        assert_eq!(dirs.len(), 2);
+        assert_eq!(dirs[0].text, "RF50");
+        assert_eq!(dirs[0].params, params);
+        assert_eq!(dirs[1].text, "");
+        assert_eq!(dirs[1].params, params[..1]);
+        // Its drawing is its own, not loose lines; it names no net.
+        assert!(back
+            .drawing
+            .shapes
+            .iter()
+            .all(|s| s.tag.is_some() || s.wire.is_some()));
+        assert!(back.drawing.nets.iter().all(|n| n.name.is_none()));
     }
 
     #[test]

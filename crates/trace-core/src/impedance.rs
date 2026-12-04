@@ -168,6 +168,11 @@ impl LayerGeometry {
         solve(|s| self.zdiff(w, s), target, 0.5, 200.0)
     }
 
+    /// The width that gives `target` ohms differential at gap `s`, mil.
+    pub fn width_for_diff(&self, s: f64, target: f64) -> Option<f64> {
+        solve(|w| self.zdiff(w, s), target, 0.5, 100.0)
+    }
+
     /// Single-ended impedance from the field solver (NaN if it cannot
     /// solve this layer).
     pub fn z0_field(&self, w: f64) -> f64 {

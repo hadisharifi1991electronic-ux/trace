@@ -254,6 +254,16 @@ Trace"). Gaps, in order; one commit each, on the branch:
 12. (Done 2026-12-04.) Schematic PDF (Altium's Smart PDF): `trace convert
    <sheet|project|tracesch> out.pdf [--sheets a,b*]` and the Navigator's
    PDF… button (`trace_export::sheets_pdf`, Helvetica, pictures left out).
+13. (Done 2026-12-04.) Net classes and PCB rules from the schematic
+   (Altium's Net Class and PCB Rule directives): `TagKind::Directive`
+   with `NetTag.params`, the schematic Directive tool and its
+   properties, `trace_core::directive` (rules from Impedance,
+   DiffImpedance, Width, Gap, Clearance, MaxLength; an Altium `Rule`
+   parameter `RULEKIND=...|...` is taken whole, format not checked
+   against a real Altium file), Update PCB (`Change::Rules`,
+   `Edit::Classes`; classes only gain members), impedance-driven Width and
+   DiffPairsRouting in `rules::Resolver` (closed-form width on the
+   layer's stack-up).
 
 Also queued (PCB and schematic):
 - Tracks follow a moved part (no long diagonals); push that moves arcs.

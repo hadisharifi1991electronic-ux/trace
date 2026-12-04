@@ -21,6 +21,7 @@ pub mod constraints;
 pub mod crossover;
 pub mod cutout;
 pub mod dielectric;
+pub mod directive;
 pub mod drc;
 pub mod eco;
 pub mod edit;

@@ -960,6 +960,23 @@ pub fn mil(r: &Rule, key: &str) -> Option<f64> {
     param(r, key).and_then(Length::parse).map(Length::mil)
 }
 
+/// The target impedance (ohm) of a rule whose IMPEDANCEPROFILEDRIVEN is
+/// set, from its `key` parameter.
+fn impedance_driven(r: &Rule, key: &str) -> Option<f64> {
+    let on =
+        param(r, "IMPEDANCEPROFILEDRIVEN").is_some_and(|v| v.trim().eq_ignore_ascii_case("TRUE"));
+    if !on {
+        return None;
+    }
+    param(r, key)?
+        .trim()
+        .trim_end_matches(|c: char| c.is_alphabetic() || c == 'Ω')
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|z| *z > 0.0)
+}
+
 /// Altium writes lengths in mil with up to four decimals.
 pub fn fmt_mil(v: f64) -> String {
     let s = format!("{:.4}", v);
@@ -1464,6 +1481,8 @@ pub struct Resolver<'a> {
     board: &'a Board,
     scopes: Scopes,
     by_kind: BTreeMap<String, Vec<usize>>,
+    /// The copper layers' geometry, for impedance-driven rules.
+    geo: std::cell::OnceCell<Vec<crate::impedance::LayerGeometry>>,
 }
 
 fn is_all(s: Option<&String>) -> bool {
@@ -1488,6 +1507,7 @@ impl<'a> Resolver<'a> {
             board,
             scopes: Scopes::new(board),
             by_kind,
+            geo: std::cell::OnceCell::new(),
         }
     }
 
@@ -1519,10 +1539,27 @@ impl<'a> Resolver<'a> {
             .find(|r| self.takes(r.scope.first(), net, Obj::Track, layer))
     }
 
-    /// The width rule for a net's tracks on copper layer `layer`.
+    /// Copper layer `layer`'s geometry from the stack-up.
+    fn layer_geo(&self, layer: usize) -> Option<&crate::impedance::LayerGeometry> {
+        self.geo
+            .get_or_init(|| crate::impedance::layer_geometry(&self.board.stackup))
+            .get(layer)
+    }
+
+    /// The width rule for a net's tracks on copper layer `layer`. An
+    /// impedance-driven rule gives the width that makes its preferred
+    /// impedance on that layer's stack-up, kept within its limits.
     pub fn width(&self, net: u32, layer: u8) -> Option<([f64; 3], String)> {
         let r = self.unary("Width", net, Some(layer))?;
         let l = layer as usize;
+        if let Some(w) = impedance_driven(r, "FAVIMP")
+            .and_then(|z| self.layer_geo(l)?.width_for(z))
+            .filter(|w| w.is_finite())
+        {
+            let min = mil(r, "MINLIMIT").map_or(w, |m| m.min(w));
+            let max = mil(r, "MAXLIMIT").map_or(w, |m| m.max(w));
+            return Some(([min, w, max], r.name.clone()));
+        }
         let get =
             |suffix: &str, key: &str| layer_mil(self.board, r, l, suffix).or_else(|| mil(r, key));
         let pref = get("PREFWIDTH", "PREFEREDWIDTH")
@@ -1572,6 +1609,19 @@ impl<'a> Resolver<'a> {
     pub fn pair(&self, net: u32, layer: u8) -> Option<((f64, f64), String)> {
         let r = self.unary("DiffPairsRouting", net, Some(layer))?;
         let l = layer as usize;
+        // Impedance driven: the pair keeps its gap, and its width is the
+        // one that makes the differential impedance on this layer.
+        if let Some(z) = impedance_driven(r, "IMPEDANCEPROFILEVALUE") {
+            let g = layer_mil(self.board, r, l, "PREFGAP")
+                .or_else(|| mil(r, "MOSTFREQGAP"))
+                .or_else(|| mil(r, "MINLIMIT"));
+            if let (Some(geo), Some(g)) = (self.layer_geo(l), g) {
+                let w = geo.width_for_diff(g, z);
+                if let Some(w) = w.filter(|w| w.is_finite()) {
+                    return Some(((w, g), r.name.clone()));
+                }
+            }
+        }
         let w = layer_mil(self.board, r, l, "PREFWIDTH")
             .or_else(|| layer_mil(self.board, r, l, "MINWIDTH"))
             .or_else(|| self.width(net, layer).map(|w| w.0[1]))?;
@@ -1821,6 +1871,66 @@ mod tests {
             ),
         ];
         b
+    }
+
+    #[test]
+    fn impedance_driven_width_follows_the_stackup() {
+        let mut b = Board::default();
+        for (n, kind, mil, er) in [
+            ("Top", LayerKind::Copper, 1.4, None),
+            ("Core", LayerKind::Dielectric, 10.0, Some(4.3)),
+            ("Bottom", LayerKind::Copper, 1.4, None),
+        ] {
+            b.stackup.layers.push(StackLayer {
+                name: n.into(),
+                altium_id: None,
+                kind,
+                thickness: Length::from_mil(mil),
+                dielectric_constant: er,
+                loss_tangent: None,
+                roughness_um: None,
+                material: None,
+                spec_ghz: None,
+                etch_factor: None,
+            });
+        }
+        b.nets.push(Net {
+            name: "RF".into(),
+            ..Default::default()
+        });
+        b.rules = vec![
+            rule(
+                "Width",
+                "Width_RF",
+                1,
+                ["InNet('RF')", "All"],
+                &[("IMPEDANCEPROFILEDRIVEN", "TRUE"), ("FAVIMP", "50")],
+            ),
+            rule(
+                "DiffPairsRouting",
+                "DiffPair_RF",
+                1,
+                ["InNet('RF')", "All"],
+                &[
+                    ("IMPEDANCEPROFILEDRIVEN", "TRUE"),
+                    ("IMPEDANCEPROFILEVALUE", "100"),
+                    ("MOSTFREQGAP", "8mil"),
+                ],
+            ),
+        ];
+        let r = Resolver::new(&b);
+        let ([_, w, _], name) = r.width(0, 0).unwrap();
+        assert_eq!(name, "Width_RF");
+        let geo = crate::impedance::layer_geometry(&b.stackup);
+        assert!(
+            (geo[0].z0(w) - 50.0).abs() < 0.5,
+            "w {w} z {}",
+            geo[0].z0(w)
+        );
+        assert!(w > 12.0 && w < 25.0, "{w}");
+        let ((pw, g), _) = r.pair(0, 0).unwrap();
+        assert_eq!(g, 8.0);
+        assert!((geo[0].zdiff(pw, g) - 100.0).abs() < 1.0, "{pw}");
     }
 
     #[test]

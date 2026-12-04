@@ -182,6 +182,11 @@ pub enum Edit {
         before: Vec<crate::Rule>,
         after: Vec<crate::Rule>,
     },
+    /// Replaces the net classes.
+    Classes {
+        before: Vec<crate::NetClass>,
+        after: Vec<crate::NetClass>,
+    },
     /// Replaces the rigid-flex zones and bends.
     Flex {
         before: Box<(Vec<crate::flex::Zone>, Vec<crate::flex::Bend>)>,
@@ -234,6 +239,7 @@ impl Edit {
             Edit::SetPolygons { after, .. } => board.geometry.polygons = after.clone(),
             Edit::Parts { after, .. } => after.put(board),
             Edit::Rules { after, .. } => board.rules = after.clone(),
+            Edit::Classes { after, .. } => board.net_classes = after.clone(),
             Edit::Flex { after, .. } => {
                 board.zones = after.0.clone();
                 board.bends = after.1.clone();
@@ -341,6 +347,10 @@ impl Edit {
                 area: *area,
             },
             Edit::Rules { before, after } => Edit::Rules {
+                before: after.clone(),
+                after: before.clone(),
+            },
+            Edit::Classes { before, after } => Edit::Classes {
                 before: after.clone(),
                 after: before.clone(),
             },

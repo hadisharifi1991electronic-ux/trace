@@ -817,6 +817,9 @@ fn read_records(records: &[SchRecord], name: String, file_name: &str) -> Sheet {
     // Each sheet symbol's name (its designator, CH1 or Repeat(CH,1,4)).
     let mut sheet_names: HashMap<usize, String> = HashMap::new();
     let mut link_owner: Vec<(usize, usize)> = Vec::new();
+    // Directives: (record, where, shapes and texts it drew).
+    let mut directives: Vec<(usize, Pt, std::ops::Range<usize>, std::ops::Range<usize>)> =
+        Vec::new();
     for (k, p) in recs.iter().enumerate() {
         if rec(p) != Some(COMPONENT) && !b.visible(p) {
             continue;
@@ -983,6 +986,7 @@ fn read_records(records: &[SchRecord], name: String, file_name: &str) -> Sheet {
                     text: t,
                     kind: TagKind::Label,
                     graphic: (b.d.texts.len() > ti).then_some(ti as u32),
+                    params: Vec::new(),
                 });
             }
             Some(POWER_PORT) => power_port(&mut b, k, p),
@@ -1020,9 +1024,47 @@ fn read_records(records: &[SchRecord], name: String, file_name: &str) -> Sheet {
                 }
             }
             Some(TEXT_FRAME) | Some(NOTE) => text_frame(&mut b, k, p),
-            Some(PARAMETER_SET) => param_set(&mut b, k, p),
+            Some(PARAMETER_SET) => {
+                let (s0, t0) = (b.d.shapes.len(), b.d.texts.len());
+                param_set(&mut b, k, p);
+                directives.push((k, at(p), s0..b.d.shapes.len(), t0..b.d.texts.len()));
+            }
             _ => {}
         }
+    }
+    // A directive puts its net in the class its ClassName parameter
+    // names and carries its other parameters (PCB rules) to the board: a
+    // directive tag, with the directive's drawing as its own. One that
+    // names no class and sets no rule (No ERC, a plain note) stays drawing.
+    for (k, loc, shapes, texts) in directives {
+        let mut class = String::new();
+        let mut params: Vec<(String, String)> = Vec::new();
+        for c in recs
+            .iter()
+            .filter(|c| rec(c) == Some(PARAMETER) && owner_of(c) == Some(k))
+        {
+            let name = c.str("NAME").trim().to_string();
+            let text = c.str("TEXT").trim().to_string();
+            match name.to_ascii_uppercase().as_str() {
+                "CLASSNAME" | "NETCLASS" | "NET CLASS" => class = text,
+                _ if !name.is_empty() => params.push((name, text)),
+                _ => {}
+            }
+        }
+        if class.is_empty() && trace_core::directive::Wants::read(&params).is_empty() {
+            continue;
+        }
+        let t = b.d.tags.len() as u32;
+        for sh in &mut b.d.shapes[shapes] {
+            sh.tag = Some(t);
+        }
+        b.d.tags.push(NetTag {
+            at: vec![loc],
+            text: class,
+            kind: TagKind::Directive,
+            graphic: (!texts.is_empty()).then_some(texts.start as u32),
+            params,
+        });
     }
     for (i, o) in link_owner {
         if let Some(n) = sheet_names.get(&o) {
@@ -1288,6 +1330,7 @@ fn power_port(b: &mut Builder, k: usize, p: &Props) {
         text: text.clone(),
         kind: TagKind::Power,
         graphic: None,
+        params: Vec::new(),
     });
     // Glyphs in local (across, along) mil, after KiCad's drawings.
     let q = |u: f64, v: f64| -> Pt { [loc[0] + n[0] * u + d[0] * v, loc[1] + n[1] * u + d[1] * v] };
@@ -1467,6 +1510,7 @@ fn port(b: &mut Builder, k: usize, p: &Props) {
         text: name.clone(),
         kind: TagKind::Port,
         graphic: None,
+        params: Vec::new(),
     });
     let (s, just) = match p.int("ALIGNMENT").unwrap_or(0) {
         1 => (w - tip, 5),
@@ -1516,6 +1560,7 @@ fn sheet_entry(b: &mut Builder, k: usize, p: &Props, min: Pt, max: Pt) {
         text: name.clone(),
         kind: TagKind::SheetEntry,
         graphic: None,
+        params: Vec::new(),
     });
     let (rot, just) = match side {
         1 => (0, 5),

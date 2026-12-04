@@ -91,6 +91,20 @@ pub(crate) fn tidy_line(line: &mut Vec<Pt>) {
 }
 
 /// Snaps a point to a grid.
+/// What a directive shows: its class, then each parameter.
+pub fn directive_text(class: &str, params: &[(String, String)]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if !class.trim().is_empty() {
+        parts.push(class.trim().to_string());
+    }
+    parts.extend(params.iter().map(|(n, v)| format!("{n}={v}")));
+    if parts.is_empty() {
+        "Directive".into()
+    } else {
+        parts.join(" ")
+    }
+}
+
 pub fn snap(p: Pt, grid: f64) -> Pt {
     [(p[0] / grid).round() * grid, (p[1] / grid).round() * grid]
 }
@@ -726,9 +740,77 @@ impl Drawing {
             text: text.to_string(),
             kind: TagKind::Label,
             graphic: Some(ti),
+            params: Vec::new(),
         });
         self.connect();
         self.tags.len() - 1
+    }
+
+    /// Places a directive at `at` (on a wire): its net goes in net class
+    /// `class` (none when empty) and takes the PCB rules in `params`
+    /// ([`crate::directive::PARAMS`]) at Update PCB. Drawn as Altium draws
+    /// one: a stem, a ring and what it sets. Returns its index.
+    pub fn add_directive(&mut self, at: Pt, class: &str, params: &[(String, String)]) -> usize {
+        let t = self.tags.len() as u32;
+        let red = [255, 0, 0];
+        let tip = [at[0], at[1] + 40.0];
+        let shape = |geom| SchShape {
+            geom,
+            width: 0.0,
+            stroke: Some(red),
+            fill: None,
+            dashed: false,
+            part: None,
+            wire: None,
+            tag: Some(t),
+        };
+        let stem = shape(SchGeom::Line(vec![at, tip]));
+        let ring = shape(SchGeom::Arc {
+            c: [tip[0], tip[1] + 25.0],
+            r: [25.0, 25.0],
+            start: 0.0,
+            end: 360.0,
+        });
+        self.shapes.extend([stem, ring]);
+        let ti = self.texts.len() as u32;
+        self.texts.push(SchText {
+            at: [tip[0], tip[1] + 60.0],
+            text: directive_text(class, params),
+            size: LABEL_SIZE,
+            color: red,
+            rot: 0,
+            just: 1,
+            bold: false,
+            italic: false,
+            wrap: None,
+            part: None,
+        });
+        self.tags.push(NetTag {
+            at: vec![at],
+            text: class.trim().to_string(),
+            kind: TagKind::Directive,
+            graphic: Some(ti),
+            params: params.to_vec(),
+        });
+        self.connect();
+        self.tags.len() - 1
+    }
+
+    /// Sets directive `t`'s class and parameters, and its text to match.
+    pub fn set_directive(&mut self, t: usize, class: &str, params: &[(String, String)]) {
+        let Some(tag) = self
+            .tags
+            .get_mut(t)
+            .filter(|g| g.kind == TagKind::Directive)
+        else {
+            return;
+        };
+        tag.text = class.trim().to_string();
+        tag.params = params.to_vec();
+        if let Some(g) = tag.graphic.and_then(|g| self.texts.get_mut(g as usize)) {
+            g.text = directive_text(class, params);
+        }
+        self.connect();
     }
 
     /// Changes the text of net label or port `t`.
@@ -753,7 +835,7 @@ impl Drawing {
         let tag = self.tags.remove(t);
         // Its name goes with it, and the symbol of a port or power port
         // (sheet entries stay with their sheet symbol's drawing).
-        let named = matches!(tag.kind, TagKind::Label)
+        let named = matches!(tag.kind, TagKind::Label | TagKind::Directive)
             || (matches!(tag.kind, TagKind::Power | TagKind::Port)
                 && self.shapes.iter().any(|s| s.tag == Some(t as u32)));
         if let Some(g) = tag.graphic.filter(|_| named) {

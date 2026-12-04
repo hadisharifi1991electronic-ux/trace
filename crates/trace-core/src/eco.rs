@@ -24,6 +24,8 @@ fn key(d: &str, p: &str) -> PinKey {
 pub struct ProjectNet {
     pub name: Option<String>,
     pub pins: BTreeSet<PinKey>,
+    /// Directives on it: the class each names and its parameters.
+    pub directives: Vec<(String, Vec<(String, String)>)>,
 }
 
 /// The project's nets: each sheet's nets, joined across sheets by name
@@ -52,7 +54,14 @@ pub fn netlist_in(sheets: &[&Drawing], names: Option<&[&str]>, scope: Scope) -> 
                     Some(key(&inst.designator(part.designator.trim()), &pin.number))
                 })
                 .collect();
-            if pins.is_empty() && n.name.is_none() {
+            let dirs: Vec<(String, Vec<(String, String)>)> = n
+                .tags
+                .iter()
+                .filter_map(|&t| d.tags.get(t as usize))
+                .filter(|t| t.kind == crate::schematic::TagKind::Directive)
+                .map(|t| (t.text.trim().to_string(), t.params.clone()))
+                .collect();
+            if pins.is_empty() && n.name.is_none() && dirs.is_empty() {
                 continue;
             }
             let m = out[pn].get_or_insert_with(|| {
@@ -60,9 +69,15 @@ pub fn netlist_in(sheets: &[&Drawing], names: Option<&[&str]>, scope: Scope) -> 
                 ProjectNet {
                     name: net_names[pn].clone(),
                     pins: BTreeSet::new(),
+                    directives: Vec::new(),
                 }
             });
             m.pins.extend(pins);
+            for x in dirs {
+                if !m.directives.contains(&x) {
+                    m.directives.push(x);
+                }
+            }
         }
     }
     order.into_iter().filter_map(|i| out[i].take()).collect()
@@ -204,6 +219,10 @@ pub enum Change {
         nets: Vec<String>,
         pins: Vec<String>,
     },
+    /// A net class or design rule a directive on the sheets asks for.
+    Rules {
+        text: String,
+    },
 }
 
 impl Change {
@@ -270,6 +289,7 @@ impl Change {
                 pins.join(", "),
                 nets.join(" and ")
             ),
+            Change::Rules { text } => text.clone(),
         }
     }
 }
@@ -747,7 +767,79 @@ pub fn plan_with(
         };
         edits.extend(crate::select::delete(&b, &sel));
     }
+    // Directives: net classes and rules for the nets they sit on.
+    let mut b = board.clone();
+    for e in &edits {
+        e.apply(&mut b);
+    }
+    let on = directives_on(&b, &new, &on_board);
+    if !on.is_empty() {
+        let (said, cls, rules) = crate::directive::apply(&b.net_classes, &b.rules, &on);
+        changes.extend(said.into_iter().map(|text| Change::Rules { text }));
+        if let Some(after) = cls {
+            edits.push(Edit::Classes {
+                before: b.net_classes.clone(),
+                after,
+            });
+        }
+        if let Some(after) = rules {
+            edits.push(Edit::Rules {
+                before: b.rules.clone(),
+                after,
+            });
+        }
+    }
     Plan { changes, edits }
+}
+
+/// Each directive on the sheets with the board net its sheet net is on:
+/// the net of that name, else the one most of its pins' pads are on.
+fn directives_on(
+    board: &Board,
+    nets: &[ProjectNet],
+    on_board: &dyn Fn(&PinKey) -> PinKey,
+) -> Vec<crate::directive::OnNet> {
+    let mut pads: HashMap<PinKey, u32> = HashMap::new();
+    for p in &board.geometry.pads {
+        if let (Some(c), Some(n)) = (
+            p.component.and_then(|c| board.components.get(c as usize)),
+            p.net,
+        ) {
+            pads.insert(key(&c.designator, &p.name), n);
+        }
+    }
+    let mut out = Vec::new();
+    for n in nets.iter().filter(|n| !n.directives.is_empty()) {
+        let named = n.name.as_ref().and_then(|nm| {
+            board
+                .nets
+                .iter()
+                .find(|b| b.name.eq_ignore_ascii_case(nm))
+                .map(|b| b.name.clone())
+        });
+        let net = named.or_else(|| {
+            let mut count: HashMap<u32, usize> = HashMap::new();
+            for k in &n.pins {
+                if let Some(&b) = pads.get(&on_board(k)) {
+                    *count.entry(b).or_default() += 1;
+                }
+            }
+            count
+                .into_iter()
+                .max_by_key(|&(b, c)| (c, u32::MAX - b))
+                .and_then(|(b, _)| board.nets.get(b as usize))
+                .map(|b| b.name.clone())
+        });
+        let Some(net) = net else { continue };
+        for (class, params) in &n.directives {
+            out.push(crate::directive::OnNet {
+                net: net.clone(),
+                class: class.clone(),
+                params: params.clone(),
+            });
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -847,6 +939,40 @@ mod tests {
         assert!(net.starts_with("[\nR1\n0402\n10k\n"), "{net}");
         assert!(net.contains("[\nR2\n0402\n10k\n"), "{net}");
         assert!(net.contains("(\nGND\nR1-1\nR2-1\n)\n"), "{net}");
+    }
+
+    #[test]
+    fn directives_make_classes_and_rules() {
+        let d = drawing();
+        let mut e = d.clone();
+        let params = vec![
+            ("Impedance".to_string(), "50".to_string()),
+            ("Clearance".to_string(), "10mil".to_string()),
+        ];
+        e.add_directive([1200.0, 0.0], "RF50", &params);
+        let mut b = board();
+        let p = plan(&[&d], &[&e], &HashMap::new(), &b);
+        let text: Vec<String> = p.changes.iter().map(Change::describe).collect();
+        assert!(text.contains(&"Add net class RF50".to_string()), "{text:?}");
+        assert!(
+            text.contains(&"Add B to net class RF50".to_string()),
+            "{text:?}"
+        );
+        for e in &p.edits {
+            e.apply(&mut b);
+        }
+        assert_eq!(b.net_classes[0].members, ["B"]);
+        let w = b.rules.iter().find(|r| r.name == "Width_RF50").unwrap();
+        assert_eq!(w.params["FAVIMP"], "50");
+        assert!(b.rules.iter().any(|r| r.name == "Clearance_RF50"));
+        // Done once, it is done: nothing more to carry over.
+        let again = plan(&[&e], &[&e], &HashMap::new(), &b);
+        assert!(again.changes.is_empty(), "{:?}", again.changes);
+        // Undo takes the class and rules away.
+        for x in p.edits.iter().rev() {
+            x.inverse().apply(&mut b);
+        }
+        assert!(b.net_classes.is_empty() && b.rules.is_empty());
     }
 
     #[test]

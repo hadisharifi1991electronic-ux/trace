@@ -194,6 +194,9 @@ pub enum SchTool {
     SignalHarness,
     /// Places ports, for nets, buses and harnesses that leave the sheet.
     Port,
+    /// Places directives: a net class and PCB rules (impedance, width,
+    /// gap, clearance, length) for the net, carried over by Update PCB.
+    Directive,
 }
 
 /// An edit worked out while drawing, made once the drawing is done with.
@@ -222,6 +225,7 @@ enum Act {
     /// far, from the sheet as it was when the drag began.
     DragWire(usize, usize, bool, [f64; 2]),
     Label([f64; 2], String),
+    Directive([f64; 2], String, Vec<(String, String)>),
     /// Takes back a symbol that was being placed.
     CancelPlace,
     Undo,
@@ -355,6 +359,10 @@ pub struct Schematics {
     /// Where a net label goes, while its name is typed.
     label_at: Option<[f64; 2]>,
     label_text: String,
+    /// Where a directive goes, while its fields are filled in.
+    directive_at: Option<[f64; 2]>,
+    /// A directive's class, then each of `directive::PARAMS`.
+    directive_fields: Vec<String>,
     /// Name and value fields for the selected part: (sheet, part).
     edit_for: Option<(usize, usize)>,
     edit_name: String,
@@ -1690,6 +1698,11 @@ impl Schematics {
                     "Port",
                     "Click a wire, bus or signal harness end to place a port that carries it to other sheets",
                 ),
+                (
+                    SchTool::Directive,
+                    "Directive",
+                    "Click a wire to give its net a net class and PCB rules (impedance, width, gap, clearance, length): Update PCB makes them on the board",
+                ),
             ] {
                 if ui
                     .selectable_label(self.tool == t, name)
@@ -2383,9 +2396,29 @@ impl Schematics {
                 .get(cur)
                 .and_then(|s| s.sheet.as_ref())
                 .and_then(|s| s.drawing.tags.get(t))
-                .map(|t| (t.text.clone(), t.kind));
-            if let Some((text, kind)) = found {
+                .map(|t| (t.text.clone(), t.kind, t.params.clone()));
+            if let Some((text, kind, params)) = found {
                 ui.label(RichText::new(format!("{kind:?} {text}")).strong());
+                if kind == trace_core::TagKind::Directive {
+                    if self.edit_for != Some((cur, usize::MAX - t)) {
+                        self.edit_for = Some((cur, usize::MAX - t));
+                        self.directive_fields = fields_of(&text, &params);
+                    }
+                    directive_fields(ui, &mut self.directive_fields);
+                    let (class, new) = directive_params(&self.directive_fields, &params);
+                    if ui
+                        .add_enabled(class != text || new != params, egui::Button::new("Apply"))
+                        .clicked()
+                    {
+                        self.edit(move |s| s.drawing.set_directive(t, &class, &new));
+                        self.edit_for = None;
+                    }
+                    ui.label(
+                        RichText::new("Update PCB carries the class and rules to the board.")
+                            .weak()
+                            .small(),
+                    );
+                }
                 if kind == trace_core::TagKind::Label {
                     if self.edit_for != Some((cur, usize::MAX - t)) {
                         self.edit_for = Some((cur, usize::MAX - t));
@@ -3333,6 +3366,11 @@ impl Schematics {
                         self.label_text.clear();
                     }
                 }
+                SchTool::Directive => {
+                    if resp.clicked() {
+                        self.directive_at = Some(c);
+                    }
+                }
                 SchTool::Power => {
                     if resp.clicked() {
                         act = Some(Act::Power(c));
@@ -3622,6 +3660,33 @@ impl Schematics {
             }
         }
 
+        // The class and rules of a new directive.
+        if let Some(at) = self.directive_at {
+            let mut open = true;
+            let mut done = false;
+            egui::Window::new("Directive")
+                .collapsible(false)
+                .resizable(false)
+                .open(&mut open)
+                .fixed_pos(view.to_screen(at[0] as f32, at[1] as f32) + egui::vec2(16.0, 16.0))
+                .show(ui.ctx(), |ui| {
+                    directive_fields(ui, &mut self.directive_fields);
+                    if ui.button("Place").clicked() {
+                        done = true;
+                    }
+                });
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                open = false;
+            }
+            if done {
+                let (class, params) = directive_params(&self.directive_fields, &[]);
+                act = Some(Act::Directive(at, class, params));
+                self.directive_at = None;
+            } else if !open {
+                self.directive_at = None;
+            }
+        }
+
         // Changes waiting to go to the board.
         if let Some(plan) = &self.eco {
             let mut open = true;
@@ -3896,6 +3961,15 @@ impl Schematics {
                     s.drawing.add_label(at, &text);
                 });
             }
+            Some(Act::Directive(at, class, params)) => {
+                self.edit(|s| {
+                    s.drawing.add_directive(at, &class, &params);
+                });
+                self.note = Some(
+                    "Directive placed. Update PCB makes its class and rules on the board.".into(),
+                );
+            }
+
             Some(Act::CancelPlace) => {
                 self.floating = false;
                 self.drag = None;
@@ -3918,6 +3992,73 @@ impl Schematics {
         self.annotate_window(ui.ctx());
         pick
     }
+}
+
+/// The directive form: class, then each rule parameter, with an example
+/// as the hint.
+fn directive_fields(ui: &mut egui::Ui, f: &mut Vec<String>) {
+    let params = trace_core::directive::PARAMS;
+    f.resize(params.len() + 1, String::new());
+    egui::Grid::new("directive_fields")
+        .num_columns(2)
+        .show(ui, |ui| {
+            ui.label("Net class");
+            ui.add(
+                egui::TextEdit::singleline(&mut f[0])
+                    .hint_text("RF50")
+                    .desired_width(110.0),
+            );
+            ui.end_row();
+            for (i, (_, what, eg)) in params.iter().enumerate() {
+                ui.label(*what);
+                ui.add(
+                    egui::TextEdit::singleline(&mut f[i + 1])
+                        .hint_text(*eg)
+                        .desired_width(110.0),
+                );
+                ui.end_row();
+            }
+        });
+    ui.label(
+        RichText::new("Leave empty what it should not set. Lengths take mil or mm (8mil, 0.2mm).")
+            .weak()
+            .small(),
+    );
+}
+
+/// The form's fields from a directive's class and parameters.
+fn fields_of(class: &str, params: &[(String, String)]) -> Vec<String> {
+    let mut f = vec![class.to_string()];
+    for (name, _, _) in trace_core::directive::PARAMS {
+        f.push(
+            params
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default(),
+        );
+    }
+    f
+}
+
+/// Class and parameters from the form; parameters it does not show (read
+/// from Altium) stay as they were.
+fn directive_params(f: &[String], old: &[(String, String)]) -> (String, Vec<(String, String)>) {
+    let known = trace_core::directive::PARAMS;
+    let mut out: Vec<(String, String)> = old
+        .iter()
+        .filter(|(n, _)| !known.iter().any(|(k, _, _)| k.eq_ignore_ascii_case(n)))
+        .cloned()
+        .collect();
+    for (i, (name, _, _)) in known.iter().enumerate() {
+        if let Some(v) = f.get(i + 1).map(|v| v.trim()).filter(|v| !v.is_empty()) {
+            out.push((name.to_string(), v.to_string()));
+        }
+    }
+    (
+        f.first().map(|c| c.trim().to_string()).unwrap_or_default(),
+        out,
+    )
 }
 
 #[cfg(test)]

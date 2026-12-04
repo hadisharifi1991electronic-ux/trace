@@ -54,6 +54,16 @@ checker and simulator all read.
   board (pins moving between nets, renamed nets and parts, tracks and
   vias following their pads to a new net, parts added and removed) and
   carries them over in one undoable step; pours are poured again
+- set PCB rules from the schematic, as Altium's directives do: the
+  Directive tool puts a marker on a wire that gives its net a net class
+  and rules (impedance, differential impedance, width, gap, clearance,
+  longest length). Update PCB makes the class and the rules on the board
+  (`Width_<class>`, `DiffPairsRouting_<class>`, `Clearance_<class>`,
+  `Length_<class>`, scoped `InNetClass` or `InNet`, ahead of the board's
+  defaults). An impedance rule is impedance driven: the router takes the
+  width that gives that impedance on each layer's stack-up. Altium
+  directives with a ClassName (and their other parameters) are read and
+  written back
 - draw and edit library symbols: Symbol editor… opens a `.SchLib` (or a
   new library) with a canvas for the body and pins (pin, line, rectangle,
   ellipse, polygon and text tools), a pin table (number, name, electrical

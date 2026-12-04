@@ -440,7 +440,7 @@ pub fn join(sheets: &[&Drawing], names: Option<&[&str]>, scope: Scope) -> Joined
         let s = inst.sheet;
         for (t, tag) in sheets[s].tags.iter().enumerate() {
             let ni = net_of_tag[s][t];
-            if ni == usize::MAX {
+            if ni == usize::MAX || tag.kind == TagKind::Directive {
                 continue;
             }
             let everywhere = names.is_none()
@@ -448,7 +448,7 @@ pub fn join(sheets: &[&Drawing], names: Option<&[&str]>, scope: Scope) -> Joined
                     TagKind::Power => scope != Scope::Strict,
                     TagKind::Label => scope == Scope::Global,
                     TagKind::Port => matches!(scope, Scope::Flat | Scope::Global),
-                    TagKind::SheetEntry => false,
+                    TagKind::SheetEntry | TagKind::Directive => false,
                 };
             if everywhere {
                 // Labels, ports and power ports share names, as Altium
@@ -636,14 +636,14 @@ pub fn net_names(sheets: &[&Drawing], j: &Joined) -> Vec<Option<String>> {
             let pn = j.of[ii][ni];
             for &t in &net.tags {
                 let tag = &d.tags[t as usize];
-                if tag.text.trim().is_empty() {
+                if tag.text.trim().is_empty() || tag.kind == TagKind::Directive {
                     continue;
                 }
                 let rank = match tag.kind {
                     TagKind::Power => 0,
                     TagKind::Label => 1,
                     TagKind::Port => 2,
-                    TagKind::SheetEntry => 3,
+                    TagKind::SheetEntry | TagKind::Directive => 3,
                 };
                 order += 1;
                 let k = (rank, depth[ii], order);
@@ -652,7 +652,7 @@ pub fn net_names(sheets: &[&Drawing], j: &Joined) -> Vec<Option<String>> {
                         TagKind::Power => j.scope != Scope::Strict,
                         TagKind::Label => j.scope == Scope::Global,
                         TagKind::Port => matches!(j.scope, Scope::Flat | Scope::Global),
-                        TagKind::SheetEntry => false,
+                        TagKind::SheetEntry | TagKind::Directive => false,
                     };
                     let name = if global || inst.suffix.is_empty() {
                         tag.text.clone()
@@ -725,6 +725,7 @@ mod tests {
             text: text.into(),
             kind,
             graphic: None,
+            params: Vec::new(),
         }
     }
 

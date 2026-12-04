@@ -375,6 +375,9 @@ USAGE:
                                                 merged, dangling ends cut back, square corners chamfered (--corners)
     trace swap <board> <part> <pin> <pin> <out.tracepcb>
     trace erc <sheet.SchDoc|project.PrjPcb|sch.tracesch> [--all] [--scope automatic|flat|hierarchical|strict|global]
+    trace netlist <sheet.SchDoc|project.PrjPcb|sch.tracesch> [out.txt] [--net NAME] [--part U1] [--scope S]
+                                                The sheets' nets: one line per net, its name and its pins
+                                                (part.pin); --net or --part keep the nets with that name or part
     trace hierarchy <project.PrjPcb|sch.tracesch> [--scope S]
                                                 Sheet tree, and how the sheets' nets join (the project's
                                                 net identifier scope unless --scope says)
@@ -838,6 +841,7 @@ pub fn main() -> ExitCode {
         ["variants", file] => board(file).map(|b| print!("{}", trace_core::variant::summary(&b))),
         ["testpoints", file, rest @ ..] => testpoints_cmd(file, rest),
         ["erc", file, rest @ ..] => erc_cmd(file, rest),
+        ["netlist", file, rest @ ..] => netlist_cmd(file, rest),
         ["hierarchy", file, rest @ ..] => hierarchy_cmd(file, rest),
         ["swap", file, part, a, b, out] => swap_cmd(file, part, a, b, out),
         ["annotate", file, out, rest @ ..] => annotate_cmd(file, out, rest),
@@ -8162,6 +8166,74 @@ fn take_scope<'a>(rest: &[&'a str]) -> Result<(Option<&'a str>, Vec<&'a str>), S
         i += 1;
     }
     Ok((scope, left))
+}
+
+fn netlist_cmd(file: &str, rest: &[&str]) -> Res {
+    let (given, rest) = take_scope(rest)?;
+    let (mut out, mut net, mut part) = (None, None, None);
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i] {
+            "--net" => {
+                net = Some(
+                    rest.get(i + 1)
+                        .ok_or("--net needs a name")?
+                        .to_ascii_uppercase(),
+                );
+                i += 1;
+            }
+            "--part" => {
+                part = Some(
+                    rest.get(i + 1)
+                        .ok_or("--part needs a designator")?
+                        .to_ascii_uppercase(),
+                );
+                i += 1;
+            }
+            o if o.starts_with("--") => return Err(format!("unknown option {o}").into()),
+            o => out = Some(o),
+        }
+        i += 1;
+    }
+    let (sheets, saved) = sheets_of(file)?;
+    let scope = scope_of(file, &saved, given)?;
+    let drawings: Vec<&trace_core::Drawing> = sheets.iter().map(|s| &s.1.drawing).collect();
+    let names: Vec<&str> = sheets.iter().map(|s| s.0.as_str()).collect();
+    let nets = trace_core::eco::netlist_in(&drawings, Some(&names), scope);
+    let mut lines = Vec::new();
+    let mut unnamed = 0;
+    for n in &nets {
+        let name = match &n.name {
+            Some(s) => s.clone(),
+            None => {
+                unnamed += 1;
+                format!("(unnamed {unnamed})")
+            }
+        };
+        if net
+            .as_ref()
+            .is_some_and(|w| name.to_ascii_uppercase() != *w)
+        {
+            continue;
+        }
+        if part
+            .as_ref()
+            .is_some_and(|w| !n.pins.iter().any(|(d, _)| d == w))
+        {
+            continue;
+        }
+        let pins: Vec<String> = n.pins.iter().map(|(d, p)| format!("{d}.{p}")).collect();
+        lines.push(format!("{name}\t{}", pins.join(" ")));
+    }
+    let text = lines.join("\n") + if lines.is_empty() { "" } else { "\n" };
+    match out {
+        Some(o) => {
+            std::fs::write(o, &text)?;
+            println!("{} nets to {o}", lines.len());
+        }
+        None => print!("{text}"),
+    }
+    Ok(())
 }
 
 fn erc_cmd(file: &str, rest: &[&str]) -> Res {

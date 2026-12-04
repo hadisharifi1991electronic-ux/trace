@@ -599,6 +599,44 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         app.router.message = Some("Choose a copper layer to route on.".into());
                     }
                 }
+                Tool::Bond => {
+                    // Snap to the nearest pad centre within 12 px.
+                    let b = &scene.board;
+                    let reach = 12.0 / view.scale as f64;
+                    let near = b
+                        .geometry
+                        .pads
+                        .iter()
+                        .map(|p| (p, (p.at.x.mil() - x as f64).hypot(p.at.y.mil() - y as f64)))
+                        .filter(|(_, d)| *d <= reach)
+                        .min_by(|a, b| a.1.total_cmp(&b.1));
+                    let (pt, net) = near.map_or(
+                        (trace_core::Point::mil(x as f64, y as f64), None),
+                        |(p, _)| (p.at, p.net),
+                    );
+                    match app.bond_from.take() {
+                        None => app.bond_from = Some((pt, net)),
+                        Some((from, fnet)) if from != pt => {
+                            let before = trace_core::edit::Mechanical::of(b);
+                            let mut after = before.clone();
+                            let w = trace_core::WireBond::new(from, pt, net.or(fnet));
+                            let msg = format!(
+                                "Bond wire {:.2} mm, {:.2} nH, {:.0} mOhm",
+                                w.length_mm(),
+                                w.inductance_nh(),
+                                w.resistance_mohm()
+                            );
+                            after.bonds.push(w);
+                            pending_label = "Placed a bond wire".into();
+                            pending = Some(vec![trace_core::edit::Edit::Mechanical {
+                                before: Box::new(before),
+                                after: Box::new(after),
+                            }]);
+                            app.message = Some((msg, false));
+                        }
+                        Some(f) => app.bond_from = Some(f),
+                    }
+                }
                 Tool::Measure => {
                     app.measure = match app.measure {
                         Some(Measure { a, b: None }) => Some(Measure { a, b: Some(at) }),
@@ -873,6 +911,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
     }
 
+    draw_bonds(
+        &mut shapes,
+        &view,
+        &scene.board,
+        app.bond_from.map(|f| f.0),
+        app.cursor,
+    );
     if let Some(m) = moving {
         draw_moving(&mut shapes, scene, &view, m, &ui.fonts(|f| f.clone()));
     }
@@ -2381,6 +2426,42 @@ fn draw_moving(
             ],
             rats,
         ));
+    }
+}
+
+/// Bond wires, seen from above: the wire (at least 1.5 px), a ball at the
+/// die end, a wedge at the board end; and the one being placed, from its
+/// first end to the cursor.
+fn draw_bonds(
+    shapes: &mut Vec<Shape>,
+    view: &View,
+    board: &trace_core::Board,
+    placing: Option<trace_core::Point>,
+    cursor: Option<[f32; 2]>,
+) {
+    let gold = Color32::from_rgb(232, 190, 90);
+    let s = |p: trace_core::Point| view.to_screen(p.x.mil() as f32, p.y.mil() as f32);
+    for w in &board.bonds {
+        let d = (w.diameter.mil() as f32 * view.scale).max(1.5);
+        let c = match w.metal {
+            trace_core::BondMetal::Gold => gold,
+            trace_core::BondMetal::Aluminium => Color32::from_rgb(205, 208, 214),
+            trace_core::BondMetal::Copper => Color32::from_rgb(220, 130, 80),
+        };
+        let (a, b) = (s(w.from), s(w.to));
+        shapes.push(Shape::line_segment([a, b], Stroke::new(d, c)));
+        shapes.push(Shape::circle_filled(a, (d * 1.25).max(2.5), c));
+        let dir = (b - a).normalized() * (d * 1.5).max(3.0);
+        shapes.push(Shape::line_segment(
+            [b - dir, b],
+            Stroke::new((d * 2.0).max(3.0), c),
+        ));
+    }
+    if let (Some(a), Some(c)) = (placing, cursor) {
+        let a = s(a);
+        let b = view.to_screen(c[0], c[1]);
+        shapes.push(Shape::line_segment([a, b], Stroke::new(1.5_f32, gold)));
+        shapes.push(Shape::circle_filled(a, 3.0, gold));
     }
 }
 

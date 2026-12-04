@@ -442,6 +442,15 @@ impl App {
             self.place_via(false);
         }
         ui.separator();
+        if item(
+            ui,
+            has,
+            "Bond wire",
+            "",
+            "Chip and wire: click a die's pad, then the board's (gold, 25 um; edit in Board > Edge plating, coins and enclosure…)",
+        ) {
+            self.set_tool(Tool::Bond);
+        }
         if item(ui, has, "String (text)", "P, S", "") {
             self.set_tool(Tool::Text);
         }

@@ -55,7 +55,7 @@ first, desktop first. Planning notes from earlier work are in PR #1
 
 ## State (2026-12-01)
 
-- `master` is **0.116.1** (one exe; 0.116.0: edge plating, coins, enclosure; class/room
+- `master` is **0.117.0** (installed by Hadi 2026-12-04; Altium PCB tools, Allegro-style PCB view, photo-real 3D, edge plating band); before it **0.116.1** (one exe; 0.116.0: edge plating, coins, enclosure; class/room
   routing clearances; wideband dielectrics, etched copper), released
   and installed by Hadi 2026-12-03 (a cloud session cannot reach the PC:
   Hadi runs a PowerShell install script; SmartScreen warns on the
@@ -234,6 +234,13 @@ mask, bare laminate showing round pads where the mask stops (the board's
 SolderMaskExpansion, `drc::mask_rule`), outer via rings gold where the
 rule leaves them untented, a light studio backdrop (`Options.studio`,
 on by default, "Studio" checkbox).
+Wire bonds (Hadi, 2026-12-04): `Board.bonds` (`WireBond`: ends, net,
+diameter, metal, loop and die height; `path`, `length_mm`,
+`inductance_nh` (Grover), `resistance_mohm`), in `edit::Mechanical` for
+undo; Place > Bond wire (`Tool::Bond`, two clicks snapping to pads), the
+Edge plating window's Bond wires list, 2D (`canvas::draw_bonds`), 3D (a
+round wire, `Builder::wire`, and a ball), the .GWB bond diagram Gerber.
+Not yet: STEP, the 3D FEM, DRC and connectivity.
 Hadi (2026-12-04): no routing for now; Hadi will route later.
 
 Real project (Hadi, 2026-12-03): redo SDR_Card_Final in Trace step by

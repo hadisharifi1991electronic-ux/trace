@@ -859,6 +859,7 @@ impl App {
             Tool::Text => Some("Text"),
             Tool::Dimension => Some("Dimension"),
             Tool::Shape => Some("Shapes and Pours"),
+            Tool::Bond => Some("Bond Wires"),
             _ => None,
         };
         if let Some(t) = tool {

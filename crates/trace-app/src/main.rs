@@ -133,6 +133,8 @@ pub enum Tool {
     Text,
     Dimension,
     Shape,
+    /// Bond wires: click the die's pad, then the board's.
+    Bond,
 }
 
 /// A distance measurement: first point, and second once placed.
@@ -146,6 +148,8 @@ pub struct App {
     scene: Option<Scene>,
     tool: Tool,
     measure: Option<Measure>,
+    /// The bond tool's first end (the die's pad) and its net.
+    bond_from: Option<(trace_core::Point, Option<u32>)>,
     pub router: router::Router,
     /// The track, arc or via last clicked, for Delete.
     pub picked: Option<scene::Source>,
@@ -287,6 +291,7 @@ impl App {
             scene: None,
             tool: Tool::Select,
             measure: None,
+            bond_from: None,
             router: router::Router::new(),
             picked: None,
             dirty: false,
@@ -624,6 +629,7 @@ impl App {
                 self.selected = None;
                 self.marker = None;
                 self.measure = None;
+                self.bond_from = None;
                 self.active = Slot::Copper(0);
                 self.single = None;
                 self.needs_fit = true;
@@ -1677,6 +1683,7 @@ impl App {
     fn set_tool(&mut self, tool: Tool) {
         self.tool = tool;
         self.measure = None;
+        self.bond_from = None;
         self.edit.dim.clear();
         self.shape.reset();
         if tool != Tool::Shape {
@@ -1921,6 +1928,10 @@ impl App {
                 (Tool::Measure, None) => "Click the first point.",
                 (Tool::Measure, Some(Measure { b: None, .. })) => "Click the second point.",
                 (Tool::Measure, Some(_)) => "Click to start a new measurement, Esc to clear.",
+                (Tool::Bond, _) if self.bond_from.is_none() => {
+                    "Bond wire: click the pad on the die (the ball end)."
+                }
+                (Tool::Bond, _) => "Bond wire: click the pad on the board (the wedge end); Esc to cancel.",
                 _ => "Drag a part to move it (Space turns, L flips), Shift+drag to select a box, Ctrl+click to add, drag elsewhere to pan, scroll to zoom.",
             };
             ui.label(RichText::new(hint).weak());
@@ -3491,6 +3502,10 @@ impl eframe::App for App {
             if self.router.active.is_some() {
                 self.router.cancel();
             } else if self.tool == Tool::Route || self.tool == Tool::Tune {
+                self.set_tool(Tool::Select);
+            } else if self.bond_from.is_some() {
+                self.bond_from = None;
+            } else if self.tool == Tool::Bond {
                 self.set_tool(Tool::Select);
             } else if self.measure.is_some() {
                 self.measure = None;

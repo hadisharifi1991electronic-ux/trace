@@ -250,6 +250,65 @@ impl Builder {
         (self.m.verts.len() - 1) as u32
     }
 
+    /// A round wire of radius `r` along `pts` (mm, board-centred, z up).
+    fn wire(&mut self, pts: &[[f32; 3]], r: f32, c: [u8; 3]) {
+        const SIDES: usize = 10;
+        if pts.len() < 2 {
+            return;
+        }
+        let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+        let cross = |a: [f32; 3], b: [f32; 3]| {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        let unit = |v: [f32; 3]| {
+            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-9);
+            [v[0] / l, v[1] / l, v[2] / l]
+        };
+        let n = pts.len();
+        let mut rings: Vec<u32> = Vec::with_capacity(n);
+        for i in 0..n {
+            let t = unit(sub(pts[(i + 1).min(n - 1)], pts[i.saturating_sub(1)]));
+            // A side vector across the wire that stays level: the wire
+            // arches in its own vertical plane.
+            let mut u = cross(t, [0.0, 0.0, 1.0]);
+            if u[0].abs() + u[1].abs() + u[2].abs() < 1e-6 {
+                u = [1.0, 0.0, 0.0];
+            }
+            let u = unit(u);
+            let v = unit(cross(u, t));
+            let i0 = self.m.verts.len() as u32;
+            for k in 0..SIDES {
+                let a = k as f32 * std::f32::consts::TAU / SIDES as f32;
+                let (s, co) = a.sin_cos();
+                let d = [
+                    u[0] * co + v[0] * s,
+                    u[1] * co + v[1] * s,
+                    u[2] * co + v[2] * s,
+                ];
+                let p = [
+                    pts[i][0] + d[0] * r,
+                    pts[i][1] + d[1] * r,
+                    pts[i][2] + d[2] * r,
+                ];
+                self.vert(p, d, c);
+            }
+            rings.push(i0);
+        }
+        for w in rings.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            for k in 0..SIDES as u32 {
+                let k1 = (k + 1) % SIDES as u32;
+                self.m
+                    .idx
+                    .extend_from_slice(&[a + k, b + k, b + k1, a + k, b + k1, a + k1]);
+            }
+        }
+    }
+
     /// A convex polygon (mm, board-centred) at height z, as a fan.
     fn fan(&mut self, pts: &[[f32; 2]], z: f32, c: [u8; 3]) {
         if pts.len() < 3 {
@@ -1155,6 +1214,34 @@ fn mechanical(bld: &mut Builder, board: &trace_core::Board, st: &Stack, ring: &[
         };
         let (v, tr) = tessellate(&[pts]);
         bld.slab(&v, &tr, u[0], t[1], COPPER, shade(COPPER, 0.72), None);
+    }
+    // Bond wires: a round wire along the loop, a ball on the die.
+    let zt_cu = zt;
+    for w in &board.bonds {
+        let colour = match w.metal {
+            trace_core::BondMetal::Gold => [236, 196, 96],
+            trace_core::BondMetal::Aluminium => [205, 208, 214],
+            trace_core::BondMetal::Copper => COPPER,
+        };
+        let r = (w.diameter.mm() as f32 / 2.0).max(0.004);
+        let pts: Vec<[f32; 3]> = w
+            .path(32)
+            .iter()
+            .map(|p| {
+                let q = bld.pt((p[0] / 0.0254) as f32, (p[1] / 0.0254) as f32);
+                [q[0], q[1], zt_cu + p[2] as f32]
+            })
+            .collect();
+        bld.shine = METAL;
+        bld.wire(&pts, r, colour);
+        let ball = pts[0];
+        let rb = r * 1.4;
+        bld.tube(ball[0], ball[1], rb, ball[2], ball[2] + r * 1.6, colour);
+        bld.fan(
+            &circle_pts(ball[0], ball[1], rb, 16),
+            ball[2] + r * 1.6,
+            colour,
+        );
     }
     if let Some(e) = board.enclosure {
         let (lo, hi) = ring

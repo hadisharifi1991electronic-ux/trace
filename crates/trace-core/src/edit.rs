@@ -86,6 +86,7 @@ pub struct Mechanical {
     pub edge_plating: Vec<crate::EdgePlating>,
     pub coins: Vec<crate::Coin>,
     pub enclosure: Option<crate::Enclosure>,
+    pub bonds: Vec<crate::WireBond>,
 }
 
 impl Mechanical {
@@ -94,6 +95,7 @@ impl Mechanical {
             edge_plating: board.edge_plating.clone(),
             coins: board.coins.clone(),
             enclosure: board.enclosure,
+            bonds: board.bonds.clone(),
         }
     }
 
@@ -101,6 +103,7 @@ impl Mechanical {
         board.edge_plating = self.edge_plating.clone();
         board.coins = self.coins.clone();
         board.enclosure = self.enclosure;
+        board.bonds = self.bonds.clone();
     }
 }
 
@@ -478,6 +481,11 @@ mod tests {
                 floor_mm: 2.0,
                 gap_mm: 1.0,
             }),
+            bonds: vec![crate::WireBond::new(
+                Point::mil(0.0, 0.0),
+                Point::mil(40.0, 0.0),
+                None,
+            )],
         };
         let before = Mechanical::of(&b);
         h.apply(

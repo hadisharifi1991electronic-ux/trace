@@ -309,6 +309,7 @@ impl App {
             Tool::Text => "Add text",
             Tool::Dimension => "Dimension",
             Tool::Shape => "Shape",
+            Tool::Bond => "Bond wire",
         };
         ui.label(RichText::new(tool).strong());
         // The active etch subclass.

@@ -45,6 +45,9 @@ pub struct Board {
     /// The metal enclosure the board sits in, for the 3D field solvers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enclosure: Option<Enclosure>,
+    /// Bond wires (chip and wire): bare dies joined to the board's pads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bonds: Vec<WireBond>,
 }
 
 /// A plated stretch of the board's edge, from `from` to `to` along the
@@ -108,6 +111,130 @@ impl EdgePlating {
             y: crate::Length(p.y.0 + iy),
         };
         Some([a, b, shift(b), shift(a)])
+    }
+}
+
+/// What a bond wire is made of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BondMetal {
+    #[default]
+    Gold,
+    Aluminium,
+    Copper,
+}
+
+impl BondMetal {
+    pub const ALL: [BondMetal; 3] = [BondMetal::Gold, BondMetal::Aluminium, BondMetal::Copper];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            BondMetal::Gold => "Gold",
+            BondMetal::Aluminium => "Aluminium",
+            BondMetal::Copper => "Copper",
+        }
+    }
+
+    /// Resistivity at 20 C, ohm metres.
+    pub fn resistivity(self) -> f64 {
+        match self {
+            BondMetal::Gold => 2.44e-8,
+            BondMetal::Aluminium => 2.82e-8,
+            BondMetal::Copper => 1.68e-8,
+        }
+    }
+}
+
+/// A bond wire from `from` (a pad on a bare die, `die_mm` above the board's
+/// top copper) to `to` (a pad on the board), `diameter` thick, rising
+/// `loop_mm` above its higher end on the way. A ball bond at `from`, a
+/// wedge (stitch) at `to`, as wire bonders make them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WireBond {
+    pub from: crate::Point,
+    pub to: crate::Point,
+    pub net: Option<u32>,
+    pub diameter: crate::Length,
+    #[serde(default)]
+    pub metal: BondMetal,
+    pub loop_mm: f64,
+    pub die_mm: f64,
+}
+
+impl WireBond {
+    /// A 25 um (1 mil) gold wire with a 0.15 mm loop from a 0.1 mm die,
+    /// the usual RF chip-and-wire bond.
+    pub fn new(from: crate::Point, to: crate::Point, net: Option<u32>) -> WireBond {
+        WireBond {
+            from,
+            to,
+            net,
+            diameter: crate::Length::from_mm(0.025),
+            metal: BondMetal::Gold,
+            loop_mm: 0.15,
+            die_mm: 0.1,
+        }
+    }
+
+    /// The wire's centre line, mm, x and y on the board, z up from the
+    /// board's top copper: up from the ball, over the loop and down to the
+    /// wedge (a cubic Bezier through the loop's top), `n` + 1 points.
+    pub fn path(&self, n: usize) -> Vec<[f64; 3]> {
+        let n = n.max(2);
+        let a = [self.from.x.mm(), self.from.y.mm(), self.die_mm.max(0.0)];
+        let b = [self.to.x.mm(), self.to.y.mm(), 0.0];
+        let top = a[2].max(b[2]) + self.loop_mm.max(0.0);
+        // The ball end rises nearly straight, the wedge end comes in low:
+        // the bonder's usual shape.
+        let c1 = [
+            a[0] + (b[0] - a[0]) * 0.1,
+            a[1] + (b[1] - a[1]) * 0.1,
+            top * 4.0 / 3.0,
+        ];
+        let c2 = [
+            a[0] + (b[0] - a[0]) * 0.55,
+            a[1] + (b[1] - a[1]) * 0.55,
+            top * 4.0 / 3.0,
+        ];
+        (0..=n)
+            .map(|i| {
+                let t = i as f64 / n as f64;
+                let u = 1.0 - t;
+                let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+                std::array::from_fn(|k| w[0] * a[k] + w[1] * c1[k] + w[2] * c2[k] + w[3] * b[k])
+            })
+            .collect()
+    }
+
+    /// The wire's length along its loop, mm.
+    pub fn length_mm(&self) -> f64 {
+        self.path(64)
+            .windows(2)
+            .map(|w| {
+                let d: [f64; 3] = std::array::from_fn(|k| w[1][k] - w[0][k]);
+                (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+            })
+            .sum()
+    }
+
+    /// Self-inductance, nH: a straight round wire of the loop's length
+    /// (Grover: 0.2 l (ln(2l/r) - 0.75), l and r in mm). Real loops read a
+    /// few percent lower; about 1 nH per mm for a 25 um wire.
+    pub fn inductance_nh(&self) -> f64 {
+        let l = self.length_mm();
+        let r = self.diameter.mm() / 2.0;
+        if l <= 0.0 || r <= 0.0 {
+            return 0.0;
+        }
+        (0.2 * l * ((2.0 * l / r).ln() - 0.75)).max(0.0)
+    }
+
+    /// DC resistance, milliohms.
+    pub fn resistance_mohm(&self) -> f64 {
+        let r = self.diameter.mm() / 2.0 * 1e-3;
+        if r <= 0.0 {
+            return 0.0;
+        }
+        self.metal.resistivity() * self.length_mm() * 1e-3 / (std::f64::consts::PI * r * r) * 1e3
     }
 }
 
@@ -327,4 +454,33 @@ pub struct Rule {
     pub priority: i64,
     pub scope: Vec<String>,
     pub params: BTreeMap<String, String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bond_wire_has_about_a_nanohenry_per_mm() {
+        let b = WireBond::new(
+            crate::Point::mil(0.0, 0.0),
+            crate::Point {
+                x: crate::Length::from_mm(1.0),
+                y: crate::Length(0),
+            },
+            None,
+        );
+        let path = b.path(16);
+        assert_eq!(path.len(), 17);
+        // Starts on the die, ends on the board, rises over the loop.
+        assert!((path[0][2] - 0.1).abs() < 1e-9 && path[16][2].abs() < 1e-9);
+        assert!(path.iter().map(|p| p[2]).fold(0.0, f64::max) > 0.2);
+        let l = b.length_mm();
+        assert!((1.05..1.4).contains(&l), "{l}");
+        let nh = b.inductance_nh();
+        assert!((0.8..1.3).contains(&nh), "{nh}");
+        // 25 um gold, about 50 milliohm per mm.
+        let r = b.resistance_mohm();
+        assert!((45.0..75.0).contains(&r), "{r}");
+    }
 }

@@ -291,6 +291,66 @@ impl MechWindow {
                 .on_hover_text("Left, bottom, right, top of a new coin, mil");
                 ui.separator();
 
+                // Bond wires (placed with Place > Bond wire).
+                ui.label(RichText::new(format!("Bond wires ({})", self.draft.bonds.len())).strong())
+                    .on_hover_text("Place them with Place > Bond wire: click the die's pad, then the board's");
+                let mut drop = None;
+                egui::ScrollArea::vertical()
+                    .max_height(160.0)
+                    .id_salt("mech_bonds")
+                    .show(ui, |ui| {
+                        for (i, w) in self.draft.bonds.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(format!("W{}", i + 1));
+                                egui::ComboBox::from_id_salt(("mech_bond_metal", i))
+                                    .width(80.0)
+                                    .selected_text(w.metal.name())
+                                    .show_ui(ui, |ui| {
+                                        for m in trace_core::BondMetal::ALL {
+                                            ui.selectable_value(&mut w.metal, m, m.name());
+                                        }
+                                    });
+                                let mut um = w.diameter.mm() * 1000.0;
+                                if ui
+                                    .add(egui::DragValue::new(&mut um).range(10.0..=500.0).speed(0.5).suffix(" um"))
+                                    .on_hover_text("Wire diameter")
+                                    .changed()
+                                {
+                                    w.diameter = trace_core::Length::from_mm(um / 1000.0);
+                                }
+                                ui.label("loop");
+                                ui.add(egui::DragValue::new(&mut w.loop_mm).range(0.0..=5.0).speed(0.01).suffix(" mm"))
+                                    .on_hover_text("How far the wire rises above its higher end");
+                                ui.label("die");
+                                ui.add(egui::DragValue::new(&mut w.die_mm).range(0.0..=5.0).speed(0.01).suffix(" mm"))
+                                    .on_hover_text("Height of the die's pad above the board's copper");
+                                net_combo(ui, ("mech_bond", i), board, &mut w.net);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{:.2} mm · {:.2} nH · {:.0} mΩ",
+                                        w.length_mm(),
+                                        w.inductance_nh(),
+                                        w.resistance_mohm()
+                                    ))
+                                    .weak(),
+                                );
+                                if ui.small_button("Show").clicked() {
+                                    out = Some(MechAct::Show(
+                                        [(w.from.x.mil() + w.to.x.mil()) / 2.0, (w.from.y.mil() + w.to.y.mil()) / 2.0],
+                                        format!("Bond wire W{}", i + 1),
+                                    ));
+                                }
+                                if ui.small_button("Delete").clicked() {
+                                    drop = Some(i);
+                                }
+                            });
+                        }
+                    });
+                if let Some(i) = drop {
+                    self.draft.bonds.remove(i);
+                }
+                ui.separator();
+
                 // Enclosure.
                 let mut boxed = self.draft.enclosure.is_some();
                 if ui

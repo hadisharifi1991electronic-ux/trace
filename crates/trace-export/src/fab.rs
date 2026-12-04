@@ -164,6 +164,9 @@ pub fn fab_files(board: &Board, stem: &str, opt: &FabOptions) -> Vec<FabFile> {
     if !board.coins.is_empty() {
         put("GCC".into(), coins(board).into_bytes());
     }
+    if !board.bonds.is_empty() {
+        put("GWB".into(), bonds(board).into_bytes());
+    }
     for (m, text) in mechanical(board) {
         put(format!("GM{m}"), text.into_bytes());
     }
@@ -987,6 +990,19 @@ fn edge_plating(board: &Board) -> String {
     let w = Length::from_mm(0.5).0;
     for e in &board.edge_plating {
         g.line(w, "Other,EdgePlating", e.from, e.to);
+    }
+    g.finish()
+}
+
+/// The bond diagram for the assembler: each bond wire as a line from the
+/// die's pad to the board's, the wire's own width, a dot at the ball end.
+fn bonds(board: &Board) -> String {
+    let mut g = Gerber::new("Other,WireBond", "Bond wires", false);
+    for w in &board.bonds {
+        let d = w.diameter.0.max(Length::from_mm(0.025).0);
+        g.attrs(net_name(board, w.net), "");
+        g.line(d, "Other,WireBond", w.from, w.to);
+        g.flash(Ap::Circle(3 * d), "Other,WireBond", w.from);
     }
     g.finish()
 }
@@ -1843,6 +1859,21 @@ pub(crate) mod tests {
             assert!(m.contains("G36*") && m.contains("X1050800Y"), "{ext}: {m}");
         }
         let gcc = get(".GCC");
+        let mut wb = b.clone();
+        wb.bonds.push(trace_core::WireBond::new(
+            Point::mil(500.0, 500.0),
+            Point::mil(600.0, 500.0),
+            Some(0),
+        ));
+        let gwb = fab_files(&wb, "t", &FabOptions::default())
+            .into_iter()
+            .find(|f| f.name.ends_with(".GWB"))
+            .map(|f| String::from_utf8_lossy(&f.data).to_string())
+            .expect("no .GWB");
+        assert!(
+            gwb.contains("Other,WireBond") && gwb.contains("D01*") && gwb.contains("D03*"),
+            "{gwb}"
+        );
         assert!(
             gcc.contains("Other,CopperCoin") && gcc.contains("G36*"),
             "{gcc}"

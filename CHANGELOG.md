@@ -3,6 +3,18 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
+## 0.117.2 (2026-12-04)
+
+- **Moving a part works as Altium's Move**: the tracks stay where they
+  are and a thin pale line joins each pad to the nearest copper of its net
+  (track end, pad, via or pour). Hold Ctrl while moving to drag the tracks
+  along instead.
+- **Wire bonds in STEP**: each wire is a closed round tube along its loop,
+  coloured by its metal.
+- **Wire bonds in the DRC** ("Wire bond"): a wire landing on no pad or on
+  another net's pad, longer than 5 mm, or too near a wire of another net.
+  A WireBond rule (MAXLENGTH, GAP) sets the limits.
+
 ## 0.117.1 (2026-12-04)
 
 - **Moving a part** keeps it in sight: the clearance halo is a light wash

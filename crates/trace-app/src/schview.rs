@@ -2115,6 +2115,29 @@ impl Schematics {
                 self.run_erc();
             }
             if ui
+                .button("PDF…")
+                .on_hover_text("Draw every sheet into one PDF, a page per sheet at its own paper size")
+                .clicked()
+            {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("Save the sheets as PDF")
+                    .set_directory(self.project_dir())
+                    .add_filter("PDF", &["pdf"])
+                    .save_file()
+                {
+                    let (_, sheets) = self.sheets();
+                    let title = path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let bytes = trace_export::sheets_pdf(&sheets, &title);
+                    self.note = Some(match std::fs::write(&path, bytes) {
+                        Ok(()) => format!("Wrote {} sheets to {}", sheets.len(), path.display()),
+                        Err(e) => format!("Could not write {}: {e}", path.display()),
+                    });
+                }
+            }
+            if ui
                 .button("Netlist…")
                 .on_hover_text("Write the sheets' net list: Protel/Altium .NET (parts, then nets) or a text list (one line per net: name and part.pin)")
                 .clicked()

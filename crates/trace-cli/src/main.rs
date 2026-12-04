@@ -425,6 +425,9 @@ USAGE:
     trace convert <file> <out.xml>              Write an IPC-2581 (revision C) file
     trace convert <file> <out.dxf>              Write every layer of a board as a DXF (mm)
     trace convert <file.SchDoc> <out.svg>       Draw a schematic sheet as SVG
+    trace convert <sheet.SchDoc|project.PrjPcb|sch.tracesch> <out.pdf> [--sheets a,b,c*]
+                                                Draw the sheets as one PDF, a page per sheet (--sheets: only
+                                                those, a trailing * matches a prefix)
     trace convert <file.SchDoc> <out.SchDoc>    Write a schematic sheet as an Altium sheet
     trace convert <file.tracesch> <folder>      Write every sheet of a Trace schematic as Altium sheets
     trace fab <board> <out.zip|folder> [--x1] [--drill-inch] [--drill-merge] [--check]
@@ -855,6 +858,9 @@ pub fn main() -> ExitCode {
         ["stubs", file] => stubs(file, None),
         ["stubs", file, out] => stubs(file, Some(out)),
         ["convert", file, out] => convert(file, out),
+        ["convert", file, out, "--sheets", list] if out.to_ascii_lowercase().ends_with(".pdf") => {
+            schematic_pdf(file, out, Some(list))
+        }
         ["layers", file] => layers(file),
         ["fab", file, out, rest @ ..] => fab(file, out, rest),
         ["odb", file, out] => odb(file, out),
@@ -7261,6 +7267,44 @@ fn odb(file: &str, out: &str) -> Res {
     Ok(())
 }
 
+/// Schematic sheets (a sheet, a project or a Trace schematic) as one PDF,
+/// a page per sheet; `only` keeps the sheets named (comma separated, a
+/// trailing * matches a prefix).
+fn schematic_pdf(file: &str, out: &str, only: Option<&str>) -> Res {
+    let (sheets, _) = sheets_of(file)?;
+    let keep = |file: &str| {
+        // Sheet names without their extension (power.SchDoc is power).
+        let name = Path::new(file)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let name = name.as_str();
+        only.is_none_or(|l| {
+            l.split(',').any(|w| {
+                let w = w.trim();
+                match w.strip_suffix('*') {
+                    Some(pre) => name
+                        .to_ascii_lowercase()
+                        .starts_with(&pre.to_ascii_lowercase()),
+                    None => name.eq_ignore_ascii_case(w),
+                }
+            })
+        })
+    };
+    let picked: Vec<&trace_core::Sheet> =
+        sheets.iter().filter(|s| keep(&s.0)).map(|s| &s.1).collect();
+    if picked.is_empty() {
+        return Err("no sheets to draw".into());
+    }
+    let title = Path::new(file)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    std::fs::write(out, trace_export::sheets_pdf(&picked, &title))?;
+    println!("wrote {out}: {} sheets", picked.len());
+    Ok(())
+}
+
 fn convert(file: &str, out: &str) -> Res {
     let lower = out.to_ascii_lowercase();
     if lower.ends_with(".step") || lower.ends_with(".stp") {
@@ -7295,6 +7339,9 @@ fn convert(file: &str, out: &str) -> Res {
         std::fs::write(out, trace_export::to_kicad(&b))?;
         println!("wrote {out}");
         return Ok(());
+    }
+    if lower.ends_with(".pdf") {
+        return schematic_pdf(file, out, None);
     }
     if out.to_ascii_lowercase().ends_with(".svg") {
         let Design::Sheet(sh) = load(file)? else {

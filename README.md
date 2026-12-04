@@ -323,6 +323,7 @@ trace fence board.PcbDoc RF_P,RF_N out.tracepcb [--ground GND] [--ghz 6] [--gap 
                                  line the nets' tracks with ground vias on both sides, λ/20 apart at GHz
 trace erc project.PrjPcb [--all] [--scope global]  electrical rule check of the sheets (.SchDoc, .PrjPcb or .tracesch)
 trace netlist project.PrjPcb [out.txt|out.NET] [--net N] [--part U1]  the sheets' nets, one line each: name and pins (part.pin); .NET: Protel/Altium
+trace convert project.PrjPcb sheets.pdf [--sheets a,b,power*]  every sheet (or those named) as one PDF, a page per sheet
 trace hierarchy project.PrjPcb [--scope hierarchical]  sheet tree, channels and how the sheets' nets join
 trace annotate project.PrjPcb out.tracesch [--all] [--down] [--start 1] [--per-sheet 100]
                                  number parts without a number (or all) in sheet order

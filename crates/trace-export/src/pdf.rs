@@ -125,6 +125,16 @@ impl Page {
         self.ops.push_str("S\n");
     }
 
+    /// An open line through `pts`, dashed `on` and `off` long.
+    pub fn dashed(&mut self, pts: &[[f64; 2]], width: f64, color: Rgb, on: f64, off: f64) {
+        if pts.len() < 2 {
+            return;
+        }
+        let _ = writeln!(self.ops, "[{} {}] 0 d", n(on), n(off));
+        self.polyline(pts, width, color);
+        self.ops.push_str("[] 0 d\n");
+    }
+
     /// A closed shape, filled and/or stroked.
     pub fn polygon(&mut self, pts: &[[f64; 2]], fill: Option<Rgb>, stroke: Option<(f64, Rgb)>) {
         if pts.len() < 3 || (fill.is_none() && stroke.is_none()) {

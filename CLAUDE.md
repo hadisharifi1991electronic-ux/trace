@@ -251,6 +251,9 @@ Trace"). Gaps, in order; one commit each, on the branch:
 11. (Done 2026-12-04.) Netlist export: `trace netlist` (text, `--net`,
    `--part`; `.NET` = Protel/Altium) and the schematic Navigator's
    Netlist… button (`eco::write_netlist`).
+12. (Done 2026-12-04.) Schematic PDF (Altium's Smart PDF): `trace convert
+   <sheet|project|tracesch> out.pdf [--sheets a,b*]` and the Navigator's
+   PDF… button (`trace_export::sheets_pdf`, Helvetica, pictures left out).
 
 Also queued (PCB and schematic):
 - Tracks follow a moved part (no long diagonals); push that moves arcs.

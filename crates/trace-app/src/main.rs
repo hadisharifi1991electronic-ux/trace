@@ -1010,9 +1010,14 @@ impl App {
                     (
                         t.into_bytes(),
                         format!(
-                            "the STEP model ({} holes, {} parts{})",
+                            "the STEP model ({} holes, {} parts{}{})",
                             r.holes,
                             r.parts,
+                            if r.plated > 0 {
+                                format!(", {} plated edges", r.plated)
+                            } else {
+                                String::new()
+                            },
                             if r.skipped > 0 {
                                 format!(
                                     "; {} holes crossing an edge or another hole left out",

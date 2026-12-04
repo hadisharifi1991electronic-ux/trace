@@ -7198,6 +7198,9 @@ fn step_cmd(file: &str, out: &str, rest: &[&str]) -> Res {
         r.parts,
         text.len().div_ceil(1024)
     );
+    if r.plated > 0 {
+        println!("  {} plated edge runs as copper", r.plated);
+    }
     if r.skipped > 0 {
         println!(
             "  {} holes left out: they cross the board edge, a cut-out or another hole",

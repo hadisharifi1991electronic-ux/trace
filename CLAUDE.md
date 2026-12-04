@@ -218,8 +218,11 @@ PCB edge plating, copper coins, and embedding the PCB (in the layout,
 the fab outputs and the 3D FEM model). "Embedding" means the board
 inside a metal enclosure (Hadi, 2026-12-02), not parts buried in the
 laminate. Done in the CLI and FEM model (0641d06: `trace cutout
---edge-plate --coin --enclosure`); still to do: the app's UI for them
-and drawing them in the 3D view.
+--edge-plate --coin --enclosure`); the app's window and 3D view came
+in 0.116.0. Since 2026-12-04 plated edges are drawn in the 2D view too
+(`canvas::draw_edge_plating`, an orange band outside the outline) and
+written to STEP (`EdgePlating<n>` copper solids, 0.025 mm, full board
+height; `StepReport.plated`). Coins and the enclosure are not in STEP.
 
 Real project (Hadi, 2026-12-03): redo SDR_Card_Final in Trace step by
 step from the beginning (schematic, stack-up and rules, placement,

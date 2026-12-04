@@ -719,6 +719,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             shapes.push(Shape::mesh(mesh));
         }
     }
+    draw_edge_plating(&mut shapes, &view, &scene.board, &scene.outline);
     if scene.outline.len() >= 3 {
         let pts: Vec<Pos2> = scene
             .outline
@@ -2380,6 +2381,58 @@ fn draw_moving(
             ],
             rats,
         ));
+    }
+}
+
+/// Plated runs of the board's edge: a copper band just outside the
+/// outline (6 mil, at least 4 px wide), as the fab's edge plating sits.
+fn draw_edge_plating(
+    shapes: &mut Vec<Shape>,
+    view: &View,
+    board: &trace_core::Board,
+    outline: &[[f32; 2]],
+) {
+    if board.edge_plating.is_empty() {
+        return;
+    }
+    let n = outline.len();
+    let area: f32 = (0..n)
+        .map(|i| {
+            let (a, b) = (outline[i], outline[(i + 1) % n]);
+            a[0] * b[1] - b[0] * a[1]
+        })
+        .sum();
+    // Outward is to the right of the outline's run when it goes
+    // anticlockwise.
+    let sign = if area >= 0.0 { 1.0 } else { -1.0 };
+    let w = (6.0 * view.scale).max(4.0);
+    let half = w / 2.0 / view.scale;
+    let colour = Color32::from_rgb(235, 130, 40);
+    for e in &board.edge_plating {
+        let a = [e.from.x.mil() as f32, e.from.y.mil() as f32];
+        let b = [e.to.x.mil() as f32, e.to.y.mil() as f32];
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let l = dx.hypot(dy);
+        if l < 1e-3 {
+            continue;
+        }
+        // The run's own direction along the outline sets which side is out.
+        let along = (0..n)
+            .find_map(|i| {
+                let (p, q) = (outline[i], outline[(i + 1) % n]);
+                let on = |r: [f32; 2]| {
+                    let (ux, uy) = (q[0] - p[0], q[1] - p[1]);
+                    let cross = (r[0] - p[0]) * uy - (r[1] - p[1]) * ux;
+                    cross.abs() <= 0.5 * ux.hypot(uy).max(1e-3)
+                };
+                (on(a) && on(b)).then(|| ((q[0] - p[0]) * dx + (q[1] - p[1]) * dy).signum())
+            })
+            .unwrap_or(1.0);
+        let k = sign * along * half / l;
+        let (nx, ny) = (dy * k, -dx * k);
+        let p0 = view.to_screen(a[0] + nx, a[1] + ny);
+        let p1 = view.to_screen(b[0] + nx, b[1] + ny);
+        shapes.push(Shape::line_segment([p0, p1], Stroke::new(w, colour)));
     }
 }
 

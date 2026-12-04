@@ -1,7 +1,8 @@
 //! STEP export (ISO 10303, AP214, millimetres) for mechanical CAD: the board
 //! as a solid with its outline, cut-outs and drilled holes, and each part as
 //! a box sized from its pads, all in one assembly with the parts named by
-//! designator. Board bottom face at z = 0.
+//! designator. Board bottom face at z = 0. Plated runs of the edge are
+//! thin copper solids just outside the outline, the board's full height.
 
 use std::fmt::Write;
 use trace_core::body::{part_bodies, PartBody};
@@ -35,7 +36,31 @@ pub struct StepReport {
     pub skipped: usize,
     pub cutouts: usize,
     pub parts: usize,
+    /// Plated runs of the board's edge written as copper solids.
+    pub plated: usize,
     pub thickness: f64,
+}
+
+/// Thickness of edge plating, mm (as the 3D view draws it).
+const EDGE_PLATING: f64 = 0.025;
+
+/// The unit normal pointing out of the board from the run a-b of its
+/// outline (`None` when the run is not on the outline or has no length).
+fn outward(outline: &[[f64; 2]], a: [f64; 2], b: [f64; 2]) -> Option<[f64; 2]> {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let l = dx.hypot(dy);
+    if l < 1e-6 {
+        return None;
+    }
+    let n = outline.len();
+    let along = (0..n).find_map(|i| {
+        let (p, q) = (outline[i], outline[(i + 1) % n]);
+        (seg_dist(a, p, q) < 1e-3 && seg_dist(b, p, q) < 1e-3)
+            .then(|| ((q[0] - p[0]) * dx + (q[1] - p[1]) * dy).signum())
+    })?;
+    // Anticlockwise outlines have the board on the left of each run.
+    let k = area2(outline).signum() * along / l;
+    Some([dy * k, -dx * k])
 }
 
 /// An entity writer: each call adds `#n=...;` and gives back n.
@@ -550,6 +575,21 @@ pub fn to_step(
             rep.parts += 1;
         }
     }
+    for (i, e) in board.edge_plating.iter().enumerate() {
+        let (a, b) = ([e.from.x.mm(), e.from.y.mm()], [e.to.x.mm(), e.to.y.mm()]);
+        let Some(n) = outward(&outline, a, b) else {
+            continue;
+        };
+        let off = |p: [f64; 2]| [p[0] + n[0] * EDGE_PLATING, p[1] + n[1] * EDGE_PLATING];
+        let ring = Ring::Poly(vec![a, b, off(b), off(a)]);
+        let d = format!("EdgePlating{}", i + 1);
+        let s = prism(&mut w, &d, &[ring], 0.0, t);
+        styled.push(style(&mut w, s, [222, 168, 70]));
+        let p = product(&mut w, &cx, &d, Some(s));
+        k += 1;
+        place(&mut w, k, top, p, &d);
+        rep.plated += 1;
+    }
     let list: Vec<String> = styled.iter().map(|s| format!("#{s}")).collect();
     w.add(format!(
         "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',({}),#{geo})",
@@ -628,9 +668,43 @@ mod tests {
         assert_eq!(s.matches("CYLINDRICAL_SURFACE").count(), 2);
         assert_eq!(s.matches("MANIFOLD_SOLID_BREP").count(), 2);
         assert!(s.contains("PRODUCT('J1','J1'"));
+        assert_eq!(r.plated, 0);
         assert!(s.contains("1.6"));
         // Each edge is used once each way.
         let edges = s.matches("EDGE_CURVE(").count();
         assert_eq!(s.matches("ORIENTED_EDGE(").count(), 2 * edges);
+    }
+
+    #[test]
+    fn plated_edges_are_copper_outside_the_board() {
+        let mut b = Board::default();
+        b.geometry.outline = vec![
+            Point::mil(0.0, 0.0),
+            Point::mil(2000.0, 0.0),
+            Point::mil(2000.0, 1000.0),
+            Point::mil(0.0, 1000.0),
+        ];
+        // The right edge, given against the outline's direction, and a run
+        // that is not on the outline (left out).
+        for (a, c) in [
+            ((2000.0, 1000.0), (2000.0, 0.0)),
+            ((500.0, 500.0), (900.0, 500.0)),
+        ] {
+            b.edge_plating.push(EdgePlating {
+                from: Point::mil(a.0, a.1),
+                to: Point::mil(c.0, c.1),
+                net: None,
+            });
+        }
+        let (s, r) = to_step(&b, "test", &StepOptions::default()).unwrap();
+        assert_eq!(r.plated, 1);
+        assert!(s.contains("PRODUCT('EdgePlating1','EdgePlating1'"));
+        // Outside the right edge (x = 50.8 mm), not inside the board.
+        assert!(s.contains("50.825"), "plating not outside the edge");
+        let o = ring_mm(&b.geometry.outline);
+        let n = outward(&o, [50.8, 25.4], [50.8, 0.0]).unwrap();
+        assert!((n[0] - 1.0).abs() < 1e-9 && n[1].abs() < 1e-9);
+        let n = outward(&o, [0.0, 0.0], [50.8, 0.0]).unwrap();
+        assert!(n[0].abs() < 1e-9 && (n[1] + 1.0).abs() < 1e-9);
     }
 }

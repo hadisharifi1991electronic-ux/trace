@@ -400,7 +400,7 @@ trace autoroute board.PcbDoc out.tracepcb [--nets a,b] [--layers 1,4] [--via 20/
 trace clear3d board.PcbDoc [--clearance 0.25mm] [--max-top 10mm] [--max-bottom 3mm]   3D clearance and height check
 trace testpoints board.PcbDoc out.tracepcb [--both] [--smd] [--report tp.csv]   probe point per net, coverage
 trace variants board.PcbDoc       assembly variants; add --variant NAME to fab, assembly, step...
-trace step board.PcbDoc out.step [--vias] [--no-parts] [--min-hole 0.3]   STEP (AP214) board solid and part boxes
+trace step board.PcbDoc out.step [--vias] [--no-parts] [--min-hole 0.3]   STEP (AP214) board solid, part boxes and plated edges
 trace field board.PcbDoc         2D field solver on each layer (50/100 ohm widths, delay, loss)
 trace field board.PcbDoc 1 11 --ground 6 out.svg   One cross-section, with its field drawn
 trace ir board.PcbDoc DVDD --source U19 --volts 1.0 --load U1=2A out.svg   IR drop over a supply net, drop maps per layer

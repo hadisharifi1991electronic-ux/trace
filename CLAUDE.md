@@ -223,6 +223,9 @@ in 0.116.0. Since 2026-12-04 plated edges are drawn in the 2D view too
 (`canvas::draw_edge_plating`, an orange band outside the outline) and
 written to STEP (`EdgePlating<n>` copper solids, 0.025 mm, full board
 height; `StepReport.plated`). Coins and the enclosure are not in STEP.
+In the 3D view the plating also wraps 0.3 mm onto the top and bottom
+faces (`view3d::LIP`), so it shows from above.
+Hadi (2026-12-04): no routing for now; Hadi will route later.
 
 Real project (Hadi, 2026-12-03): redo SDR_Card_Final in Trace step by
 step from the beginning (schematic, stack-up and rules, placement,

@@ -3,6 +3,16 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
+## 0.117.1 (2026-12-04)
+
+- **Moving a part** keeps it in sight: the clearance halo is a light wash
+  under the part, parts too close get a red outline, and one label names
+  the closest ("C2432: 0.0 < 10.0 mil"). Before, the halo covered the part.
+- **Wire bonds** (Place > Bond wire): click a die's pad, then the board's.
+  Gold, aluminium or copper; diameter, loop and die height, net; length,
+  inductance and resistance shown. Listed in Board > Edge plating, coins
+  and enclosure…, drawn in 2D and 3D, and a bond diagram Gerber (.GWB).
+
 ## 0.117.0 (2026-12-04)
 
 Altium-style PCB tools and an Allegro-style PCB view; a photo-real 3D

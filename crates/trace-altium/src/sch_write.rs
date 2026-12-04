@@ -1946,7 +1946,11 @@ fn power_rec(pool: &mut Pool, fonts: &mut Fonts, tag: &trace_core::NetTag, loc: 
         .set("TEXT", tag.text.clone())
         .set(
             "UNIQUEID",
-            unique_id(key(loc).0 as u64 * 31 + key(loc).1 as u64),
+            unique_id(
+                (key(loc).0 as u64)
+                    .wrapping_mul(31)
+                    .wrapping_add(key(loc).1 as u64),
+            ),
         );
     let ids = candidate_fonts(pool, &tag.text, fonts);
     let mut best: Option<(Rec, Found)> = None;
@@ -2007,7 +2011,11 @@ fn port_rec(pool: &mut Pool, fonts: &mut Fonts, tag: &trace_core::NetTag) -> Rec
         .set("IOTYPE", "0")
         .set(
             "UNIQUEID",
-            unique_id(key(a).0 as u64 * 37 + key(a).1 as u64),
+            unique_id(
+                (key(a).0 as u64)
+                    .wrapping_mul(37)
+                    .wrapping_add(key(a).1 as u64),
+            ),
         );
     // Heights: 100 mil, or what an outline across the port says.
     let mut heights = vec![100.0];

@@ -67,6 +67,7 @@ pub mod rfreport;
 pub mod route;
 pub mod rules;
 pub mod sch_edit;
+pub mod sch_script;
 pub mod sch_select;
 pub mod schematic;
 pub mod select;

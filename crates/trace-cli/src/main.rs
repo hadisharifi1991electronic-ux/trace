@@ -382,6 +382,11 @@ USAGE:
     trace hierarchy <project.PrjPcb|sch.tracesch> [--scope S]
                                                 Sheet tree, and how the sheets' nets join (the project's
                                                 net identifier scope unless --scope says)
+    trace schedit <sheet.SchDoc|project.PrjPcb|sch.tracesch> <script.txt> <out.tracesch>
+                                                Scripted sheet changes, a line each: dni REF..., value REF TEXT,
+                                                delete REF... (with the wires and labels only they use),
+                                                copy SHEET DX DY OLD=NEW... [nets OLD=NEW... (A*=B* prefixes)]
+                                                text SHEET OLD | NEW
     trace annotate <sheet.SchDoc|project.PrjPcb|sch.tracesch> <out.tracesch> [--all] [--down] [--start N] [--per-sheet 100]
     trace fanout <board> <U1[,U2]> <out.tracepcb> [--via 18/8] [--layers 1-4] [--in-pad] [--inward]
               [--skip-rows N] [--width W] [--clearance C] [--no-net]
@@ -849,6 +854,7 @@ pub fn main() -> ExitCode {
         ["hierarchy", file, rest @ ..] => hierarchy_cmd(file, rest),
         ["swap", file, part, a, b, out] => swap_cmd(file, part, a, b, out),
         ["annotate", file, out, rest @ ..] => annotate_cmd(file, out, rest),
+        ["schedit", file, script, out] => schedit_cmd(file, script, out),
         ["fence", file, nets, out, rest @ ..] => fence_cmd(file, nets, out, rest),
         ["stackup", file] => stackup(file, None),
         ["stackup", file, out] => stackup(file, Some(out)),
@@ -8397,6 +8403,42 @@ fn hierarchy_cmd(file: &str, rest: &[&str]) -> Res {
         j.lone_entries.len(),
         j.lone_ports.len()
     );
+    Ok(())
+}
+
+fn schedit_cmd(file: &str, script: &str, out: &str) -> Res {
+    if !out.to_ascii_lowercase().ends_with(".tracesch") {
+        return Err("the changed sheets are saved as a Trace schematic (.tracesch)".into());
+    }
+    let (sheets, saved) = sheets_of(file)?;
+    let mut f = saved.unwrap_or_else(|| trace_core::SchFile {
+        project: Path::new(file)
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("prjpcb"))
+            .then(|| {
+                Path::new(file)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+            })
+            .flatten(),
+        sheets: sheets
+            .into_iter()
+            .map(|(name, sh)| trace_core::schematic::SavedSheet {
+                file: name,
+                synced: Some(sh.drawing.clone()),
+                original: Some(sh.drawing.clone()),
+                sheet: sh,
+            })
+            .collect(),
+        ..Default::default()
+    });
+    f.version = env!("CARGO_PKG_VERSION").to_string();
+    let text = std::fs::read_to_string(script)?;
+    for l in trace_core::sch_script::run(&mut f, &text)? {
+        println!("{l}");
+    }
+    f.save(Path::new(out))?;
+    println!("saved {out}");
     Ok(())
 }
 

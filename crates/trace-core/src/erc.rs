@@ -112,6 +112,14 @@ fn on_segment(p: Pt, a: Pt, b: Pt) -> bool {
 }
 
 /// Pins meant to be left open, by name.
+/// A value that marks a part not fitted.
+fn not_fitted(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_uppercase().as_str(),
+        "DNI" | "DNP" | "DNF" | "NC" | "NOT FITTED" | "NO POP"
+    )
+}
+
 fn no_connect_name(name: &str) -> bool {
     let n = name
         .trim()
@@ -340,7 +348,22 @@ pub fn check_with(sheets: &[&Sheet], names: &[&str], scope: Scope) -> Vec<Issue>
             }
         }
         // Drivers.
-        let kind = |&(si, p): &PinRef| sheets[si].drawing.pins[p].kind;
+        // A part not fitted (valued DNI or DNP) drives nothing.
+        let kind = |&(si, p): &PinRef| {
+            let d = &sheets[si].drawing;
+            let pin = &d.pins[p];
+            let off = d
+                .parts
+                .get(pin.part as usize)
+                .and_then(|q| sheets[si].symbols.get(q.symbol))
+                .and_then(|y| y.value.as_deref())
+                .is_some_and(not_fitted);
+            if off {
+                PinKind::Passive
+            } else {
+                pin.kind
+            }
+        };
         let count = |k: PinKind| net.pins.iter().filter(|r| kind(r) == k).count();
         let outputs = count(PinKind::Output);
         let supplies = count(PinKind::Power);
@@ -620,6 +643,22 @@ mod tests {
         assert!(!v.iter().any(|i| i.text.contains("U1.3")));
         assert!(!v.iter().any(|i| i.at == [4200.0, 0.0]));
         assert!(summary(&v).contains("errors"));
+    }
+
+    #[test]
+    fn a_part_not_fitted_drives_nothing() {
+        use PinKind::*;
+        let mut s = Sheet::default();
+        part(&mut s, "Y1", 0.0, &[("1", "OUT", Output)]);
+        part(&mut s, "Y2", 1000.0, &[("1", "OUT", Output)]);
+        part(&mut s, "U1", 2000.0, &[("1", "IN", Input)]);
+        for x in [200.0, 1200.0, 2200.0] {
+            s.drawing.add_label([x, 0.0], "CLK");
+        }
+        s.drawing.connect();
+        assert!(rules(&check(&[&s])).contains(&Rule::OutputConflict));
+        s.symbols[1].value = Some("DNI".into());
+        assert!(!rules(&check(&[&s])).contains(&Rule::OutputConflict));
     }
 
     #[test]

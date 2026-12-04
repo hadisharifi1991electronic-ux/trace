@@ -1,0 +1,284 @@
+//! Scripted schematic changes (an ECO list), run on a Trace schematic:
+//! one command a line, `#` starts a comment.
+//!
+//! - `dni REF...`: mark parts not fitted (value "DNI", as Altium sheets
+//!   often show it).
+//! - `value REF TEXT`: set a part's value.
+//! - `delete REF...`: take parts off their sheets, with the wires, labels
+//!   and power ports that only they used.
+//! - `copy SHEET DX DY OLD=NEW... [nets OLD=NEW...]`: copy parts (with
+//!   their own wires and labels) DX, DY mil away under new designators,
+//!   renaming the labels' nets; `A*=B*` renames a prefix.
+//! - `text SHEET OLD | NEW`: change free text on a sheet (notes, titles).
+
+use crate::sch_select::SchSel;
+use crate::{SchFile, Sheet};
+use std::collections::{HashMap, HashSet};
+
+/// The parts named `des` on a sheet (every gate).
+fn find(s: &Sheet, des: &str) -> Vec<usize> {
+    s.drawing
+        .parts
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.designator == des)
+        .map(|(i, _)| i)
+        .collect()
+}
+
+fn on_seg(p: crate::schematic::Pt, a: crate::schematic::Pt, b: crate::schematic::Pt) -> bool {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let l2 = dx * dx + dy * dy;
+    let t = if l2 == 0.0 {
+        0.0
+    } else {
+        (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2).clamp(0.0, 1.0)
+    };
+    (a[0] + t * dx - p[0]).hypot(a[1] + t * dy - p[1]) < 0.5
+}
+
+/// The parts, and the wires and tags drawn on their pins that reach no
+/// other part's pin (followed along the wires, not joined by name).
+fn with_own_nets(s: &Sheet, parts: &HashSet<usize>) -> SchSel {
+    let d = &s.drawing;
+    let touches = |w: &[crate::schematic::Pt], p: crate::schematic::Pt| {
+        w.windows(2).any(|ab| on_seg(p, ab[0], ab[1])) || w.first() == Some(&p)
+    };
+    let mut sel = SchSel {
+        parts: parts.iter().copied().collect(),
+        ..Default::default()
+    };
+    for pin in d.pins.iter().filter(|q| parts.contains(&(q.part as usize))) {
+        // The island of wires from this pin.
+        let mut pts = vec![pin.at];
+        let mut wires: Vec<usize> = Vec::new();
+        let mut k = 0;
+        while k < pts.len() {
+            let p = pts[k];
+            for (i, w) in d.wires.iter().enumerate() {
+                if !wires.contains(&i) && touches(w, p) {
+                    wires.push(i);
+                    pts.extend(w.iter().copied());
+                }
+            }
+            k += 1;
+        }
+        let on =
+            |p: crate::schematic::Pt| p == pin.at || wires.iter().any(|&i| touches(&d.wires[i], p));
+        let foreign = d
+            .pins
+            .iter()
+            .any(|q| !parts.contains(&(q.part as usize)) && on(q.at));
+        if foreign {
+            continue;
+        }
+        for (t, tag) in d.tags.iter().enumerate() {
+            if tag.at.iter().any(|&p| on(p)) {
+                sel.tags.push(t);
+            }
+        }
+        sel.wires.extend(wires);
+    }
+    sel.parts.sort_unstable();
+    sel.wires.sort_unstable();
+    sel.wires.dedup();
+    sel.tags.sort_unstable();
+    sel.tags.dedup();
+    sel
+}
+
+/// `name` renamed by the first rule that fits (`A*=B*` for a prefix).
+fn renamed(rules: &[(String, String)], name: &str) -> Option<String> {
+    rules
+        .iter()
+        .find_map(|(a, b)| match (a.strip_suffix('*'), b.strip_suffix('*')) {
+            (Some(pa), Some(pb)) => name.strip_prefix(pa).map(|rest| format!("{pb}{rest}")),
+            _ => (a == name).then(|| b.clone()),
+        })
+}
+
+/// Runs the script on `file`; returns one line per change made.
+pub fn run(file: &mut SchFile, script: &str) -> Result<Vec<String>, String> {
+    let mut log = Vec::new();
+    for (ln, raw) in script.lines().enumerate() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        let w: Vec<&str> = line.split_whitespace().collect();
+        let Some((&cmd, args)) = w.split_first() else {
+            continue;
+        };
+        let at = |e: String| format!("line {}: {e}", ln + 1);
+        match cmd {
+            "dni" | "value" => {
+                let (refs, val) = if cmd == "dni" {
+                    (args.to_vec(), "DNI".to_string())
+                } else {
+                    let (r, v) = args
+                        .split_first()
+                        .ok_or_else(|| at("value REF TEXT".into()))?;
+                    (vec![*r], v.join(" "))
+                };
+                for r in refs {
+                    let mut hit = false;
+                    for sv in file.sheets.iter_mut() {
+                        for i in find(&sv.sheet, r) {
+                            sv.sheet.set_value(i, &val);
+                            hit = true;
+                        }
+                    }
+                    if !hit {
+                        return Err(at(format!("no part {r}")));
+                    }
+                    log.push(format!("{r}: value {val}"));
+                }
+            }
+            "delete" => {
+                let mut left: HashSet<&str> = args.iter().copied().collect();
+                for sv in file.sheets.iter_mut() {
+                    let mut parts = HashSet::new();
+                    for r in args {
+                        let f = find(&sv.sheet, r);
+                        if !f.is_empty() {
+                            left.remove(r);
+                            parts.extend(f);
+                        }
+                    }
+                    if parts.is_empty() {
+                        continue;
+                    }
+                    let sel = with_own_nets(&sv.sheet, &parts);
+                    log.push(format!(
+                        "deleted {} from {} with {} wires and {} labels",
+                        args.iter()
+                            .filter(|r| !find(&sv.sheet, r).is_empty())
+                            .copied()
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                        sv.file,
+                        sel.wires.len(),
+                        sel.tags.len()
+                    ));
+                    sv.sheet.drawing.delete_sel(&sel);
+                    // Their symbol entries go; the others move down.
+                    let mut new_at = Vec::new();
+                    let mut n = 0;
+                    for y in &sv.sheet.symbols {
+                        let gone = args.contains(&y.designator.as_str());
+                        new_at.push((!gone).then_some(n));
+                        n += usize::from(!gone);
+                    }
+                    sv.sheet
+                        .symbols
+                        .retain(|y| !args.contains(&y.designator.as_str()));
+                    for p in sv.sheet.drawing.parts.iter_mut() {
+                        p.symbol = new_at.get(p.symbol).copied().flatten().unwrap_or(0);
+                    }
+                }
+                if let Some(r) = left.iter().next() {
+                    return Err(at(format!("no part {r}")));
+                }
+            }
+            "copy" => {
+                let [sheet, dx, dy, rest @ ..] = args else {
+                    return Err(at("copy SHEET DX DY OLD=NEW... [nets OLD=NEW...]".into()));
+                };
+                let num = |s: &str| {
+                    s.parse::<f64>()
+                        .map_err(|_| at(format!("{s}: not a number")))
+                };
+                let d = [num(dx)?, num(dy)?];
+                let split = rest.iter().position(|&t| t == "nets").unwrap_or(rest.len());
+                let pair = |t: &&str| {
+                    t.split_once('=')
+                        .map(|(a, b)| (a.to_string(), b.to_string()))
+                        .ok_or_else(|| at(format!("{t}: expected OLD=NEW")))
+                };
+                let names: Vec<(String, String)> =
+                    rest[..split].iter().map(pair).collect::<Result<_, _>>()?;
+                let nets: Vec<(String, String)> = rest[(split + 1).min(rest.len())..]
+                    .iter()
+                    .map(pair)
+                    .collect::<Result<_, _>>()?;
+                let sv = file
+                    .sheets
+                    .iter_mut()
+                    .find(|s| s.file.eq_ignore_ascii_case(sheet))
+                    .ok_or_else(|| at(format!("no sheet {sheet}")))?;
+                let mut parts = HashSet::new();
+                for (old, _) in &names {
+                    let f = find(&sv.sheet, old);
+                    if f.is_empty() {
+                        return Err(at(format!("no part {old} on {sheet}")));
+                    }
+                    parts.extend(f);
+                }
+                let sel = with_own_nets(&sv.sheet, &parts);
+                let clip = sv.sheet.clip(&sel);
+                let map: HashMap<String, String> = names.iter().cloned().collect();
+                let got = sv.sheet.paste_clip(&clip, d, &map);
+                let mut moved = 0;
+                for &t in &got.tags {
+                    let old = sv.sheet.drawing.tags[t].text.clone();
+                    if let Some(n) = renamed(&nets, &old) {
+                        sv.sheet.drawing.rename_tag(t, &n);
+                        moved += 1;
+                    }
+                }
+                sv.sheet.drawing.connect();
+                log.push(format!(
+                    "copied {} parts on {} ({} labels renamed)",
+                    names.len(),
+                    sv.file,
+                    moved
+                ));
+            }
+            "text" => {
+                let rest = line.splitn(3, char::is_whitespace).nth(2).unwrap_or("");
+                let (sheet, (old, new)) = args
+                    .first()
+                    .zip(rest.split_once('|'))
+                    .ok_or_else(|| at("text SHEET OLD | NEW".into()))?;
+                let (old, new) = (old.trim(), new.trim());
+                let sv = file
+                    .sheets
+                    .iter_mut()
+                    .find(|s| s.file.eq_ignore_ascii_case(sheet))
+                    .ok_or_else(|| at(format!("no sheet {sheet}")))?;
+                let mut n = 0;
+                for t in sv
+                    .sheet
+                    .drawing
+                    .texts
+                    .iter_mut()
+                    .filter(|t| t.part.is_none())
+                {
+                    if t.text.contains(old) {
+                        t.text = t.text.replace(old, new);
+                        n += 1;
+                    }
+                }
+                if n == 0 {
+                    return Err(at(format!("no text {old:?} on {sheet}")));
+                }
+                log.push(format!("{}: {n} texts changed", sv.file));
+            }
+            o => return Err(at(format!("unknown command {o}"))),
+        }
+    }
+    Ok(log)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefixes_rename() {
+        let r = vec![
+            ("1P0V_IN".to_string(), "1P0V_JESD_IN".to_string()),
+            ("1P0V_*".to_string(), "1P0VJ_*".to_string()),
+        ];
+        assert_eq!(renamed(&r, "1P0V_IN").as_deref(), Some("1P0V_JESD_IN"));
+        assert_eq!(renamed(&r, "1P0V_EN").as_deref(), Some("1P0VJ_EN"));
+        assert_eq!(renamed(&r, "GND"), None);
+    }
+}

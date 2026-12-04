@@ -240,7 +240,8 @@ diameter, metal, loop and die height; `path`, `length_mm`,
 undo; Place > Bond wire (`Tool::Bond`, two clicks snapping to pads), the
 Edge plating window's Bond wires list, 2D (`canvas::draw_bonds`), 3D (a
 round wire, `Builder::wire`, and a ball), the .GWB bond diagram Gerber.
-Not yet: STEP, the 3D FEM, DRC and connectivity.
+STEP writes each wire as a closed tube (`step::tube`, `step::mesh`); the DRC checks them (`bondcheck.rs`: on a pad, right net, length ≤ WireBond MAXLENGTH or 5 mm, gap ≥ GAP or one diameter). Not yet: the 3D FEM and connectivity.
+Moving a part leaves its tracks and draws thin lines to its copper (pads, vias, track ends, pour edges); Ctrl while moving stretches the tracks (`Moving::stretch`).
 Hadi (2026-12-04): no routing for now; Hadi will route later.
 
 Real project (Hadi, 2026-12-03): redo SDR_Card_Final in Trace step by

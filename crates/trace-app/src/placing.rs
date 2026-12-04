@@ -340,6 +340,10 @@ mod tests {
         let mut m = Moving::start(&b, 0, [0.0, 0.0]).unwrap();
         assert_eq!(m.ends, vec![(0, true, 0)]);
         m.follow([50.0, 20.0]);
+        // Without Ctrl the track stays, and a line shows the connection.
+        assert!(m.stretched(&b).is_empty());
+        assert_eq!(m.ratsnest(&b), vec![([60.0, 20.0], [10.0, 0.0])]);
+        m.stretch = true;
         let mut h = trace_core::edit::History::default();
         let edits = m.edits(&b);
         h.apply(&mut b, "Moved R1", edits);

@@ -3,6 +3,34 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
+## 0.117.0 (2026-12-04)
+
+Altium-style PCB tools and an Allegro-style PCB view; a photo-real 3D
+view; edge plating with its gold band everywhere.
+
+- **Update PCB** removes parts taken off the sheets and moves tracks with
+  pads that change net; **net classes and PCB rules from schematic
+  directives** (impedance, differential impedance, width, gap, clearance,
+  length), impedance-driven widths from the stack-up.
+- **Netlist export** (Protel/Altium .NET and text) and **schematic PDF**
+  (every sheet in one PDF), in the CLI and the app.
+- **PCB view as Allegro by default**: flat colours on black, grid dots,
+  F-keys, command line, Find, Options and Visibility panels (View > Allegro
+  look turns it off); the schematic and all Altium tools stay.
+- **Design rule check as Altium has it**: Design Rule Checker dialog
+  (Online/Batch per rule kind, stop after N, HTML report), Rules and
+  Violations panel, Reset Error Markers, green violation overlay.
+- **Clearance while moving a part**: its ComponentClearance zone and each
+  pad's copper clearance, red where something is too close.
+- **Edge plating**: drawn in the 2D view; a bare gold band on the top and
+  bottom faces (default 1 mm, set in the window) in the 2D and 3D views,
+  STEP and the Gerbers (copper and mask opening).
+- **3D view looks like a photo of the board**: brighter mask, bare
+  laminate round pads, gold untented vias, a light studio backdrop
+  (Studio checkbox).
+- Length tuning round arcs (bumps follow the arc, pairs on concentric
+  arcs); schematic parts past Z and every unit of a big symbol.
+
 ## 0.116.1 (2026-12-03)
 
 - **One exe**: `trace-app-<version>.exe` now also runs the command line

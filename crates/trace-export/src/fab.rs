@@ -1833,7 +1833,10 @@ pub(crate) mod tests {
         // the files' 6-decimal mm) or 1 mm and the mask expansion.
         for ext in [".GTL", ".GBL"] {
             let cu = get(ext);
-            assert!(cu.contains("G36*") && cu.contains("X1000000Y"), "{ext}: {cu}");
+            assert!(
+                cu.contains("G36*") && cu.contains("X1000000Y"),
+                "{ext}: {cu}"
+            );
         }
         for ext in [".GTS", ".GBS"] {
             let m = get(ext);

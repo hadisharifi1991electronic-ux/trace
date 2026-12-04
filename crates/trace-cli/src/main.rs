@@ -387,6 +387,7 @@ USAGE:
                                                 delete REF... (with the wires and labels only they use),
                                                 copy SHEET DX DY OLD=NEW... [nets OLD=NEW... (A*=B* prefixes)]
                                                 text SHEET OLD | NEW
+                                                tidy REF... | tidy * (crowded symbols: wider body, 200 mil pins)
     trace annotate <sheet.SchDoc|project.PrjPcb|sch.tracesch> <out.tracesch> [--all] [--down] [--start N] [--per-sheet 100]
     trace fanout <board> <U1[,U2]> <out.tracepcb> [--via 18/8] [--layers 1-4] [--in-pad] [--inward]
               [--skip-rows N] [--width W] [--clearance C] [--no-net]

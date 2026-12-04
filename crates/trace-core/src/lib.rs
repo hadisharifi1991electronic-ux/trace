@@ -69,6 +69,7 @@ pub mod rules;
 pub mod sch_edit;
 pub mod sch_script;
 pub mod sch_select;
+pub mod sch_tidy;
 pub mod schematic;
 pub mod select;
 pub mod shape;

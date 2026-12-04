@@ -203,7 +203,7 @@ fn is_dot(s: &SchShape, j: Pt) -> bool {
 }
 
 /// Whether shape `s` is a stroke of a No ERC marker at `m`.
-fn is_cross(s: &SchShape, m: Pt) -> bool {
+pub(crate) fn is_cross(s: &SchShape, m: Pt) -> bool {
     free(s)
         && matches!(&s.geom, SchGeom::Line(v) if v.len() == 2
             && same([(v[0][0] + v[1][0]) / 2.0, (v[0][1] + v[1][1]) / 2.0], m)

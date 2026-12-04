@@ -243,7 +243,7 @@ round wire, `Builder::wire`, and a ball), the .GWB bond diagram Gerber.
 STEP writes each wire as a closed tube (`step::tube`, `step::mesh`); the DRC checks them (`bondcheck.rs`: on a pad, right net, length ≤ WireBond MAXLENGTH or 5 mm, gap ≥ GAP or one diameter). Not yet: the 3D FEM and connectivity.
 Moving a part leaves its tracks and draws thin lines to its copper (pads, vias, track ends, pour edges); Ctrl while moving stretches the tracks (`Moving::stretch`).
 Hadi (2026-12-04): no routing for now; Hadi will route later.
-`trace schedit <sheets> <script> <out.tracesch>` (`sch_script.rs`): scripted sheet changes (dni, value, delete with the wires and labels only those parts use, copy with new designators and renamed nets, text). The ERC treats parts valued DNI/DNP as driving nothing.
+`trace schedit <sheets> <script> <out.tracesch>` (`sch_script.rs`): scripted sheet changes (dni, value, delete with the wires and labels only those parts use, copy with new designators and renamed nets, text, movetext, tidy). `tidy REF…|*` (`sch_tidy.rs`) redraws crowded symbols: pins sharing a spot drawn once ("a,b" or "xN"), the body widened only into empty space (else names shrink), lone power ports redrawn as bars, No-ERC crosses and wires following; `*` also shrinks or widens port tags. Check the netlist is unchanged after. The ERC treats parts valued DNI/DNP as driving nothing.
 
 Real project (Hadi, 2026-12-03): redo SDR_Card_Final in Trace step by
 step from the beginning (schematic, stack-up and rules, placement,

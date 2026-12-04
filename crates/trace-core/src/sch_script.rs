@@ -10,6 +10,10 @@
 //!   their own wires and labels) DX, DY mil away under new designators,
 //!   renaming the labels' nets; `A*=B*` renames a prefix.
 //! - `text SHEET OLD | NEW`: change free text on a sheet (notes, titles).
+//! - `tidy REF...` or `tidy *` (every part, and ports): widen crowded
+//!   symbols, longer pins, stacked pins drawn once; one- and two-pin parts
+//!   lose their pin names and numbers; ports fit their names (`sch_tidy`).
+//! - `movetext SHEET DX DY | TEXT`: move free texts reading TEXT.
 
 use crate::sch_select::SchSel;
 use crate::{SchFile, Sheet};
@@ -230,6 +234,64 @@ pub fn run(file: &mut SchFile, script: &str) -> Result<Vec<String>, String> {
                     sv.file,
                     moved
                 ));
+            }
+            "tidy" => {
+                let all = args.contains(&"*");
+                let (mut n, mut ports) = (0, 0);
+                for sv in file.sheets.iter_mut() {
+                    let d = &mut sv.sheet.drawing;
+                    for i in 0..d.parts.len() {
+                        let pins = d.pins.iter().filter(|p| p.part == i as u32).count();
+                        let named = args.contains(&d.parts[i].designator.as_str());
+                        if !(named || all) {
+                            continue;
+                        }
+                        // Discretes lose their pin texts; boxes are redrawn,
+                        // and a small part that is no box (a transistor) is
+                        // quietened.
+                        let done = if pins <= 2 {
+                            crate::sch_tidy::quiet_part(d, i, 2)
+                        } else {
+                            crate::sch_tidy::tidy_part(d, i) || crate::sch_tidy::quiet_part(d, i, 8)
+                        };
+                        n += usize::from(done);
+                    }
+                    if all {
+                        ports += crate::sch_tidy::widen_ports(d);
+                    }
+                }
+                log.push(format!("{n} symbols tidied, {ports} ports widened"));
+            }
+            "movetext" => {
+                let rest = line.split_once('|').map(|x| x.1.trim()).unwrap_or("");
+                let [sheet, dx, dy, ..] = args else {
+                    return Err(at("movetext SHEET DX DY | TEXT".into()));
+                };
+                let num = |s: &str| {
+                    s.parse::<f64>()
+                        .map_err(|_| at(format!("{s}: not a number")))
+                };
+                let d = [num(dx)?, num(dy)?];
+                let sv = file
+                    .sheets
+                    .iter_mut()
+                    .find(|s| s.file.eq_ignore_ascii_case(sheet))
+                    .ok_or_else(|| at(format!("no sheet {sheet}")))?;
+                let mut n = 0;
+                for t in sv
+                    .sheet
+                    .drawing
+                    .texts
+                    .iter_mut()
+                    .filter(|t| t.part.is_none() && t.text == rest)
+                {
+                    t.at = [t.at[0] + d[0], t.at[1] + d[1]];
+                    n += 1;
+                }
+                if n == 0 {
+                    return Err(at(format!("no text {rest:?} on {sheet}")));
+                }
+                log.push(format!("{}: {n} texts moved", sv.file));
             }
             "text" => {
                 let rest = line.splitn(3, char::is_whitespace).nth(2).unwrap_or("");

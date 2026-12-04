@@ -68,6 +68,89 @@ pub fn netlist_in(sheets: &[&Drawing], names: Option<&[&str]>, scope: Scope) -> 
     order.into_iter().filter_map(|i| out[i].take()).collect()
 }
 
+/// The kinds of net list file [`write_netlist`] writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NetlistFormat {
+    /// One line per net: its name, a tab, its pins as `part.pin`.
+    Text,
+    /// Protel/Altium `.NET`: `[` part, footprint, value `]` blocks, then
+    /// `(` net name, `part-pin`... `)` blocks.
+    Protel,
+}
+
+/// The project's net list as a file: nets joined as [`netlist_in`]
+/// joins them; nets without a name are called `NetN`.
+pub fn write_netlist(
+    sheets: &[&crate::Sheet],
+    names: Option<&[&str]>,
+    scope: Scope,
+    format: NetlistFormat,
+) -> String {
+    let drawings: Vec<&Drawing> = sheets.iter().map(|s| &s.drawing).collect();
+    let nets = netlist_in(&drawings, names, scope);
+    let mut unnamed = 0;
+    let named: Vec<(String, &ProjectNet)> = nets
+        .iter()
+        .filter(|n| !n.pins.is_empty() || n.name.is_some())
+        .map(|n| {
+            let name = n.name.clone().unwrap_or_else(|| {
+                unnamed += 1;
+                format!("Net{unnamed}")
+            });
+            (name, n)
+        })
+        .collect();
+    // Power flags (#FLG1) and other # symbols are not parts.
+    let real = |n: &ProjectNet| -> Vec<(String, String)> {
+        n.pins
+            .iter()
+            .filter(|(d, _)| !d.starts_with('#'))
+            .cloned()
+            .collect()
+    };
+    let mut out = String::new();
+    match format {
+        NetlistFormat::Text => {
+            for (name, n) in &named {
+                let pins: Vec<String> = real(n).iter().map(|(d, p)| format!("{d}.{p}")).collect();
+                out += &format!("{name}\t{}\n", pins.join(" "));
+            }
+        }
+        NetlistFormat::Protel => {
+            // Parts once each (a multi-part component is one part).
+            let j = hier::join(&drawings, names, scope);
+            let mut parts: BTreeMap<String, (String, String)> = BTreeMap::new();
+            for inst in &j.instances {
+                let sheet = sheets[inst.sheet];
+                for p in &sheet.drawing.parts {
+                    let d = inst.designator(p.designator.trim());
+                    if d.is_empty() || d.starts_with('#') {
+                        continue;
+                    }
+                    let sym = sheet.symbols.get(p.symbol);
+                    let fp = sym.map(|s| s.footprint.clone()).unwrap_or_default();
+                    let val = sym
+                        .and_then(|s| s.value.clone())
+                        .or_else(|| sym.map(|s| s.library_ref.clone()))
+                        .unwrap_or_default();
+                    parts.entry(d.to_ascii_uppercase()).or_insert((fp, val));
+                }
+            }
+            for (d, (fp, val)) in &parts {
+                out += &format!("[\n{d}\n{fp}\n{val}\n\n\n\n]\n");
+            }
+            for (name, n) in &named {
+                out += &format!("(\n{name}\n");
+                for (d, p) in real(n) {
+                    out += &format!("{d}-{p}\n");
+                }
+                out += ")\n";
+            }
+        }
+    }
+    out
+}
+
 /// One change the plan makes, for the person to read before applying.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
@@ -742,6 +825,28 @@ mod tests {
             }
         }
         b
+    }
+
+    #[test]
+    fn netlist_files_list_parts_and_nets() {
+        let mut sheet = Sheet {
+            drawing: drawing(),
+            symbols: vec![Symbol {
+                designator: "R1".into(),
+                value: Some("10k".into()),
+                footprint: "0402".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        sheet.drawing.connect();
+        let text = write_netlist(&[&sheet], None, Scope::Automatic, NetlistFormat::Text);
+        assert!(text.contains("GND\tR1.1 R2.1\n"), "{text}");
+        assert!(text.contains("A\tR1.2\n"), "{text}");
+        let net = write_netlist(&[&sheet], None, Scope::Automatic, NetlistFormat::Protel);
+        assert!(net.starts_with("[\nR1\n0402\n10k\n"), "{net}");
+        assert!(net.contains("[\nR2\n0402\n10k\n"), "{net}");
+        assert!(net.contains("(\nGND\nR1-1\nR2-1\n)\n"), "{net}");
     }
 
     #[test]

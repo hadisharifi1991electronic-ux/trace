@@ -248,6 +248,9 @@ Trace"). Gaps, in order; one commit each, on the branch:
 9. Schematic: parameter manager, sheet templates, SPICE simulation from
    the sheet (if not there).
 10. Multi-board projects.
+11. (Done 2026-12-04.) Netlist export: `trace netlist` (text, `--net`,
+   `--part`; `.NET` = Protel/Altium) and the schematic Navigator's
+   Netlist… button (`eco::write_netlist`).
 
 Also queued (PCB and schematic):
 - Tracks follow a moved part (no long diagonals); push that moves arcs.

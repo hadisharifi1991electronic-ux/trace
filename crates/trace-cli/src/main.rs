@@ -375,9 +375,10 @@ USAGE:
                                                 merged, dangling ends cut back, square corners chamfered (--corners)
     trace swap <board> <part> <pin> <pin> <out.tracepcb>
     trace erc <sheet.SchDoc|project.PrjPcb|sch.tracesch> [--all] [--scope automatic|flat|hierarchical|strict|global]
-    trace netlist <sheet.SchDoc|project.PrjPcb|sch.tracesch> [out.txt] [--net NAME] [--part U1] [--scope S]
+    trace netlist <sheet.SchDoc|project.PrjPcb|sch.tracesch> [out.txt|out.NET] [--net NAME] [--part U1] [--protel] [--scope S]
                                                 The sheets' nets: one line per net, its name and its pins
-                                                (part.pin); --net or --part keep the nets with that name or part
+                                                (part.pin); --net or --part keep the nets with that name or part;
+                                                a .NET file (or --protel) is Protel/Altium: parts, then nets
     trace hierarchy <project.PrjPcb|sch.tracesch> [--scope S]
                                                 Sheet tree, and how the sheets' nets join (the project's
                                                 net identifier scope unless --scope says)
@@ -8169,8 +8170,9 @@ fn take_scope<'a>(rest: &[&'a str]) -> Result<(Option<&'a str>, Vec<&'a str>), S
 }
 
 fn netlist_cmd(file: &str, rest: &[&str]) -> Res {
+    use trace_core::eco::{write_netlist, NetlistFormat};
     let (given, rest) = take_scope(rest)?;
-    let (mut out, mut net, mut part) = (None, None, None);
+    let (mut out, mut net, mut part, mut protel) = (None, None, None, false);
     let mut i = 0;
     while i < rest.len() {
         match rest[i] {
@@ -8190,46 +8192,49 @@ fn netlist_cmd(file: &str, rest: &[&str]) -> Res {
                 );
                 i += 1;
             }
+            "--protel" => protel = true,
             o if o.starts_with("--") => return Err(format!("unknown option {o}").into()),
             o => out = Some(o),
         }
         i += 1;
     }
+    protel |= out.is_some_and(|o| o.to_ascii_lowercase().ends_with(".net"));
+    if protel && (net.is_some() || part.is_some()) {
+        return Err("--net and --part are for the text list, not a .NET file".into());
+    }
     let (sheets, saved) = sheets_of(file)?;
     let scope = scope_of(file, &saved, given)?;
-    let drawings: Vec<&trace_core::Drawing> = sheets.iter().map(|s| &s.1.drawing).collect();
+    let refs: Vec<&trace_core::Sheet> = sheets.iter().map(|s| &s.1).collect();
     let names: Vec<&str> = sheets.iter().map(|s| s.0.as_str()).collect();
-    let nets = trace_core::eco::netlist_in(&drawings, Some(&names), scope);
-    let mut lines = Vec::new();
-    let mut unnamed = 0;
-    for n in &nets {
-        let name = match &n.name {
-            Some(s) => s.clone(),
-            None => {
-                unnamed += 1;
-                format!("(unnamed {unnamed})")
-            }
-        };
-        if net
-            .as_ref()
-            .is_some_and(|w| name.to_ascii_uppercase() != *w)
-        {
-            continue;
-        }
-        if part
-            .as_ref()
-            .is_some_and(|w| !n.pins.iter().any(|(d, _)| d == w))
-        {
-            continue;
-        }
-        let pins: Vec<String> = n.pins.iter().map(|(d, p)| format!("{d}.{p}")).collect();
-        lines.push(format!("{name}\t{}", pins.join(" ")));
+    let format = if protel {
+        NetlistFormat::Protel
+    } else {
+        NetlistFormat::Text
+    };
+    let mut text = write_netlist(&refs, Some(&names), scope, format);
+    if !protel && (net.is_some() || part.is_some()) {
+        text = text
+            .lines()
+            .filter(|l| {
+                let (name, pins) = l.split_once('\t').unwrap_or((l, ""));
+                net.as_ref().is_none_or(|w| name.to_ascii_uppercase() == *w)
+                    && part.as_ref().is_none_or(|w| {
+                        pins.split(' ')
+                            .any(|p| p.rsplit_once('.').is_some_and(|(d, _)| d == w))
+                    })
+            })
+            .map(|l| format!("{l}\n"))
+            .collect();
     }
-    let text = lines.join("\n") + if lines.is_empty() { "" } else { "\n" };
     match out {
         Some(o) => {
             std::fs::write(o, &text)?;
-            println!("{} nets to {o}", lines.len());
+            let nets = if protel {
+                text.matches("(\n").count()
+            } else {
+                text.lines().count()
+            };
+            println!("{nets} nets to {o}");
         }
         None => print!("{text}"),
     }

@@ -2114,6 +2114,24 @@ impl Schematics {
             {
                 self.run_erc();
             }
+            if ui
+                .button("Netlist…")
+                .on_hover_text("Write the sheets' net list: Protel/Altium .NET (parts, then nets) or a text list (one line per net: name and part.pin)")
+                .clicked()
+            {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("Save the net list")
+                    .set_directory(self.project_dir())
+                    .add_filter("Protel/Altium net list", &["NET", "net"])
+                    .add_filter("Text net list", &["txt"])
+                    .save_file()
+                {
+                    self.note = Some(match self.save_netlist(&path) {
+                        Ok(n) => format!("Wrote {n} nets to {}", path.display()),
+                        Err(e) => e,
+                    });
+                }
+            }
         });
         if let Some(n) = &self.note {
             ui.label(RichText::new(n).weak().small());

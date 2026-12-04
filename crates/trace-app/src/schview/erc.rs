@@ -38,6 +38,29 @@ impl Schematics {
             .unzip()
     }
 
+    /// Writes the net list to `path`: Protel/Altium for `.NET`, else text.
+    pub(super) fn save_netlist(&self, path: &std::path::Path) -> Result<usize, String> {
+        use trace_core::eco::{write_netlist, NetlistFormat};
+        let (slots, sheets) = self.sheets();
+        let names: Vec<&str> = slots.iter().map(|&i| self.slots[i].name.as_str()).collect();
+        let protel = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("net"));
+        let format = if protel {
+            NetlistFormat::Protel
+        } else {
+            NetlistFormat::Text
+        };
+        let text = write_netlist(&sheets, Some(&names), self.scope, format);
+        std::fs::write(path, &text)
+            .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+        Ok(if protel {
+            text.matches("(\n").count()
+        } else {
+            text.lines().count()
+        })
+    }
+
     pub(super) fn run_erc(&mut self) {
         let (slots, sheets) = self.sheets();
         let names: Vec<&str> = slots.iter().map(|&i| self.slots[i].name.as_str()).collect();

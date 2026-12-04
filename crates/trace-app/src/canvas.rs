@@ -2423,7 +2423,7 @@ fn draw_moving(
             draw(shapes, view, &g, c);
         }
     }
-    let rats = Stroke::new(1.0_f32, Color32::from_rgb(235, 235, 120));
+    let rats = Stroke::new(1.0_f32, Color32::from_rgb(200, 215, 230));
     for (a, b) in m.ratsnest(board) {
         shapes.push(Shape::line_segment(
             [

@@ -7202,6 +7202,9 @@ fn step_cmd(file: &str, out: &str, rest: &[&str]) -> Res {
     if r.plated > 0 {
         println!("  {} plated edge runs as copper", r.plated);
     }
+    if r.bonds > 0 {
+        println!("  {} bond wires as solids", r.bonds);
+    }
     if r.skipped > 0 {
         println!(
             "  {} holes left out: they cross the board edge, a cut-out or another hole",

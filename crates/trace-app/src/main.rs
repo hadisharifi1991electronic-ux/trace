@@ -1016,11 +1016,16 @@ impl App {
                     (
                         t.into_bytes(),
                         format!(
-                            "the STEP model ({} holes, {} parts{}{})",
+                            "the STEP model ({} holes, {} parts{}{}{})",
                             r.holes,
                             r.parts,
                             if r.plated > 0 {
                                 format!(", {} plated edges", r.plated)
+                            } else {
+                                String::new()
+                            },
+                            if r.bonds > 0 {
+                                format!(", {} bond wires", r.bonds)
                             } else {
                                 String::new()
                             },

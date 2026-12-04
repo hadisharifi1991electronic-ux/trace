@@ -90,6 +90,25 @@ impl Moving {
         for v in &g.vias {
             add(v.net, xy(v.at));
         }
+        // Poured copper: points along its edge, so the line meets the
+        // pour where it is nearest, as Altium draws it.
+        for poly in g.polygons.iter().filter(|q| q.component != me) {
+            let o = &poly.outline;
+            for (i, a) in o.iter().enumerate() {
+                let b = o[(i + 1) % o.len()];
+                let (pa, pb) = (xy(*a), xy(b));
+                let n = ((pb[0] - pa[0]).hypot(pb[1] - pa[1]) / 10.0)
+                    .ceil()
+                    .clamp(1.0, 50.0) as usize;
+                for k in 0..n {
+                    let f = k as f64 / n as f64;
+                    add(
+                        poly.net,
+                        [pa[0] + (pb[0] - pa[0]) * f, pa[1] + (pb[1] - pa[1]) * f],
+                    );
+                }
+            }
+        }
         for (ti, t) in g.tracks.iter().enumerate() {
             if !ends.iter().any(|e| e.0 == ti) {
                 add(t.net, xy(t.start));

@@ -39,6 +39,8 @@ pub struct StepReport {
     pub parts: usize,
     /// Plated runs of the board's edge written as copper solids.
     pub plated: usize,
+    /// Bond wires written as gold tubes.
+    pub bonds: usize,
     pub thickness: f64,
 }
 
@@ -340,6 +342,112 @@ fn prism(w: &mut W, name: &str, rings: &[Ring], z0: f64, z1: f64) -> usize {
     w.add(format!("MANIFOLD_SOLID_BREP('{}',#{shell})", text(name)))
 }
 
+/// A closed solid from triangles (outward by the right-hand rule), each a
+/// planar face; edges are shared between the two faces that meet there.
+fn mesh(w: &mut W, name: &str, pts: &[[f64; 3]], tris: &[[usize; 3]]) -> usize {
+    let verts: Vec<(usize, [f64; 3])> = pts.iter().map(|&p| (w.vertex(p), p)).collect();
+    let mut edges: std::collections::HashMap<(usize, usize), usize> = Default::default();
+    let mut faces = Vec::new();
+    for t in tris {
+        let (a, b, c) = (pts[t[0]], pts[t[1]], pts[t[2]]);
+        let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let n = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        let (ln, lu) = (
+            (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-15),
+            (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt().max(1e-15),
+        );
+        let pl = w.plane(
+            a,
+            [n[0] / ln, n[1] / ln, n[2] / ln],
+            [u[0] / lu, u[1] / lu, u[2] / lu],
+        );
+        let mut lp = Vec::new();
+        for k in 0..3 {
+            let (i, j) = (t[k], t[(k + 1) % 3]);
+            let key = (i.min(j), i.max(j));
+            let e = match edges.get(&key) {
+                Some(&e) => e,
+                None => {
+                    let e = w.line_edge(verts[key.0], verts[key.1]);
+                    edges.insert(key, e);
+                    e
+                }
+            };
+            lp.push((e, i < j));
+        }
+        faces.push(w.face(pl, true, &[(lp, true)]));
+    }
+    let list: Vec<String> = faces.iter().map(|x| format!("#{x}")).collect();
+    let shell = w.add(format!("CLOSED_SHELL('',({}))", list.join(",")));
+    w.add(format!("MANIFOLD_SOLID_BREP('{}',#{shell})", text(name)))
+}
+
+/// A round wire of diameter `d` along `path` (mm), `sides` facets round,
+/// closed at both ends: points and triangles for `mesh`.
+fn tube(path: &[[f64; 3]], d: f64, sides: usize) -> (Vec<[f64; 3]>, Vec<[usize; 3]>) {
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let unit = |a: [f64; 3]| {
+        let l = dot(a, a).sqrt().max(1e-15);
+        [a[0] / l, a[1] / l, a[2] / l]
+    };
+    let n = path.len();
+    let tangent = |i: usize| unit(sub(path[(i + 1).min(n - 1)], path[i.saturating_sub(1)]));
+    // A frame carried along the wire so the facets do not twist.
+    let t0 = tangent(0);
+    let seed = if t0[2].abs() < 0.9 {
+        [0.0, 0.0, 1.0]
+    } else {
+        [1.0, 0.0, 0.0]
+    };
+    let mut x = unit(cross(cross(t0, seed), t0));
+    let r = d / 2.0;
+    let mut pts = Vec::new();
+    for (i, c) in path.iter().enumerate() {
+        let t = tangent(i);
+        x = unit(sub(x, {
+            let k = dot(x, t);
+            [t[0] * k, t[1] * k, t[2] * k]
+        }));
+        let y = cross(t, x);
+        for s in 0..sides {
+            let a = std::f64::consts::TAU * s as f64 / sides as f64;
+            let (sa, ca) = a.sin_cos();
+            pts.push([
+                c[0] + r * (ca * x[0] + sa * y[0]),
+                c[1] + r * (ca * x[1] + sa * y[1]),
+                c[2] + r * (ca * x[2] + sa * y[2]),
+            ]);
+        }
+    }
+    let (c0, c1) = (pts.len(), pts.len() + 1);
+    pts.push(path[0]);
+    pts.push(path[n - 1]);
+    let at = |i: usize, s: usize| i * sides + s % sides;
+    let mut tris = Vec::new();
+    for s in 0..sides {
+        for i in 0..n - 1 {
+            tris.push([at(i, s), at(i, s + 1), at(i + 1, s + 1)]);
+            tris.push([at(i, s), at(i + 1, s + 1), at(i + 1, s)]);
+        }
+        tris.push([c0, at(0, s + 1), at(0, s)]);
+        tris.push([c1, at(n - 1, s), at(n - 1, s + 1)]);
+    }
+    (pts, tris)
+}
+
 /// Shared contexts of the file.
 struct Ctx {
     geo: usize,
@@ -615,6 +723,31 @@ pub fn to_step(
         }
         rep.plated += 1;
     }
+    // Bond wires: a gold tube along the loop, up from the top copper.
+    for (i, b) in board.bonds.iter().enumerate() {
+        let d = b.diameter.mm();
+        if d <= 0.0 {
+            continue;
+        }
+        let path: Vec<[f64; 3]> = b
+            .path(16)
+            .into_iter()
+            .map(|p| [p[0], p[1], t + CU + p[2]])
+            .collect();
+        let (pts, tris) = tube(&path, d, 8);
+        let name = format!("BondWire{}", i + 1);
+        let s = mesh(&mut w, &name, &pts, &tris);
+        let rgb = match b.metal {
+            trace_core::BondMetal::Gold => [230, 190, 80],
+            trace_core::BondMetal::Aluminium => [200, 200, 205],
+            trace_core::BondMetal::Copper => [200, 120, 70],
+        };
+        styled.push(style(&mut w, s, rgb));
+        let p = product(&mut w, &cx, &name, Some(s));
+        k += 1;
+        place(&mut w, k, top, p, &name);
+        rep.bonds += 1;
+    }
     let list: Vec<String> = styled.iter().map(|s| format!("#{s}")).collect();
     w.add(format!(
         "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',({}),#{geo})",
@@ -735,5 +868,43 @@ mod tests {
         assert!((n[0] - 1.0).abs() < 1e-9 && n[1].abs() < 1e-9);
         let n = outward(&o, [0.0, 0.0], [50.8, 0.0]).unwrap();
         assert!(n[0].abs() < 1e-9 && (n[1] + 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn bond_wires_are_closed_gold_tubes() {
+        let mut b = Board::default();
+        b.geometry.outline = vec![
+            Point::mil(0.0, 0.0),
+            Point::mil(200.0, 0.0),
+            Point::mil(200.0, 200.0),
+            Point::mil(0.0, 200.0),
+        ];
+        b.bonds.push(WireBond::new(
+            Point::mil(50.0, 50.0),
+            Point::mil(120.0, 60.0),
+            None,
+        ));
+        let (s, r) = to_step(&b, "test", &StepOptions::default()).unwrap();
+        assert_eq!(r.bonds, 1);
+        assert!(s.contains("PRODUCT('BondWire1','BondWire1'"));
+        // Every edge of the tube is used by exactly two faces.
+        let (pts, tris) = tube(&b.bonds[0].path(16), 0.025, 8);
+        let mut used: std::collections::HashMap<(usize, usize), (u32, u32)> = Default::default();
+        for t in &tris {
+            for k in 0..3 {
+                let (i, j) = (t[k], t[(k + 1) % 3]);
+                let e = used.entry((i.min(j), i.max(j))).or_default();
+                if i < j {
+                    e.0 += 1;
+                } else {
+                    e.1 += 1;
+                }
+            }
+        }
+        assert!(used.values().all(|&c| c == (1, 1)), "not closed");
+        assert_eq!(pts.len(), b.bonds[0].path(16).len() * 8 + 2);
+        // Its top is the loop height over the board's top copper.
+        let top = pts.iter().map(|p| p[2]).fold(f64::MIN, f64::max);
+        assert!(top > 0.1, "{top}");
     }
 }

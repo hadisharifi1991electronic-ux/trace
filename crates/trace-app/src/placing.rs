@@ -1,7 +1,9 @@
 //! Moving a part with the mouse, as in Altium: press on it and drag;
 //! Space turns it 90°, L flips it to the other side, Escape puts it back.
-//! Tracks that end on its pads stretch to follow, and a ratsnest shows
-//! where its unrouted pads connect.
+//! Tracks that end on its pads stay where they are, as Altium's Move
+//! leaves them, and a thin ratsnest line joins each pad to where its
+//! connection now ends; with Ctrl held the tracks stretch to follow
+//! instead (Altium's Drag).
 
 use std::collections::HashMap;
 use trace_core::edit::Edit;
@@ -29,6 +31,9 @@ pub struct Moving {
     /// A part just placed from a library: it follows the cursor without a
     /// button held, a click drops it and Escape takes it away again.
     pub floating: bool,
+    /// Stretch the tracks on its pads to follow (Ctrl held), else leave
+    /// them and show the connections as ratsnest.
+    pub stretch: bool,
     /// What the part must keep from other parts (ComponentClearance), and
     /// each of its pads' copper clearance, for the halo drawn while it
     /// moves.
@@ -112,6 +117,7 @@ impl Moving {
             ends,
             targets,
             floating: false,
+            stretch: false,
             room: trace_core::drc::part_room(board, index),
             pad_gap,
         })
@@ -158,6 +164,9 @@ impl Moving {
     /// be: index and new track. A pad that changes layer (a surface pad
     /// flipped to the other side) leaves its track where it is.
     pub fn stretched(&self, board: &Board) -> Vec<(usize, Track)> {
+        if !self.stretch {
+            return Vec::new();
+        }
         let m = self.transform(board);
         let g = &board.geometry;
         let mut out: Vec<(usize, Track)> = Vec::new();
@@ -200,7 +209,16 @@ impl Moving {
         let me = Some(self.index as u32);
         let mut out = Vec::new();
         for (pi, p) in g.pads.iter().enumerate() {
-            if p.component != me || self.ends.iter().any(|e| e.2 == pi) {
+            if p.component != me {
+                continue;
+            }
+            // A pad whose tracks stay behind: a line to where they end.
+            if let Some(&(ti, start, _)) = self.ends.iter().find(|e| e.2 == pi) {
+                if !self.stretch {
+                    let t = &g.tracks[ti];
+                    let end = if start { t.start } else { t.end };
+                    out.push((m.xy(xy(p.at)), xy(end)));
+                }
                 continue;
             }
             let Some(list) = p.net.and_then(|n| self.targets.get(&n)) else {

@@ -263,7 +263,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 if let Some(d) = scene.board.components.get(c as usize) {
                     app.message = Some((
                         format!(
-                            "Moving {}: Space turns it, L flips it to the other side, Escape puts it back.",
+                            "Moving {}: Space turns it, L flips it to the other side, Ctrl drags its tracks along, Escape puts it back.",
                             d.designator
                         ),
                         false,
@@ -276,8 +276,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if app.moving.is_some() {
         if let Some(p) = resp.interact_pointer_pos().or(resp.hover_pos()) {
             let [x, y] = app.view.to_board(p);
+            let ctrl = ui.input(|i| i.modifiers.command);
             if let Some(m) = app.moving.as_mut() {
                 m.follow([x as f64, y as f64]);
+                // Ctrl drags the tracks along (Altium's Drag).
+                m.stretch = ctrl;
             }
         }
         let floating = app.moving.as_ref().is_some_and(|m| m.floating);
@@ -815,7 +818,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let lifted = |p: &Prim| match moving {
         Some(m) => {
             p.component == Some(m.index as u32)
-                || matches!(p.source, Source::Track(t) if m.ends.iter().any(|e| e.0 == t))
+                || m.stretch
+                    && matches!(p.source, Source::Track(t) if m.ends.iter().any(|e| e.0 == t))
         }
         None => false,
     };

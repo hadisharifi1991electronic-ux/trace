@@ -2372,6 +2372,8 @@ fn draw_moving(
         let q = t.xy([x as f64, y as f64]);
         (q[0] as f32, q[1] as f32)
     };
+    // The clearance halo goes under the part, its label over it.
+    let label = draw_clearance(shapes, scene, view, m, &t, fonts);
     for p in scene
         .prims
         .iter()
@@ -2401,7 +2403,7 @@ fn draw_moving(
             draw(shapes, view, &geom, c);
         }
     }
-    draw_clearance(shapes, scene, view, m, &t, fonts);
+    shapes.extend(label);
     for (_, tr) in m.stretched(board) {
         let LayerRef::Copper(l) = tr.layer else {
             continue;
@@ -2611,11 +2613,15 @@ fn draw_clearance(
     m: &crate::placing::Moving,
     t: &trace_core::place::Move,
     fonts: &egui::epaint::Fonts,
-) {
-    let ok_fill = Color32::from_rgba_unmultiplied(80, 220, 120, 28);
-    let ok_edge = Color32::from_rgba_unmultiplied(80, 220, 120, 170);
-    let bad_fill = Color32::from_rgba_unmultiplied(255, 50, 50, 70);
+) -> Vec<Shape> {
+    // Light washes, so the part and its neighbours stay in sight.
+    let ok_fill = Color32::from_rgba_unmultiplied(80, 220, 120, 18);
+    let ok_edge = Color32::from_rgba_unmultiplied(80, 220, 120, 150);
+    let bad_fill = Color32::from_rgba_unmultiplied(255, 50, 50, 34);
     let bad_edge = Color32::from_rgb(255, 70, 70);
+    let mut label = Vec::new();
+    // The closest part against what it needs: (gap, need, part).
+    let mut worst: Option<(f64, f64, usize)> = None;
     let to_screen = |q: &[f64; 2]| view.to_screen(q[0] as f32, q[1] as f32);
     let font = egui::FontId::monospace(11.0);
     let visible = view.visible();
@@ -2649,23 +2655,10 @@ fn draw_clearance(
                 let pts: Vec<Pos2> = other.iter().map(to_screen).collect();
                 if gap < gap_need - 0.01 {
                     hit = true;
-                    shapes.push(Shape::convex_polygon(
-                        pts,
-                        bad_fill,
-                        Stroke::new(1.5_f32, bad_edge),
-                    ));
-                    let c = other
-                        .iter()
-                        .fold([0.0, 0.0], |a, q| [a[0] + q[0], a[1] + q[1]]);
-                    let c = [c[0] / other.len() as f64, c[1] / other.len() as f64];
-                    shapes.push(Shape::text(
-                        fonts,
-                        to_screen(&c),
-                        egui::Align2::CENTER_CENTER,
-                        format!("{:.1} < {:.1}", gap.max(0.0), gap_need),
-                        font.clone(),
-                        Color32::WHITE,
-                    ));
+                    shapes.push(Shape::closed_line(pts, Stroke::new(1.5_f32, bad_edge)));
+                    if worst.is_none_or(|w| gap - gap_need < w.0 - w.1) {
+                        worst = Some((gap.max(0.0), *gap_need, j));
+                    }
                 } else {
                     shapes.push(Shape::closed_line(pts, Stroke::new(1.0_f32, ok_edge)));
                 }
@@ -2677,7 +2670,32 @@ fn draw_clearance(
                 } else {
                     (ok_fill, ok_edge)
                 };
+                // The label sits just above the zone.
+                let top = zone.iter().fold(Pos2::new(f32::MAX, f32::MAX), |a, p| {
+                    Pos2::new(a.x.min(p.x), a.y.min(p.y))
+                });
                 shapes.push(Shape::convex_polygon(zone, f, Stroke::new(1.5_f32, e)));
+                if let Some((gap, need, j)) = worst {
+                    let name = scene
+                        .board
+                        .components
+                        .get(j)
+                        .map_or(String::new(), |c| c.designator.clone());
+                    let text = Shape::text(
+                        fonts,
+                        top - egui::vec2(0.0, 4.0),
+                        egui::Align2::LEFT_BOTTOM,
+                        format!("{name}: {gap:.1} < {need:.1} mil"),
+                        font.clone(),
+                        Color32::WHITE,
+                    );
+                    label.push(Shape::rect_filled(
+                        text.visual_bounding_rect().expand(3.0),
+                        3.0,
+                        Color32::from_rgba_unmultiplied(150, 20, 20, 220),
+                    ));
+                    label.push(text);
+                }
             }
         }
     }
@@ -2749,6 +2767,7 @@ fn draw_clearance(
         }
         draw(shapes, view, &halo, if bad { bad_fill } else { ok_fill });
     }
+    label
 }
 
 /// What the selection holds, and what can be done with it.

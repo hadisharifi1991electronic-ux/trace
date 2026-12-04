@@ -11,6 +11,7 @@ pub mod bench;
 pub mod board;
 pub mod body;
 pub mod bom;
+pub mod bondcheck;
 pub mod bus;
 pub mod bussim;
 pub mod cancel;

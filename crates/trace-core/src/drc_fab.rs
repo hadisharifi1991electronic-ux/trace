@@ -1187,6 +1187,7 @@ fn what(board: &Board, item: Option<Item>, obj: Option<Obj>) -> String {
             }
         }
         Some(Item::Via(_)) => "via".into(),
+        Some(Item::Bond(i)) => format!("bond wire W{}", i + 1),
         Some(Item::Track(i)) => {
             let t = &g.tracks[i];
             match (&t.layer, part(t.component)) {

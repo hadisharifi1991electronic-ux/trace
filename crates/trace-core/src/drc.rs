@@ -106,11 +106,14 @@ pub enum Kind {
     /// A backdrill that cuts its via's own connection, or comes too close
     /// to other copper on the layers it drills through.
     Backdrill,
+    /// A bond wire off its pad, on the wrong net, too long, or too near
+    /// another wire.
+    WireBond,
     Unrouted,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 16] = [
+    pub const ALL: [Kind; 17] = [
         Kind::Short,
         Kind::Clearance,
         Kind::Width,
@@ -126,6 +129,7 @@ impl Kind {
         Kind::Crosstalk,
         Kind::ViaStub,
         Kind::Backdrill,
+        Kind::WireBond,
         Kind::Unrouted,
     ];
     pub fn label(self) -> &'static str {
@@ -145,6 +149,7 @@ impl Kind {
             Kind::Crosstalk => "Crosstalk",
             Kind::ViaStub => "Via stub",
             Kind::Backdrill => "Backdrill",
+            Kind::WireBond => "Wire bond",
             Kind::Unrouted => "Unrouted net",
         }
     }
@@ -161,6 +166,7 @@ impl Kind {
                 | Kind::SilkToSilk
                 | Kind::PartClearance
                 | Kind::Backdrill
+                | Kind::WireBond
         )
     }
 }
@@ -178,6 +184,8 @@ pub enum Item {
     Area(usize),
     /// A whole part (`Board::components`).
     Part(usize),
+    /// A bond wire (`Board::bonds`).
+    Bond(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -1853,6 +1861,7 @@ pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
     fab::check(board, &info, &items, &mut out);
     si::check(board, &info, &mut out);
     crate::backdrill::check(board, fallback, &mut out);
+    crate::bondcheck::check(board, &mut out);
 
     out.sort_by(|a, b| {
         let rank = |k: Kind| Kind::ALL.iter().position(|&x| x == k).unwrap_or(0);
@@ -1908,6 +1917,7 @@ pub fn describe(board: &Board, v: &Violation) -> String {
         Kind::Unrouted => format!("{}: {}", net(v.nets[0]), v.rule),
         Kind::ReturnPath | Kind::Crosstalk => si::describe(board, v),
         Kind::ViaStub | Kind::Backdrill => crate::backdrill::describe(board, v),
+        Kind::WireBond => crate::bondcheck::describe(board, v),
         _ => fab::describe(board, v),
     }
 }

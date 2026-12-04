@@ -1317,7 +1317,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     Item::Part(c) => {
                         parts.insert(c as u32);
                     }
-                    Item::Polygon(_) | Item::Area(_) => {}
+                    Item::Polygon(_) | Item::Area(_) | Item::Bond(_) => {}
                 }
             }
         }

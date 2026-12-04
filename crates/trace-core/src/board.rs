@@ -49,11 +49,22 @@ pub struct Board {
 
 /// A plated stretch of the board's edge, from `from` to `to` along the
 /// outline (a straight run), its copper on `net` (ground, as a rule).
+/// `band` is how far the plating's bare copper (no solder mask, gold
+/// finished) runs in from the edge on the top and bottom faces.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EdgePlating {
     pub from: crate::Point,
     pub to: crate::Point,
     pub net: Option<u32>,
+    #[serde(default = "EdgePlating::default_band")]
+    pub band: crate::Length,
+}
+
+impl EdgePlating {
+    /// 1 mm of bare copper in from the edge on each face.
+    pub fn default_band() -> crate::Length {
+        crate::Length::from_mm(1.0)
+    }
 }
 
 /// A copper coin: solid copper through the board under `outline`, from

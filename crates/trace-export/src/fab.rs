@@ -1779,6 +1779,7 @@ pub(crate) mod tests {
             from: Point::mil(0.0, 0.0),
             to: Point::mil(0.0, 1000.0),
             net: Some(0),
+            band: trace_core::EdgePlating::default_band(),
         });
         b.coins.push(trace_core::Coin {
             outline: vec![

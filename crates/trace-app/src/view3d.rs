@@ -1030,9 +1030,6 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
 /// Plating thickness of a barrel, mm.
 const PLATING: f32 = 0.025;
 
-/// How far edge plating wraps onto the top and bottom faces, mm.
-const LIP: f32 = 0.3;
-
 /// Inside of a metal enclosure: bare aluminium.
 const ENCLOSURE: [u8; 3] = [176, 180, 186];
 
@@ -1074,10 +1071,16 @@ fn mechanical(bld: &mut Builder, board: &trace_core::Board, st: &Stack, ring: &[
             zb,
             zt,
             shade(FINISH, 0.8),
-        ); // The plating wraps onto the top and bottom faces as a lip, as the
-           // fab's does (it joins the outer layers' copper there), so a plated
-           // edge shows from above and below too.
-        let lip = [off(a, PLATING), off(b, PLATING), off(b, -LIP), off(a, -LIP)];
+        );
+        // The plating's copper runs in from the edge on the top and bottom
+        // faces, bare (no mask) and gold, `band` wide.
+        let band = (e.band.mm() as f32).max(0.05);
+        let lip = [
+            off(a, PLATING),
+            off(b, PLATING),
+            off(b, -band),
+            off(a, -band),
+        ];
         let (v, tr) = tessellate(&[lip.to_vec()]);
         bld.slab(&v, &tr, zt, zt + PLATING, FINISH, FINISH, None);
         bld.slab(&v, &tr, zb - PLATING, zb, FINISH, FINISH, None);

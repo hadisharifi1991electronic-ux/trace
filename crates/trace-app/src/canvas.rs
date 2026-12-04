@@ -2384,8 +2384,9 @@ fn draw_moving(
     }
 }
 
-/// Plated runs of the board's edge: a copper band just outside the
-/// outline (6 mil, at least 4 px wide), as the fab's edge plating sits.
+/// Plated runs of the board's edge: the plating just outside the outline
+/// (6 mil, at least 4 px wide) and its bare gold band on the faces, `band`
+/// in from the edge.
 fn draw_edge_plating(
     shapes: &mut Vec<Shape>,
     view: &View,
@@ -2407,7 +2408,7 @@ fn draw_edge_plating(
     let sign = if area >= 0.0 { 1.0 } else { -1.0 };
     let w = (6.0 * view.scale).max(4.0);
     let half = w / 2.0 / view.scale;
-    let colour = Color32::from_rgb(235, 130, 40);
+    let colour = Color32::from_rgb(214, 172, 82);
     for e in &board.edge_plating {
         let a = [e.from.x.mil() as f32, e.from.y.mil() as f32];
         let b = [e.to.x.mil() as f32, e.to.y.mil() as f32];
@@ -2433,6 +2434,19 @@ fn draw_edge_plating(
         let p0 = view.to_screen(a[0] + nx, a[1] + ny);
         let p1 = view.to_screen(b[0] + nx, b[1] + ny);
         shapes.push(Shape::line_segment([p0, p1], Stroke::new(w, colour)));
+        let d = e.band.mil() as f32 / l * sign * along;
+        let (ix, iy) = (-dy * d, dx * d);
+        let face = [
+            view.to_screen(a[0], a[1]),
+            view.to_screen(b[0], b[1]),
+            view.to_screen(b[0] + ix, b[1] + iy),
+            view.to_screen(a[0] + ix, a[1] + iy),
+        ];
+        shapes.push(Shape::convex_polygon(
+            face.to_vec(),
+            Color32::from_rgba_unmultiplied(214, 172, 82, 140),
+            Stroke::NONE,
+        ));
     }
 }
 

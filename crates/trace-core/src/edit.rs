@@ -465,6 +465,7 @@ mod tests {
                 from: Point::mil(0.0, 0.0),
                 to: Point::mil(100.0, 0.0),
                 net: Some(0),
+                band: crate::EdgePlating::default_band(),
             }],
             coins: vec![Coin {
                 outline: crate::flex::rect(10.0, 10.0, 50.0, 50.0),

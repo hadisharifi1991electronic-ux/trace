@@ -1073,6 +1073,7 @@ mod tests {
             from: Point::mil(-100.0, -100.0),
             to: Point::mil(-100.0, 220.0),
             net: Some(0),
+            band: crate::EdgePlating::default_band(),
         });
         b.coins.push(crate::Coin {
             outline: vec![

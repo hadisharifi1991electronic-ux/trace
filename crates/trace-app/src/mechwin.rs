@@ -15,6 +15,8 @@ pub struct MechWindow {
     new_box: [f64; 4],
     /// Net for new plating and coins.
     net: Option<u32>,
+    /// Bare gold band of plated runs on the top and bottom faces, mm.
+    band_mm: f64,
 }
 
 impl Default for MechWindow {
@@ -25,6 +27,7 @@ impl Default for MechWindow {
             taken: None,
             new_box: [0.0; 4],
             net: None,
+            band_mm: 1.0,
         }
     }
 }
@@ -83,6 +86,9 @@ impl MechWindow {
             let edited = self.taken.as_ref().is_some_and(|t| *t != self.draft);
             if !edited {
                 self.draft = now.clone();
+                if let Some(e) = self.draft.edge_plating.first() {
+                    self.band_mm = e.band.mm();
+                }
             }
             if self.taken.is_none() {
                 self.net = board
@@ -146,12 +152,32 @@ impl MechWindow {
                                 from,
                                 to,
                                 net: self.net,
+                                band: trace_core::Length::from_mm(self.band_mm),
                             })
                             .collect();
                     }
                     if ui.add_enabled(plated > 0, egui::Button::new("None")).clicked() {
                         self.draft.edge_plating.clear();
                     }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Bare band on the faces");
+                    let r = ui.add(
+                        egui::DragValue::new(&mut self.band_mm)
+                            .range(0.0..=10.0)
+                            .speed(0.05)
+                            .suffix(" mm"),
+                    );
+                    if r.changed() {
+                        let band = trace_core::Length::from_mm(self.band_mm);
+                        for e in &mut self.draft.edge_plating {
+                            e.band = band;
+                        }
+                    }
+                    r.on_hover_text(
+                        "How far the plating's copper runs in from the edge on the top and \
+                         bottom, with no solder mask over it (gold, as the fab finishes it)",
+                    );
                 });
                 if runs.is_empty() {
                     ui.label(RichText::new("The board has no outline.").weak());
@@ -187,6 +213,7 @@ impl MechWindow {
                                             from: a,
                                             to: b,
                                             net: self.net,
+                                            band: trace_core::Length::from_mm(self.band_mm),
                                         }),
                                         _ => {}
                                     }

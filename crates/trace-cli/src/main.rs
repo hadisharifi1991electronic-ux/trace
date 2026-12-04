@@ -5837,6 +5837,7 @@ fn planar(file: &str, layer: &str, win: &str, rest: &[&str]) -> Res {
                         from: o[i],
                         to: o[(i + 1) % o.len()],
                         net: net.map(|n| n as u32),
+                        band: trace_core::EdgePlating::default_band(),
                     })
                     .collect();
                 b.edge_plating.extend(segs);

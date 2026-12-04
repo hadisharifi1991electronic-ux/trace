@@ -2,7 +2,8 @@
 //! as a solid with its outline, cut-outs and drilled holes, and each part as
 //! a box sized from its pads, all in one assembly with the parts named by
 //! designator. Board bottom face at z = 0. Plated runs of the edge are
-//! thin copper solids just outside the outline, the board's full height.
+//! thin copper solids just outside the outline, the board's full height,
+//! with their bare band on the top and bottom faces.
 
 use std::fmt::Write;
 use trace_core::body::{part_bodies, PartBody};
@@ -43,6 +44,9 @@ pub struct StepReport {
 
 /// Thickness of edge plating, mm (as the 3D view draws it).
 const EDGE_PLATING: f64 = 0.025;
+
+/// Thickness of the plating's band on the faces, mm (1 oz copper).
+const CU: f64 = 0.035;
 
 /// The unit normal pointing out of the board from the run a-b of its
 /// outline (`None` when the run is not on the outline or has no length).
@@ -581,13 +585,34 @@ pub fn to_step(
             continue;
         };
         let off = |p: [f64; 2]| [p[0] + n[0] * EDGE_PLATING, p[1] + n[1] * EDGE_PLATING];
-        let ring = Ring::Poly(vec![a, b, off(b), off(a)]);
-        let d = format!("EdgePlating{}", i + 1);
-        let s = prism(&mut w, &d, &[ring], 0.0, t);
-        styled.push(style(&mut w, s, [222, 168, 70]));
-        let p = product(&mut w, &cx, &d, Some(s));
-        k += 1;
-        place(&mut w, k, top, p, &d);
+        // The wall over the edge, then its bare band on the top and bottom
+        // faces (copper thickness, on the laminate).
+        let band = e.band.mm().max(0.0);
+        let inn = |p: [f64; 2]| [p[0] - n[0] * band, p[1] - n[1] * band];
+        let mut solids = vec![(
+            format!("EdgePlating{}", i + 1),
+            Ring::Poly(vec![a, b, off(b), off(a)]),
+            0.0,
+            t,
+        )];
+        if band > 1e-3 {
+            let face = vec![off(a), off(b), inn(b), inn(a)];
+            for (side, z0, z1) in [("Top", t, t + CU), ("Bottom", -CU, 0.0)] {
+                solids.push((
+                    format!("EdgePlating{}_{side}", i + 1),
+                    Ring::Poly(face.clone()),
+                    z0,
+                    z1,
+                ));
+            }
+        }
+        for (d, ring, z0, z1) in solids {
+            let s = prism(&mut w, &d, &[ring], z0, z1);
+            styled.push(style(&mut w, s, [214, 172, 82]));
+            let p = product(&mut w, &cx, &d, Some(s));
+            k += 1;
+            place(&mut w, k, top, p, &d);
+        }
         rep.plated += 1;
     }
     let list: Vec<String> = styled.iter().map(|s| format!("#{s}")).collect();
@@ -694,11 +719,15 @@ mod tests {
                 from: Point::mil(a.0, a.1),
                 to: Point::mil(c.0, c.1),
                 net: None,
+                band: trace_core::EdgePlating::default_band(),
             });
         }
         let (s, r) = to_step(&b, "test", &StepOptions::default()).unwrap();
         assert_eq!(r.plated, 1);
         assert!(s.contains("PRODUCT('EdgePlating1','EdgePlating1'"));
+        assert!(s.contains("PRODUCT('EdgePlating1_Top','EdgePlating1_Top'"));
+        // The 1 mm band reaches in from the right edge to x = 49.8 mm.
+        assert!(s.contains("49.8"), "no band on the face");
         // Outside the right edge (x = 50.8 mm), not inside the board.
         assert!(s.contains("50.825"), "plating not outside the edge");
         let o = ring_mm(&b.geometry.outline);

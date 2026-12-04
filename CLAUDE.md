@@ -227,6 +227,11 @@ Each run has a bare gold band on the top and bottom faces
 (`EdgePlating.band`, default 1 mm, set in the window), as on real
 edge-plated boards: drawn in 2D, 3D and STEP (`EdgePlating<n>_Top/_Bottom`).
 Not yet in the fab outputs (copper and mask opening for the band).
+3D view photo look (Hadi, 2026-12-04, "like a real PCB"): brighter green
+mask, bare laminate showing round pads where the mask stops (the board's
+SolderMaskExpansion, `drc::mask_rule`), outer via rings gold where the
+rule leaves them untented, a light studio backdrop (`Options.studio`,
+on by default, "Studio" checkbox).
 Hadi (2026-12-04): no routing for now; Hadi will route later.
 
 Real project (Hadi, 2026-12-03): redo SDR_Card_Final in Trace step by

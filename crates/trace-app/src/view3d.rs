@@ -77,7 +77,7 @@ impl MaskColor {
     /// (mask over bare laminate, mask over copper, silkscreen)
     fn colors(self) -> ([u8; 3], [u8; 3], [u8; 3]) {
         match self {
-            MaskColor::Green => ([22, 82, 44], [52, 128, 66], [238, 238, 232]),
+            MaskColor::Green => ([24, 104, 40], [70, 150, 62], [238, 238, 232]),
             MaskColor::Blue => ([18, 52, 120], [44, 88, 165], [238, 238, 232]),
             MaskColor::Black => ([22, 22, 24], [44, 44, 48], [238, 238, 232]),
             MaskColor::Red => ([128, 22, 24], [168, 48, 46], [238, 238, 232]),
@@ -603,6 +603,8 @@ pub struct Options {
     pub xray: bool,
     /// Cut open by the section plane.
     pub section: bool,
+    /// A light studio backdrop, as a product photo (else a dark one).
+    pub studio: bool,
 }
 
 impl Default for Options {
@@ -614,6 +616,7 @@ impl Default for Options {
             fold: 0,
             xray: false,
             section: false,
+            studio: true,
         }
     }
 }
@@ -867,6 +870,29 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
     // Pads: copper lands with a gold finish where they are bare, drilled
     // through where they have a hole.
     let bare = |i: usize| (i == 0 || i == last) && !opt.xray;
+    // Where the solder mask stops round bare copper: the laminate shows
+    // there, darker than the mask, `open` mil out from the copper.
+    let mask_rule = trace_core::drc::mask_rule(board);
+    let open = mask_rule.expansion.mil() as f32;
+    let opening = shade(mask, 0.5);
+    let [lam_b, lam_t] = st.lam;
+    // A ring of bare laminate round the copper `land` on outer layer
+    // `layer` (`hole` mm drilled through its middle).
+    let mask_opening =
+        |bld: &mut Builder, layer: usize, land: &[[f32; 2]], hole: Option<([f32; 2], f32)>| {
+            let mut rings = vec![land.to_vec()];
+            if let Some((c, r)) = hole {
+                rings.push(circle_pts(c[0], c[1], r, segments(r).max(10)));
+            }
+            let (v, tr) = tessellate(&rings);
+            let (z, nz) = if layer == 0 {
+                (lam_t + 0.001, 1.0)
+            } else {
+                (lam_b - 0.001, -1.0)
+            };
+            bld.shine = MATTE;
+            bld.face(&v, &tr, z, nz, opening);
+        };
     for pad in &g.pads {
         let (x, y) = (mil(pad.at.x), mil(pad.at.y));
         let hole = mil(pad.hole) / 2.0 * MM_PER_MIL;
@@ -916,6 +942,24 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
             } else {
                 bld.geom_ring(&pad_geom(x, y, shape, sx, sy, rot))
             };
+            if bare(layer) && open > 0.0 {
+                let wide: Vec<[f32; 2]> = if outline.len() >= 3 {
+                    Vec::new()
+                } else {
+                    bld.geom_ring(&pad_geom(
+                        x,
+                        y,
+                        shape,
+                        sx + 2.0 * open,
+                        sy + 2.0 * open,
+                        rot,
+                    ))
+                };
+                if wide.len() >= 3 {
+                    let h = (hole > 0.0).then(|| (bld.pt(x, y), hole));
+                    mask_opening(&mut bld, layer, &wide, h);
+                }
+            }
             let [z0, mut z1] = st.cu[layer];
             let (top, side) = if bare(layer) {
                 z1 += if layer == 0 { Z_FINISH } else { 0.0 };
@@ -976,7 +1020,21 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
             if r <= hole + 1e-4 {
                 continue;
             }
-            let (top, side) = cu_color(layer);
+            // Outer rings the mask rule leaves open are bare, gold finished.
+            let untented = bare(layer)
+                && if layer == 0 {
+                    !mask_rule.tent_top
+                } else {
+                    !mask_rule.tent_bottom
+                };
+            let (top, side) = if untented {
+                let r_open = r + open / 1000.0 * 25.4;
+                let wide = circle_pts(c[0], c[1], r_open, segments(r_open).max(12));
+                mask_opening(&mut bld, layer, &wide, Some((c, hole)));
+                (FINISH, shade(COPPER, 0.85))
+            } else {
+                cu_color(layer)
+            };
             let rings = [
                 circle_pts(c[0], c[1], r, segments(r).max(12)),
                 circle_pts(c[0], c[1], hole, segments(hole).max(10)),
@@ -2430,7 +2488,14 @@ pub fn show(v: &mut View3d, scene: &Scene, ui: &mut egui::Ui) {
     let painter = ui.painter_at(rect);
     // Backdrop: a studio gradient, lighter at the top.
     let mut bg = egui::Mesh::default();
-    let (hi, lo) = (Color32::from_rgb(62, 68, 80), Color32::from_rgb(22, 24, 30));
+    let (hi, lo) = if v.options.studio {
+        (
+            Color32::from_rgb(246, 246, 244),
+            Color32::from_rgb(196, 198, 200),
+        )
+    } else {
+        (Color32::from_rgb(62, 68, 80), Color32::from_rgb(22, 24, 30))
+    };
     bg.colored_vertex(rect.left_top(), hi);
     bg.colored_vertex(rect.right_top(), hi);
     bg.colored_vertex(rect.right_bottom(), lo);
@@ -2568,6 +2633,8 @@ pub fn show(v: &mut View3d, scene: &Scene, ui: &mut egui::Ui) {
                         });
                     ui.checkbox(&mut opt.parts, "Parts");
                     ui.checkbox(&mut opt.silk, "Silkscreen");
+                    ui.checkbox(&mut opt.studio, "Studio")
+                        .on_hover_text("A light backdrop, as a photo of the board");
                 });
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut opt.xray, "X-ray")

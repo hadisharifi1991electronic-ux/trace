@@ -808,6 +808,16 @@ pub(crate) fn plot_copper(g: &mut dyn Plot, board: &Board, l: u8, n: u8) {
         g.owner(Owner::Via(i));
         g.flash(Ap::Circle(d.0), "ViaPad", v.at);
     }
+    // Edge plating's bare band on the outer layers.
+    if l == 0 || l == n - 1 {
+        for e in &board.edge_plating {
+            if let Some(q) = e.band_quad(&geo.outline, Length(0)) {
+                g.attrs(net_name(board, e.net), "");
+                g.owner(Owner::Plane(e.net));
+                g.polygon(&q, &[]);
+            }
+        }
+    }
 }
 
 fn mask(board: &Board, side: Side, n: u8, opt: &FabOptions) -> String {
@@ -864,6 +874,13 @@ pub(crate) fn plot_mask(g: &mut dyn Plot, board: &Board, side: Side, n: u8, opt:
         if reaches && !tented {
             let e = v.fab.mask.unwrap_or(opt.mask_expansion).0;
             g.flash(Ap::Circle(v.diameter.0 + 2 * e), "", v.at);
+        }
+    }
+    // Edge plating's band is bare: no mask over it, nor `mask_expansion`
+    // in from it.
+    for e in &board.edge_plating {
+        if let Some(q) = e.band_quad(&geo.outline, opt.mask_expansion) {
+            g.polygon(&q, &[]);
         }
     }
     draw_layer(g, board, &only);
@@ -1775,6 +1792,12 @@ pub(crate) mod tests {
     #[test]
     fn edge_plating_and_coins_get_their_own_layers() {
         let mut b = board();
+        b.geometry.outline = vec![
+            Point::mil(0.0, 0.0),
+            Point::mil(2000.0, 0.0),
+            Point::mil(2000.0, 1000.0),
+            Point::mil(0.0, 1000.0),
+        ];
         b.edge_plating.push(trace_core::EdgePlating {
             from: Point::mil(0.0, 0.0),
             to: Point::mil(0.0, 1000.0),
@@ -1805,6 +1828,17 @@ pub(crate) mod tests {
             gep.contains("Other,EdgePlating") && gep.contains("D01*"),
             "{gep}"
         );
+        // The bare band: copper on both outer layers and a mask opening on
+        // both sides, from the left edge (x = 0) in 1 mm (X 1000000 nm in
+        // the files' 6-decimal mm) or 1 mm and the mask expansion.
+        for ext in [".GTL", ".GBL"] {
+            let cu = get(ext);
+            assert!(cu.contains("G36*") && cu.contains("X1000000Y"), "{ext}: {cu}");
+        }
+        for ext in [".GTS", ".GBS"] {
+            let m = get(ext);
+            assert!(m.contains("G36*") && m.contains("X1050800Y"), "{ext}: {m}");
+        }
         let gcc = get(".GCC");
         assert!(
             gcc.contains("Other,CopperCoin") && gcc.contains("G36*"),

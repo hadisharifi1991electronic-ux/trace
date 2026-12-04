@@ -226,7 +226,9 @@ height; `StepReport.plated`). Coins and the enclosure are not in STEP.
 Each run has a bare gold band on the top and bottom faces
 (`EdgePlating.band`, default 1 mm, set in the window), as on real
 edge-plated boards: drawn in 2D, 3D and STEP (`EdgePlating<n>_Top/_Bottom`).
-Not yet in the fab outputs (copper and mask opening for the band).
+In the fab outputs too (2026-12-04): copper on both outer layers and a mask
+opening grown by the mask expansion (`EdgePlating::band_quad`, in
+`plot_copper`/`plot_mask`, so Gerber, DXF, IPC-2581). Not checked by the DRC yet.
 3D view photo look (Hadi, 2026-12-04, "like a real PCB"): brighter green
 mask, bare laminate showing round pads where the mask stops (the board's
 SolderMaskExpansion, `drc::mask_rule`), outer via rings gold where the

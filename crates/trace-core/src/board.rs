@@ -65,6 +65,50 @@ impl EdgePlating {
     pub fn default_band() -> crate::Length {
         crate::Length::from_mm(1.0)
     }
+
+    /// The band of bare copper on a face as a closed quad: from the edge
+    /// (`outline` is the board's) in by `band + extra`. `None` when the
+    /// run is not on the outline, or has no length or no band.
+    pub fn band_quad(
+        &self,
+        outline: &[crate::Point],
+        extra: crate::Length,
+    ) -> Option<[crate::Point; 4]> {
+        let w = (self.band.0 + extra.0) as f64;
+        let (a, b) = (self.from, self.to);
+        let (dx, dy) = ((b.x.0 - a.x.0) as f64, (b.y.0 - a.y.0) as f64);
+        let l = dx.hypot(dy);
+        let n = outline.len();
+        if w <= 0.0 || l < 1.0 || n < 3 {
+            return None;
+        }
+        let on = |p: crate::Point, s: crate::Point, e: crate::Point| {
+            let (ux, uy) = ((e.x.0 - s.x.0) as f64, (e.y.0 - s.y.0) as f64);
+            let (px, py) = ((p.x.0 - s.x.0) as f64, (p.y.0 - s.y.0) as f64);
+            let len = ux.hypot(uy).max(1.0);
+            let t = (px * ux + py * uy) / (len * len);
+            (px * uy - py * ux).abs() / len <= 1000.0 && (-1e-6..=1.0 + 1e-6).contains(&t)
+        };
+        let along = (0..n).find_map(|i| {
+            let (s, e) = (outline[i], outline[(i + 1) % n]);
+            (on(a, s, e) && on(b, s, e))
+                .then(|| (((e.x.0 - s.x.0) as f64) * dx + ((e.y.0 - s.y.0) as f64) * dy).signum())
+        })?;
+        let area: f64 = (0..n)
+            .map(|i| {
+                let (p, q) = (outline[i], outline[(i + 1) % n]);
+                p.x.0 as f64 * q.y.0 as f64 - q.x.0 as f64 * p.y.0 as f64
+            })
+            .sum();
+        // Inward: to the left of an anticlockwise outline's runs.
+        let k = area.signum() * along * w / l;
+        let (ix, iy) = ((-dy * k).round() as i64, (dx * k).round() as i64);
+        let shift = |p: crate::Point| crate::Point {
+            x: crate::Length(p.x.0 + ix),
+            y: crate::Length(p.y.0 + iy),
+        };
+        Some([a, b, shift(b), shift(a)])
+    }
 }
 
 /// A copper coin: solid copper through the board under `outline`, from

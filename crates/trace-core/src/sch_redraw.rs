@@ -1150,22 +1150,11 @@ fn redraw_in(d: &mut Drawing) -> Result<usize, String> {
             yy -= b[3] - b[1] + gap_r;
             wide = wide.max(left + b[2] - b[0]);
         }
-        // The rest in columns, top down.
-        let (mut cx, mut cy, mut col_w) = (wide + 1500.0, top, 0.0f64);
-        for (sel, b) in std::mem::take(&mut boxes) {
-            let (w, h) = (b[2] - b[0], b[3] - b[1]);
-            if cy - h < bottom && cy < top {
-                cx += col_w + gap * 2.0;
-                cy = top;
-                col_w = 0.0;
-            }
-            d.xf_sel_mode(&sel, Xf::Shift([cx - b[0], cy - b[3]]), false);
-            cy -= h + gap * 2.0;
-            col_w = col_w.max(w);
-        }
-        left = wide + 1500.0;
+        // The rest in rows in the room to their right, wrapping at the
+        // frame.
+        left = wide + 1000.0;
         x = left;
-        y = cy;
+        y = top;
     }
     // Rows first, then spread over the sheet as ADI spreads its pages:
     // the spare height between the rows, the spare width between the

@@ -58,6 +58,7 @@ pub struct Shapes {
     pub polygons: Vec<Polygon>,
     pub cutouts: Vec<Polygon>,
     pub outline: Vec<Point>,
+    pub slots: Vec<Vec<Point>>,
 }
 
 impl Shapes {
@@ -68,6 +69,7 @@ impl Shapes {
             polygons: g.polygons.clone(),
             cutouts: g.cutouts.clone(),
             outline: g.outline.clone(),
+            slots: g.slots.clone(),
         }
     }
 
@@ -77,6 +79,7 @@ impl Shapes {
         g.polygons = self.polygons.clone();
         g.cutouts = self.cutouts.clone();
         g.outline = self.outline.clone();
+        g.slots = self.slots.clone();
     }
 }
 

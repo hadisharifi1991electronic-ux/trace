@@ -73,6 +73,7 @@ fn kind_color(k: Kind) -> Color32 {
         Kind::Keepout => Color32::from_rgb(240, 90, 90),
         Kind::Cutout => Color32::from_rgb(180, 180, 190),
         Kind::Outline => Color32::from_rgb(217, 194, 122),
+        Kind::BoardCutout => Color32::from_rgb(255, 230, 0),
     }
 }
 

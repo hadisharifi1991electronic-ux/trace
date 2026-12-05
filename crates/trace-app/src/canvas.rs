@@ -653,6 +653,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     if app.shape.mode == crate::shapetool::Mode::Draw {
                         if app.shape.kind != trace_core::shape::Kind::Keepout
                             && app.shape.kind != trace_core::shape::Kind::Outline
+                            && app.shape.kind != trace_core::shape::Kind::BoardCutout
                             && layer.is_none()
                         {
                             app.message = Some(("Choose a copper layer to draw on.".into(), true));
@@ -699,23 +700,49 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     let hit = scene
                         .pick(x, y, tol, app.active, true)
                         .or_else(|| scene.pick(x, y, tol, app.active, false));
-                    let item = hit
-                        .map(|i| crate::editing::item_of(&scene.prims[i]))
-                        .unwrap_or_default();
-                    if ui.input(|i| i.modifiers.command) {
-                        // Ctrl+click adds to the selection or takes away.
-                        app.edit.sel.toggle(&item);
-                        app.message = Some((select_hint(&app.edit.sel), false));
-                        app.picked = None;
-                        app.edit.boxing = None;
+                    // Nothing else there: the board's edge or a board
+                    // cutout opens for editing (drag corners, Delete).
+                    let edge = if hit.is_none() && !ui.input(|i| i.modifiers.command) {
+                        use trace_core::shape::{pick, ShapeRef};
+                        match pick(&scene.board, [x as f64, y as f64], 2.0 * tol as f64, None) {
+                            Some(r @ (ShapeRef::Outline | ShapeRef::Slot(_))) => Some(r),
+                            _ => None,
+                        }
                     } else {
-                        app.edit.sel = item;
-                    }
-                    app.picked = hit.map(|i| scene.prims[i].source);
-                    match net_at(x, y).0 {
-                        Some(n) => {
-                            app.selected = Some(n);
-                            app.message = matches!(
+                        None
+                    };
+                    if let Some(r) = edge {
+                        let what = r.describe(&scene.board);
+                        app.shape.mode = crate::shapetool::Mode::Edit;
+                        // As set_tool does (it would borrow the whole app).
+                        app.tool = Tool::Shape;
+                        app.measure = None;
+                        app.shape.reset();
+                        app.router.cancel();
+                        app.shape.picked = Some(r);
+                        app.edit.sel = Default::default();
+                        app.message = Some((
+                            format!("{what} picked: drag a corner, drag an edge's middle to add a corner, Ctrl+click a corner to remove it. Esc goes back to Select."),
+                            false,
+                        ));
+                    } else {
+                        let item = hit
+                            .map(|i| crate::editing::item_of(&scene.prims[i]))
+                            .unwrap_or_default();
+                        if ui.input(|i| i.modifiers.command) {
+                            // Ctrl+click adds to the selection or takes away.
+                            app.edit.sel.toggle(&item);
+                            app.message = Some((select_hint(&app.edit.sel), false));
+                            app.picked = None;
+                            app.edit.boxing = None;
+                        } else {
+                            app.edit.sel = item;
+                        }
+                        app.picked = hit.map(|i| scene.prims[i].source);
+                        match net_at(x, y).0 {
+                            Some(n) => {
+                                app.selected = Some(n);
+                                app.message = matches!(
                                 app.picked,
                                 Some(Source::Track(_) | Source::Arc(_) | Source::Via(_))
                             )
@@ -725,8 +752,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                                     false,
                                 )
                             });
+                            }
+                            None => app.selected = None,
                         }
-                        None => app.selected = None,
                     }
                 }
             }
@@ -800,6 +828,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             Slot::Vias => 50,
             Slot::TopSilk => 100,
             Slot::Mechanical => 120,
+            Slot::Keepout => 110,
             Slot::BottomSilk => -100,
             Slot::Pours | Slot::Other => -1000,
         }

@@ -1736,6 +1736,85 @@ impl App {
         ));
     }
 
+    /// The Shape tool, drawing a shape of kind `k`.
+    fn draw_shape(&mut self, k: trace_core::shape::Kind) {
+        self.go_board();
+        self.shape.kind = k;
+        self.shape.mode = shapetool::Mode::Draw;
+        self.set_tool(Tool::Shape);
+        let what = match k {
+            trace_core::shape::Kind::Outline => "the board's new edge",
+            trace_core::shape::Kind::BoardCutout => "a board cutout",
+            trace_core::shape::Kind::Keepout => "a keepout region",
+            _ => "the shape",
+        };
+        self.message = Some((
+            format!("Drawing {what}: click each corner, click the first corner to close it (R in the bar: rectangle)."),
+            false,
+        ));
+    }
+
+    /// The Shape tool holding the board's edge, to drag its corners.
+    fn edit_board_shape(&mut self) {
+        self.go_board();
+        self.shape.mode = shapetool::Mode::Edit;
+        self.set_tool(Tool::Shape);
+        self.shape.picked = Some(trace_core::shape::ShapeRef::Outline);
+        self.message = Some((
+            "Board shape: drag a corner, drag an edge's middle to add a corner, Ctrl+click a corner to remove it.".into(),
+            false,
+        ));
+    }
+
+    /// The board's edge from the selected lines (Altium's Define Board
+    /// Shape from Selected Objects): they must join end to end in a ring.
+    fn board_shape_from_sel(&mut self) {
+        let Some(scene) = &self.scene else { return };
+        let g = &scene.board.geometry;
+        let mut segs: Vec<[[f64; 2]; 2]> = Vec::new();
+        for &i in &self.edit.sel.tracks {
+            if let Some(t) = g.tracks.get(i) {
+                segs.push([
+                    [t.start.x.mil(), t.start.y.mil()],
+                    [t.end.x.mil(), t.end.y.mil()],
+                ]);
+            }
+        }
+        for &i in &self.edit.sel.arcs {
+            if let Some(a) = g.arcs.get(i) {
+                let (c, r) = ([a.center.x.mil(), a.center.y.mil()], a.radius.mil());
+                let mut sweep = a.end_deg - a.start_deg;
+                if sweep <= 0.0 {
+                    sweep += 360.0;
+                }
+                let at = |k: usize| {
+                    let t = (a.start_deg + sweep * k as f64 / 16.0).to_radians();
+                    [c[0] + r * t.cos(), c[1] + r * t.sin()]
+                };
+                for k in 0..16 {
+                    segs.push([at(k), at(k + 1)]);
+                }
+            }
+        }
+        let Some(ring) = trace_core::shape::ring_from_segments(&segs, 1.0) else {
+            self.message = Some((
+                "The selected lines do not join end to end in one closed ring.".into(),
+                true,
+            ));
+            return;
+        };
+        let Some((edits, _)) = trace_core::shape::add(
+            &scene.board,
+            trace_core::shape::Kind::Outline,
+            &ring,
+            0,
+            None,
+        ) else {
+            return;
+        };
+        self.apply_edits("Board shape from the selected lines", edits);
+    }
+
     fn set_tool(&mut self, tool: Tool) {
         self.tool = tool;
         self.measure = None;
@@ -2198,6 +2277,7 @@ impl App {
                                 mi(ui, a, true, "Solid region (fill)", Act::Shape(Kind::Region));
                                 mi(ui, a, true, "Polygon pour cutout", Act::Shape(Kind::Cutout));
                                 mi(ui, a, true, "Board outline", Act::Shape(Kind::Outline));
+                                mi(ui, a, true, "Board cutout", Act::Shape(Kind::BoardCutout));
                             }) {
                                 *a = Some(Act::Shape(Kind::Pour));
                             }
@@ -2271,11 +2351,7 @@ impl App {
             Act::Tests => self.tests.open = true,
             Act::Autoroute => self.autoroute.open = true,
             Act::Fanout => self.fan.open = true,
-            Act::Shape(k) => {
-                self.shape.kind = k;
-                self.shape.mode = shapetool::Mode::Draw;
-                self.set_tool(Tool::Shape);
-            }
+            Act::Shape(k) => self.draw_shape(k),
             Act::ShapeEdit => {
                 self.shape.mode = shapetool::Mode::Edit;
                 self.set_tool(Tool::Shape);
@@ -2309,6 +2385,7 @@ impl App {
             ui.add_space(4.0);
             let Some(scene) = &mut self.scene else { return };
             let mut new_active = None;
+            let mut keepout = false;
             egui::ScrollArea::horizontal()
                 .id_salt("layer_tabs")
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -2318,16 +2395,22 @@ impl App {
                         for l in scene.layers.iter_mut() {
                             let current = l.slot == self.active;
                             let copper = matches!(l.slot, Slot::Copper(_));
+                            let ko = l.slot == Slot::Keepout;
                             let r = toolbar::layer_tab(ui, &l.name, l.color, current, l.visible)
                                 .on_hover_text(if copper {
                                     "Click: make this the current layer. Right-click: show or hide. + / - change layer."
+                                } else if ko {
+                                    "Keep-Out layer. Click: draw a keepout region (no copper, tracks or vias inside). Right-click: show or hide."
                                 } else {
                                     "Click or right-click: show or hide"
                                 });
                             if current && r.rect.width() > 0.0 && self.scroll_tab {
                                 r.scroll_to_me(None);
                             }
-                            if r.clicked() && copper {
+                            if r.clicked() && ko {
+                                keepout = true;
+                                l.visible = true;
+                            } else if r.clicked() && copper {
                                 new_active = Some(l.slot);
                                 l.visible = true;
                             } else if (r.clicked() && !copper) || r.secondary_clicked() {
@@ -2339,6 +2422,9 @@ impl App {
             self.scroll_tab = false;
             if let Some(slot) = new_active {
                 self.active = slot;
+            }
+            if keepout {
+                self.draw_shape(trace_core::shape::Kind::Keepout);
             }
         });
     }

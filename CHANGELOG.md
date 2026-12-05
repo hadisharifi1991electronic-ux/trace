@@ -3,6 +3,20 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
+## Unreleased
+
+- **Click the board's edge to edit it**: with Select, a click on the
+  yellow board outline (or a board cutout) picks it: drag its corners,
+  drag an edge's middle to add a corner, Ctrl+click a corner to remove it.
+- **Keep-Out layer**: a Keep-Out tab with the layers, as in Altium; the
+  board's keep-out lines and keepout regions show on it. Clicking the tab
+  draws a keepout region (also Place > Keepout region).
+- **Board Shape** (Design menu): Redefine Board Shape, Edit Board Shape,
+  Define Board Shape from Selected Objects (lines that close a ring, e.g.
+  on the Keep-Out layer) and Define Board Cutout. **Board cutouts** are
+  new: holes milled through the board, drawn, moved, edited and deleted
+  like other shapes (Place > Board cutout, Active Bar).
+
 ## 0.120.5 (2026-12-05)
 
 - **Schematic Active Bar**, as Altium's: a floating bar over the sheet

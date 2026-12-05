@@ -16,6 +16,8 @@ pub enum Slot {
     Pours,
     /// Every mechanical layer: dimensions, assembly and fabrication notes.
     Mechanical,
+    /// The Keep-Out layer: keepout regions and lines (no copper inside).
+    Keepout,
     Other,
 }
 
@@ -191,6 +193,7 @@ pub fn layer_color(slot: Slot, copper: u8, allegro: bool) -> [u8; 3] {
         (Slot::BottomSilk, false) => [180, 140, 255],
         (Slot::BottomSilk, true) => [255, 160, 255],
         (Slot::Mechanical, _) => [236, 170, 90],
+        (Slot::Keepout, _) => [255, 0, 255],
         (Slot::Other, _) => [128, 128, 128],
     }
 }
@@ -363,6 +366,7 @@ impl Scene {
             LayerRef::TopSilk => Slot::TopSilk,
             LayerRef::BottomSilk => Slot::BottomSilk,
             LayerRef::Mechanical(_) => Slot::Mechanical,
+            LayerRef::Keepout => Slot::Keepout,
             _ => Slot::Other,
         };
         let g = &board.geometry;
@@ -505,6 +509,18 @@ impl Scene {
             color: [180, 140, 255],
             visible: false,
             count: 0,
+        });
+        // Always there, as in Altium: keepout regions and lines go on it.
+        layers.push(Layer {
+            slot: Slot::Keepout,
+            name: "Keep-Out".into(),
+            color: [255, 0, 255],
+            visible: true,
+            count: g
+                .polygons
+                .iter()
+                .filter(|p| p.layer == LayerRef::Keepout)
+                .count(),
         });
         if prims.iter().any(|p| p.slot == Slot::Mechanical) {
             // Shown once something is drawn there in Trace (a dimension).

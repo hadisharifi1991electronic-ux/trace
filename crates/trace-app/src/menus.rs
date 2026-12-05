@@ -466,6 +466,24 @@ impl App {
         ) {
             self.set_tool(Tool::Shape);
         }
+        if item(
+            ui,
+            has,
+            "Keepout region",
+            "",
+            "Draw on the Keep-Out layer: no copper, tracks or vias inside",
+        ) {
+            self.draw_shape(trace_core::shape::Kind::Keepout);
+        }
+        if item(
+            ui,
+            has,
+            "Board cutout",
+            "",
+            "Draw a hole milled through the board",
+        ) {
+            self.draw_shape(trace_core::shape::Kind::BoardCutout);
+        }
         ui.separator();
         if item(
             ui,
@@ -545,6 +563,23 @@ impl App {
         ) {
             self.mech.open = true;
         }
+        ui.menu_button("Board Shape", |ui| {
+            use trace_core::shape::Kind;
+            if item(ui, has, "Redefine Board Shape", "", "Draw the board's edge anew: click each corner, click the first corner to close") {
+                self.draw_shape(Kind::Outline);
+            }
+            if item(ui, has, "Edit Board Shape", "", "Drag the edge's corners; drag an edge's middle to add a corner (or click the yellow edge with Select)") {
+                self.edit_board_shape();
+            }
+            let tracks = self.edit.sel.tracks.len() + self.edit.sel.arcs.len();
+            if item(ui, has && tracks >= 3, "Define Board Shape from Selected Objects", "", "Select lines that close a ring (on the Keep-Out or a mechanical layer) first") {
+                self.board_shape_from_sel();
+            }
+            ui.separator();
+            if item(ui, has, "Define Board Cutout", "", "Draw a hole milled through the board") {
+                self.draw_shape(Kind::BoardCutout);
+            }
+        });
         ui.separator();
         if item(
             ui,

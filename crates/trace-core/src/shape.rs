@@ -38,15 +38,19 @@ pub enum Kind {
     Cutout,
     /// The board's edge.
     Outline,
+    /// A hole milled through the board inside its edge (Altium's Board
+    /// Cutout).
+    BoardCutout,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [
+    pub const ALL: [Kind; 6] = [
         Kind::Pour,
         Kind::Region,
         Kind::Keepout,
         Kind::Cutout,
         Kind::Outline,
+        Kind::BoardCutout,
     ];
 
     pub fn label(self) -> &'static str {
@@ -56,6 +60,7 @@ impl Kind {
             Kind::Keepout => "Keepout",
             Kind::Cutout => "Pour cutout",
             Kind::Outline => "Board outline",
+            Kind::BoardCutout => "Board cutout",
         }
     }
 }
@@ -69,6 +74,8 @@ pub enum ShapeRef {
     Area(usize),
     Cutout(usize),
     Outline,
+    /// A board cutout (`Geometry::slots`).
+    Slot(usize),
 }
 
 /// Whether a copper area is one drawn on its own (not poured copper, not
@@ -175,6 +182,7 @@ impl ShapeRef {
             ShapeRef::Area(i) => &g.polygons.get(i)?.outline,
             ShapeRef::Cutout(i) => &g.cutouts.get(i)?.outline,
             ShapeRef::Outline => &g.outline,
+            ShapeRef::Slot(i) => g.slots.get(i)?,
         };
         (pts.len() >= 3).then(|| open(pts.iter().map(|&q| mil(q)).collect()))
     }
@@ -188,6 +196,7 @@ impl ShapeRef {
             },
             ShapeRef::Cutout(_) => Kind::Cutout,
             ShapeRef::Outline => Kind::Outline,
+            ShapeRef::Slot(_) => Kind::BoardCutout,
         }
     }
 
@@ -197,7 +206,7 @@ impl ShapeRef {
             ShapeRef::Pour(i) => g.pours.get(i).map(|p| p.layer.clone()),
             ShapeRef::Area(i) => g.polygons.get(i).map(|p| p.layer.clone()),
             ShapeRef::Cutout(i) => g.cutouts.get(i).map(|p| p.layer.clone()),
-            ShapeRef::Outline => None,
+            ShapeRef::Outline | ShapeRef::Slot(_) => None,
         }
     }
 
@@ -239,6 +248,7 @@ impl ShapeRef {
             ShapeRef::Area(i) => g.polygons.get(i).is_some_and(drawn),
             ShapeRef::Cutout(i) => i < g.cutouts.len(),
             ShapeRef::Outline => g.outline.len() >= 3,
+            ShapeRef::Slot(i) => g.slots.get(i).is_some_and(|s| s.len() >= 3),
         }
     }
 }
@@ -273,6 +283,11 @@ pub fn shapes(board: &Board, layer: Option<u8>) -> Vec<ShapeRef> {
     if g.outline.len() >= 3 {
         out.push(ShapeRef::Outline);
     }
+    out.extend(
+        (0..g.slots.len())
+            .filter(|&i| g.slots[i].len() >= 3)
+            .map(ShapeRef::Slot),
+    );
     out
 }
 
@@ -356,6 +371,7 @@ pub fn set_ring(board: &Board, r: ShapeRef, ring: &[P]) -> Vec<Edit> {
         ShapeRef::Area(i) => s.polygons[i].outline = pts,
         ShapeRef::Cutout(i) => s.cutouts[i].outline = pts,
         ShapeRef::Outline => s.outline = pts,
+        ShapeRef::Slot(i) => s.slots[i] = pts,
     })
 }
 
@@ -399,6 +415,9 @@ pub fn delete(board: &Board, r: ShapeRef) -> Vec<Edit> {
         }
         ShapeRef::Cutout(i) => {
             s.cutouts.remove(i);
+        }
+        ShapeRef::Slot(i) => {
+            s.slots.remove(i);
         }
         ShapeRef::Outline => {}
     })
@@ -474,7 +493,44 @@ pub fn add(
             let e = swap(board, Some(a), |s| s.outline = pts.clone());
             (e, ShapeRef::Outline)
         }
+        Kind::BoardCutout => {
+            let e = swap(board, area, |s| s.slots.push(pts.clone()));
+            (e, ShapeRef::Slot(g.slots.len()))
+        }
     })
+}
+
+/// The closed ring that segments make when they join end to end (ends
+/// within `tol` mil), in any order and direction: Altium's Define Board
+/// Shape from Selected Objects. None unless they make exactly one ring.
+pub fn ring_from_segments(segs: &[[P; 2]], tol: f64) -> Option<Vec<P>> {
+    if segs.len() < 3 {
+        return None;
+    }
+    let near = |a: P, b: P| (a[0] - b[0]).hypot(a[1] - b[1]) <= tol;
+    let mut used = vec![false; segs.len()];
+    used[0] = true;
+    let mut ring = vec![segs[0][0], segs[0][1]];
+    loop {
+        let end = *ring.last()?;
+        if near(end, ring[0]) && ring.len() > 3 {
+            ring.pop();
+            break;
+        }
+        let (i, flip) = (0..segs.len()).filter(|&i| !used[i]).find_map(|i| {
+            if near(segs[i][0], end) {
+                Some((i, false))
+            } else if near(segs[i][1], end) {
+                Some((i, true))
+            } else {
+                None
+            }
+        })?;
+        used[i] = true;
+        ring.push(if flip { segs[i][0] } else { segs[i][1] });
+    }
+    // Every segment used, and straight runs kept as their corners only.
+    (used.iter().all(|&u| u) && ring.len() >= 3).then_some(ring)
 }
 
 /// Changes a pour's settings (net, layer, connection style, dead copper);
@@ -749,5 +805,28 @@ mod tests {
         let b4 = run(&b3, &e);
         assert_eq!(b4.geometry.outline.len(), 4);
         assert!(delete(&b4, ShapeRef::Outline).is_empty());
+        // A board cutout: a hole in the board, edited and deleted.
+        let hole = rect_ring([1500.0, 300.0], [1600.0, 360.0]);
+        let (e, h) = add(&b4, Kind::BoardCutout, &hole, 0, None).unwrap();
+        let b5 = run(&b4, &e);
+        assert_eq!(b5.geometry.slots.len(), b4.geometry.slots.len() + 1);
+        assert_eq!(h.kind(&b5), Kind::BoardCutout);
+        assert_eq!(pick(&b5, [1550.0, 300.5], 3.0, Some(0)), Some(h));
+        let b6 = run(&b5, &move_by(&b5, h, 10.0, 0.0));
+        assert_eq!(
+            h.ring(&b6).unwrap()[0][0],
+            h.ring(&b5).unwrap()[0][0] + 10.0
+        );
+        let b7 = run(&b6, &delete(&b6, h));
+        // A ring from lines given in any order and direction.
+        let segs = [
+            [[0.0, 0.0], [100.0, 0.0]],
+            [[100.0, 50.0], [0.0, 50.0]],
+            [[100.0, 0.0], [100.0, 50.0]],
+            [[0.0, 0.0], [0.0, 50.0]],
+        ];
+        assert_eq!(ring_from_segments(&segs, 0.5).unwrap().len(), 4);
+        assert!(ring_from_segments(&segs[..3], 0.5).is_none());
+        assert_eq!(b7.geometry.slots.len(), b4.geometry.slots.len());
     }
 }

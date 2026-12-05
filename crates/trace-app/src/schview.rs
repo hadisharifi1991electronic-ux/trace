@@ -4537,6 +4537,24 @@ fn directive_params(f: &[String], old: &[(String, String)]) -> (String, Vec<(Str
     )
 }
 
+/// The rectangle or ellipse drawn from two clicks.
+fn two_click_geom(tool: SchTool, a: [f64; 2], c: [f64; 2]) -> SchGeom {
+    if tool == SchTool::Ellipse {
+        SchGeom::Arc {
+            c: a,
+            r: [(c[0] - a[0]).abs().max(10.0), (c[1] - a[1]).abs().max(10.0)],
+            start: 0.0,
+            end: 360.0,
+        }
+    } else {
+        SchGeom::Rect {
+            min: [a[0].min(c[0]), a[1].min(c[1])],
+            max: [a[0].max(c[0]), a[1].max(c[1])],
+            r: [0.0, 0.0],
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4581,23 +4599,5 @@ mod tests {
         assert_eq!(s.save_altium(&out), Ok(1));
         assert!(out.join("Main.SchDoc.bak").exists());
         std::fs::remove_dir_all(&dir).ok();
-    }
-}
-
-/// The rectangle or ellipse drawn from two clicks.
-fn two_click_geom(tool: SchTool, a: [f64; 2], c: [f64; 2]) -> SchGeom {
-    if tool == SchTool::Ellipse {
-        SchGeom::Arc {
-            c: a,
-            r: [(c[0] - a[0]).abs().max(10.0), (c[1] - a[1]).abs().max(10.0)],
-            start: 0.0,
-            end: 360.0,
-        }
-    } else {
-        SchGeom::Rect {
-            min: [a[0].min(c[0]), a[1].min(c[1])],
-            max: [a[0].max(c[0]), a[1].max(c[1])],
-            r: [0.0, 0.0],
-        }
     }
 }

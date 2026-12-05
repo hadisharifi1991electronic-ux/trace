@@ -145,6 +145,31 @@ struct Ctx {
     sel: SchSel,
 }
 
+/// A supply's name: a part like 1P8V, 12P0V, 3V3, VCC, VDD or VIN
+/// anywhere in it (FMCA_VCC_12P0V, 1P0V_JESD_IN), and no part naming a
+/// signal of the supply (1P8V_SW, 1P8V_FB, 1P8V_EN...).
+fn rail_name(name: &str) -> bool {
+    let n = name.to_uppercase();
+    let parts: Vec<&str> = n.split(['_', '-']).collect();
+    let signal = [
+        "SW", "FB", "EN", "PG", "NRSS", "SCONF", "SENSE", "SYNC", "K",
+    ];
+    if parts.iter().any(|p| signal.contains(p)) {
+        return false;
+    }
+    let volts = |p: &str| {
+        let b = p.as_bytes();
+        b.first().is_some_and(|c| c.is_ascii_digit())
+            && (p.contains('P') || p.contains('V'))
+            && p.ends_with(|c: char| c == 'V' || c.is_ascii_digit())
+            && p.chars()
+                .all(|c| c.is_ascii_digit() || c == 'P' || c == 'V')
+    };
+    parts
+        .iter()
+        .any(|p| volts(p) || ["VCC", "VDD", "VIN", "VBAT", "VCCO", "VDDA"].contains(p))
+}
+
 /// A ground: GND, AGND, DGND, PGND, GND_A... (not an RF ground net such
 /// as RX1_RFGND, which is a signal here).
 fn is_gnd(name: &str) -> bool {
@@ -183,21 +208,7 @@ impl Ctx {
     /// Chains stop at rails, and rails hang few parts each.
     fn rail(&self, g: usize) -> bool {
         let gr = &self.groups[g];
-        let name = gr.name.as_deref().unwrap_or("").to_uppercase();
-        let b = name.as_bytes();
-        let volts = b.first().is_some_and(|c| c.is_ascii_digit())
-            && name.contains('P')
-            && name.contains('V')
-            && ![
-                "_SW", "_FB", "_EN", "_PG", "_NRSS", "_SCONF", "_SENSE", "_SYNC",
-            ]
-            .iter()
-            .any(|x| name.contains(x));
-        gr.kind == TagKind::Power
-            || volts
-            || ["VCC", "VDD", "VIN", "VBAT"]
-                .iter()
-                .any(|v| name.starts_with(v))
+        gr.kind == TagKind::Power || gr.name.as_deref().is_some_and(rail_name)
     }
 
     fn gnd(&self, g: usize) -> bool {
@@ -1204,6 +1215,18 @@ mod tests {
             number: n.into(),
             kind: PinKind::Passive,
         });
+    }
+
+    #[test]
+    fn rail_names() {
+        for r in ["1P8V", "FMCA_VCC_12P0V", "1P0V_JESD_IN", "3V3", "VDD"] {
+            assert!(rail_name(r), "{r}");
+        }
+        for r in [
+            "1P8V_SW", "1P8V_FB", "1P0VJ_EN", "RX1_IN", "GPIO_14", "N$C1_2",
+        ] {
+            assert!(!rail_name(r), "{r}");
+        }
     }
 
     #[test]

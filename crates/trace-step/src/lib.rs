@@ -82,8 +82,20 @@ pub fn mesh(data: &[u8]) -> Result<Mesh, String> {
         let Ok(Some((cs, tol, keep))) = prep else {
             continue;
         };
+        // Spline faces bounded by their own surface's edges are drawn as a
+        // grid over the surface; the tessellator is kept off them, as it can
+        // take minutes on one (a thin ring of a rational surface, say).
+        let grids: Vec<Option<PolygonMesh>> = (0..cs.faces.len())
+            .map(|fi| natural_grid(&cs, fi))
+            .collect();
+        let mut rest = cs.clone();
+        for (f, g) in rest.faces.iter_mut().zip(&grids) {
+            if g.is_some() {
+                f.boundaries.clear();
+            }
+        }
         let whole = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            cs.robust_triangulation(tol)
+            rest.robust_triangulation(tol)
         }));
         let meshed = match whole {
             Ok(m) => m,
@@ -93,10 +105,10 @@ pub fn mesh(data: &[u8]) -> Result<Mesh, String> {
             // left out.
             Err(_) => {
                 let mut faces_out = Vec::with_capacity(cs.faces.len());
-                for f in &cs.faces {
+                for f in &rest.faces {
                     let one = Shell {
-                        vertices: cs.vertices.clone(),
-                        edges: cs.edges.clone(),
+                        vertices: rest.vertices.clone(),
+                        edges: rest.edges.clone(),
                         faces: vec![f.clone()],
                     };
                     let mut got = None;
@@ -133,7 +145,12 @@ pub fn mesh(data: &[u8]) -> Result<Mesh, String> {
             .unwrap_or_else(|| vec![IDENTITY]);
         let mut bands = HashSet::new();
         for (fi, face) in meshed.faces.iter().enumerate() {
-            let grid = natural_grid(&cs, fi).or_else(|| helix_band(&cs, &meshed, fi, &mut bands));
+            let grid = grids
+                .get(fi)
+                .cloned()
+                .flatten()
+                .or_else(|| helix_band(&cs, &meshed, fi, &mut bands))
+                .or_else(|| ring_band(&cs, &meshed, fi));
             let Some(poly) = grid.as_ref().or(face.surface.as_ref()) else {
                 continue;
             };
@@ -194,11 +211,7 @@ fn natural_grid(cs: &Shell, fi: usize) -> Option<PolygonMesh> {
         }
         _ => return None,
     };
-    // Only a surface that turns round a lot is worth it.
     let (nu, nv) = (spans.0.clamp(2, 400), spans.1.clamp(2, 400));
-    if nu.max(nv) < 40 {
-        return None;
-    }
     let ends = [sub(u0, v0), sub(u1, v0), sub(u0, v1), sub(u1, v1)];
     let size = ends
         .iter()
@@ -328,6 +341,155 @@ fn helix_band(
         out = -out;
     }
     let t = &tris[tris.len() / 2];
+    let geo = (positions[t[1].pos] - positions[t[0].pos])
+        .cross(positions[t[2].pos] - positions[t[0].pos]);
+    if geo.dot(out) < 0.0 {
+        for t in &mut tris {
+            t.swap(1, 2);
+        }
+    }
+    Some(PolygonMesh::new(
+        StandardAttributes {
+            positions,
+            ..Default::default()
+        },
+        Faces::from_tri_and_quad_faces(tris, Vec::new()),
+    ))
+}
+
+/// A cone or cylinder face between two whole circles (a chamfer at a
+/// screw's tip, say): the tessellator can mesh the wrong side of such an
+/// annulus, out to the surface's far end. It is the band between the
+/// two circles, sampled at the same angles round their common axis.
+fn ring_band(
+    cs: &Shell,
+    meshed: &truck_topology::compress::CompressedShell<
+        truck_meshalgo::prelude::Point3,
+        truck_meshalgo::prelude::PolylineCurve<truck_meshalgo::prelude::Point3>,
+        Option<PolygonMesh>,
+    >,
+    fi: usize,
+) -> Option<PolygonMesh> {
+    use truck_meshalgo::prelude::*;
+    use truck_stepio::r#in::alias::{ElementarySurface as E, Surface};
+    let f = cs.faces.get(fi)?;
+    let round = match &f.surface {
+        Surface::ElementarySurface(e) => {
+            matches!(**e, E::ConicalSurface(_) | E::CylindricalSurface(_))
+        }
+        _ => false,
+    };
+    if !round || f.boundaries.len() != 2 {
+        return None;
+    }
+    let mut loops: Vec<Vec<Point3>> = Vec::new();
+    for b in &f.boundaries {
+        let [e] = b.as_slice() else { return None };
+        let edge = cs.edges.get(e.index)?;
+        let nv = cs.vertices.len();
+        if edge.vertices.0 >= nv || edge.vertices.1 >= nv {
+            return None;
+        }
+        if (cs.vertices[edge.vertices.0] - cs.vertices[edge.vertices.1]).magnitude() > 1e-6 {
+            return None;
+        }
+        // The meshed edge, or (when the shell was meshed face by face,
+        // without edges) points along the curve itself.
+        let l: Vec<Point3> = match meshed.edges.get(e.index) {
+            Some(m) => m.curve.iter().copied().collect(),
+            None => {
+                let (t0, t1) = edge.curve.range_tuple();
+                (0..=96)
+                    .map(|k| edge.curve.subs(t0 + (t1 - t0) * k as f64 / 96.0))
+                    .collect()
+            }
+        };
+        if l.len() < 4 {
+            return None;
+        }
+        loops.push(l);
+    }
+    let centre = |l: &[Point3]| {
+        let k = l.len() as f64;
+        let s = l
+            .iter()
+            .fold(Vector3::new(0.0, 0.0, 0.0), |a, p| a + p.to_vec());
+        Point3::from_vec(s / k)
+    };
+    let (c0, c1) = (centre(&loops[0]), centre(&loops[1]));
+    let axis = c1 - c0;
+    if axis.magnitude() < 1e-9 {
+        return None;
+    }
+    let axis = axis.normalize();
+    let side = if axis.x.abs() < 0.9 {
+        Vector3::unit_x()
+    } else {
+        Vector3::unit_y()
+    };
+    let e1 = axis.cross(side).normalize();
+    let e2 = axis.cross(e1);
+    let n = loops.iter().map(Vec::len).max()?.clamp(12, 256);
+    // Each loop as points at angles 2 pi k / n round the axis.
+    let sample = |l: &[Point3], c: Point3| -> Vec<Point3> {
+        let mut at: Vec<(f64, Point3)> = l
+            .iter()
+            .map(|p| {
+                let d = *p - c;
+                (
+                    d.dot(e2).atan2(d.dot(e1)).rem_euclid(std::f64::consts::TAU),
+                    *p,
+                )
+            })
+            .collect();
+        at.sort_by(|a, b| a.0.total_cmp(&b.0));
+        at.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-12);
+        let first = at[0];
+        at.push((first.0 + std::f64::consts::TAU, first.1));
+        let last = at[at.len() - 2];
+        at.insert(0, (last.0 - std::f64::consts::TAU, last.1));
+        (0..n)
+            .map(|k| {
+                let t = std::f64::consts::TAU * k as f64 / n as f64;
+                let i = at.partition_point(|a| a.0 <= t).clamp(1, at.len() - 1);
+                let (a, b) = (at[i - 1], at[i]);
+                let w = if b.0 > a.0 {
+                    (t - a.0) / (b.0 - a.0)
+                } else {
+                    0.0
+                };
+                a.1 + (b.1 - a.1) * w
+            })
+            .collect()
+    };
+    let p = sample(&loops[0], c0);
+    let q = sample(&loops[1], c1);
+    let mut positions = p;
+    positions.extend(q);
+    let sv = |k: usize| StandardVertex {
+        pos: k,
+        uv: None,
+        nor: None,
+    };
+    let mut tris: Vec<[StandardVertex; 3]> = Vec::with_capacity(2 * n);
+    for i in 0..n {
+        let j = (i + 1) % n;
+        tris.push([sv(i), sv(j), sv(n + j)]);
+        tris.push([sv(i), sv(n + j), sv(n + i)]);
+    }
+    // Facing out of the solid: on a cone or cylinder the surface normal
+    // points away from the axis everywhere, or towards it everywhere.
+    let radial = |p: Point3, c: Point3| {
+        let d = p - c;
+        d - axis * d.dot(axis)
+    };
+    let (sp, sn) = (f.surface.subs(0.0, 0.0), f.surface.normal(0.0, 0.0));
+    let outward = sn.dot(radial(sp, c0)) >= 0.0;
+    let mut out = radial(positions[0], c0);
+    if outward != f.orientation {
+        out = -out;
+    }
+    let t = &tris[0];
     let geo = (positions[t[1].pos] - positions[t[0].pos])
         .cross(positions[t[2].pos] - positions[t[0].pos]);
     if geo.dot(out) < 0.0 {

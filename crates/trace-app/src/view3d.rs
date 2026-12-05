@@ -1131,15 +1131,18 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
             let (vv, tr) = tessellate(&rings);
             bld.tag = layer_tag(layer);
             bld.shine = if top == mask_cu { MASK_GLOSS } else { METAL };
-            bld.slab(
-                &vv,
-                &tr,
-                st.cu[layer][0],
-                st.cu[layer][1],
-                top,
-                side,
-                Some(layer),
-            );
+            // A bare ring stands proud by its finish, as pads do, so it is
+            // not drawn in the same plane as the pour round it (which
+            // flickered through it).
+            let [mut z0, mut z1] = st.cu[layer];
+            if untented {
+                if layer == 0 {
+                    z1 += Z_FINISH;
+                } else {
+                    z0 -= Z_FINISH;
+                }
+            }
+            bld.slab(&vv, &tr, z0, z1, top, side, Some(layer));
         }
         bld.tag = TAG_MISC;
         bld.shine = MATTE;
@@ -2200,6 +2203,112 @@ struct Loader {
     result: Mutex<Option<Vec<Option<Arc<trace_step::Mesh>>>>>,
 }
 
+/// Part models meshed once and kept on disk, so a board's 3D view opens
+/// at once the next time. Keyed by the STEP file's bytes and this
+/// version of Trace (the mesher changes between versions).
+mod mesh_cache {
+    use std::hash::{Hash, Hasher};
+    use std::path::{Path, PathBuf};
+
+    const MAGIC: &[u8; 8] = b"TRMESH01";
+
+    fn dir() -> Option<PathBuf> {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from))
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
+        Some(base.join("Trace").join("meshcache"))
+    }
+
+    pub fn path(step: &[u8]) -> Option<PathBuf> {
+        if std::env::var_os("TRACE_NO_MESHCACHE").is_some() {
+            return None;
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        env!("CARGO_PKG_VERSION").hash(&mut h);
+        step.hash(&mut h);
+        Some(dir()?.join(format!("{:016x}-{}.bin", h.finish(), step.len())))
+    }
+
+    /// The cached mesh: `Some(None)` for a model known to fail.
+    pub fn read(p: &Path) -> Option<Option<trace_step::Mesh>> {
+        let b = std::fs::read(p).ok()?;
+        let b = b.strip_prefix(MAGIC)?;
+        let n = |i: usize| -> Option<usize> {
+            Some(u32::from_le_bytes(b.get(i * 4..i * 4 + 4)?.try_into().ok()?) as usize)
+        };
+        let (np, nn, nc, ni) = (n(0)?, n(1)?, n(2)?, n(3)?);
+        let mut at = 16;
+        let mut take = |len: usize| -> Option<&[u8]> {
+            let s = b.get(at..at + len)?;
+            at += len;
+            Some(s)
+        };
+        let f3 = |s: &[u8]| -> Vec<[f32; 3]> {
+            s.chunks_exact(12)
+                .map(|c| {
+                    let f = |k: usize| f32::from_le_bytes(c[k..k + 4].try_into().unwrap_or([0; 4]));
+                    [f(0), f(4), f(8)]
+                })
+                .collect()
+        };
+        let positions = f3(take(np * 12)?);
+        let normals = f3(take(nn * 12)?);
+        let colors = take(nc * 3)?
+            .chunks_exact(3)
+            .map(|c| [c[0], c[1], c[2]])
+            .collect();
+        let indices = take(ni * 4)?
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .collect();
+        if np == 0 && ni == 0 {
+            return Some(None);
+        }
+        Some(Some(trace_step::Mesh {
+            positions,
+            normals,
+            colors,
+            indices,
+        }))
+    }
+
+    pub fn write(p: &Path, m: Option<&trace_step::Mesh>) {
+        let mut b = MAGIC.to_vec();
+        let empty = trace_step::Mesh {
+            positions: Vec::new(),
+            normals: Vec::new(),
+            colors: Vec::new(),
+            indices: Vec::new(),
+        };
+        let m = m.unwrap_or(&empty);
+        let (pos, nor, col, idx) = (&m.positions, &m.normals, &m.colors, &m.indices);
+        for n in [pos.len(), nor.len(), col.len(), idx.len()] {
+            b.extend((n as u32).to_le_bytes());
+        }
+        for v in pos.iter().chain(nor) {
+            for f in v {
+                b.extend(f.to_le_bytes());
+            }
+        }
+        for c in col {
+            b.extend(c);
+        }
+        for i in idx {
+            b.extend(i.to_le_bytes());
+        }
+        let Some(d) = p.parent() else { return };
+        if std::fs::create_dir_all(d).is_err() {
+            return;
+        }
+        // Written aside then renamed, so a half-written file is never read.
+        let tmp = p.with_extension(format!("tmp{}", std::process::id()));
+        if std::fs::write(&tmp, &b).is_ok() && std::fs::rename(&tmp, p).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
+
 fn start_loader(models: &[trace_core::Model3d]) -> Arc<Loader> {
     let loader = Arc::new(Loader {
         done: AtomicUsize::new(0),
@@ -2212,7 +2321,16 @@ fn start_loader(models: &[trace_core::Model3d]) -> Arc<Loader> {
     let next = Arc::new(AtomicUsize::new(0));
     // Small models first: a large one meshing slowly then holds up none
     // of the small parts.
-    let mut order: Vec<usize> = (0..steps.len()).collect();
+    // Parts sharing one model file are meshed once.
+    let mut twins: Vec<Vec<usize>> = vec![Vec::new(); steps.len()];
+    let mut first: HashMap<&[u8], usize> = HashMap::new();
+    for (i, s) in steps.iter().enumerate() {
+        let f = *first.entry(&s[..]).or_insert(i);
+        twins[f].push(i);
+    }
+    drop(first);
+    let twins = Arc::new(twins);
+    let mut order: Vec<usize> = (0..steps.len()).filter(|&i| !twins[i].is_empty()).collect();
     order.sort_by_key(|&i| steps[i].len());
     let order = Arc::new(order);
     let workers = std::thread::available_parallelism()
@@ -2220,13 +2338,14 @@ fn start_loader(models: &[trace_core::Model3d]) -> Arc<Loader> {
         .clamp(1, 6);
     let finished = Arc::new(AtomicUsize::new(0));
     for _ in 0..workers {
-        let (steps, slots, next, l, finished, order) = (
+        let (steps, slots, next, l, finished, order, twins) = (
             steps.clone(),
             slots.clone(),
             next.clone(),
             loader.clone(),
             finished.clone(),
             order.clone(),
+            twins.clone(),
         );
         std::thread::spawn(move || {
             loop {
@@ -2235,22 +2354,47 @@ fn start_loader(models: &[trace_core::Model3d]) -> Arc<Loader> {
                     break;
                 };
                 let step = steps[i].clone();
-                // A model the reader chokes on must not hold up the others.
-                let (tx, rx) = std::sync::mpsc::channel();
-                std::thread::spawn(move || {
-                    let r = std::panic::catch_unwind(|| trace_step::mesh(&step).ok())
-                        .ok()
-                        .flatten();
-                    let _ = tx.send(r);
-                });
-                let mesh = rx
-                    .recv_timeout(std::time::Duration::from_secs(120))
-                    .ok()
-                    .flatten();
-                if let Ok(mut s) = slots.lock() {
-                    s[i] = mesh.map(Arc::new);
+                let t0 = std::time::Instant::now();
+                let cached = mesh_cache::path(&step);
+                let mesh = match cached.as_deref().and_then(mesh_cache::read) {
+                    Some(m) => m,
+                    None => {
+                        // A model the reader chokes on must not hold up the others.
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        std::thread::spawn(move || {
+                            let r = std::panic::catch_unwind(|| trace_step::mesh(&step).ok())
+                                .ok()
+                                .flatten();
+                            let _ = tx.send(r);
+                        });
+                        match rx.recv_timeout(std::time::Duration::from_secs(120)) {
+                            Ok(r) => {
+                                // Failures are kept too: they would fail again.
+                                if let Some(p) = &cached {
+                                    mesh_cache::write(p, r.as_ref());
+                                }
+                                r
+                            }
+                            // Timed out: maybe only the machine was busy.
+                            Err(_) => None,
+                        }
+                    }
+                };
+                if std::env::var_os("TRACE_DEBUG3D").is_some() {
+                    eprintln!(
+                        "model {i}: {} bytes, {:.1} s, {}",
+                        steps[i].len(),
+                        t0.elapsed().as_secs_f64(),
+                        if mesh.is_some() { "ok" } else { "failed" }
+                    );
                 }
-                l.done.fetch_add(1, Ordering::Relaxed);
+                let mesh = mesh.map(Arc::new);
+                if let Ok(mut s) = slots.lock() {
+                    for &j in &twins[i] {
+                        s[j] = mesh.clone();
+                    }
+                }
+                l.done.fetch_add(twins[i].len(), Ordering::Relaxed);
             }
             // The last worker out hands over the results.
             if finished.fetch_add(1, Ordering::AcqRel) + 1 == workers {

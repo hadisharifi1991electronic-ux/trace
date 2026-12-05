@@ -3,7 +3,7 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
-## Unreleased
+## 0.120.5 (2026-12-05)
 
 - **Schematic Active Bar**, as Altium's: a floating bar over the sheet
   with Find, Move/Drag, Select, Align, Place Part, Wire/Bus/Bus Entry/

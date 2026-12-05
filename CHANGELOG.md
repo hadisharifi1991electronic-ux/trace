@@ -3,7 +3,7 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
-## Unreleased
+## 0.120.6 (2026-12-05)
 
 - **Click the board's edge to edit it**: with Select, a click on the
   yellow board outline (or a board cutout) picks it: drag its corners,

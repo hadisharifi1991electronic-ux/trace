@@ -1238,7 +1238,7 @@ fn redraw_in(d: &mut Drawing) -> Result<usize, String> {
 
 /// A text's box (min x, min y, max x, max y), unrotated texts only.
 fn text_box(t: &SchText) -> Option<[f64; 4]> {
-    if t.rot % 2 != 0 || t.text.is_empty() {
+    if !t.rot.is_multiple_of(2) || t.text.is_empty() {
         return None;
     }
     let w = t.text.chars().count() as f64 * 0.6 * t.size;

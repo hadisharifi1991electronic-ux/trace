@@ -3,6 +3,11 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
+## 0.120.2 (2026-12-05)
+
+- **3D opens faster**: part models start loading in the background as soon
+  as a board is opened, so they are ready (or nearly) when you switch to 3D.
+
 ## 0.120.1 (2026-12-05)
 
 - **Every part model loads in 3D**: models are read smallest first, and a

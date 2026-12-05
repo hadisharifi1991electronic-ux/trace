@@ -1167,17 +1167,49 @@ fn redraw_in(d: &mut Drawing) -> Result<usize, String> {
         x = left;
         y = cy;
     }
+    // Rows first, then spread over the sheet as ADI spreads its pages:
+    // the spare height between the rows, the spare width between the
+    // circuits of each row, each gap at most a few inches.
+    let mut rows: Vec<Vec<(SchSel, [f64; 4])>> = Vec::new();
+    let mut used_w = 0.0;
     for (sel, b) in boxes {
-        let (w, h) = (b[2] - b[0], b[3] - b[1]);
-        if x + w > right && x > left {
-            x = left;
-            y -= row_h + gap;
-            row_h = 0.0;
+        let w = b[2] - b[0];
+        if rows.is_empty() || (used_w + w > right - left && used_w > 0.0) {
+            rows.push(Vec::new());
+            used_w = 0.0;
         }
-        d.xf_sel_mode(&sel, Xf::Shift([x - b[0], y - b[3]]), false);
-        x += w + gap;
-        row_h = row_h.max(h);
+        used_w += w + gap;
+        rows.last_mut().unwrap().push((sel, b));
     }
+    let heights: Vec<f64> = rows
+        .iter()
+        .map(|r| r.iter().map(|(_, b)| b[3] - b[1]).fold(0.0, f64::max))
+        .collect();
+    let bottom = fmin[1] + 1800.0;
+    let room = y - bottom;
+    let used_h: f64 = heights.iter().sum::<f64>() + gap * rows.len().saturating_sub(1) as f64;
+    let gap_y = if rows.len() > 1 && room > used_h {
+        gap + ((room - used_h) / (rows.len() - 1) as f64).min(2500.0)
+    } else {
+        gap
+    };
+    for (row, h) in rows.into_iter().zip(heights) {
+        let widths: f64 = row.iter().map(|(_, b)| b[2] - b[0]).sum();
+        let spare = (right - x) - widths - gap * row.len().saturating_sub(1) as f64;
+        let gap_x = if row.len() > 1 && spare > 0.0 {
+            gap + (spare / (row.len() - 1) as f64).min(3000.0)
+        } else {
+            gap
+        };
+        for (sel, b) in row {
+            d.xf_sel_mode(&sel, Xf::Shift([x - b[0], y - b[3]]), false);
+            x += b[2] - b[0] + gap_x;
+        }
+        x = left;
+        y -= h + gap_y;
+        row_h = 0.0;
+    }
+    y += gap_y - gap;
     // Parts never drawn (both pins on one net) go below the rest.
     let rest: Vec<usize> = (0..d.parts.len())
         .filter(|&i| d.parts[i].min[1] < -100_000.0)
@@ -1199,6 +1231,9 @@ fn redraw_in(d: &mut Drawing) -> Result<usize, String> {
 
 /// Moves a circuit just drawn out of the way of the next (each is drawn
 /// at the same spot) until the sheet is packed. Returns it with its box.
+/// A net reached next and the (part, pin, other pin) steps that reach it.
+type Branch = (usize, Vec<(usize, usize, usize)>);
+
 fn stash(d: &mut Drawing, mut sel: SchSel, k: usize) -> (SchSel, [f64; 4]) {
     // The junction dots on its wires go with it.
     let ends: Vec<Pt> = sel.wires.iter().flat_map(|&w| d.wires[w].clone()).collect();
@@ -1263,96 +1298,6 @@ fn place_directives(c: &mut Ctx, d: &mut Drawing) {
     c.directives = left;
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::schematic::*;
-
-    fn part(d: &mut Drawing, des: &str, min: Pt, max: Pt) -> u32 {
-        d.parts.push(SchPart {
-            designator: des.into(),
-            symbol: 0,
-            min,
-            max,
-            gate: 0,
-        });
-        (d.parts.len() - 1) as u32
-    }
-
-    fn pin(d: &mut Drawing, part: u32, at: Pt, base: Pt, n: &str) {
-        d.pins.push(SchPin {
-            at,
-            base,
-            part,
-            name: n.into(),
-            number: n.into(),
-            kind: PinKind::Passive,
-        });
-    }
-
-    #[test]
-    fn rail_names() {
-        for r in ["1P8V", "FMCA_VCC_12P0V", "1P0V_JESD_IN", "3V3", "VDD"] {
-            assert!(rail_name(r), "{r}");
-        }
-        for r in [
-            "1P8V_SW", "1P8V_FB", "1P0VJ_EN", "RX1_IN", "GPIO_14", "N$C1_2",
-        ] {
-            assert!(!rail_name(r), "{r}");
-        }
-    }
-
-    #[test]
-    fn a_regulator_gets_its_parts_wired_to_its_pins() {
-        let mut d = Drawing {
-            size: [17000.0, 11000.0],
-            ..Default::default()
-        };
-        // U1: VIN on the left, SW and VO on the right.
-        let u = part(&mut d, "U1", [2000.0, 2000.0], [2600.0, 2400.0]);
-        pin(&mut d, u, [1900.0, 2300.0], [2000.0, 2300.0], "1");
-        pin(&mut d, u, [2700.0, 2300.0], [2600.0, 2300.0], "2");
-        pin(&mut d, u, [2700.0, 2100.0], [2600.0, 2100.0], "3");
-        // Every pin joined to its parts by labels only.
-        for (k, (p, name)) in [(0usize, "VIN"), (1, "SW"), (2, "1P8V")].iter().enumerate() {
-            let at = d.pins[*p].at;
-            let dx = if k == 0 { -100.0 } else { 100.0 };
-            d.add_wire(vec![at, [at[0] + dx, at[1]]]);
-            d.add_label([at[0] + dx, at[1]], name);
-        }
-        // C1 VIN-GND, L1 SW-1P8V, C2 1P8V-GND, far off.
-        let two = |d: &mut Drawing, des: &str, x: f64, a: &str, b: &str| {
-            let p = part(d, des, [x, 8000.0], [x + 300.0, 8040.0]);
-            pin(d, p, [x, 8000.0], [x + 50.0, 8000.0], "1");
-            pin(d, p, [x + 300.0, 8000.0], [x + 250.0, 8000.0], "2");
-            d.add_wire(vec![[x, 8000.0], [x - 100.0, 8000.0]]);
-            d.add_label([x - 100.0, 8000.0], a);
-            d.add_wire(vec![[x + 300.0, 8000.0], [x + 400.0, 8000.0]]);
-            d.add_label([x + 400.0, 8000.0], b);
-        };
-        two(&mut d, "C1", 6000.0, "VIN", "GND");
-        two(&mut d, "L1", 7000.0, "SW", "1P8V");
-        two(&mut d, "C2", 8000.0, "1P8V", "GND");
-        d.connect();
-        let before = signature(&d);
-        assert!(redraw(&mut d).is_ok());
-        assert_eq!(signature(&d), before);
-        // C1 now hangs from U1's VIN wire, L1 runs on from SW.
-        let wired = |d: &Drawing, a: usize, b: usize| {
-            d.nets
-                .iter()
-                .any(|n| n.pins.contains(&(a as u32)) && n.pins.contains(&(b as u32)))
-        };
-        assert!(wired(&d, 0, 3), "C1 on VIN by wire");
-        assert!(wired(&d, 1, 5), "L1 on SW by wire");
-        // SW is joined by wire alone; its name stays on it.
-        assert!(d
-            .tags
-            .iter()
-            .all(|t| t.text != "VIN" || t.kind == TagKind::Label));
-    }
-}
-
 // ---- RF chains, drawn as Analog Devices' evaluation boards draw them ----
 //
 // A connector whose signal runs through series parts into a balun is a
@@ -1396,7 +1341,13 @@ fn add(a: Pt, v: Pt, k: f64) -> Pt {
 
 /// A balun on the way from net `g`: a transformer (T…) with three or more
 /// pins, fitted, reached through at most `steps` series parts.
-fn balun_ahead(c: &Ctx, d: &Drawing, g: usize, steps: u32, seen: &mut HashSet<usize>) -> Option<usize> {
+fn balun_ahead(
+    c: &Ctx,
+    d: &Drawing,
+    g: usize,
+    steps: u32,
+    seen: &mut HashSet<usize>,
+) -> Option<usize> {
     if !seen.insert(g) {
         return None;
     }
@@ -1427,9 +1378,7 @@ impl Ctx {
             .map(|&q| d.pins[q].part as usize)
             .filter(|&p| {
                 let des = d.parts[p].designator.to_uppercase();
-                des.starts_with('T')
-                    && !self.drawn.contains(&p)
-                    && part_pins(d, p).len() >= 3
+                des.starts_with('T') && !self.drawn.contains(&p) && part_pins(d, p).len() >= 3
             })
             .collect();
         found.sort_unstable();
@@ -1475,7 +1424,14 @@ impl Ctx {
     /// Series parts between two nets side by side: the fitted one on the
     /// wire at `y`, the others stacked above and below it, joined at both
     /// ends. Starts at x `x0`; returns where it ends.
-    fn bundle(&mut self, d: &mut Drawing, mut parts: Vec<(usize, usize, usize)>, x0: f64, y: f64, up: f64) -> f64 {
+    fn bundle(
+        &mut self,
+        d: &mut Drawing,
+        mut parts: Vec<(usize, usize, usize)>,
+        x0: f64,
+        y: f64,
+        up: f64,
+    ) -> f64 {
         parts.sort_by_key(|&(p, _, _)| {
             let des = d.parts[p].designator.to_uppercase();
             let kind = if des.starts_with('L') || des.starts_with('E') || des.starts_with("FB") {
@@ -1547,7 +1503,7 @@ impl Ctx {
                 return true;
             }
             let parts = self.loose_on(d, g);
-            let mut by_next: Vec<(usize, Vec<(usize, usize, usize)>)> = Vec::new();
+            let mut by_next: Vec<Branch> = Vec::new();
             let mut hangs = Vec::new();
             for (p, a, b) in parts {
                 let o = self.gid[b];
@@ -1653,7 +1609,11 @@ impl Ctx {
                 if dir[0] == 0.0 {
                     self.wire(d, vec![at, s0]);
                 }
-                let hang = if dir[0] == 0.0 && dir[1] < 0.0 { dir } else { [0.0, -1.0] };
+                let hang = if dir[0] == 0.0 && dir[1] < 0.0 {
+                    dir
+                } else {
+                    [0.0, -1.0]
+                };
                 let mut pen = s0;
                 let mut k = 400.0;
                 for (i, (p, a, b)) in parts.into_iter().enumerate() {
@@ -1731,11 +1691,11 @@ impl Ctx {
                     x += text_width(d, p) + 200.0;
                 }
             }
-            let mut next: [Option<(usize, Vec<(usize, usize, usize)>)>; 2] = [None, None];
+            let mut next: [Option<Branch>; 2] = [None, None];
             for k in 0..2 {
                 let Some(g) = gs[k] else { continue };
                 let other = gs[1 - k];
-                let mut by_next: Vec<(usize, Vec<(usize, usize, usize)>)> = Vec::new();
+                let mut by_next: Vec<Branch> = Vec::new();
                 let mut hangs = Vec::new();
                 for (p, a, b) in self.loose_on(d, g) {
                     let o = self.gid[b];
@@ -1805,5 +1765,95 @@ impl Ctx {
             }
             x = x1 + 1200.0;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schematic::*;
+
+    fn part(d: &mut Drawing, des: &str, min: Pt, max: Pt) -> u32 {
+        d.parts.push(SchPart {
+            designator: des.into(),
+            symbol: 0,
+            min,
+            max,
+            gate: 0,
+        });
+        (d.parts.len() - 1) as u32
+    }
+
+    fn pin(d: &mut Drawing, part: u32, at: Pt, base: Pt, n: &str) {
+        d.pins.push(SchPin {
+            at,
+            base,
+            part,
+            name: n.into(),
+            number: n.into(),
+            kind: PinKind::Passive,
+        });
+    }
+
+    #[test]
+    fn rail_names() {
+        for r in ["1P8V", "FMCA_VCC_12P0V", "1P0V_JESD_IN", "3V3", "VDD"] {
+            assert!(rail_name(r), "{r}");
+        }
+        for r in [
+            "1P8V_SW", "1P8V_FB", "1P0VJ_EN", "RX1_IN", "GPIO_14", "N$C1_2",
+        ] {
+            assert!(!rail_name(r), "{r}");
+        }
+    }
+
+    #[test]
+    fn a_regulator_gets_its_parts_wired_to_its_pins() {
+        let mut d = Drawing {
+            size: [17000.0, 11000.0],
+            ..Default::default()
+        };
+        // U1: VIN on the left, SW and VO on the right.
+        let u = part(&mut d, "U1", [2000.0, 2000.0], [2600.0, 2400.0]);
+        pin(&mut d, u, [1900.0, 2300.0], [2000.0, 2300.0], "1");
+        pin(&mut d, u, [2700.0, 2300.0], [2600.0, 2300.0], "2");
+        pin(&mut d, u, [2700.0, 2100.0], [2600.0, 2100.0], "3");
+        // Every pin joined to its parts by labels only.
+        for (k, (p, name)) in [(0usize, "VIN"), (1, "SW"), (2, "1P8V")].iter().enumerate() {
+            let at = d.pins[*p].at;
+            let dx = if k == 0 { -100.0 } else { 100.0 };
+            d.add_wire(vec![at, [at[0] + dx, at[1]]]);
+            d.add_label([at[0] + dx, at[1]], name);
+        }
+        // C1 VIN-GND, L1 SW-1P8V, C2 1P8V-GND, far off.
+        let two = |d: &mut Drawing, des: &str, x: f64, a: &str, b: &str| {
+            let p = part(d, des, [x, 8000.0], [x + 300.0, 8040.0]);
+            pin(d, p, [x, 8000.0], [x + 50.0, 8000.0], "1");
+            pin(d, p, [x + 300.0, 8000.0], [x + 250.0, 8000.0], "2");
+            d.add_wire(vec![[x, 8000.0], [x - 100.0, 8000.0]]);
+            d.add_label([x - 100.0, 8000.0], a);
+            d.add_wire(vec![[x + 300.0, 8000.0], [x + 400.0, 8000.0]]);
+            d.add_label([x + 400.0, 8000.0], b);
+        };
+        two(&mut d, "C1", 6000.0, "VIN", "GND");
+        two(&mut d, "L1", 7000.0, "SW", "1P8V");
+        two(&mut d, "C2", 8000.0, "1P8V", "GND");
+        d.connect();
+        let before = signature(&d);
+        assert!(redraw(&mut d).is_ok());
+        assert_eq!(signature(&d), before);
+        // C1 now hangs from U1's VIN wire, L1 runs on from SW.
+        let wired = |d: &Drawing, a: usize, b: usize| {
+            d.nets
+                .iter()
+                .any(|n| n.pins.contains(&(a as u32)) && n.pins.contains(&(b as u32)))
+        };
+        assert!(wired(&d, 0, 3), "C1 on VIN by wire");
+        assert!(wired(&d, 1, 5), "L1 on SW by wire");
+        // SW is joined by wire alone; its name stays on it.
+        assert!(d
+            .tags
+            .iter()
+            .all(|t| t.text != "VIN" || t.kind == TagKind::Label));
     }
 }

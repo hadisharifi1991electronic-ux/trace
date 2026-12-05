@@ -58,7 +58,7 @@ impl B {
     }
 }
 
-fn text_box(t: &SchText) -> B {
+fn text_box_b(t: &SchText) -> B {
     let w = t.text.chars().count() as f64 * CHAR * t.size;
     let h = t.size;
     let (col, row) = (f64::from(t.just % 3), f64::from((t.just / 3).min(2)));
@@ -141,6 +141,12 @@ fn joins(d: &Drawing) -> Joins {
         .collect()
 }
 
+/// A text's box: x0, y0, x1, y1 (mil).
+pub(crate) fn text_box(t: &SchText) -> [f64; 4] {
+    let b = text_box_b(t);
+    [b.x0, b.y0, b.x1, b.y1]
+}
+
 fn is_passive(des: &str) -> bool {
     let mut c = des.chars();
     matches!(c.next(), Some('C' | 'R' | 'L')) && c.next().is_some_and(|d| d.is_ascii_digit())
@@ -177,7 +183,7 @@ fn anchors(d: &Drawing) -> Vec<Anchor> {
             .graphic
             .and_then(|g| d.texts.get(g as usize))
             .map_or(at[0], |tx| {
-                let b = text_box(tx);
+                let b = text_box_b(tx);
                 if out > 0.0 {
                     b.x1.max(at[0])
                 } else {
@@ -316,11 +322,11 @@ fn try_place(
         }
     }
     for t in e.texts.iter().filter(|t| t.part == me) {
-        group.push(text_box(t));
+        group.push(text_box_b(t));
     }
     for &t in &sel.tags {
         if let Some(tx) = e.tags[t].graphic.and_then(|g| e.texts.get(g as usize)) {
-            group.push(text_box(tx));
+            group.push(text_box_b(tx));
         }
     }
     for p in e.pins.iter().filter(|p| p.part == i as u32) {
@@ -364,7 +370,7 @@ fn try_place(
         {
             continue;
         }
-        obs.push(text_box(t));
+        obs.push(text_box_b(t));
     }
     for p in e.pins.iter().filter(|p| p.part != i as u32) {
         obs.push(B::of(&[p.at, p.base]));

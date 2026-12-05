@@ -54,7 +54,22 @@ impl Libraries {
         let int = path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("intlib"));
-        let lib = if int {
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if ext == "pcblib" {
+            // Footprints only: the symbols' footprint names find them.
+            let fl = trace_altium::read_pcblib(path).map_err(|e| e.to_string())?;
+            let n = fl.footprints.len();
+            self.footprints.retain(|(p, _)| p != path);
+            self.footprints.push((path.to_path_buf(), fl.footprints));
+            self.note = Some(format!("{n} footprints from {}", path.display()));
+            return Ok(());
+        }
+        let lib = if ext == "schdoc" || ext == "prjpcb" {
+            sheet_library(path)?
+        } else if int {
             let il = trace_altium::read_intlib(path).map_err(|e| e.to_string())?;
             self.footprints.retain(|(p, _)| p != path);
             if !il.footprints.footprints.is_empty() {
@@ -124,14 +139,17 @@ impl Libraries {
             if ui
                 .button("Open library…")
                 .on_hover_text(
-                    "Add an Altium schematic library (.SchLib) or integrated library (.IntLib)",
+                    "Add Altium components: a schematic library (.SchLib), integrated library (.IntLib), footprint library (.PcbLib), or the parts used on Altium sheets (.SchDoc, .PrjPcb)",
                 )
                 .clicked()
             {
                 if let Some(paths) = rfd::FileDialog::new()
                     .add_filter(
                         "Symbol libraries",
-                        &["SchLib", "schlib", "IntLib", "intlib"],
+                        &[
+                            "SchLib", "schlib", "IntLib", "intlib", "PcbLib", "pcblib", "SchDoc",
+                            "schdoc", "PrjPcb", "prjpcb",
+                        ],
                     )
                     .pick_files()
                 {
@@ -151,7 +169,7 @@ impl Libraries {
         if self.libs.is_empty() {
             ui.label(
                 RichText::new(
-                    "No libraries yet. Open a .SchLib or .IntLib; the libraries of an Altium project open by themselves.",
+                    "No libraries yet. Open a .SchLib, .IntLib or .PcbLib, or an Altium .SchDoc/.PrjPcb to place the parts it uses; the libraries of an Altium project open by themselves.",
                 )
                 .weak(),
             );
@@ -255,6 +273,115 @@ impl Libraries {
     }
 }
 
+/// The parts used on Altium sheets (a .SchDoc, or every sheet of a
+/// .PrjPcb) as a library: one entry per library reference and unit, drawn
+/// as on the sheet, with its footprint and description.
+pub fn sheet_library(path: &Path) -> Result<SymbolLib, String> {
+    let sheets: Vec<PathBuf> = if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("prjpcb"))
+    {
+        let dir = path.parent().unwrap_or(Path::new("."));
+        let text = std::fs::read(path).map_err(|e| e.to_string())?;
+        String::from_utf8_lossy(&text)
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("DocumentPath="))
+            .map(|d| dir.join(d.replace('\\', "/")))
+            .filter(|p| {
+                p.extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("schdoc"))
+            })
+            .collect()
+    } else {
+        vec![path.to_path_buf()]
+    };
+    let mut out = SymbolLib {
+        name: path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        symbols: Vec::new(),
+    };
+    let mut seen = std::collections::HashSet::new();
+    for sp in sheets {
+        let Ok(sheet) = trace_altium::read_schdoc(&sp) else {
+            continue;
+        };
+        let d = &sheet.drawing;
+        for (i, q) in d.parts.iter().enumerate() {
+            let Some(sym) = sheet.symbols.get(q.symbol) else {
+                continue;
+            };
+            let name = if sym.library_ref.is_empty() {
+                q.designator.clone()
+            } else {
+                sym.library_ref.clone()
+            };
+            if !seen.insert((name.clone(), q.gate)) {
+                continue;
+            }
+            let units = d
+                .parts
+                .iter()
+                .filter(|o| o.designator == q.designator)
+                .map(|o| o.gate)
+                .max()
+                .unwrap_or(0);
+            let o = q.min;
+            let sh = |p: [f64; 2]| [p[0] - o[0], p[1] - o[1]];
+            let me = Some(i as u32);
+            let mut g = Drawing::default();
+            g.parts.push(trace_core::schematic::SchPart {
+                designator: q.designator.clone(),
+                symbol: 0,
+                min: [0.0, 0.0],
+                max: sh(q.max),
+                gate: q.gate,
+            });
+            let xf = trace_core::sch_edit::Xf::Shift([-o[0], -o[1]]);
+            for s in d.shapes.iter().filter(|s| s.part == me) {
+                let mut s = s.clone();
+                xf.geom(&mut s.geom);
+                s.part = Some(0);
+                g.shapes.push(s);
+            }
+            for t in d.texts.iter().filter(|t| t.part == me) {
+                let mut t = t.clone();
+                t.at = sh(t.at);
+                t.part = Some(0);
+                g.texts.push(t);
+            }
+            for p in d.pins.iter().filter(|p| p.part == i as u32) {
+                let mut p = p.clone();
+                p.at = sh(p.at);
+                p.base = sh(p.base);
+                p.part = 0;
+                g.pins.push(p);
+            }
+            let mut symbol = sym.clone();
+            let prefix: String = q
+                .designator
+                .chars()
+                .take_while(|c| c.is_ascii_alphabetic())
+                .collect();
+            symbol.designator = format!("{prefix}?");
+            out.symbols.push(LibSymbol {
+                name,
+                part: q.gate.max(1),
+                parts: units.max(1),
+                symbol,
+                drawing: g,
+            });
+        }
+    }
+    if out.symbols.is_empty() {
+        return Err("no parts found on the sheets".into());
+    }
+    out.symbols
+        .sort_by(|a, b| a.name.cmp(&b.name).then(a.part.cmp(&b.part)));
+    Ok(out)
+}
+
 /// Draws a symbol's graphics fitted into `rect`.
 pub fn paint_preview(painter: egui::Painter, rect: Rect, d: &Drawing) {
     painter.rect_filled(rect, 4.0, Color32::from_rgb(255, 252, 240));
@@ -353,4 +480,26 @@ pub fn paint_drawing(painter: &egui::Painter, view: &View, d: &Drawing) {
         ));
     }
     painter.extend(shapes);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn parts_on_altium_sheets_become_a_library() {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../sdr-card-final/Imported SDR_Card/SDR_Card.PrjPcb");
+        if !p.exists() {
+            return; // the private design is not here
+        }
+        let lib = super::sheet_library(&p).unwrap();
+        assert!(lib.symbols.len() > 50, "{}", lib.symbols.len());
+        let s = lib
+            .symbols
+            .iter()
+            .find(|s| s.name.contains("TPS62913"))
+            .unwrap();
+        assert_eq!(s.drawing.parts.len(), 1);
+        assert!(s.drawing.pins.len() >= 10);
+        assert!(s.symbol.designator.ends_with('?'));
+    }
 }

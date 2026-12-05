@@ -166,7 +166,7 @@ impl Xf {
         }
     }
 
-    pub(crate) fn geom(&self, g: &mut SchGeom) {
+    pub fn geom(&self, g: &mut SchGeom) {
         let f = |p: Pt| self.apply(p);
         match g {
             SchGeom::Line(v) | SchGeom::Poly(v) => v.iter_mut().for_each(|p| *p = f(*p)),

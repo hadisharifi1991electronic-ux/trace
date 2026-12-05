@@ -12,6 +12,7 @@ mod canvas;
 mod clearwin;
 mod cm;
 mod comparewin;
+mod datasheet;
 mod drc;
 mod editing;
 mod emiwin;
@@ -38,6 +39,7 @@ mod rfwin;
 mod router;
 mod rulewin;
 mod scene;
+mod schfind;
 mod schview;
 mod shapetool;
 mod simwin;
@@ -437,6 +439,9 @@ impl App {
                 // thermal:NET=AMPS[@SRC][:V];...: the thermal window solving
                 // those rails' IR-drop heating.
                 app.thermal.preset(rest);
+            } else if let Some(rest) = w.strip_prefix("find:") {
+                // find:TEXT: the schematic's Find Text, searched.
+                app.schem.find.preset(rest);
             } else if let Some(rest) = w.strip_prefix("schat:") {
                 // schat:x0,y0,x1,y1: the schematic showing that box (mil).
                 let v: Vec<f32> = rest

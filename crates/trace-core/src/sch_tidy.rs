@@ -64,6 +64,82 @@ pub(crate) fn island(d: &Drawing, tip: Pt, mine: &[usize]) -> (Vec<usize>, Vec<u
     (wires, tags, foreign)
 }
 
+/// Whether a pin name says no more than its number ("3", "Pin_3", "P3").
+fn repeats_number(name: &str, number: &str) -> bool {
+    let n: String = name
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| !matches!(c, '_' | ' ' | '-'))
+        .collect();
+    let n = n
+        .strip_prefix("pin")
+        .or_else(|| n.strip_prefix('p'))
+        .unwrap_or(&n);
+    !number.is_empty() && n == number.to_ascii_lowercase()
+}
+
+/// Moves a part's designator and value off other texts: down from below
+/// its body, up from above it, in 50 mil steps up to 400. Returns how many
+/// moved.
+pub fn unclash(d: &mut Drawing) -> usize {
+    use crate::sch_attach::text_box;
+    let boxes: Vec<[f64; 4]> = d.texts.iter().map(text_box).collect();
+    let hit = |a: &[f64; 4], b: &[f64; 4]| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+    let mut moved = 0;
+    for k in 0..d.texts.len() {
+        let Some(part) = d.texts[k].part else {
+            continue;
+        };
+        let Some(body) = d
+            .shapes
+            .iter()
+            .filter(|s| s.part == Some(part))
+            .filter_map(|s| match s.geom {
+                SchGeom::Rect { min, max, .. } => Some((min, max)),
+                _ => None,
+            })
+            .max_by(|a, b| {
+                let ar = (a.1[0] - a.0[0]) * (a.1[1] - a.0[1]);
+                let br = (b.1[0] - b.0[0]) * (b.1[1] - b.0[1]);
+                ar.total_cmp(&br)
+            })
+        else {
+            continue;
+        };
+        let t = &d.texts[k];
+        let dir = if t.at[1] < body.0[1] {
+            -1.0
+        } else if t.at[1] > body.1[1] {
+            1.0
+        } else {
+            continue;
+        };
+        let clash = |b: &[f64; 4], boxes: &[[f64; 4]]| {
+            boxes
+                .iter()
+                .enumerate()
+                .any(|(o, ob)| o != k && d.texts[o].part != Some(part) && hit(b, ob))
+        };
+        let b0 = boxes[k];
+        if !clash(&b0, &boxes) {
+            continue;
+        }
+        let step = (1..=8).map(|n| f64::from(n) * 50.0 * dir).find(|dy| {
+            let b = [b0[0], b0[1] + dy, b0[2], b0[3] + dy];
+            !clash(&b, &boxes)
+                && !boxes
+                    .iter()
+                    .enumerate()
+                    .any(|(o, ob)| o != k && d.texts[o].part == Some(part) && hit(&b, ob))
+        });
+        if let Some(dy) = step {
+            d.texts[k].at[1] += dy;
+            moved += 1;
+        }
+    }
+    moved
+}
+
 fn width(text: &str, size: f64) -> f64 {
     text.chars().count() as f64 * CHAR * size
 }
@@ -147,7 +223,13 @@ pub fn tidy_part(d: &mut Drawing, i: usize) -> bool {
                 .map(|t| t.text.clone())
                 .min_by_key(|t| t.len())
                 .unwrap_or_else(|| p.name.clone());
-            (j, drawn)
+            // A name that only repeats the number (Pin_3 on pin 3) is left
+            // off, as on Altium connectors.
+            if repeats_number(&drawn, &p.number) {
+                (j, String::new())
+            } else {
+                (j, drawn)
+            }
         })
         .collect();
     let style = d
@@ -373,8 +455,10 @@ pub fn tidy_part(d: &mut Drawing, i: usize) -> bool {
         } else {
             ([right - 50.0, y], 5)
         };
-        d.texts
-            .push(text(name_at, shown[&pins[0]].clone(), name_size, just));
+        if !shown[&pins[0]].is_empty() {
+            d.texts
+                .push(text(name_at, shown[&pins[0]].clone(), name_size, just));
+        }
         let num = match pins.len() {
             1 => p.number.clone(),
             2 => format!("{},{}", p.number, d.pins[pins[1]].number),

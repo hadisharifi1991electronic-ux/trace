@@ -261,6 +261,7 @@ pub fn run(file: &mut SchFile, script: &str) -> Result<Vec<String>, String> {
                     }
                     if all {
                         ports += crate::sch_tidy::widen_ports(d);
+                        n += crate::sch_tidy::unclash(d);
                     }
                 }
                 log.push(format!("{n} symbols tidied, {ports} ports widened"));

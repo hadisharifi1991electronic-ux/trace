@@ -299,6 +299,8 @@ pub enum Pick {
 #[derive(Default)]
 pub struct Schematics {
     pub slots: Vec<Slot>,
+    /// Find Text (Ctrl+F).
+    pub find: crate::schfind::Find,
     pub project: Option<PathBuf>,
     pub current: usize,
     view: View,
@@ -367,6 +369,9 @@ pub struct Schematics {
     edit_for: Option<(usize, usize)>,
     edit_name: String,
     edit_value: String,
+    edit_desc: String,
+    /// Datasheet searches for selected parts.
+    datasheet: crate::datasheet::Lookup,
     edit_tag: String,
     /// Changes waiting to go to the board.
     eco: Option<Plan>,
@@ -2299,6 +2304,7 @@ impl Schematics {
                     self.edit_for = Some((cur, pi));
                     self.edit_name = name.clone();
                     self.edit_value = value.clone();
+                    self.edit_desc = desc.clone();
                 }
                 ui.label(RichText::new(&name).strong().size(16.0));
                 let mut apply = false;
@@ -2313,8 +2319,19 @@ impl Schematics {
                         let r = ui.text_edit_singleline(&mut self.edit_value);
                         apply |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                         ui.end_row();
+                        ui.label("Description");
+                        let r = ui.add(
+                            egui::TextEdit::multiline(&mut self.edit_desc)
+                                .desired_rows(2)
+                                .hint_text("what the part does, notes…"),
+                        );
+                        apply |= r.lost_focus()
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.ctrl);
+                        ui.end_row();
                     });
-                let changed = self.edit_name.trim() != name || self.edit_value.trim() != value;
+                let changed = self.edit_name.trim() != name
+                    || self.edit_value.trim() != value
+                    || self.edit_desc.trim() != desc.trim();
                 let mut copy = false;
                 ui.horizontal(|ui| {
                     if ui
@@ -2363,6 +2380,7 @@ impl Schematics {
                                 .insert(new_name.to_ascii_uppercase(), first);
                         }
                         let (n2, v2, old) = (new_name.clone(), new_value.clone(), name.clone());
+                        let d2 = self.edit_desc.trim().to_string();
                         self.edit(move |sheet| {
                             let units: Vec<usize> = sheet
                                 .drawing
@@ -2377,6 +2395,10 @@ impl Schematics {
                                     sheet.drawing.rename_part(i, &n2);
                                 }
                                 sheet.set_value(i, &v2);
+                                let k = sheet.drawing.parts[i].symbol;
+                                if let Some(y) = sheet.symbols.get_mut(k) {
+                                    y.description = d2.clone();
+                                }
                             }
                         });
                         self.edit_for = None;
@@ -2386,8 +2408,48 @@ impl Schematics {
                     }
                 }
                 ui.label(RichText::new(&lib).weak());
-                if !desc.is_empty() {
-                    ui.label(RichText::new(&desc).weak().small());
+                // The datasheet, searched on the web for the selected part.
+                ui.separator();
+                ui.label(RichText::new("Datasheet").strong());
+                match crate::datasheet::part_number(&value, &lib) {
+                    Some(pn) => {
+                        let ctx = ui.ctx().clone();
+                        let mut retry = false;
+                        match self.datasheet.get(&pn, &ctx) {
+                            None => {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.label(format!("Searching the web for {pn}…"));
+                                });
+                            }
+                            Some(Ok(found)) => {
+                                for f in found {
+                                    let t = if f.title.is_empty() { &f.url } else { &f.title };
+                                    ui.hyperlink_to(t, &f.url).on_hover_text(&f.url);
+                                }
+                            }
+                            Some(Err(e)) => {
+                                ui.label(RichText::new(format!("{pn}: {e}")).weak());
+                                retry = ui.small_button("Search again").clicked();
+                            }
+                        }
+                        if retry {
+                            self.datasheet.retry(&pn);
+                        }
+                        ui.hyperlink_to(
+                            format!("Search for {pn} in the browser"),
+                            crate::datasheet::search_url(&pn),
+                        );
+                    }
+                    None => {
+                        ui.label(
+                            RichText::new("No part number in its value or library name.")
+                                .weak()
+                                .small(),
+                        );
+                        let q = if value.is_empty() { &lib } else { &value };
+                        ui.hyperlink_to("Search in the browser", crate::datasheet::search_url(q));
+                    }
                 }
             }
         } else if let Some(t) = self.sel_tag {
@@ -2598,7 +2660,23 @@ impl Schematics {
             self.drag = None;
             self.wire_drag = None;
         }
-        if ui.input(|i| i.key_pressed(egui::Key::F)) && !ui.ctx().wants_keyboard_input() {
+        let (ctrl_f, f3, shift_f3) = ui.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::COMMAND, egui::Key::F),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::F3),
+                i.consume_key(egui::Modifiers::SHIFT, egui::Key::F3),
+            )
+        });
+        if ctrl_f {
+            self.find.show_box();
+        }
+        let mut find_go = None;
+        if f3 || shift_f3 {
+            find_go = self.find.step(if shift_f3 { -1 } else { 1 });
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::F) && i.modifiers.is_none())
+            && !ui.ctx().wants_keyboard_input()
+        {
             self.needs_fit = true;
         }
         let view = self.view;
@@ -3625,6 +3703,34 @@ impl Schematics {
         }
 
         self.draw_erc(&painter, view);
+        // Find Text: the hit being shown, and the window.
+        self.find
+            .paint(&painter, self.current, |x, y| view.to_screen(x, y));
+        {
+            let sheets: Vec<(String, Option<&Drawing>)> = self
+                .slots
+                .iter()
+                .map(|s| (s.name.clone(), s.sheet.as_ref().map(|x| &x.drawing)))
+                .collect();
+            let current = self.current;
+            let ctx = ui.ctx().clone();
+            if let Some(crate::schfind::Go::To(h)) = self.find.window(&ctx, current, &sheets) {
+                find_go = Some(h);
+            }
+        }
+        if let Some(h) = find_go {
+            self.select_sheet(h.sheet);
+            // Frame it with some room round it.
+            let (cx, cy) = ((h.b[0] + h.b[2]) / 2.0, (h.b[1] + h.b[3]) / 2.0);
+            let w = (h.b[2] - h.b[0]).max(3000.0) / 2.0;
+            let hh = (h.b[3] - h.b[1]).max(2000.0) / 2.0;
+            self.focus_on([cx - w, cy - hh, cx + w, cy + hh]);
+            self.pick_sel(match h.part {
+                Some(p) => SchSel::part(p),
+                None => SchSel::default(),
+            });
+            ui.ctx().request_repaint();
+        }
         // The name for a new net label.
         if let Some(at) = self.label_at {
             let mut open = true;

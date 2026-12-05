@@ -3,6 +3,23 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
+## Unreleased
+
+- **Schematic Active Bar**, as Altium's: a floating bar over the sheet
+  with Find, Move/Drag, Select, Align, Place Part, Wire/Bus/Bus Entry/
+  Signal Harness, Power Port (GND, AGND, VCC, +3V3, +5V), Harness
+  Connector, Port, Net Label, Directives (Parameter Set, No ERC), Text
+  String, Drawing Tools (line, rectangle, ellipse) and ERC; each button
+  has its drop-down (the corner triangle, or right-click).
+- **New schematic tools**: Align (left, right, top, bottom, centres,
+  distribute) for selected parts, labels and harness connectors; free
+  Text String; Line, Rectangle and Ellipse graphics.
+- **The standard bar follows the editor**: in a schematic its Save,
+  Undo/Redo and zoom act on the sheet. Cut, Copy and Paste buttons are
+  new, for the sheet and the board.
+- **Altium SchDoc export**: tidied ports no longer leave a second copy of
+  their name and outline on the sheet.
+
 ## 0.120.4 (2026-12-05)
 
 - **Open a whole project folder at once**: selecting all the files in

@@ -10,6 +10,45 @@ use std::collections::HashMap;
 /// Red, as Altium draws No ERC markers.
 const NO_ERC_COLOR: Rgb = [255, 0, 0];
 
+/// How `Drawing::align_sel` lines things up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SchAlign {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    CentreX,
+    CentreY,
+    SpreadX,
+    SpreadY,
+}
+
+impl SchAlign {
+    pub const ALL: [SchAlign; 8] = [
+        SchAlign::Left,
+        SchAlign::Right,
+        SchAlign::CentreX,
+        SchAlign::Top,
+        SchAlign::Bottom,
+        SchAlign::CentreY,
+        SchAlign::SpreadX,
+        SchAlign::SpreadY,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SchAlign::Left => "Align Left",
+            SchAlign::Right => "Align Right",
+            SchAlign::CentreX => "Align Horizontal Centers",
+            SchAlign::Top => "Align Top",
+            SchAlign::Bottom => "Align Bottom",
+            SchAlign::CentreY => "Align Vertical Centers",
+            SchAlign::SpreadX => "Distribute Horizontally",
+            SchAlign::SpreadY => "Distribute Vertically",
+        }
+    }
+}
+
 /// Objects of one sheet, by index into the drawing's lists.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SchSel {
@@ -643,6 +682,128 @@ impl Drawing {
         if let Some(k) = self.shapes.iter().position(|s| is_dot(s, at)) {
             self.shapes.remove(k);
         }
+    }
+
+    /// Lines up the selected parts (and harness connectors, ports and
+    /// labels) by their boxes, as Altium's Align: each moves on a 50 mil
+    /// grid so its pins stay on the grid, dragging its wires along.
+    pub fn align_sel(&mut self, sel: &SchSel, how: SchAlign) {
+        // One item per selected thing, with its own box.
+        let mut items: Vec<(SchSel, Pt, Pt)> = Vec::new();
+        for &i in &sel.parts {
+            let one = SchSel::part(i);
+            if let Some((lo, hi)) = self.sel_bounds(&one) {
+                items.push((one, lo, hi));
+            }
+        }
+        for &t in &sel.tags {
+            let one = SchSel::tag(t);
+            if let Some((lo, hi)) = self.sel_bounds(&one) {
+                items.push((one, lo, hi));
+            }
+        }
+        for &h in &sel.harnesses {
+            let one = SchSel {
+                harnesses: vec![h],
+                ..Default::default()
+            };
+            if let Some((lo, hi)) = self.sel_bounds(&one) {
+                items.push((one, lo, hi));
+            }
+        }
+        if items.len() < 2 {
+            return;
+        }
+        let lo = items.iter().fold([f64::MAX; 2], |a, it| {
+            [a[0].min(it.1[0]), a[1].min(it.1[1])]
+        });
+        let hi = items.iter().fold([f64::MIN; 2], |a, it| {
+            [a[0].max(it.2[0]), a[1].max(it.2[1])]
+        });
+        let mid = |it: &(SchSel, Pt, Pt), k: usize| (it.1[k] + it.2[k]) / 2.0;
+        let mut shifts: Vec<Pt> = vec![[0.0; 2]; items.len()];
+        match how {
+            SchAlign::Left => items
+                .iter()
+                .zip(&mut shifts)
+                .for_each(|(it, s)| s[0] = lo[0] - it.1[0]),
+            SchAlign::Right => items
+                .iter()
+                .zip(&mut shifts)
+                .for_each(|(it, s)| s[0] = hi[0] - it.2[0]),
+            SchAlign::Bottom => items
+                .iter()
+                .zip(&mut shifts)
+                .for_each(|(it, s)| s[1] = lo[1] - it.1[1]),
+            SchAlign::Top => items
+                .iter()
+                .zip(&mut shifts)
+                .for_each(|(it, s)| s[1] = hi[1] - it.2[1]),
+            SchAlign::CentreX => {
+                let c = (lo[0] + hi[0]) / 2.0;
+                items
+                    .iter()
+                    .zip(&mut shifts)
+                    .for_each(|(it, s)| s[0] = c - mid(it, 0));
+            }
+            SchAlign::CentreY => {
+                let c = (lo[1] + hi[1]) / 2.0;
+                items
+                    .iter()
+                    .zip(&mut shifts)
+                    .for_each(|(it, s)| s[1] = c - mid(it, 1));
+            }
+            SchAlign::SpreadX | SchAlign::SpreadY => {
+                let k = usize::from(how == SchAlign::SpreadY);
+                let mut order: Vec<usize> = (0..items.len()).collect();
+                order.sort_by(|&a, &b| mid(&items[a], k).total_cmp(&mid(&items[b], k)));
+                let (first, last) = (
+                    mid(&items[order[0]], k),
+                    mid(&items[*order.last().unwrap()], k),
+                );
+                let step = (last - first) / (items.len() - 1) as f64;
+                for (n, &i) in order.iter().enumerate() {
+                    shifts[i][k] = first + step * n as f64 - mid(&items[i], k);
+                }
+            }
+        }
+        for ((one, _, _), d) in items.iter().zip(shifts) {
+            let d = crate::sch_edit::snap(d, 50.0);
+            if d != [0.0, 0.0] {
+                self.xf_sel_mode(one, Xf::Shift(d), true);
+            }
+        }
+    }
+
+    /// Places free text (a note on the sheet, naming no net).
+    pub fn add_free_text(&mut self, at: Pt, text: &str) {
+        self.texts.push(SchText {
+            at,
+            text: text.to_string(),
+            size: 100.0,
+            color: [0, 0, 128],
+            rot: 0,
+            just: 0,
+            bold: false,
+            italic: false,
+            wrap: None,
+            part: None,
+        });
+    }
+
+    /// Places a drawn graphic (line, rectangle, ellipse) that is no part of
+    /// the wiring.
+    pub fn add_graphic(&mut self, geom: SchGeom) {
+        self.shapes.push(SchShape {
+            geom,
+            width: 10.0,
+            stroke: Some([0, 0, 255]),
+            fill: None,
+            dashed: false,
+            part: None,
+            wire: None,
+            tag: None,
+        });
     }
 
     /// Places a No ERC marker at `at`: the pin or wire there is not checked.
@@ -1335,5 +1496,27 @@ mod tests {
             .find(|n| n.name.as_deref() == Some("D3"))
             .unwrap();
         assert_eq!(d3.wires.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod align_tests {
+    use super::*;
+
+    #[test]
+    fn align_left_and_spread() {
+        let mut d = Drawing::default();
+        let a = d.add_label([1000.0, 1000.0], "A");
+        let b = d.add_label([1500.0, 2000.0], "B");
+        let c = d.add_label([1200.0, 2600.0], "C");
+        let sel = SchSel {
+            tags: vec![a, b, c],
+            ..Default::default()
+        };
+        d.align_sel(&sel, SchAlign::Left);
+        assert!(d.tags.iter().all(|t| t.at[0][0] == 1000.0));
+        d.align_sel(&sel, SchAlign::SpreadY);
+        assert_eq!(d.tags[c].at[0][1] - d.tags[b].at[0][1], 800.0);
+        assert_eq!(d.tags[b].at[0][1] - d.tags[a].at[0][1], 800.0);
     }
 }

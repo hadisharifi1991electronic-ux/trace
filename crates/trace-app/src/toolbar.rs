@@ -2,7 +2,7 @@
 //! menu, the floating Active Bar over the board and the layer tabs under it.
 //! The icons are drawn here as vector shapes.
 
-use eframe::egui::{self, Color32, Pos2, Rect, Sense, Shape, Stroke, Vec2};
+use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Icon {
@@ -37,6 +37,19 @@ pub enum Icon {
     Fill,
     Keepout,
     Body3d,
+    Wire,
+    Bus,
+    Power,
+    Harness,
+    Port,
+    NetLabel,
+    NoErc,
+    Directive,
+    Drawing,
+    Erc,
+    Cut,
+    Copy,
+    Paste,
 }
 
 const RED: Color32 = Color32::from_rgb(236, 84, 84);
@@ -506,6 +519,128 @@ pub fn draw(p: &egui::Painter, icon: Icon, r: Rect, fg: Color32, enabled: bool) 
                 s(1.4, tint(Color32::from_rgb(236, 64, 196))),
             );
         }
+        Icon::Wire | Icon::Bus => {
+            let wd = if icon == Icon::Bus { w * 0.2 } else { w * 0.09 };
+            let st = Stroke::new(wd, tint(BLUE));
+            line(
+                &[(0.05, 0.85), (0.45, 0.85), (0.45, 0.15), (0.95, 0.15)],
+                st,
+            );
+            if icon == Icon::Wire {
+                p.circle_filled(at(0.05, 0.85), w * 0.09, tint(GOLD));
+                p.circle_filled(at(0.95, 0.15), w * 0.09, tint(GOLD));
+            }
+        }
+        Icon::Power => {
+            let st = s(1.6, tint(RED));
+            line(&[(0.5, 0.05), (0.5, 0.45)], st);
+            line(&[(0.1, 0.45), (0.9, 0.45)], st);
+            line(&[(0.25, 0.65), (0.75, 0.65)], st);
+            line(&[(0.4, 0.85), (0.6, 0.85)], st);
+        }
+        Icon::Harness => {
+            let c = tint(Color32::from_rgb(186, 120, 236));
+            poly(
+                &[(0.05, 0.08), (0.5, 0.08), (0.5, 0.92), (0.05, 0.92)],
+                c.gamma_multiply(0.35),
+                s(1.2, c),
+            );
+            for y in [0.28, 0.5, 0.72] {
+                line(&[(0.5, y), (1.0, y)], s(1.6, c));
+            }
+        }
+        Icon::Port => {
+            poly(
+                &[
+                    (0.0, 0.28),
+                    (0.68, 0.28),
+                    (1.0, 0.5),
+                    (0.68, 0.72),
+                    (0.0, 0.72),
+                ],
+                tint(GOLD).gamma_multiply(0.8),
+                s(1.0, fg),
+            );
+        }
+        Icon::NetLabel => {
+            p.text(
+                at(0.5, 0.42),
+                egui::Align2::CENTER_CENTER,
+                "N1",
+                FontId::proportional(w * 0.62),
+                fg,
+            );
+            line(&[(0.0, 0.88), (1.0, 0.88)], s(1.6, tint(BLUE)));
+        }
+        Icon::NoErc => {
+            let st = s(2.0, tint(RED));
+            line(&[(0.15, 0.15), (0.85, 0.85)], st);
+            line(&[(0.85, 0.15), (0.15, 0.85)], st);
+        }
+        Icon::Directive => {
+            p.circle_stroke(at(0.5, 0.5), w * 0.46, s(1.4, tint(BLUE)));
+            p.circle_filled(at(0.5, 0.28), w * 0.07, fg);
+            line(&[(0.5, 0.42), (0.5, 0.76)], s(2.0, fg));
+        }
+        Icon::Drawing => {
+            arc(0.5, 0.75, 0.45, 0.0, 180.0, s(1.6, tint(BLUE)));
+            for (x, y) in [(0.05, 0.75), (0.95, 0.75), (0.5, 0.3)] {
+                p.rect_filled(
+                    Rect::from_center_size(at(x, y), Vec2::splat(w * 0.14)),
+                    0.0,
+                    fg,
+                );
+            }
+        }
+        Icon::Erc => {
+            poly(
+                &[(0.1, 0.05), (0.75, 0.05), (0.75, 0.95), (0.1, 0.95)],
+                Color32::from_gray(225),
+                s(1.0, fg),
+            );
+            for y in [0.25, 0.45, 0.65] {
+                line(&[(0.2, y), (0.6, y)], s(1.0, Color32::from_gray(110)));
+            }
+            line(
+                &[(0.5, 0.7), (0.68, 0.88), (1.0, 0.45)],
+                s(2.0, tint(GREEN)),
+            );
+        }
+        Icon::Cut => {
+            let st = s(1.4, fg);
+            line(&[(0.3, 0.0), (0.62, 0.62)], st);
+            line(&[(0.7, 0.0), (0.38, 0.62)], st);
+            p.circle_stroke(at(0.28, 0.8), w * 0.17, s(1.4, tint(RED)));
+            p.circle_stroke(at(0.72, 0.8), w * 0.17, s(1.4, tint(RED)));
+        }
+        Icon::Copy | Icon::Paste => {
+            if icon == Icon::Paste {
+                poly(
+                    &[(0.08, 0.12), (0.72, 0.12), (0.72, 0.95), (0.08, 0.95)],
+                    tint(Color32::from_rgb(168, 124, 72)),
+                    s(1.0, fg),
+                );
+                poly(
+                    &[(0.26, 0.04), (0.54, 0.04), (0.54, 0.2), (0.26, 0.2)],
+                    Color32::from_gray(150),
+                    Stroke::NONE,
+                );
+            } else {
+                poly(
+                    &[(0.05, 0.05), (0.6, 0.05), (0.6, 0.7), (0.05, 0.7)],
+                    Color32::from_gray(200),
+                    s(1.0, fg),
+                );
+            }
+            poly(
+                &[(0.38, 0.32), (0.95, 0.32), (0.95, 1.0), (0.38, 1.0)],
+                Color32::from_gray(235),
+                s(1.0, fg),
+            );
+            for y in [0.5, 0.65, 0.8] {
+                line(&[(0.48, y), (0.85, y)], s(1.0, Color32::from_gray(110)));
+            }
+        }
         Icon::Body3d => {
             poly(
                 &[(0.1, 0.35), (0.6, 0.35), (0.6, 0.95), (0.1, 0.95)],
@@ -524,7 +659,6 @@ pub fn draw(p: &egui::Painter, icon: Icon, r: Rect, fg: Color32, enabled: bool) 
             );
         }
     }
-    let _ = arc;
 }
 
 /// One layer tab: its colour, its name, raised when it is the current layer

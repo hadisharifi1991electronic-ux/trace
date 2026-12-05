@@ -1862,32 +1862,81 @@ impl App {
             if button(ui, Icon::Open, false, true, "Open a board or schematic (Ctrl+O)").clicked() {
                 self.open_dialog();
             }
-            if button(ui, Icon::Save, false, has_board, "Save as a Trace board").clicked() {
+            let sch = self.mode_sch && !self.mode_fp;
+            if sch {
+                if button(ui, Icon::Save, false, true, "Save the schematic (Ctrl+S)").clicked() {
+                    self.schem.command(schview::SchCmd::Save);
+                }
+            } else if button(ui, Icon::Save, false, has_board, "Save as a Trace board").clicked() {
                 self.save_as();
             }
             divider(ui);
-            let idle = self.router.active.is_none();
-            let undo = self.router.history.undo_label().map(|l| format!("Undo: {l} (Ctrl+Z)"));
-            let redo = self.router.history.redo_label().map(|l| format!("Redo: {l} (Ctrl+Y)"));
-            if button(ui, Icon::Undo, false, idle && undo.is_some(), undo.as_deref().unwrap_or("Undo (Ctrl+Z)")).clicked() {
-                self.undo();
-            }
-            if button(ui, Icon::Redo, false, idle && redo.is_some(), redo.as_deref().unwrap_or("Redo (Ctrl+Y)")).clicked() {
-                self.redo();
+            if sch {
+                if button(ui, Icon::Cut, false, self.schem.has_sel(), "Cut (Ctrl+X)").clicked() {
+                    self.schem.command(schview::SchCmd::Cut);
+                }
+                if button(ui, Icon::Copy, false, self.schem.has_sel(), "Copy (Ctrl+C)").clicked() {
+                    self.schem.command(schview::SchCmd::Copy);
+                }
+                if button(ui, Icon::Paste, false, true, "Paste (Ctrl+V)").clicked() {
+                    self.schem.command(schview::SchCmd::Paste);
+                }
+            } else {
+                let any = board2d && !self.edit.sel.is_empty();
+                if button(ui, Icon::Cut, false, any, "Cut (Ctrl+X)").clicked() {
+                    self.copy_sel(true);
+                }
+                if button(ui, Icon::Copy, false, any, "Copy (Ctrl+C)").clicked() {
+                    self.copy_sel(false);
+                }
+                if button(ui, Icon::Paste, false, board2d && self.edit.clip.is_some(), "Paste (Ctrl+V)").clicked() {
+                    self.paste_clip();
+                }
             }
             divider(ui);
-            if button(ui, Icon::Fit, false, board2d, "Fit the board in the window (F)").clicked() {
-                self.needs_fit = true;
+            if sch {
+                if button(ui, Icon::Undo, false, self.schem.can_undo(), "Undo (Ctrl+Z)").clicked() {
+                    self.schem.command(schview::SchCmd::Undo);
+                }
+                if button(ui, Icon::Redo, false, self.schem.can_redo(), "Redo (Ctrl+Y)").clicked() {
+                    self.schem.command(schview::SchCmd::Redo);
+                }
+            } else {
+                let idle = self.router.active.is_none();
+                let undo = self.router.history.undo_label().map(|l| format!("Undo: {l} (Ctrl+Z)"));
+                let redo = self.router.history.redo_label().map(|l| format!("Redo: {l} (Ctrl+Y)"));
+                if button(ui, Icon::Undo, false, idle && undo.is_some(), undo.as_deref().unwrap_or("Undo (Ctrl+Z)")).clicked() {
+                    self.undo();
+                }
+                if button(ui, Icon::Redo, false, idle && redo.is_some(), redo.as_deref().unwrap_or("Redo (Ctrl+Y)")).clicked() {
+                    self.redo();
+                }
             }
-            if button(ui, Icon::ZoomIn, false, board2d, "Zoom in (scroll up)").clicked() {
-                self.zoom_by(1.5);
-            }
-            if button(ui, Icon::ZoomOut, false, board2d, "Zoom out (scroll down)").clicked() {
-                self.zoom_by(1.0 / 1.5);
-            }
-            if button(ui, Icon::Flip, self.view.flip, board2d, "View from the bottom (B)").clicked() {
-                self.view.flip = !self.view.flip;
-                self.needs_fit = true;
+            divider(ui);
+            if sch {
+                if button(ui, Icon::Fit, false, true, "Fit the sheet in the window (F)").clicked() {
+                    self.schem.command(schview::SchCmd::Fit);
+                }
+                if button(ui, Icon::ZoomIn, false, true, "Zoom in (scroll up)").clicked() {
+                    self.schem.command(schview::SchCmd::Zoom(1.5));
+                }
+                if button(ui, Icon::ZoomOut, false, true, "Zoom out (scroll down)").clicked() {
+                    self.schem.command(schview::SchCmd::Zoom(1.0 / 1.5));
+                }
+            } else {
+                if button(ui, Icon::Fit, false, board2d, "Fit the board in the window (F)").clicked() {
+                    self.needs_fit = true;
+                }
+                if button(ui, Icon::ZoomIn, false, board2d, "Zoom in (scroll up)").clicked() {
+                    self.zoom_by(1.5);
+                }
+                if button(ui, Icon::ZoomOut, false, board2d, "Zoom out (scroll down)").clicked() {
+                    self.zoom_by(1.0 / 1.5);
+                }
+                if button(ui, Icon::Flip, self.view.flip, board2d, "View from the bottom (B)").clicked() {
+                    self.view.flip = !self.view.flip;
+                    self.needs_fit = true;
+                }
             }
             divider(ui);
             if button(ui, Icon::Board, board2d, has_board, "Board view (2D)").clicked() {

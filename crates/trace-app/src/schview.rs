@@ -173,6 +173,19 @@ fn paint_ghost(painter: &egui::Painter, view: View, g: &Drawing, c: Color32) {
 /// Grid the editing tools snap to, in mil.
 const GRID: f64 = 50.0;
 
+/// The standard bar's commands, done on the sheet.
+#[derive(Clone, Copy, Debug)]
+pub enum SchCmd {
+    Undo,
+    Redo,
+    Save,
+    Cut,
+    Copy,
+    Paste,
+    Fit,
+    Zoom(f32),
+}
+
 /// What a click on the sheet does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SchTool {
@@ -192,6 +205,14 @@ pub enum SchTool {
     Harness,
     /// Draws signal harnesses between connectors, ports and sheet entries.
     SignalHarness,
+    /// Places free text, a note that names no net.
+    Text,
+    /// Draws a graphic line (click each corner, double-click or Esc ends).
+    Line,
+    /// Draws a graphic rectangle: two corners.
+    Rect,
+    /// Draws a graphic ellipse: centre, then a corner of its box.
+    Ellipse,
     /// Places ports, for nets, buses and harnesses that leave the sheet.
     Port,
     /// Places directives: a net class and PCB rules (impedance, width,
@@ -226,6 +247,9 @@ enum Act {
     DragWire(usize, usize, bool, [f64; 2]),
     Label([f64; 2], String),
     Directive([f64; 2], String, Vec<(String, String)>),
+    Text([f64; 2], String),
+    Graphic(trace_core::schematic::SchGeom),
+    Align(trace_core::sch_select::SchAlign),
     /// Takes back a symbol that was being placed.
     CancelPlace,
     Undo,
@@ -360,6 +384,10 @@ pub struct Schematics {
     wire_pts: Vec<[f64; 2]>,
     /// Where a net label goes, while its name is typed.
     label_at: Option<[f64; 2]>,
+    /// Where free text goes, while its words are asked.
+    text_at: Option<[f64; 2]>,
+    /// What the Active Bar asked for, done with the sheet's own actions.
+    bar_act: Option<Act>,
     label_text: String,
     /// Where a directive goes, while its fields are filled in.
     directive_at: Option<[f64; 2]>,
@@ -2528,6 +2556,245 @@ impl Schematics {
         }
     }
 
+    /// The Active Bar floating over the top of the sheet, as Altium's
+    /// schematic editor has it: one button per group of tools, each with
+    /// its drop-down (the small triangle, or a right-click).
+    fn active_bar(&mut self, ctx: &egui::Context, rect: Rect) {
+        use crate::toolbar::{divider, group, Icon};
+        use trace_core::sch_select::SchAlign;
+        #[derive(Clone, Copy)]
+        enum B {
+            Tool(SchTool),
+            Power(&'static str, i64, i64),
+            Find,
+            All,
+            Clear,
+            Turn,
+            MirrorX,
+            MirrorY,
+            Delete,
+            Breaks(bool),
+            Align(SchAlign),
+            Place,
+            Annotate,
+            Erc,
+        }
+        let mut b: Option<B> = None;
+        let t = self.tool;
+        let any = !self.sel.is_empty();
+        let many = self.sel.parts.len() + self.sel.tags.len() + self.sel.harnesses.len() > 1;
+        let breaks = self.move_breaks;
+        let mi = |ui: &mut egui::Ui, b: &mut Option<B>, on: bool, label: &str, a: B| {
+            if ui.add_enabled(on, egui::Button::new(label)).clicked() {
+                *b = Some(a);
+            }
+        };
+        let tool_mi = |ui: &mut egui::Ui, b: &mut Option<B>, label: &str, k: SchTool| {
+            if ui.selectable_label(t == k, label).clicked() {
+                *b = Some(B::Tool(k));
+            }
+        };
+        egui::Area::new(egui::Id::new("sch_active_bar"))
+            .order(egui::Order::Middle)
+            .pivot(egui::Align2::CENTER_TOP)
+            .fixed_pos(egui::pos2(rect.center().x, rect.top() + 8.0))
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(Color32::from_rgba_unmultiplied(28, 31, 37, 236))
+                    .stroke(Stroke::new(1.0f32, Color32::from_gray(62)))
+                    .rounding(6.0)
+                    .inner_margin(egui::Margin::symmetric(6.0, 4.0))
+                    .shadow(egui::epaint::Shadow {
+                        offset: egui::vec2(0.0, 2.0),
+                        blur: 8.0,
+                        spread: 0.0,
+                        color: Color32::from_black_alpha(90),
+                    })
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            let b = &mut b;
+                            if group(ui, Icon::Filter, false, true, "Find Text (Ctrl+F): find parts, nets and text on every sheet", |ui| {
+                                mi(ui, b, true, "Find Text…", B::Find);
+                                mi(ui, b, true, "Select all (Ctrl+A)", B::All);
+                            }) {
+                                *b = Some(B::Find);
+                            }
+                            divider(ui);
+                            if group(ui, Icon::Move, false, true, "Move and drag: drag the selection with the Select tool; turn and mirror it", |ui| {
+                                if ui.selectable_label(!breaks, "Drag (wires follow)").clicked() {
+                                    *b = Some(B::Breaks(false));
+                                }
+                                if ui.selectable_label(breaks, "Move (wires stay)").clicked() {
+                                    *b = Some(B::Breaks(true));
+                                }
+                                ui.separator();
+                                mi(ui, b, any, "Rotate selection (Space)", B::Turn);
+                                mi(ui, b, any, "Mirror X (X)", B::MirrorX);
+                                mi(ui, b, any, "Mirror Y (Y)", B::MirrorY);
+                                mi(ui, b, any, "Delete selection", B::Delete);
+                            }) {
+                                *b = Some(if any { B::Turn } else { B::Tool(SchTool::Select) });
+                            }
+                            if group(ui, Icon::Select, t == SchTool::Select, true, "Select: click (Shift or Ctrl adds), drag a box (left to right: inside; right to left: touching)", |ui| {
+                                tool_mi(ui, b, "Select (box, click)", SchTool::Select);
+                                mi(ui, b, true, "Select all", B::All);
+                                mi(ui, b, any, "Clear selection", B::Clear);
+                            }) {
+                                *b = Some(B::Tool(SchTool::Select));
+                            }
+                            if group(ui, Icon::Align, false, many, "Align the selected parts (select two or more)", |ui| {
+                                for (k, how) in SchAlign::ALL.into_iter().enumerate() {
+                                    if k == 3 || k == 6 {
+                                        ui.separator();
+                                    }
+                                    mi(ui, b, many, how.label(), B::Align(how));
+                                }
+                            }) {
+                                *b = Some(B::Align(SchAlign::Left));
+                            }
+                            divider(ui);
+                            if group(ui, Icon::Component, false, true, "Place Part from a symbol library (P)", |ui| {
+                                mi(ui, b, true, "Place Part… (P)", B::Place);
+                                mi(ui, b, true, "Annotate…", B::Annotate);
+                            }) {
+                                *b = Some(B::Place);
+                            }
+                            let wiring = matches!(t, SchTool::Wire | SchTool::Bus | SchTool::BusEntry | SchTool::SignalHarness);
+                            let wire_icon = if t == SchTool::Bus { Icon::Bus } else { Icon::Wire };
+                            if group(ui, wire_icon, wiring, true, "Wire (W): click each corner, double-click or Esc ends", |ui| {
+                                tool_mi(ui, b, "Wire (W)", SchTool::Wire);
+                                tool_mi(ui, b, "Bus (B)", SchTool::Bus);
+                                tool_mi(ui, b, "Bus Entry", SchTool::BusEntry);
+                                tool_mi(ui, b, "Signal Harness", SchTool::SignalHarness);
+                            }) {
+                                *b = Some(B::Tool(if wiring { t } else { SchTool::Wire }));
+                            }
+                            if group(ui, Icon::Power, t == SchTool::Power, true, "Power Port (G): GND, +3V3...; Space turns it", |ui| {
+                                for (label, net, style, orient) in [
+                                    ("GND power port", "GND", 4, 3),
+                                    ("AGND signal ground", "AGND", 5, 3),
+                                    ("VCC power port", "VCC", 1, 1),
+                                    ("+3V3 power port", "+3V3", 2, 1),
+                                    ("+5V power port", "+5V", 2, 1),
+                                ] {
+                                    mi(ui, b, true, label, B::Power(net, style, orient));
+                                }
+                            }) {
+                                *b = Some(B::Tool(SchTool::Power));
+                            }
+                            if group(ui, Icon::Harness, matches!(t, SchTool::Harness), true, "Harness Connector: its type and entries in the side panel", |ui| {
+                                tool_mi(ui, b, "Harness Connector", SchTool::Harness);
+                                tool_mi(ui, b, "Signal Harness", SchTool::SignalHarness);
+                            }) {
+                                *b = Some(B::Tool(SchTool::Harness));
+                            }
+                            if group(ui, Icon::Port, matches!(t, SchTool::Port), true, "Port: carries a wire, bus or harness to other sheets", |ui| {
+                                tool_mi(ui, b, "Port", SchTool::Port);
+                                tool_mi(ui, b, "Net Label (N)", SchTool::Label);
+                            }) {
+                                *b = Some(B::Tool(SchTool::Port));
+                            }
+                            if group(ui, Icon::NetLabel, t == SchTool::Label, true, "Net Label (N): click a wire or pin to name its net", |ui| {
+                                tool_mi(ui, b, "Net Label (N)", SchTool::Label);
+                                tool_mi(ui, b, "Power Port", SchTool::Power);
+                            }) {
+                                *b = Some(B::Tool(SchTool::Label));
+                            }
+                            let dir = matches!(t, SchTool::NoErc | SchTool::Directive);
+                            if group(ui, if t == SchTool::NoErc { Icon::NoErc } else { Icon::Directive }, dir, true, "Directives: Parameter Set (net class and PCB rules), Generic No ERC", |ui| {
+                                tool_mi(ui, b, "Parameter Set (net class, rules)", SchTool::Directive);
+                                tool_mi(ui, b, "Generic No ERC", SchTool::NoErc);
+                            }) {
+                                *b = Some(B::Tool(if dir { t } else { SchTool::Directive }));
+                            }
+                            if group(ui, Icon::Text, t == SchTool::Text, true, "Text String: a note on the sheet", |ui| {
+                                tool_mi(ui, b, "Text String", SchTool::Text);
+                                tool_mi(ui, b, "Net Label", SchTool::Label);
+                            }) {
+                                *b = Some(B::Tool(SchTool::Text));
+                            }
+                            let drawing = matches!(t, SchTool::Line | SchTool::Rect | SchTool::Ellipse);
+                            if group(ui, Icon::Drawing, drawing, true, "Drawing Tools: line, rectangle, ellipse", |ui| {
+                                tool_mi(ui, b, "Line", SchTool::Line);
+                                tool_mi(ui, b, "Rectangle", SchTool::Rect);
+                                tool_mi(ui, b, "Ellipse", SchTool::Ellipse);
+                            }) {
+                                *b = Some(B::Tool(if drawing { t } else { SchTool::Line }));
+                            }
+                            divider(ui);
+                            if group(ui, Icon::Erc, false, true, "Validate (ERC): electrical rule check of the project", |ui| {
+                                mi(ui, b, true, "Check (ERC)", B::Erc);
+                                mi(ui, b, true, "Annotate…", B::Annotate);
+                            }) {
+                                *b = Some(B::Erc);
+                            }
+                        });
+                    });
+            });
+        match b {
+            Some(B::Tool(k)) => {
+                self.tool = k;
+                self.wire_pts.clear();
+            }
+            Some(B::Power(net, style, orient)) => {
+                self.power_net = net.into();
+                self.power_style = style;
+                self.power_orient = orient;
+                self.tool = SchTool::Power;
+                self.wire_pts.clear();
+            }
+            Some(B::Find) => self.find.show_box(),
+            Some(B::All) => self.bar_act = Some(Act::SelectAll),
+            Some(B::Clear) => self.pick_sel(SchSel::default()),
+            Some(B::Turn) => self.bar_act = Some(Act::Xf(XfKind::Turn)),
+            Some(B::MirrorX) => self.bar_act = Some(Act::Xf(XfKind::MirrorX)),
+            Some(B::MirrorY) => self.bar_act = Some(Act::Xf(XfKind::MirrorY)),
+            Some(B::Delete) => self.bar_act = Some(Act::Delete),
+            Some(B::Breaks(on)) => self.move_breaks = on,
+            Some(B::Align(how)) => self.bar_act = Some(Act::Align(how)),
+            Some(B::Place) => self.libs.open = true,
+            Some(B::Annotate) => self.erc.annotate_open = true,
+            Some(B::Erc) => self.run_erc(),
+            None => {}
+        }
+    }
+
+    /// Whether the standard bar's Undo, Redo and Copy can act.
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn has_sel(&self) -> bool {
+        !self.sel.is_empty()
+    }
+
+    /// A command from the standard bar over the sheet.
+    pub fn command(&mut self, c: SchCmd) {
+        self.bar_act = match c {
+            SchCmd::Undo => Some(Act::Undo),
+            SchCmd::Redo => Some(Act::Redo),
+            SchCmd::Save => Some(Act::Save),
+            SchCmd::Cut => Some(Act::Cut),
+            SchCmd::Copy => Some(Act::Copy),
+            SchCmd::Paste => Some(Act::Paste),
+            SchCmd::Fit => {
+                self.needs_fit = true;
+                None
+            }
+            SchCmd::Zoom(k) => {
+                let c = self.view.to_board(self.view.rect.center());
+                self.view
+                    .center_on(c, (self.view.scale * k).clamp(0.002, 50.0));
+                None
+            }
+        };
+    }
+
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -2547,6 +2814,7 @@ impl Schematics {
         self.view.rect = rect;
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, Color32::from_rgb(40, 42, 48));
+        self.active_bar(ui.ctx(), rect);
         let cur = self.current;
         let Some(sheet) = self.slots.get(cur).and_then(|s| s.sheet.as_ref()) else {
             let msg = match self.slots.get(cur).and_then(|s| s.error.clone()) {
@@ -3192,6 +3460,33 @@ impl Schematics {
                 painter.add(Shape::line(pts, Stroke::new(px(w).max(2.0), col)));
             }
         }
+        if matches!(self.tool, SchTool::Line | SchTool::Rect | SchTool::Ellipse) {
+            if let (Some(&last), Some(c)) = (self.wire_pts.last(), snapped) {
+                let geom = if self.tool == SchTool::Line {
+                    let mut pts = self.wire_pts.clone();
+                    if c != last {
+                        pts.push(c);
+                    }
+                    SchGeom::Line(pts)
+                } else {
+                    two_click_geom(self.tool, self.wire_pts[0], c)
+                };
+                let g = Drawing {
+                    shapes: vec![trace_core::schematic::SchShape {
+                        geom,
+                        width: 10.0,
+                        stroke: Some([0, 0, 255]),
+                        fill: None,
+                        dashed: false,
+                        part: None,
+                        wire: None,
+                        tag: None,
+                    }],
+                    ..Default::default()
+                };
+                paint_ghost(&painter, view, &g, Color32::from_rgb(90, 140, 255));
+            }
+        }
         if self.tool == SchTool::BusEntry {
             if let Some(c) = snapped {
                 let (dx, dy) = [
@@ -3438,6 +3733,34 @@ impl Schematics {
                         act = Some(Act::Port(c));
                     }
                 }
+                SchTool::Text => {
+                    if resp.clicked() {
+                        self.text_at = Some(c);
+                        self.label_text.clear();
+                    }
+                }
+                SchTool::Line => {
+                    if resp.double_clicked() {
+                        if self.wire_pts.len() >= 2 {
+                            let pts = std::mem::take(&mut self.wire_pts);
+                            act = Some(Act::Graphic(SchGeom::Line(pts)));
+                        }
+                    } else if resp.clicked() && self.wire_pts.last() != Some(&c) {
+                        self.wire_pts.push(c);
+                    }
+                }
+                SchTool::Rect | SchTool::Ellipse => {
+                    if resp.clicked() {
+                        match self.wire_pts.first().copied() {
+                            None => self.wire_pts.push(c),
+                            Some(a) if a != c => {
+                                self.wire_pts.clear();
+                                act = Some(Act::Graphic(two_click_geom(self.tool, a, c)));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 SchTool::Label => {
                     if resp.clicked() {
                         self.label_at = Some(c);
@@ -3672,6 +3995,7 @@ impl Schematics {
                     act = Some(match self.tool {
                         SchTool::Bus => Act::Bus(pts),
                         SchTool::SignalHarness => Act::SignalHarness(pts),
+                        SchTool::Line => Act::Graphic(SchGeom::Line(pts)),
                         _ => Act::Wire(pts),
                     });
                 } else {
@@ -3763,6 +4087,39 @@ impl Schematics {
                 self.label_at = None;
             } else if !open {
                 self.label_at = None;
+            }
+        }
+
+        // The words of new free text.
+        if let Some(at) = self.text_at {
+            let mut open = true;
+            let mut done = false;
+            egui::Window::new("Text")
+                .collapsible(false)
+                .resizable(false)
+                .open(&mut open)
+                .fixed_pos(view.to_screen(at[0] as f32, at[1] as f32) + egui::vec2(16.0, 16.0))
+                .show(ui.ctx(), |ui| {
+                    let r = ui.text_edit_singleline(&mut self.label_text);
+                    if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        done = true;
+                    } else {
+                        r.request_focus();
+                    }
+                    ui.label(
+                        RichText::new("Enter places it, Esc cancels.")
+                            .weak()
+                            .small(),
+                    );
+                });
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                open = false;
+            }
+            if done && !self.label_text.trim().is_empty() {
+                act = Some(Act::Text(at, self.label_text.trim().to_string()));
+                self.text_at = None;
+            } else if !open {
+                self.text_at = None;
             }
         }
 
@@ -3873,6 +4230,9 @@ impl Schematics {
         }
 
         // Make the edit, now the drawing is no longer borrowed.
+        if act.is_none() {
+            act = self.bar_act.take();
+        }
         match act {
             Some(Act::Move(dv)) => {
                 // One undo step covers the whole drag.
@@ -4075,6 +4435,16 @@ impl Schematics {
                     "Directive placed. Update PCB makes its class and rules on the board.".into(),
                 );
             }
+            Some(Act::Text(at, text)) => {
+                self.edit(|s| s.drawing.add_free_text(at, &text));
+            }
+            Some(Act::Graphic(geom)) => {
+                self.edit(|s| s.drawing.add_graphic(geom));
+            }
+            Some(Act::Align(how)) => {
+                let sel = self.sel.clone();
+                self.edit(|s| s.drawing.align_sel(&sel, how));
+            }
 
             Some(Act::CancelPlace) => {
                 self.floating = false;
@@ -4211,5 +4581,23 @@ mod tests {
         assert_eq!(s.save_altium(&out), Ok(1));
         assert!(out.join("Main.SchDoc.bak").exists());
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+/// The rectangle or ellipse drawn from two clicks.
+fn two_click_geom(tool: SchTool, a: [f64; 2], c: [f64; 2]) -> SchGeom {
+    if tool == SchTool::Ellipse {
+        SchGeom::Arc {
+            c: a,
+            r: [(c[0] - a[0]).abs().max(10.0), (c[1] - a[1]).abs().max(10.0)],
+            start: 0.0,
+            end: 360.0,
+        }
+    } else {
+        SchGeom::Rect {
+            min: [a[0].min(c[0]), a[1].min(c[1])],
+            max: [a[0].max(c[0]), a[1].max(c[1])],
+            r: [0.0, 0.0],
+        }
     }
 }

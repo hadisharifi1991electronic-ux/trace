@@ -48,6 +48,16 @@ pub struct Board {
     /// Bond wires (chip and wire): bare dies joined to the board's pads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bonds: Vec<WireBond>,
+    /// The 3D colours the source board was saved with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look3d: Option<Look3d>,
+}
+
+/// Board colours for the 3D view, as the design tool had them.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Look3d {
+    pub mask: [u8; 3],
+    pub silk: [u8; 3],
 }
 
 /// A plated stretch of the board's edge, from `from` to `to` along the

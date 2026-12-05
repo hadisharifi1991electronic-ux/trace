@@ -826,6 +826,7 @@ fn read_binary(path: &Path) -> Result<Board> {
         .next()
         .unwrap_or_default();
     board.stackup = parse_stackup(&board_props);
+    board.look3d = look3d(&board_props);
 
     let text = |c: &mut Container<_>, name: &str, prefix| -> Result<Vec<Props>> {
         Ok(c.stream(name)?
@@ -1059,6 +1060,25 @@ fn read_binary(path: &Path) -> Result<Board> {
     Ok(board)
 }
 
+/// The board's 3D colours (`3DCONFIGURATION`): solder mask and silkscreen,
+/// as Altium's BGR integers.
+fn look3d(props: &Props) -> Option<trace_core::Look3d> {
+    let cfg = props.get("3DCONFIGURATION")?;
+    let get = |k: &str| -> Option<[u8; 3]> {
+        let v: u32 = cfg
+            .split('`')
+            .find_map(|f| f.strip_prefix(k)?.strip_prefix('='))?
+            .trim()
+            .parse()
+            .ok()?;
+        Some([v as u8, (v >> 8) as u8, (v >> 16) as u8])
+    };
+    Some(trace_core::Look3d {
+        mask: get("CFG3D.TOPSOLDERMASKCOLOR")?,
+        silk: get("CFG3D.TOPSILKSCREENCOLOR").unwrap_or([250, 250, 250]),
+    })
+}
+
 /// Embedded 3D models (`Models/N`, zlib-compressed STEP) and where each
 /// part's model sits (`ComponentBodies6`).
 fn read_models<R: std::io::Read + std::io::Seek>(
@@ -1098,14 +1118,55 @@ fn read_models<R: std::io::Read + std::io::Seek>(
             continue;
         };
         let p = Props::parse(&String::from_utf8_lossy(text));
+        let at = 22 + len.max(0) as usize;
+        let component = u16_at(b, 7).filter(|&c| c != u16::MAX).map(u32::from);
+        let len = |k: &str| p.get(k).and_then(Length::parse).unwrap_or_default();
+        if p.int("MODEL.MODELTYPE") == Some(0) {
+            // An extruded body: its outline follows the text.
+            let n = u32_at(b, at).unwrap_or(0) as usize;
+            let outline: Vec<[f64; 2]> = (0..n.min(4096))
+                .map_while(|i| {
+                    let o = at + 4 + i * 16;
+                    Some([f64_at(b, o)? / 1e4, f64_at(b, o + 8)? / 1e4])
+                })
+                .collect();
+            if outline.len() < 3 {
+                continue;
+            }
+            let (x, y) = (len("MODEL.2D.X"), len("MODEL.2D.Y"));
+            let c = p.int("BODYCOLOR3D").unwrap_or(0x808080) as u32;
+            let lo = len("STANDOFFHEIGHT");
+            let hi = len("OVERALLHEIGHT");
+            if hi.0 <= lo.0 {
+                continue;
+            }
+            g.bodies.push(trace_core::Body3d {
+                component,
+                model: u32::MAX,
+                at: Point { x, y },
+                rotation_deg: 0.0,
+                model_rotation_deg: [0.0; 3],
+                standoff: lo,
+                bottom: p.int("BODYPROJECTION") == Some(1),
+                opacity: p.float("BODYOPACITY3D").unwrap_or(1.0) as f32,
+                extruded: Some(trace_core::Extrusion {
+                    outline: outline
+                        .iter()
+                        .map(|q| [q[0] - x.mil(), q[1] - y.mil()])
+                        .collect(),
+                    lo,
+                    hi,
+                    color: [c as u8, (c >> 8) as u8, (c >> 16) as u8],
+                }),
+            });
+            continue;
+        }
         if !p.bool("MODEL.EMBED") {
             continue;
         }
         let Some(&model) = by_id.get(&p.str("MODELID")) else {
             continue;
         };
-        let component = u16_at(b, 7).filter(|&c| c != u16::MAX).map(u32::from);
-        let len = |k: &str| p.get(k).and_then(Length::parse).unwrap_or_default();
         g.bodies.push(trace_core::Body3d {
             component,
             model,
@@ -1122,6 +1183,7 @@ fn read_models<R: std::io::Read + std::io::Seek>(
             standoff: len("MODEL.3D.DZ"),
             bottom: p.int("BODYPROJECTION") == Some(1),
             opacity: p.float("BODYOPACITY3D").unwrap_or(1.0) as f32,
+            extruded: None,
         });
     }
     Ok(())

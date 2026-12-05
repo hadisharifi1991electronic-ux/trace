@@ -374,6 +374,21 @@ pub struct Body3d {
     /// On the bottom side, seen through the board.
     pub bottom: bool,
     pub opacity: f32,
+    /// An extruded body (Altium's simple body) instead of a model: then
+    /// `model` is `u32::MAX`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extruded: Option<Extrusion>,
+}
+
+/// A part body drawn as its outline raised from `lo` to `hi` above the
+/// board surface (below it on the bottom).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Extrusion {
+    /// Outline in mil, relative to `Body3d::at`, before `rotation_deg`.
+    pub outline: Vec<[f64; 2]>,
+    pub lo: Length,
+    pub hi: Length,
+    pub color: [u8; 3],
 }
 
 fn ring_area(v: &[[f64; 2]]) -> f64 {

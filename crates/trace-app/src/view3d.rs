@@ -50,6 +50,9 @@ pub struct Mesh {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum MaskColor {
+    /// The colours saved in the board file (Altium's 3D settings), else
+    /// green.
+    AsDesigned,
     Green,
     Blue,
     Black,
@@ -58,7 +61,8 @@ pub enum MaskColor {
 }
 
 impl MaskColor {
-    pub const ALL: [MaskColor; 5] = [
+    pub const ALL: [MaskColor; 6] = [
+        MaskColor::AsDesigned,
         MaskColor::Green,
         MaskColor::Blue,
         MaskColor::Black,
@@ -67,6 +71,7 @@ impl MaskColor {
     ];
     pub fn name(self) -> &'static str {
         match self {
+            MaskColor::AsDesigned => "As designed",
             MaskColor::Green => "Green",
             MaskColor::Blue => "Blue",
             MaskColor::Black => "Black",
@@ -75,8 +80,18 @@ impl MaskColor {
         }
     }
     /// (mask over bare laminate, mask over copper, silkscreen)
-    fn colors(self) -> ([u8; 3], [u8; 3], [u8; 3]) {
+    fn colors(self, look: Option<trace_core::Look3d>) -> ([u8; 3], [u8; 3], [u8; 3]) {
         match self {
+            MaskColor::AsDesigned => match look {
+                Some(l) => {
+                    // Altium's mask is a translucent lacquer: a little
+                    // lighter over laminate, lighter still over copper.
+                    let lift =
+                        |c: [u8; 3], k: f32| c.map(|v| (v as f32 + (255.0 - v as f32) * k) as u8);
+                    (lift(l.mask, 0.12), lift(l.mask, 0.28), l.silk)
+                }
+                None => MaskColor::Green.colors(None),
+            },
             MaskColor::Green => ([24, 104, 40], [70, 150, 62], [238, 238, 232]),
             MaskColor::Blue => ([18, 52, 120], [44, 88, 165], [238, 238, 232]),
             MaskColor::Black => ([22, 22, 24], [44, 44, 48], [238, 238, 232]),
@@ -669,7 +684,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Options {
-            mask: MaskColor::Green,
+            mask: MaskColor::AsDesigned,
             parts: true,
             silk: true,
             fold: 0,
@@ -709,7 +724,7 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
     let last = n - 1;
     let st = stack(board, n);
     let t = st.half;
-    let (mask, mask_cu, silk) = opt.mask.colors();
+    let (mask, mask_cu, silk) = opt.mask.colors(board.look3d);
     // Inner copper only shows through clear laminate or a cut.
     let layer_color = |i: usize| -> [u8; 3] {
         if !opt.xray {
@@ -1132,7 +1147,15 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
     bld.shine = BODY_GLOSS;
     if opt.parts {
         let placed = place_models(&mut bld, scene, t, models);
-        bld.m.parts = placed.len() + bodies(&mut bld, scene, t, &placed);
+        let raised = extruded(&mut bld, scene, t);
+        // A board that brings its own bodies (Altium) shows only those, as
+        // Altium does; others get boxes guessed from the pads.
+        let guessed = if scene.board.geometry.bodies.is_empty() {
+            bodies(&mut bld, scene, t, &placed)
+        } else {
+            0
+        };
+        bld.m.parts = placed.len() + raised + guessed;
     }
     bld.shine = MATTE;
     if opt.fold > 0 {
@@ -1629,6 +1652,80 @@ fn place_models(
     done
 }
 
+/// Altium's extruded bodies: each outline raised between its two heights.
+/// Returns how many.
+fn extruded(bld: &mut Builder, scene: &Scene, t: f32) -> usize {
+    let board = &scene.board;
+    let (ox, oy) = (bld.cx * MM_PER_MIL, bld.cy * MM_PER_MIL);
+    let mut n = 0;
+    for body in &board.geometry.bodies {
+        let Some(e) = &body.extruded else { continue };
+        if body.opacity <= 0.05
+            || body
+                .component
+                .is_some_and(|c| !trace_core::variant::fitted(board, c as usize))
+        {
+            continue;
+        }
+        let (s, c) = body.rotation_deg.to_radians().sin_cos();
+        let (ax, ay) = (body.at.x.mil(), body.at.y.mil());
+        let ring: Vec<[f32; 2]> = e
+            .outline
+            .iter()
+            .map(|q| {
+                let (x, y) = (ax + q[0] * c - q[1] * s, ay + q[0] * s + q[1] * c);
+                [(x as f32) * MM_PER_MIL - ox, (y as f32) * MM_PER_MIL - oy]
+            })
+            .collect();
+        let (lo, hi) = (e.lo.mm() as f32, e.hi.mm() as f32);
+        // A chip resistor, capacitor or inductor drawn as one: a plain
+        // rectangle gets its end caps and body.
+        let kind = body
+            .component
+            .and_then(|c| board.components.get(c as usize))
+            .map(|c| chip_kind(&c.designator))
+            .unwrap_or(Chip::None);
+        if kind != Chip::None {
+            let (sn, cs) = (-body.rotation_deg.to_radians() as f32).sin_cos();
+            let local: Vec<[f32; 2]> = ring
+                .iter()
+                .map(|q| {
+                    let (x, y) = (q[0] + ox, q[1] + oy);
+                    [x * cs - y * sn, x * sn + y * cs]
+                })
+                .collect();
+            let mut a = [f32::MAX; 2];
+            let mut b = [f32::MIN; 2];
+            for q in &local {
+                a = [a[0].min(q[0]), a[1].min(q[1])];
+                b = [b[0].max(q[0]), b[1].max(q[1])];
+            }
+            let area = polygon_area(&local).abs();
+            let (w, h) = (b[0] - a[0], b[1] - a[1]);
+            let ratio = w.max(h) / w.min(h).max(1e-3);
+            if area > 0.95 * w * h && (1.1..5.0).contains(&ratio) && w.max(h) < 8.0 {
+                let (z0, dir) = if body.bottom {
+                    (-(t + lo), -1.0)
+                } else {
+                    (t + lo, 1.0)
+                };
+                chip(bld, [a, b], sn, cs, z0, dir * (hi - lo), kind);
+                n += 1;
+                continue;
+            }
+        }
+        let (v, tris) = tessellate(&[ring]);
+        let (z0, z1) = if body.bottom {
+            (-(t + hi), -(t + lo))
+        } else {
+            (t + lo, t + hi)
+        };
+        bld.slab(&v, &tris, z0, z1, e.color, shade(e.color, 0.8), None);
+        n += 1;
+    }
+    n
+}
+
 /// Simple boxes for parts without a model, sized from their pads. Returns
 /// how many.
 fn bodies(
@@ -1712,36 +1809,26 @@ fn bodies(
             box_hi = [hi[0] - sx, hi[1] - sy];
             let short = w.min(h);
             height = (short * 0.55).clamp(0.25, 2.5);
+            if pads.len() == 2 && chip_kind(&des) != Chip::None {
+                let (z0, dir) = if bottom { (-t, -1.0) } else { (t, 1.0) };
+                chip(
+                    bld,
+                    [box_lo, box_hi],
+                    s,
+                    c,
+                    z0,
+                    dir * height,
+                    chip_kind(&des),
+                );
+                count += 1;
+                continue;
+            }
             col = match prefix.as_str() {
                 "C" => [196, 160, 110],
                 "L" | "FB" => [70, 70, 74],
                 "D" | "LED" => [40, 40, 44],
                 _ => [24, 24, 26],
             };
-            if pads.len() == 2 {
-                // Silver end caps.
-                let cap = 0.18 * w.max(h);
-                let (a_hi, b_lo) = if w >= h {
-                    ([box_lo[0] + cap, box_hi[1]], [box_hi[0] - cap, box_lo[1]])
-                } else {
-                    ([box_hi[0], box_lo[1] + cap], [box_lo[0], box_hi[1] - cap])
-                };
-                let metal = [200, 200, 205];
-                let z0 = if bottom { -t } else { t };
-                let z1 = if bottom { -(t + height) } else { t + height };
-                let ca = corners([box_lo, a_hi], s, c);
-                let cb = corners([b_lo, box_hi], s, c);
-                bld.block(&to_board(bld, ca), z0, z1, metal);
-                bld.block(&to_board(bld, cb), z0, z1, metal);
-                let mid = if w >= h {
-                    [[box_lo[0] + cap, box_lo[1]], [box_hi[0] - cap, box_hi[1]]]
-                } else {
-                    [[box_lo[0], box_lo[1] + cap], [box_hi[0], box_hi[1] - cap]]
-                };
-                bld.block(&to_board(bld, corners(mid, s, c)), z0, z1, col);
-                count += 1;
-                continue;
-            }
         } else {
             // Leads around the edge (SOIC, QFP) sit outside the body; an
             // array of pads (BGA, QFN centre pad) sits under it.
@@ -1824,6 +1911,81 @@ fn bodies(
 }
 
 /// Corners of an axis-aligned box in the part frame, back in board mm.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Chip {
+    None,
+    Resistor,
+    Capacitor,
+    Inductor,
+}
+
+fn chip_kind(designator: &str) -> Chip {
+    let p: String = designator
+        .chars()
+        .take_while(|c| c.is_ascii_alphabetic())
+        .collect::<String>()
+        .to_ascii_uppercase();
+    match p.as_str() {
+        "R" | "RN" => Chip::Resistor,
+        "C" => Chip::Capacitor,
+        "L" | "FB" => Chip::Inductor,
+        _ => Chip::None,
+    }
+}
+
+fn polygon_area(p: &[[f32; 2]]) -> f32 {
+    (0..p.len())
+        .map(|i| {
+            let (a, b) = (p[i], p[(i + 1) % p.len()]);
+            a[0] * b[1] - b[0] * a[1]
+        })
+        .sum::<f32>()
+        / 2.0
+}
+
+/// A chip part as it looks: tinned end caps over the terminals, and
+/// between them a resistor's white ceramic under its black coat, a
+/// capacitor's tan body, an inductor's grey. `b` is the outline in the
+/// part's frame (see [`corners`]), `height` negative on the bottom side.
+fn chip(bld: &mut Builder, b: [[f32; 2]; 2], s: f32, c: f32, z0: f32, height: f32, kind: Chip) {
+    let [lo, hi] = b;
+    let along_x = hi[0] - lo[0] >= hi[1] - lo[1];
+    let len = if along_x {
+        hi[0] - lo[0]
+    } else {
+        hi[1] - lo[1]
+    };
+    let cap = len * 0.2;
+    // A box along the part: from `a` to `b` of its length, `inset` in from
+    // the sides, between fractions `f0` and `f1` of the height.
+    let part = |bld: &mut Builder, a: f32, b: f32, inset: f32, f0: f32, f1: f32, col: [u8; 3]| {
+        let q = if along_x {
+            [[lo[0] + a, lo[1] + inset], [lo[0] + b, hi[1] - inset]]
+        } else {
+            [[lo[0] + inset, lo[1] + a], [hi[0] - inset, lo[1] + b]]
+        };
+        let pts = to_board(bld, corners(q, s, c));
+        bld.block(&pts, z0 + height * f0, z0 + height * f1, col);
+    };
+    let wide = if along_x {
+        hi[1] - lo[1]
+    } else {
+        hi[0] - lo[0]
+    };
+    let metal = [214, 214, 220];
+    part(bld, 0.0, cap, 0.0, 0.0, 1.0, metal);
+    part(bld, len - cap, len, 0.0, 0.0, 1.0, metal);
+    let side = wide * 0.02;
+    match kind {
+        Chip::Resistor => {
+            part(bld, cap, len - cap, side, 0.0, 0.88, [236, 233, 226]);
+            part(bld, cap, len - cap, side, 0.88, 0.97, [22, 22, 24]);
+        }
+        Chip::Capacitor => part(bld, cap, len - cap, side, 0.0, 0.97, [178, 140, 94]),
+        _ => part(bld, cap, len - cap, side, 0.0, 0.97, [66, 66, 70]),
+    }
+}
+
 fn corners(b: [[f32; 2]; 2], s: f32, c: f32) -> [[f32; 2]; 4] {
     let back = |u: f32, v: f32| [u * c + v * s, -u * s + v * c];
     [

@@ -786,6 +786,7 @@ mod tests {
             standoff: Length::from_mm(0.0),
             bottom: false,
             opacity: 1.0,
+            extruded: None,
         });
         c
     }

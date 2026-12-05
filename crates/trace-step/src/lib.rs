@@ -55,7 +55,7 @@ pub fn mesh(data: &[u8]) -> Result<Mesh, String> {
         let holder = &table.shell[&id];
         let shell_color = colors.get(&id).copied();
         let faces: Vec<u64> = ents.get(&id).map(|e| e.refs.clone()).unwrap_or_default();
-        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let prep = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut cs = table.to_compressed_shell(holder).ok()?;
             mend(&mut cs);
             let mut lo = [f64::MAX; 3];
@@ -77,10 +77,53 @@ pub fn mesh(data: &[u8]) -> Result<Mesh, String> {
                 [lo[0] - pad, lo[1] - pad, lo[2] - pad],
                 [hi[0] + pad, hi[1] + pad, hi[2] + pad],
             );
-            Some((cs.robust_triangulation(tol), keep))
+            Some((cs, tol, keep))
         }));
-        let Ok(Some((meshed, keep))) = res else {
+        let Ok(Some((cs, tol, keep))) = prep else {
             continue;
+        };
+        let whole = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            cs.robust_triangulation(tol)
+        }));
+        let meshed = match whole {
+            Ok(m) => m,
+            // One face the tessellator cannot take (a sphere smaller than
+            // the tolerance, say) would lose the whole solid: each face on
+            // its own then, finer where it fails, and those that still fail
+            // left out.
+            Err(_) => {
+                let mut faces_out = Vec::with_capacity(cs.faces.len());
+                for f in &cs.faces {
+                    let one = Shell {
+                        vertices: cs.vertices.clone(),
+                        edges: cs.edges.clone(),
+                        faces: vec![f.clone()],
+                    };
+                    let mut got = None;
+                    for k in [1.0, 0.1, 0.01] {
+                        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            one.robust_triangulation(tol * k)
+                        }));
+                        if let Ok(m) = r {
+                            got = m.faces.into_iter().next();
+                            break;
+                        }
+                    }
+                    match got {
+                        Some(face) => faces_out.push(face),
+                        None => faces_out.push(truck_topology::compress::CompressedFace {
+                            boundaries: Vec::new(),
+                            orientation: true,
+                            surface: None,
+                        }),
+                    }
+                }
+                truck_topology::compress::CompressedShell {
+                    vertices: Vec::new(),
+                    edges: Vec::new(),
+                    faces: faces_out,
+                }
+            }
         };
         read += 1;
         let per_face = meshed.faces.len() == faces.len();
@@ -88,8 +131,12 @@ pub fn mesh(data: &[u8]) -> Result<Mesh, String> {
             .get(&id)
             .cloned()
             .unwrap_or_else(|| vec![IDENTITY]);
+        let mut bands = HashSet::new();
         for (fi, face) in meshed.faces.iter().enumerate() {
-            let Some(poly) = &face.surface else { continue };
+            let grid = natural_grid(&cs, fi).or_else(|| helix_band(&cs, &meshed, fi, &mut bands));
+            let Some(poly) = grid.as_ref().or(face.surface.as_ref()) else {
+                continue;
+            };
             let color = per_face
                 .then(|| colors.get(&faces[fi]).copied())
                 .flatten()
@@ -105,6 +152,199 @@ pub fn mesh(data: &[u8]) -> Result<Mesh, String> {
     }
     Ok(out)
 }
+
+/// A spline face bounded by its surface's own edges (a thread swept round
+/// many turns, say) meshed as a grid over the whole surface. Trimming such
+/// a face finds its edges' points at the wrong turn and leaves spikes.
+fn natural_grid(cs: &Shell, fi: usize) -> Option<PolygonMesh> {
+    use truck_meshalgo::prelude::*;
+    use truck_stepio::r#in::alias::Surface;
+    let f = cs.faces.get(fi)?;
+    if f.boundaries.len() != 1 {
+        return None;
+    }
+    let corners: Vec<Point3> = f.boundaries[0]
+        .iter()
+        .filter_map(|e| {
+            let edge = cs.edges.get(e.index)?;
+            (edge.vertices.0 < cs.vertices.len()).then(|| cs.vertices[edge.vertices.0])
+        })
+        .collect();
+    if corners.is_empty() {
+        return None;
+    }
+    let (sub, (u0, u1), (v0, v1), spans): (Eval, _, _, (usize, usize)) = match &f.surface {
+        Surface::BSplineSurface(b) => {
+            let (ur, vr) = b.range_tuple();
+            let n = (
+                b.uknot_vec().len() * b.udegree().max(1),
+                b.vknot_vec().len() * b.vdegree().max(1),
+            );
+            let b = b.clone();
+            (Box::new(move |u, v| b.subs(u, v)), ur, vr, n)
+        }
+        Surface::NurbsSurface(b) => {
+            let (ur, vr) = b.range_tuple();
+            let n = (
+                b.uknot_vec().len() * b.udegree().max(1),
+                b.vknot_vec().len() * b.vdegree().max(1),
+            );
+            let b = b.clone();
+            (Box::new(move |u, v| b.subs(u, v)), ur, vr, n)
+        }
+        _ => return None,
+    };
+    // Only a surface that turns round a lot is worth it.
+    let (nu, nv) = (spans.0.clamp(2, 400), spans.1.clamp(2, 400));
+    if nu.max(nv) < 40 {
+        return None;
+    }
+    let ends = [sub(u0, v0), sub(u1, v0), sub(u0, v1), sub(u1, v1)];
+    let size = ends
+        .iter()
+        .flat_map(|a| ends.iter().map(move |b| (*a - *b).magnitude()))
+        .fold(0.0, f64::max)
+        .max(1e-6);
+    let near = |p: Point3| corners.iter().any(|c| (*c - p).magnitude() < size * 0.02);
+    // Its own edges bound it, or it is a long thread trimmed only at its
+    // ends, too fine for the tessellator to follow.
+    if !ends.iter().all(|&e| near(e)) && nu.max(nv) < 400 {
+        return None;
+    }
+    let mut positions = Vec::with_capacity((nu + 1) * (nv + 1));
+    for i in 0..=nu {
+        for j in 0..=nv {
+            let u = u0 + (u1 - u0) * i as f64 / nu as f64;
+            let v = v0 + (v1 - v0) * j as f64 / nv as f64;
+            positions.push(sub(u, v));
+        }
+    }
+    let at = |i: usize, j: usize| i * (nv + 1) + j;
+    let mut tris: Vec<[StandardVertex; 3]> = Vec::new();
+    let sv = |k: usize| StandardVertex {
+        pos: k,
+        uv: None,
+        nor: None,
+    };
+    for i in 0..nu {
+        for j in 0..nv {
+            let (a, b, c, d) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+            tris.push([sv(a), sv(b), sv(c)]);
+            tris.push([sv(a), sv(c), sv(d)]);
+        }
+    }
+    if !f.orientation {
+        for t in &mut tris {
+            t.swap(1, 2);
+        }
+    }
+    Some(PolygonMesh::new(
+        StandardAttributes {
+            positions,
+            ..Default::default()
+        },
+        Faces::from_tri_and_quad_faces(tris, Vec::new()),
+    ))
+}
+
+/// A face on a cylinder that winds round its axis many times (a thread's
+/// crest between two helices). Some vendors' files bound it by the two
+/// whole helices and two edges a few microns long, an outline that does
+/// not close, which the tessellator turns into spikes: here it is the band
+/// between the two helices instead, once for every face that names them.
+fn helix_band(
+    cs: &Shell,
+    meshed: &truck_topology::compress::CompressedShell<
+        truck_meshalgo::prelude::Point3,
+        truck_meshalgo::prelude::PolylineCurve<truck_meshalgo::prelude::Point3>,
+        Option<PolygonMesh>,
+    >,
+    fi: usize,
+    done: &mut HashSet<(usize, usize)>,
+) -> Option<PolygonMesh> {
+    use truck_meshalgo::prelude::*;
+    use truck_stepio::r#in::alias::Surface;
+    let f = cs.faces.get(fi)?;
+    if !matches!(f.surface, Surface::ElementarySurface(_)) {
+        return None;
+    }
+    let mf = meshed.faces.get(fi)?;
+    if mf.boundaries.len() != 1 || meshed.edges.is_empty() {
+        return None;
+    }
+    let len = |l: &[Point3]| l.windows(2).map(|w| (w[1] - w[0]).magnitude()).sum::<f64>();
+    let mut long = Vec::new();
+    let mut short = 0.0;
+    for e in &mf.boundaries[0] {
+        let l = &meshed.edges.get(e.index)?.curve;
+        if l.len() > 40 {
+            long.push(e.index);
+        } else {
+            short += len(l);
+        }
+    }
+    if long.len() != 2 || long[0] == long[1] {
+        return None;
+    }
+    let p: Vec<Point3> = meshed.edges[long[0]].curve.iter().copied().collect();
+    let mut q: Vec<Point3> = meshed.edges[long[1]].curve.iter().copied().collect();
+    // Only when the short edges are next to nothing beside the helices.
+    if short > 0.01 * len(&p).min(len(&q)) {
+        return None;
+    }
+    let key = (long[0].min(long[1]), long[0].max(long[1]));
+    if !done.insert(key) {
+        return Some(PolygonMesh::default());
+    }
+    if (p[0] - q[0]).magnitude() > (p[0] - q[q.len() - 1]).magnitude() {
+        q.reverse();
+    }
+    let mut positions = p.clone();
+    positions.extend(q.iter().copied());
+    let (n, m) = (p.len(), q.len());
+    let sv = |k: usize| StandardVertex {
+        pos: k,
+        uv: None,
+        nor: None,
+    };
+    let mut tris: Vec<[StandardVertex; 3]> = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i + 1 < n || j + 1 < m {
+        // Step along whichever side is behind.
+        let ahead_p = j + 1 >= m || (i + 1 < n && (i + 1) * (m - 1) <= (j + 1) * (n - 1));
+        if ahead_p {
+            tris.push([sv(i), sv(i + 1), sv(n + j)]);
+            i += 1;
+        } else {
+            tris.push([sv(i), sv(n + j + 1), sv(n + j)]);
+            j += 1;
+        }
+    }
+    // Facing out of the solid: the normal of the surface it lies on.
+    let mid = positions[n / 2];
+    let (u, v) = f.surface.search_parameter(mid, None, 100)?;
+    let mut out = f.surface.normal(u, v);
+    if !f.orientation {
+        out = -out;
+    }
+    let t = &tris[tris.len() / 2];
+    let geo = (positions[t[1].pos] - positions[t[0].pos])
+        .cross(positions[t[2].pos] - positions[t[0].pos]);
+    if geo.dot(out) < 0.0 {
+        for t in &mut tris {
+            t.swap(1, 2);
+        }
+    }
+    Some(PolygonMesh::new(
+        StandardAttributes {
+            positions,
+            ..Default::default()
+        },
+        Faces::from_tri_and_quad_faces(tris, Vec::new()),
+    ))
+}
+
+type Eval = Box<dyn Fn(f64, f64) -> truck_meshalgo::prelude::Point3>;
 
 type Shell = truck_topology::compress::CompressedShell<
     truck_meshalgo::prelude::Point3,
@@ -128,6 +368,30 @@ fn mend(cs: &mut Shell) {
     // out.
     let mut lost = HashSet::new();
     for (ei, e) in cs.edges.iter_mut().enumerate() {
+        // A spline over its own span: cut at the span's two ends, the
+        // middle piece is the curve itself, clamped.
+        macro_rules! trim {
+            ($c:expr) => {{
+                let kv = $c.knot_vec().clone();
+                let p = $c.degree();
+                if kv.len() > 2 * p + 1 {
+                    let (a, b) = (kv[p], kv[kv.len() - 1 - p]);
+                    if b > a {
+                        let mut head = $c.clone();
+                        let mut mid = head.cut(a);
+                        let _tail = mid.cut(b);
+                        if mid.is_clamped() {
+                            *$c = mid;
+                        }
+                    }
+                }
+            }};
+        }
+        match &mut e.curve {
+            Curve3D::BSplineCurve(c) if !c.is_clamped() => trim!(c),
+            Curve3D::NurbsCurve(c) if !c.is_clamped() => trim!(c),
+            _ => {}
+        }
         let loose = match &e.curve {
             Curve3D::BSplineCurve(c) => !c.is_clamped(),
             Curve3D::NurbsCurve(c) => !c.is_clamped(),

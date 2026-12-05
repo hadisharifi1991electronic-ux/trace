@@ -3,6 +3,13 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
+## 0.120.4 (2026-12-05)
+
+- **Open a whole project folder at once**: selecting all the files in
+  File > Open (or dropping them on the window) opens them as their
+  project, the schematic sheets and the PCB together. Before, several
+  files were all read as Gerber, which failed.
+
 ## 0.120.3 (2026-12-05)
 
 - **3D opens in seconds the second time**: each part model's mesh is kept

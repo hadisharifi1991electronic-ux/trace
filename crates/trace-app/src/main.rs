@@ -104,7 +104,7 @@ fn main() -> std::process::ExitCode {
 }
 
 fn app_main() -> eframe::Result {
-    let start_file = std::env::args().nth(1).map(PathBuf::from);
+    let start_files: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(concat!("Trace Studio ", env!("CARGO_PKG_VERSION")))
@@ -122,7 +122,7 @@ fn app_main() -> eframe::Result {
     eframe::run_native(
         "Trace",
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(cc, start_file)))),
+        Box::new(move |cc| Ok(Box::new(App::new(cc, start_files)))),
     )
 }
 
@@ -275,7 +275,7 @@ pub enum Focus {
 const RECENT_KEY: &str = "recent_files";
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>, start_file: Option<PathBuf>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, start_files: Vec<PathBuf>) -> Self {
         let studio =
             studio::Studio::from_store(cc.storage.and_then(|s| s.get_string(studio::STORE_KEY)));
         studio::apply_theme(&cc.egui_ctx, studio.dark);
@@ -387,9 +387,7 @@ impl App {
             app.studio.allegro = true;
             app.studio.show(studio::Pane::Find);
         }
-        if let Some(f) = start_file {
-            app.open(f);
-        }
+        app.open_many(start_files);
         // `TRACE_OPEN=rules[:kind]` opens the rules editor at start (for
         // screenshots and tests).
         if let Ok(w) = std::env::var("TRACE_OPEN") {
@@ -690,7 +688,7 @@ impl App {
             "tracesch", "PcbLib", "pcblib", "IntLib", "intlib", "tracelib",
         ];
         boards.extend(gerber);
-        if let Some(mut picked) = rfd::FileDialog::new()
+        if let Some(picked) = rfd::FileDialog::new()
             .add_filter("Boards, schematics and fabrication data", &boards)
             .add_filter("Altium project", &["PrjPcb", "prjpcb"])
             .add_filter("Altium PCB", &["PcbDoc", "pcbdoc"])
@@ -706,11 +704,7 @@ impl App {
             .set_title("Open a board (pick several Gerber files to load them together)")
             .pick_files()
         {
-            if picked.len() == 1 {
-                self.open(picked.remove(0));
-            } else if !picked.is_empty() {
-                self.open_files(picked);
-            }
+            self.open_many(picked);
         }
     }
 
@@ -720,6 +714,58 @@ impl App {
             .pick_folder()
         {
             self.open(p);
+        }
+    }
+
+    /// Opens what was picked or dropped. Several Gerber and drill files are
+    /// read together as one board; several design files (a whole project
+    /// folder selected, say) open as their project: the .PrjPcb if one was
+    /// picked or lists them, else the board, else the first sheet.
+    fn open_many(&mut self, mut paths: Vec<PathBuf>) {
+        if paths.len() <= 1 {
+            if let Some(p) = paths.pop() {
+                self.open(p);
+            }
+            return;
+        }
+        let ext = |p: &PathBuf| {
+            p.extension()
+                .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default()
+        };
+        let design = [
+            "prjpcb", "pcbdoc", "schdoc", "tracesch", "tracepcb", "brd", "pcblib", "intlib",
+            "tracelib", "schlib",
+        ];
+        if !paths.iter().any(|p| design.contains(&ext(p).as_str())) {
+            self.open_files(paths);
+            return;
+        }
+        let find = |kinds: &[&str]| {
+            paths
+                .iter()
+                .find(|p| kinds.contains(&ext(p).as_str()))
+                .cloned()
+        };
+        let pick = find(&["prjpcb"])
+            .or_else(|| {
+                paths
+                    .iter()
+                    .filter(|p| matches!(ext(p).as_str(), "pcbdoc" | "schdoc"))
+                    .find_map(|p| schview::find_project(p))
+            })
+            .or_else(|| find(&["tracesch"]))
+            .or_else(|| find(&["pcbdoc", "tracepcb", "brd"]))
+            .or_else(|| find(&["schdoc"]))
+            .or_else(|| find(&["pcblib", "intlib", "tracelib"]));
+        match pick {
+            Some(p) => self.open(p),
+            None => {
+                self.message = Some((
+                    "Pick one design file (.PrjPcb opens the whole project)".into(),
+                    true,
+                ))
+            }
         }
     }
 
@@ -3211,11 +3257,7 @@ impl eframe::App for App {
                 .filter_map(|f| f.path.clone())
                 .collect()
         });
-        if dropped.len() > 1 {
-            self.open_files(dropped);
-        } else if let Some(p) = dropped.into_iter().next() {
-            self.open(p);
-        }
+        self.open_many(dropped);
         // Unsaved edits: mark the title, and ask before closing.
         if self.dirty != self.title_dirty {
             self.title_dirty = self.dirty;

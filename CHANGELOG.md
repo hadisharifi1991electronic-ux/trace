@@ -3,6 +3,15 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
+## 0.120.1 (2026-12-05)
+
+- **Every part model loads in 3D**: models are read smallest first, and a
+  slow one no longer makes the others behind it time out, so the SMAs,
+  baluns and the DAC itself all show, as in Altium. A part whose model
+  cannot be read gets a guessed body.
+- **Metal looks like metal**: gold, nickel and steel faces of part models
+  shine as metal, and their curved surfaces are shaded smooth.
+
 ## 0.120.0 (2026-12-05)
 
 - **Active Bar as Altium's**: 15 tool groups over the board, each with its

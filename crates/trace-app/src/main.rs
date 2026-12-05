@@ -3191,6 +3191,11 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.studio_tick();
         self.poll_repour();
+        // Part models start reading as soon as a board is open, so the 3D
+        // view is ready by the time it is shown.
+        if let Some(scene) = &self.scene {
+            self.view3d.preload(&scene.board.geometry);
+        }
         // The design rule check follows the board in the background; not
         // while a re-pour is still to come, which would change it again.
         if self.repour.is_none() {

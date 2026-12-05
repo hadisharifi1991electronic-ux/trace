@@ -2393,6 +2393,18 @@ impl View3d {
         }
     }
 
+    /// Starts reading the board's part models in the background, if not
+    /// already read or reading.
+    pub fn preload(&mut self, g: &trace_core::Geometry) {
+        if self.options.parts
+            && self.loader.is_none()
+            && self.models.is_none()
+            && !g.bodies.is_empty()
+        {
+            self.loader = Some(start_loader(&g.models));
+        }
+    }
+
     /// Build the mesh again from the same board (parts fitted changed).
     pub fn rebuild(&mut self) {
         self.built = None;

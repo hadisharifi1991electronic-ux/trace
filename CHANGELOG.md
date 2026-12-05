@@ -3,6 +3,11 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
+## Unreleased
+
+- **Holes are white too**: the drill holes of vias and through-hole pads
+  show the off-board white through them (with Off board on).
+
 ## 0.120.7 (2026-12-05)
 
 - **Off the board is white**: everything outside the board's edge, and

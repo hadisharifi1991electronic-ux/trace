@@ -775,9 +775,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // Off the board: white, so the board's edge and cutouts stand out.
     if allegro && app.off_board && !scene.off_tris.is_empty() {
         let mut mesh = egui::Mesh::default();
-        let white = Color32::from_rgb(236, 236, 236);
         for v in &scene.off_verts {
-            mesh.colored_vertex(view.to_screen(v[0], v[1]), white);
+            mesh.colored_vertex(view.to_screen(v[0], v[1]), OFF_BOARD);
         }
         mesh.indices.extend_from_slice(&scene.off_tris);
         shapes.push(Shape::mesh(mesh));
@@ -1105,7 +1104,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 
     let lifted_part = moving.map(|m| m.index as u32);
     let mut holes = Vec::new();
-    draw_holes(&mut holes, scene, &view, visible, lifted_part, allegro);
+    let white_holes = allegro && app.off_board;
+    draw_holes(
+        &mut holes,
+        scene,
+        &view,
+        visible,
+        lifted_part,
+        allegro,
+        white_holes,
+    );
     if let Some(m) = moving {
         // The moving part's holes, where it goes.
         let t = m.transform(&scene.board);
@@ -1117,7 +1125,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             shapes.push(Shape::circle_filled(
                 view.to_screen(c[0] as f32, c[1] as f32),
                 (p.hole.mil() / 2.0) as f32 * view.scale,
-                Color32::from_rgb(24, 26, 31),
+                if white_holes {
+                    OFF_BOARD
+                } else {
+                    Color32::from_rgb(24, 26, 31)
+                },
             ));
         }
     }
@@ -1712,6 +1724,9 @@ fn via_color(scene: &Scene, vi: usize, allegro: bool) -> [u8; 3] {
     }
 }
 
+/// What is off the board (and through its holes) in the Allegro look.
+const OFF_BOARD: Color32 = Color32::from_rgb(236, 236, 236);
+
 /// Drill holes of vias and through-hole pads, once they are a few pixels across.
 fn draw_holes(
     shapes: &mut Vec<Shape>,
@@ -1720,8 +1735,12 @@ fn draw_holes(
     visible: [f32; 4],
     lifted: Option<u32>,
     flat: bool,
+    white: bool,
 ) {
-    let hole_color = if flat {
+    // A hole goes through the board: off-board white when that is shown.
+    let hole_color = if white {
+        OFF_BOARD
+    } else if flat {
         Color32::BLACK
     } else {
         Color32::from_rgb(58, 54, 46)

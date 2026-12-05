@@ -563,6 +563,36 @@ pub(crate) fn parse_pad(blocks: &[&[u8]], layers: &LayerMap) -> Option<Pad> {
     let at = point(b, 13)?;
     let (size_x, size_y) = (len_at(b, 21)?, len_at(b, 25)?);
     let rotation_deg = f64_at(b, 52).filter(|r| r.is_finite()).unwrap_or(0.0);
+    // "Remove unused pads": one flag per layer id from byte 596 of the
+    // extended block (top first), as vias keep them from 209. A removed
+    // land leaves only the hole on that layer.
+    if layer == LayerRef::AllCopper {
+        let extra = blocks.get(5).copied().unwrap_or(&[]);
+        let copper: Vec<(u8, u8)> = (0..32u8)
+            .filter_map(|i| layers.id_of(i).map(|id| (i, id)))
+            .collect();
+        let gone: Vec<u8> = copper
+            .iter()
+            .filter(|(_, id)| extra.get(596 + *id as usize - 1) == Some(&1))
+            .map(|(i, _)| *i)
+            .collect();
+        if extra.len() >= 628 && !gone.is_empty() {
+            if stack.is_empty() {
+                stack = copper
+                    .iter()
+                    .map(|&(i, _)| Land {
+                        layer: i,
+                        shape,
+                        size_x,
+                        size_y,
+                        rotation_deg,
+                        outline: Vec::new(),
+                    })
+                    .collect();
+            }
+            stack.retain(|l| !gone.contains(&l.layer));
+        }
+    }
     // Rounded rectangles: the extended block's alternate shape 9, with the
     // corner radius as a percentage of half the short side.
     let mut outline = Vec::new();

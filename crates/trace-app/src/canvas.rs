@@ -1065,7 +1065,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
 
     let lifted_part = moving.map(|m| m.index as u32);
-    draw_holes(&mut shapes, scene, &view, visible, lifted_part, allegro);
+    let mut holes = Vec::new();
+    draw_holes(&mut holes, scene, &view, visible, lifted_part, allegro);
     if let Some(m) = moving {
         // The moving part's holes, where it goes.
         let t = m.transform(&scene.board);
@@ -1081,9 +1082,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ));
         }
     }
+    let mut labels = Vec::new();
     draw_labels(
         ui,
-        &mut shapes,
+        &mut labels,
         scene,
         &view,
         visible,
@@ -1401,6 +1403,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         ));
     }
     painter.extend(shapes);
+    painter.extend(holes);
+    painter.extend(labels);
     app.overlays.legend(ui, rect);
     if let Some(ring) = shape_ring {
         app.add_shape(ring);
@@ -1702,6 +1706,27 @@ fn draw_holes(
         let (x, y) = (at.x.mil() as f32, at.y.mil() as f32);
         if !overlaps([x - r, y - r, x + r, y + r], visible) {
             continue;
+        }
+        // A slot: a hole drawn as a capsule, its length along its turn.
+        // (Holes are painted after the copper and overlays, as Altium
+        // shows them, and the pad names over them.)
+        if let Source::Pad(pi) = p.source {
+            let f = &g.pads[pi].fab;
+            if f.slot.0 > hole.0 {
+                let half = (f.slot.mil() as f32 - 2.0 * r) / 2.0;
+                let (s, c) = (f.slot_deg as f32).to_radians().sin_cos();
+                // One convex outline: two half circles joined.
+                let mut pts = Vec::with_capacity(34);
+                for (end, from) in [(half, -90.0f32), (-half, 90.0)] {
+                    let (ex, ey) = (x + end * c, y + end * s);
+                    for k in 0..=16 {
+                        let t = (from + 180.0 * k as f32 / 16.0).to_radians() + s.atan2(c);
+                        pts.push(view.to_screen(ex + r * t.cos(), ey + r * t.sin()));
+                    }
+                }
+                shapes.push(Shape::convex_polygon(pts, hole_color, Stroke::NONE));
+                continue;
+            }
         }
         // The plated wall catches the light round the rim; the bore gets
         // darker towards the bottom.

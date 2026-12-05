@@ -500,6 +500,28 @@ fn push_polygon(
 ) {
     let pos = poly.positions();
     let nor = poly.normals();
+    // A mesh made here without normals (a spline grid, a thread's band)
+    // gets each corner's from the triangles round it, so it shades smooth.
+    let smooth: Vec<[f64; 3]> = if nor.is_empty() {
+        let mut acc = vec![[0.0f64; 3]; pos.len()];
+        for tri in poly.faces().triangle_iter() {
+            let (a, b, c) = (pos[tri[0].pos], pos[tri[1].pos], pos[tri[2].pos]);
+            let (u, w) = (b - a, c - a);
+            let n = [
+                u[1] * w[2] - u[2] * w[1],
+                u[2] * w[0] - u[0] * w[2],
+                u[0] * w[1] - u[1] * w[0],
+            ];
+            for v in tri.iter() {
+                for k in 0..3 {
+                    acc[v.pos][k] += n[k];
+                }
+            }
+        }
+        acc
+    } else {
+        Vec::new()
+    };
     for tri in poly.faces().triangle_iter() {
         let inside = tri.iter().all(|v| {
             let q = pos[v.pos];
@@ -530,7 +552,20 @@ fn push_polygon(
             let n: [f64; 3] = v
                 .nor
                 .and_then(|i| nor.get(i))
-                .map_or(flat, |n| [n[0], n[1], n[2]]);
+                .map(|n| [n[0], n[1], n[2]])
+                .or_else(|| {
+                    // Smooth only where the corner's normal is near the
+                    // face's own: sharp edges stay sharp.
+                    let m = smooth.get(v.pos)?;
+                    let (lm, lf) = (
+                        (m[0] * m[0] + m[1] * m[1] + m[2] * m[2]).sqrt(),
+                        (flat[0] * flat[0] + flat[1] * flat[1] + flat[2] * flat[2]).sqrt(),
+                    );
+                    let cos =
+                        (m[0] * flat[0] + m[1] * flat[1] + m[2] * flat[2]) / (lm * lf).max(1e-30);
+                    (cos > 0.8).then_some(*m)
+                })
+                .unwrap_or(flat);
             let q = t.apply(p[k]);
             out.positions.push([
                 (q[0] * scale) as f32,

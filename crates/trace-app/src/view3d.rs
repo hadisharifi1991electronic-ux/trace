@@ -118,6 +118,21 @@ const INK_GLOSS: u8 = 40;
 const BODY_GLOSS: u8 = 70;
 const MATTE: u8 = 0;
 
+/// A model's faces coloured as metal (gold plating, nickel, steel, tin)
+/// shine as metal; the rest as moulded plastic.
+fn model_shine(c: [u8; 3]) -> u8 {
+    let (r, g, b) = (c[0] as i32, c[1] as i32, c[2] as i32);
+    let hi = r.max(g).max(b);
+    let lo = r.min(g).min(b);
+    let gold = r > 150 && r >= g && g > b && r - b > 60 && g - b > 25;
+    let silver = hi - lo < 28 && hi > 140;
+    if gold || silver {
+        METAL
+    } else {
+        40
+    }
+}
+
 /// Gold finish on bare pads, above their copper, mm.
 const Z_FINISH: f32 = 0.004;
 /// Silkscreen above the outer copper, mm.
@@ -1150,8 +1165,33 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
         let raised = extruded(&mut bld, scene, t);
         // A board that brings its own bodies (Altium) shows only those, as
         // Altium does; others get boxes guessed from the pads.
+        // A part whose model could not be read gets a guessed box, once
+        // the models are in; parts the file gives no body stay bare.
         let guessed = if scene.board.geometry.bodies.is_empty() {
             bodies(&mut bld, scene, t, &placed)
+        } else if models.len() == scene.board.geometry.models.len() {
+            let g = &scene.board.geometry;
+            let shown: std::collections::HashSet<u32> = g
+                .bodies
+                .iter()
+                .filter(|b| b.extruded.is_some())
+                .filter_map(|b| b.component)
+                .chain(placed.iter().copied())
+                .collect();
+            let lost: std::collections::HashSet<u32> = g
+                .bodies
+                .iter()
+                .filter(|b| {
+                    b.extruded.is_none()
+                        && models.get(b.model as usize).is_some_and(|m| m.is_none())
+                })
+                .filter_map(|b| b.component)
+                .filter(|c| !shown.contains(c))
+                .collect();
+            let skip: std::collections::HashSet<u32> = (0..scene.board.components.len() as u32)
+                .filter(|c| !lost.contains(c))
+                .collect();
+            bodies(&mut bld, scene, t, &skip)
         } else {
             0
         };
@@ -1615,7 +1655,7 @@ fn place_models(
             let c = mesh.colors[k];
             bld.m.verts.push(Vert {
                 p: [wp[0] as f32 + x, wp[1] as f32 + y, (wp[2] + z0) as f32],
-                c: [c[0], c[1], c[2], 40],
+                c: [c[0], c[1], c[2], model_shine(c)],
                 n: [q(wn[0]), q(wn[1]), q(wn[2]), 0],
             });
         }
@@ -2170,24 +2210,31 @@ fn start_loader(models: &[trace_core::Model3d]) -> Arc<Loader> {
     let slots: Arc<Mutex<Vec<Option<Arc<trace_step::Mesh>>>>> =
         Arc::new(Mutex::new(vec![None; steps.len()]));
     let next = Arc::new(AtomicUsize::new(0));
+    // Small models first: a large one meshing slowly then holds up none
+    // of the small parts.
+    let mut order: Vec<usize> = (0..steps.len()).collect();
+    order.sort_by_key(|&i| steps[i].len());
+    let order = Arc::new(order);
     let workers = std::thread::available_parallelism()
         .map_or(2, |n| n.get())
         .clamp(1, 6);
     let finished = Arc::new(AtomicUsize::new(0));
     for _ in 0..workers {
-        let (steps, slots, next, l, finished) = (
+        let (steps, slots, next, l, finished, order) = (
             steps.clone(),
             slots.clone(),
             next.clone(),
             loader.clone(),
             finished.clone(),
+            order.clone(),
         );
         std::thread::spawn(move || {
             loop {
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                let Some(step) = steps.get(i).cloned() else {
+                let k = next.fetch_add(1, Ordering::Relaxed);
+                let Some(&i) = order.get(k) else {
                     break;
                 };
+                let step = steps[i].clone();
                 // A model the reader chokes on must not hold up the others.
                 let (tx, rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || {
@@ -2197,7 +2244,7 @@ fn start_loader(models: &[trace_core::Model3d]) -> Arc<Loader> {
                     let _ = tx.send(r);
                 });
                 let mesh = rx
-                    .recv_timeout(std::time::Duration::from_secs(30))
+                    .recv_timeout(std::time::Duration::from_secs(120))
                     .ok()
                     .flatten();
                 if let Ok(mut s) = slots.lock() {

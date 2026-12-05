@@ -1954,10 +1954,53 @@ impl App {
             .center_on(c, (self.view.scale * k).clamp(0.002, 50.0));
     }
 
-    /// The Active Bar floating over the top of the board: the tools.
+    /// The Active Bar floating over the top of the board, as Altium's: one
+    /// button per group of tools, each with its drop-down (the small
+    /// triangle, or a right-click).
     fn active_bar(&mut self, ctx: &egui::Context) {
-        use toolbar::{button, divider, Icon};
+        use crate::router::TuneMode;
+        use toolbar::{divider, group, Icon};
+        use trace_core::select::Align;
+        use trace_core::shape::Kind;
+        #[derive(Clone, Copy)]
+        enum Act {
+            Tool(Tool),
+            Filter,
+            Similar,
+            All,
+            Clear,
+            Rotate(f64),
+            Delete,
+            Align(Align),
+            Command(&'static str),
+            Pairs(bool),
+            Tune(TuneMode),
+            Via,
+            Unroute,
+            Stitch,
+            Teardrops,
+            Tests,
+            Autoroute,
+            Fanout,
+            Shape(Kind),
+            ShapeEdit,
+            Mode3d,
+            Clear3d,
+            Area3d,
+        }
+        let mut act: Option<Act> = None;
         let rect = self.view.rect;
+        let t = self.tool;
+        let pairs = self.router.pairs;
+        let routing = self.router.active.is_some();
+        let any = !self.edit.sel.is_empty();
+        let net = self.selected.is_some();
+        let shape_kind = self.shape.kind;
+        let mi = |ui: &mut egui::Ui, act: &mut Option<Act>, on: bool, label: &str, a: Act| {
+            if ui.add_enabled(on, egui::Button::new(label)).clicked() {
+                *act = Some(a);
+            }
+        };
         egui::Area::new(egui::Id::new("active_bar"))
             .order(egui::Order::Middle)
             .pivot(egui::Align2::CENTER_TOP)
@@ -1977,119 +2020,186 @@ impl App {
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
-                            let t = self.tool;
-                            if button(
-                                ui,
-                                Icon::Select,
-                                t == Tool::Select,
-                                true,
-                                "Select: click copper to select its net",
-                            )
-                            .clicked()
-                            {
-                                self.set_tool(Tool::Select);
-                            }
-                            if button(
-                                ui,
-                                Icon::Measure,
-                                t == Tool::Measure,
-                                true,
-                                "Measure distance (M)",
-                            )
-                            .clicked()
-                            {
-                                self.set_tool(Tool::Measure);
-                            }
-                            if button(ui, Icon::Text, t == Tool::Text, true, "Place text").clicked()
-                            {
-                                self.set_tool(Tool::Text);
-                            }
-                            if button(
-                                ui,
-                                Icon::Dimension,
-                                t == Tool::Dimension,
-                                true,
-                                "Place a linear dimension",
-                            )
-                            .clicked()
-                            {
-                                self.set_tool(Tool::Dimension);
-                            }
-                            if button(
-                                ui,
-                                Icon::Shape,
-                                t == Tool::Shape,
-                                true,
-                                "Draw and edit shapes: pours, copper regions, keepouts, cutouts, the board outline",
-                            )
-                            .clicked()
-                            {
-                                self.set_tool(Tool::Shape);
+                            let a = &mut act;
+                            // 1. Selection filter.
+                            if group(ui, Icon::Filter, false, true, "Selection filter: select by a query (PCB Filter)", |ui| {
+                                mi(ui, a, true, "PCB Filter (query)…", Act::Filter);
+                                mi(ui, a, true, "Find Similar Objects…", Act::Similar);
+                            }) {
+                                *a = Some(Act::Filter);
                             }
                             divider(ui);
-                            let pairs = self.router.pairs;
-                            if button(
-                                ui,
-                                Icon::Route,
-                                t == Tool::Route && !pairs,
-                                true,
-                                "Interactive routing, one track (X)",
-                            )
-                            .clicked()
-                            {
-                                self.set_tool(Tool::Route);
-                                self.router.pairs = false;
+                            // 2. Select.
+                            if group(ui, Icon::Select, t == Tool::Select, true, "Select: click copper to select its net, drag a box to select inside it", |ui| {
+                                mi(ui, a, true, "Select (box, click)", Act::Tool(Tool::Select));
+                                mi(ui, a, true, "Select all", Act::All);
+                                mi(ui, a, true, "Find Similar Objects…", Act::Similar);
+                                mi(ui, a, any, "Clear selection", Act::Clear);
+                            }) {
+                                *a = Some(Act::Tool(Tool::Select));
                             }
-                            if button(
-                                ui,
-                                Icon::Pair,
-                                t == Tool::Route && pairs,
-                                true,
-                                "Differential pair routing: both nets of a pair together",
-                            )
-                            .clicked()
-                            {
-                                self.set_tool(Tool::Route);
-                                self.router.pairs = true;
+                            // 3. Move.
+                            if group(ui, Icon::Move, false, true, "Move: drag the selection with the Select tool; rotate it", |ui| {
+                                mi(ui, a, true, "Drag to move (Select tool)", Act::Tool(Tool::Select));
+                                mi(ui, a, any, "Rotate selection 90°", Act::Rotate(90.0));
+                                mi(ui, a, any, "Rotate selection −90°", Act::Rotate(-90.0));
+                                mi(ui, a, any, "Delete selection", Act::Delete);
+                            }) {
+                                *a = Some(if any { Act::Rotate(90.0) } else { Act::Tool(Tool::Select) });
                             }
-                            if button(
-                                ui,
-                                Icon::Tune,
-                                t == Tool::Tune,
-                                true,
-                                "Length tuning: meanders to the target length (T)",
-                            )
-                            .clicked()
-                            {
-                                self.set_tool(Tool::Tune);
+                            // 4. Align.
+                            if group(ui, Icon::Align, false, any, "Align the selected parts", |ui| {
+                                for (k, how) in Align::ALL.into_iter().enumerate() {
+                                    if k == 4 || k == 6 {
+                                        ui.separator();
+                                    }
+                                    mi(ui, a, any, how.label(), Act::Align(how));
+                                }
+                            }) {
+                                *a = Some(Act::Align(Align::Left));
                             }
                             divider(ui);
-                            let routing = self.router.active.is_some();
-                            if button(
-                                ui,
-                                Icon::Via,
-                                false,
-                                routing,
-                                "Place a via and carry on one layer down (V; Shift+V up)",
-                            )
-                            .clicked()
-                            {
-                                self.place_via(false);
+                            // 5. Place component.
+                            if group(ui, Icon::Component, false, true, "Place a component from a footprint library", |ui| {
+                                mi(ui, a, true, "Component from a footprint library…", Act::Command("Component from a footprint library"));
+                                mi(ui, a, true, "Test points…", Act::Tests);
+                            }) {
+                                *a = Some(Act::Command("Component from a footprint library"));
                             }
-                            if button(
-                                ui,
-                                Icon::Unroute,
-                                false,
-                                self.selected.is_some() && !routing,
-                                "Unroute the selected net (Shift+Delete)",
-                            )
-                            .clicked()
-                            {
-                                self.unroute_selected();
+                            // 6. Route.
+                            if group(ui, Icon::Route, t == Tool::Route, true, "Interactive routing (X)", |ui| {
+                                mi(ui, a, true, "Interactive routing", Act::Pairs(false));
+                                mi(ui, a, true, "Interactive differential pair routing", Act::Pairs(true));
+                                ui.separator();
+                                mi(ui, a, true, "Auto route…", Act::Autoroute);
+                                mi(ui, a, true, "Fanout…", Act::Fanout);
+                                mi(ui, a, true, "Gloss and teardrops…", Act::Teardrops);
+                                ui.separator();
+                                mi(ui, a, net && !routing, "Unroute selected net", Act::Unroute);
+                            }) {
+                                *a = Some(Act::Pairs(pairs));
+                            }
+                            // 7. Tune.
+                            if group(ui, Icon::Tune, t == Tool::Tune, true, "Length tuning: meanders to the target length (T)", |ui| {
+                                mi(ui, a, true, "Interactive length tuning", Act::Tune(TuneMode::Single));
+                                mi(ui, a, true, "Interactive diff pair length tuning", Act::Tune(TuneMode::Pair));
+                                mi(ui, a, true, "Interactive diff pair phase tuning", Act::Tune(TuneMode::Phase));
+                            }) {
+                                *a = Some(Act::Tune(TuneMode::Single));
+                            }
+                            // 8. Pad and via.
+                            if group(ui, Icon::Via, false, true, "Via: while routing, a via and on one layer down (V; Shift+V up)", |ui| {
+                                mi(ui, a, routing, "Via (while routing)", Act::Via);
+                                mi(ui, a, true, "Via stitching and fences…", Act::Stitch);
+                                mi(ui, a, true, "Teardrops…", Act::Teardrops);
+                            }) {
+                                *a = Some(if routing { Act::Via } else { Act::Stitch });
+                            }
+                            divider(ui);
+                            // 9. Fill, polygon pour, region.
+                            let shape_on = t == Tool::Shape;
+                            if group(ui, Icon::Fill, shape_on && matches!(shape_kind, Kind::Pour | Kind::Region), true, "Polygon pour, solid region, cutout, board outline", |ui| {
+                                mi(ui, a, true, "Polygon pour", Act::Shape(Kind::Pour));
+                                mi(ui, a, true, "Solid region (fill)", Act::Shape(Kind::Region));
+                                mi(ui, a, true, "Polygon pour cutout", Act::Shape(Kind::Cutout));
+                                mi(ui, a, true, "Board outline", Act::Shape(Kind::Outline));
+                            }) {
+                                *a = Some(Act::Shape(Kind::Pour));
+                            }
+                            // 10. Keepout.
+                            if group(ui, Icon::Keepout, shape_on && shape_kind == Kind::Keepout, true, "Keepout: no copper, tracks or vias inside", |ui| {
+                                mi(ui, a, true, "Keepout region", Act::Shape(Kind::Keepout));
+                            }) {
+                                *a = Some(Act::Shape(Kind::Keepout));
+                            }
+                            // 11. Edit shapes.
+                            if group(ui, Icon::Shape, false, true, "Edit shapes: drag corners and edges of pours, regions, keepouts", |ui| {
+                                mi(ui, a, true, "Edit shapes", Act::ShapeEdit);
+                            }) {
+                                *a = Some(Act::ShapeEdit);
+                            }
+                            divider(ui);
+                            // 12. Dimension.
+                            if group(ui, Icon::Dimension, t == Tool::Dimension, true, "Place a linear dimension", |ui| {
+                                mi(ui, a, true, "Linear dimension", Act::Tool(Tool::Dimension));
+                                mi(ui, a, true, "Measure distance", Act::Tool(Tool::Measure));
+                            }) {
+                                *a = Some(Act::Tool(Tool::Dimension));
+                            }
+                            // 13. String.
+                            if group(ui, Icon::Text, t == Tool::Text, true, "Place a string (text)", |ui| {
+                                mi(ui, a, true, "String", Act::Tool(Tool::Text));
+                            }) {
+                                *a = Some(Act::Tool(Tool::Text));
+                            }
+                            // 14. Measure and bond wires.
+                            if group(ui, Icon::Measure, matches!(t, Tool::Measure | Tool::Bond), true, "Measure distance (M)", |ui| {
+                                mi(ui, a, true, "Measure distance", Act::Tool(Tool::Measure));
+                                mi(ui, a, true, "Bond wire", Act::Tool(Tool::Bond));
+                            }) {
+                                *a = Some(Act::Tool(Tool::Measure));
+                            }
+                            // 15. 3D.
+                            if group(ui, Icon::Body3d, false, true, "3D layout: the assembled board with its part bodies (3)", |ui| {
+                                mi(ui, a, true, "3D layout", Act::Mode3d);
+                                mi(ui, a, true, "3D model of an area…", Act::Area3d);
+                                mi(ui, a, true, "3D clearance…", Act::Clear3d);
+                            }) {
+                                *a = Some(Act::Mode3d);
                             }
                         });
                     });
             });
+        let Some(act) = act else { return };
+        match act {
+            Act::Tool(tool) => self.set_tool(tool),
+            Act::Filter => self.studio.show(crate::studio::Pane::Filter),
+            Act::Similar => self.find_similar(),
+            Act::All => self.select_all(),
+            Act::Clear => self.edit.sel.clear(),
+            Act::Rotate(d) => self.rotate_sel(d),
+            Act::Delete => self.delete_sel(),
+            Act::Align(how) => self.align_sel(how),
+            Act::Command(c) => self.run_command(c),
+            Act::Pairs(p) => {
+                self.set_tool(Tool::Route);
+                self.router.pairs = p;
+            }
+            Act::Tune(m) => {
+                self.router.tune.mode = m;
+                self.set_tool(Tool::Tune);
+            }
+            Act::Via => self.place_via(false),
+            Act::Unroute => self.unroute_selected(),
+            Act::Stitch => self.stitch.open = true,
+            Act::Teardrops => self.tidy.open = true,
+            Act::Tests => self.tests.open = true,
+            Act::Autoroute => self.autoroute.open = true,
+            Act::Fanout => self.fan.open = true,
+            Act::Shape(k) => {
+                self.shape.kind = k;
+                self.shape.mode = shapetool::Mode::Draw;
+                self.set_tool(Tool::Shape);
+            }
+            Act::ShapeEdit => {
+                self.shape.mode = shapetool::Mode::Edit;
+                self.set_tool(Tool::Shape);
+            }
+            Act::Mode3d => {
+                self.go_board();
+                self.mode3d = true;
+            }
+            Act::Area3d => {
+                self.go_board();
+                self.mode3d = false;
+                self.box3d = true;
+                self.message = Some((
+                    "Drag a box over the area to see in 3D (Escape cancels).".into(),
+                    false,
+                ));
+            }
+            Act::Clear3d => self.clear3d.open = true,
+        }
     }
 
     /// Layer tabs under the board, as in Altium: click a copper tab to make

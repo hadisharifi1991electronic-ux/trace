@@ -24,14 +24,19 @@ pub enum Icon {
     Select,
     Measure,
     Route,
-    Pair,
     Tune,
     Via,
-    Unroute,
     Text,
     Dimension,
     Shape,
     Home,
+    Filter,
+    Move,
+    Align,
+    Component,
+    Fill,
+    Keepout,
+    Body3d,
 }
 
 const RED: Color32 = Color32::from_rgb(236, 84, 84);
@@ -394,11 +399,6 @@ pub fn draw(p: &egui::Painter, icon: Icon, r: Rect, fg: Color32, enabled: bool) 
             p.circle_filled(at(0.1, 0.88), w * 0.12, tint(GOLD));
             p.circle_filled(at(0.88, 0.1), w * 0.12, tint(GOLD));
         }
-        Icon::Pair => {
-            let st = Stroke::new(w * 0.11, tint(RED));
-            line(&[(0.0, 0.72), (0.34, 0.72), (0.72, 0.34), (0.72, 0.0)], st);
-            line(&[(0.0, 1.0), (0.46, 1.0), (1.0, 0.46), (1.0, 0.0)], st);
-        }
         Icon::Tune => {
             let st = Stroke::new(w * 0.11, tint(GOLD));
             line(
@@ -421,11 +421,6 @@ pub fn draw(p: &egui::Painter, icon: Icon, r: Rect, fg: Color32, enabled: bool) 
             p.circle_filled(at(0.5, 0.5), w * 0.46, tint(GOLD));
             p.circle_filled(at(0.5, 0.5), w * 0.2, Color32::from_gray(25));
         }
-        Icon::Unroute => {
-            line(&[(0.0, 0.5), (1.0, 0.5)], Stroke::new(w * 0.14, tint(RED)));
-            line(&[(0.2, 0.15), (0.8, 0.85)], s(2.5, fg));
-            line(&[(0.8, 0.15), (0.2, 0.85)], s(2.5, fg));
-        }
         Icon::Home => {
             poly(
                 &[(0.5, 0.06), (0.97, 0.5), (0.03, 0.5)],
@@ -441,6 +436,91 @@ pub fn draw(p: &egui::Painter, icon: Icon, r: Rect, fg: Color32, enabled: bool) 
                 &[(0.42, 0.62), (0.58, 0.62), (0.58, 0.94), (0.42, 0.94)],
                 tint(Color32::from_rgb(20, 40, 60)),
                 Stroke::NONE,
+            );
+        }
+        Icon::Filter => {
+            poly(
+                &[(0.05, 0.1), (0.95, 0.1), (0.6, 0.5), (0.4, 0.5)],
+                tint(BLUE).gamma_multiply(0.6),
+                s(1.2, fg),
+            );
+            poly(
+                &[(0.4, 0.5), (0.6, 0.5), (0.6, 0.85), (0.4, 0.95)],
+                tint(BLUE).gamma_multiply(0.6),
+                s(1.2, fg),
+            );
+        }
+        Icon::Move => {
+            let st = s(1.6, fg);
+            line(&[(0.5, 0.05), (0.5, 0.95)], st);
+            line(&[(0.05, 0.5), (0.95, 0.5)], st);
+            for (a, b, c) in [
+                ((0.5, 0.0), (0.36, 0.16), (0.64, 0.16)),
+                ((0.5, 1.0), (0.36, 0.84), (0.64, 0.84)),
+                ((0.0, 0.5), (0.16, 0.36), (0.16, 0.64)),
+                ((1.0, 0.5), (0.84, 0.36), (0.84, 0.64)),
+            ] {
+                poly(&[a, b, c], fg, Stroke::NONE);
+            }
+        }
+        Icon::Align => {
+            line(&[(0.08, 0.0), (0.08, 1.0)], s(1.6, tint(RED)));
+            poly(
+                &[(0.15, 0.12), (0.9, 0.12), (0.9, 0.4), (0.15, 0.4)],
+                fg,
+                Stroke::NONE,
+            );
+            poly(
+                &[(0.15, 0.58), (0.6, 0.58), (0.6, 0.86), (0.15, 0.86)],
+                fg,
+                Stroke::NONE,
+            );
+        }
+        Icon::Component => {
+            poly(
+                &[(0.22, 0.12), (0.78, 0.12), (0.78, 0.88), (0.22, 0.88)],
+                Color32::from_gray(40),
+                s(1.2, fg),
+            );
+            for k in 0..4 {
+                let y = 0.2 + k as f32 * 0.2;
+                line(&[(0.0, y), (0.22, y)], s(1.6, tint(GOLD)));
+                line(&[(0.78, y), (1.0, y)], s(1.6, tint(GOLD)));
+            }
+        }
+        Icon::Fill => {
+            poly(
+                &[(0.05, 0.2), (0.95, 0.2), (0.95, 0.8), (0.05, 0.8)],
+                tint(RED).gamma_multiply(0.8),
+                s(1.2, fg),
+            );
+        }
+        Icon::Keepout => {
+            poly(
+                &[(0.05, 0.1), (0.95, 0.1), (0.95, 0.9), (0.05, 0.9)],
+                Color32::TRANSPARENT,
+                s(1.8, tint(Color32::from_rgb(236, 64, 196))),
+            );
+            line(
+                &[(0.2, 0.25), (0.8, 0.75)],
+                s(1.4, tint(Color32::from_rgb(236, 64, 196))),
+            );
+        }
+        Icon::Body3d => {
+            poly(
+                &[(0.1, 0.35), (0.6, 0.35), (0.6, 0.95), (0.1, 0.95)],
+                tint(BLUE).gamma_multiply(0.5),
+                s(1.2, fg),
+            );
+            poly(
+                &[(0.1, 0.35), (0.4, 0.05), (0.9, 0.05), (0.6, 0.35)],
+                tint(BLUE).gamma_multiply(0.8),
+                s(1.2, fg),
+            );
+            poly(
+                &[(0.6, 0.35), (0.9, 0.05), (0.9, 0.65), (0.6, 0.95)],
+                tint(BLUE).gamma_multiply(0.3),
+                s(1.2, fg),
             );
         }
     }
@@ -549,4 +629,56 @@ pub fn text_toggle(ui: &mut egui::Ui, text: &str, on: bool, tip: &str) -> egui::
         },
     );
     resp.on_hover_text(tip)
+}
+
+/// An Active Bar group: its icon runs its last-used command, the small
+/// triangle in its corner (or a right-click) opens its drop-down.
+pub fn group(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    on: bool,
+    enabled: bool,
+    tip: &str,
+    menu: impl FnOnce(&mut egui::Ui),
+) -> bool {
+    let resp = button(ui, icon, on, enabled, tip);
+    let r = resp.rect;
+    let corner = Rect::from_min_max(
+        Pos2::new(r.right() - 9.0, r.bottom() - 9.0),
+        r.right_bottom(),
+    );
+    let p = ui.painter();
+    let c = if enabled {
+        Color32::from_gray(200)
+    } else {
+        Color32::from_gray(90)
+    };
+    p.add(Shape::convex_polygon(
+        vec![
+            Pos2::new(r.right() - 1.0, r.bottom() - 7.0),
+            Pos2::new(r.right() - 1.0, r.bottom() - 1.0),
+            Pos2::new(r.right() - 7.0, r.bottom() - 1.0),
+        ],
+        c,
+        Stroke::NONE,
+    ));
+    let id = resp.id.with("menu");
+    let in_corner = resp
+        .interact_pointer_pos()
+        .is_some_and(|q| corner.expand(2.0).contains(q));
+    let open_menu = resp.secondary_clicked() || (resp.clicked() && in_corner);
+    if open_menu {
+        ui.memory_mut(|m| m.toggle_popup(id));
+    }
+    egui::popup::popup_below_widget(
+        ui,
+        id,
+        &resp,
+        egui::PopupCloseBehavior::CloseOnClick,
+        |ui| {
+            ui.set_min_width(220.0);
+            menu(ui);
+        },
+    );
+    resp.clicked() && !in_corner
 }

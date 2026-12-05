@@ -3,6 +3,12 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
+## Unreleased
+
+- **Off the board is white**: everything outside the board's edge, and
+  inside board cutouts, is shaded white, so the board shape stands out as
+  soon as it is set (Options pane: Off board, on by default).
+
 ## 0.120.6 (2026-12-05)
 
 - **Click the board's edge to edit it**: with Select, a click on the

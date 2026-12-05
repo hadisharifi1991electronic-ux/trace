@@ -379,6 +379,10 @@ impl App {
             ui.label("Grid dots");
             ui.checkbox(&mut self.grid_dots, "F10");
             ui.end_row();
+            ui.label("Off board");
+            ui.checkbox(&mut self.off_board, "white")
+                .on_hover_text("Shade everything outside the board's edge, and its cutouts, white");
+            ui.end_row();
         });
         if !matches!(self.tool, Tool::Route) {
             ui.label(

@@ -772,6 +772,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if allegro && app.grid_dots {
         crate::allegro::draw_grid(&mut shapes, &view, rect, 25.0);
     }
+    // Off the board: white, so the board's edge and cutouts stand out.
+    if allegro && app.off_board && !scene.off_tris.is_empty() {
+        let mut mesh = egui::Mesh::default();
+        let white = Color32::from_rgb(236, 236, 236);
+        for v in &scene.off_verts {
+            mesh.colored_vertex(view.to_screen(v[0], v[1]), white);
+        }
+        mesh.indices.extend_from_slice(&scene.off_tris);
+        shapes.push(Shape::mesh(mesh));
+    }
     if !scene.body_tris.is_empty() && !allegro {
         for (off, color) in [
             (5.0, Color32::from_black_alpha(90)),

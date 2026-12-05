@@ -192,6 +192,8 @@ pub struct App {
     allegro_docked: bool,
     /// Grid dots on the board (F10 in the Allegro look).
     grid_dots: bool,
+    /// Shade what is off the board (Allegro look) white.
+    off_board: bool,
     /// The command line (Allegro look): what is typed, and a point it
     /// picks as if clicked there.
     cmd: allegro::Cmd,
@@ -322,6 +324,7 @@ impl App {
             menu_at: None,
             find: scene::Find::default(),
             grid_dots: true,
+            off_board: true,
             vis: scene::Vis::default(),
             allegro_docked: false,
             cmd: allegro::Cmd::default(),

@@ -230,6 +230,10 @@ pub struct Scene {
     /// The board body (outline less milled slots), triangulated.
     pub body_verts: Vec<[f32; 2]>,
     pub body_tris: Vec<u32>,
+    /// Everything off the board (round the outline, and its cutouts),
+    /// triangulated: shaded as Altium shades what is not board.
+    pub off_verts: Vec<[f32; 2]>,
+    pub off_tris: Vec<u32>,
     /// How each file was read, for boards rebuilt from Gerber or ODB++.
     pub import: Option<ImportInfo>,
     /// What clicks pick (set from the app's Find panel each frame).
@@ -592,6 +596,17 @@ impl Scene {
 
         let (fills, fill_verts, fill_tris) = triangulate(&board, &slot);
         let (body_verts, body_tris) = tessellate(std::iter::once(&outline).chain(slots.iter()));
+        let (off_verts, off_tris) = if outline.len() >= 3 {
+            let far = 1.0e6_f32;
+            let round = vec![[-far, -far], [far, -far], [far, far], [-far, far]];
+            tessellate(
+                std::iter::once(&round)
+                    .chain(std::iter::once(&outline))
+                    .chain(slots.iter()),
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let rooms = trace_core::drc::rooms(&board)
             .into_iter()
             .map(|(n, r)| (n, r.iter().map(|p| [p[0] as f32, p[1] as f32]).collect()))
@@ -605,6 +620,8 @@ impl Scene {
             fill_tris,
             body_verts,
             body_tris,
+            off_verts,
+            off_tris,
             import: None,
             find: Find::default(),
             vis: Vis::default(),

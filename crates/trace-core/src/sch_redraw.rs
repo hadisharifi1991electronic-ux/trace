@@ -331,6 +331,23 @@ impl Ctx {
                         Xf::MirrorY(at[1])
                     });
                 }
+            } else if kind == TagKind::Power && dir[1] < 0.0 && !self.gnd(g) {
+                // A rail's arrow or bar under a part points down, away
+                // from it, its name below.
+                let ys: Vec<f64> = tp
+                    .shapes
+                    .iter()
+                    .flat_map(|s| match &s.geom {
+                        SchGeom::Line(v) | SchGeom::Poly(v) => v.iter().map(|p| p[1]).collect(),
+                        SchGeom::Rect { min, max, .. } => vec![min[1], max[1]],
+                        SchGeom::Arc { c, .. } => vec![c[1]],
+                    })
+                    .collect();
+                let mid = ys.iter().sum::<f64>() / ys.len().max(1) as f64;
+                let up = !ys.is_empty() && mid > tp.tag.at[0][1] + 1.0;
+                if up {
+                    xfs.push(Xf::MirrorY(at[1]));
+                }
             }
             let mut tag = tp.tag.clone();
             for x in &xfs {
@@ -629,10 +646,10 @@ impl Ctx {
                 } else {
                     self.grow(d, g, at, [s, 0.0], 1, false, 0)
                 };
-                // Only a circuit that hangs parts down is in the way.
-                if self.hung > hung {
-                    done.push((at[1], reach));
-                }
+                // Parts hung from the pins above come down over this
+                // pin's circuit, its labels and ports too.
+                let _ = hung;
+                done.push((at[1], reach));
             }
             self.big = save_big;
         }
@@ -1214,8 +1231,131 @@ fn redraw_in(d: &mut Drawing) -> Result<usize, String> {
         d.xf_sel_mode(&sel, Xf::Shift([x - mn[0], y - row_h - gap - mx[1]]), false);
         x += mx[0] - mn[0] + 400.0;
     }
+    ease_labels(d);
     d.connect();
     Ok(n)
+}
+
+/// A text's box (min x, min y, max x, max y), unrotated texts only.
+fn text_box(t: &SchText) -> Option<[f64; 4]> {
+    if t.rot % 2 != 0 || t.text.is_empty() {
+        return None;
+    }
+    let w = t.text.chars().count() as f64 * 0.6 * t.size;
+    let h = t.size;
+    let x0 = t.at[0] - w * (t.just % 3) as f64 / 2.0;
+    let y0 = t.at[1] - h * (t.just / 3) as f64 / 2.0;
+    Some([x0, y0, x0 + w, y0 + h])
+}
+
+fn hits(a: &[f64; 4], b: &[f64; 4]) -> bool {
+    a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+}
+
+/// Net labels whose names run into another text, a port or a part slide
+/// along their own wire to the nearest free place, if there is one.
+fn ease_labels(d: &mut Drawing) {
+    let mut boxes: Vec<(Option<usize>, [f64; 4])> = Vec::new();
+    for (i, t) in d.texts.iter().enumerate() {
+        if let Some(b) = text_box(t) {
+            boxes.push((Some(i), b));
+        }
+    }
+    for s in &d.shapes {
+        if s.tag.is_none() {
+            continue;
+        }
+        let pts: Vec<Pt> = match &s.geom {
+            SchGeom::Line(v) | SchGeom::Poly(v) => v.clone(),
+            SchGeom::Rect { min, max, .. } => vec![*min, *max],
+            SchGeom::Arc { c, r, .. } => {
+                vec![[c[0] - r[0], c[1] - r[1]], [c[0] + r[0], c[1] + r[1]]]
+            }
+        };
+        if pts.is_empty() {
+            continue;
+        }
+        let b = pts
+            .iter()
+            .fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| {
+                [
+                    b[0].min(p[0]),
+                    b[1].min(p[1]),
+                    b[2].max(p[0]),
+                    b[3].max(p[1]),
+                ]
+            });
+        boxes.push((None, b));
+    }
+    for p in &d.parts {
+        boxes.push((None, [p.min[0], p.min[1], p.max[0], p.max[1]]));
+    }
+    for k in 0..d.tags.len() {
+        if d.tags[k].kind != TagKind::Label {
+            continue;
+        }
+        let Some(g) = d.tags[k].graphic.map(|g| g as usize) else {
+            continue;
+        };
+        let Some(own) = d.texts.get(g).and_then(text_box) else {
+            continue;
+        };
+        let at = d.tags[k].at[0];
+        // The horizontal stretch of wire it sits on.
+        let mut span = None;
+        for w in &d.wires {
+            for s in w.windows(2) {
+                let (a, b) = (s[0], s[1]);
+                if (a[1] - at[1]).abs() < 0.5 && (b[1] - at[1]).abs() < 0.5 {
+                    let (lo, hi) = (a[0].min(b[0]), a[0].max(b[0]));
+                    if at[0] >= lo - 0.5 && at[0] <= hi + 0.5 {
+                        span = Some((lo, hi));
+                    }
+                }
+            }
+        }
+        let Some((lo, hi)) = span else { continue };
+        // Above the wire as drawn, or as far below it.
+        let h = own[3] - own[1];
+        let gap = own[1] - at[1];
+        let drop = -(2.0 * gap + h);
+        let free = |dx: f64, dy: f64, boxes: &[(Option<usize>, [f64; 4])]| {
+            let b = [own[0] + dx, own[1] + dy, own[2] + dx, own[3] + dy];
+            !boxes.iter().any(|(i, o)| *i != Some(g) && hits(&b, o))
+        };
+        if free(0.0, 0.0, &boxes) {
+            continue;
+        }
+        let w = own[2] - own[0];
+        let mut best = None;
+        'search: for step in 0..400 {
+            let m = step as f64 * 25.0;
+            for dx in [m, -m] {
+                let x = at[0] + dx;
+                // The anchor stays on the wire, the name along it.
+                let (l, r) = (own[0] + dx, own[0] + dx + w);
+                if x < lo || x > hi || l < lo - 50.0 || r > hi + 50.0 {
+                    continue;
+                }
+                for dy in [0.0, drop] {
+                    if free(dx, dy, &boxes) {
+                        best = Some((dx, dy));
+                        break 'search;
+                    }
+                }
+            }
+        }
+        if let Some((dx, dy)) = best {
+            d.tags[k].at[0][0] += dx;
+            d.texts[g].at[0] += dx;
+            d.texts[g].at[1] += dy;
+            for (i, b) in boxes.iter_mut() {
+                if *i == Some(g) {
+                    *b = [b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy];
+                }
+            }
+        }
+    }
 }
 
 /// Moves a circuit just drawn out of the way of the next (each is drawn

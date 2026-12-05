@@ -88,6 +88,20 @@ pub fn set_title(d: &mut Drawing, title: &str) {
     for i in old.into_iter().rev() {
         remove_text(d, i);
     }
+    // Notes already under where the title goes move down below it, the
+    // lines of each keeping their places.
+    let below = max[1] - 150.0 - TITLE_SIZE - 220.0;
+    let under: Vec<usize> = free_texts(d)
+        .into_iter()
+        .filter(|&i| d.texts[i].at[1] > below && d.texts[i].at[1] <= max[1])
+        .collect();
+    let drop = under
+        .iter()
+        .map(|&i| d.texts[i].at[1] - below)
+        .fold(0.0, f64::max);
+    for i in under {
+        d.texts[i].at[1] -= drop;
+    }
     d.texts.push(text(
         [min[0] + 150.0, max[1] - 150.0],
         title,

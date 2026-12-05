@@ -387,6 +387,7 @@ USAGE:
                                                 delete REF... (with the wires and labels only they use),
                                                 copy SHEET DX DY OLD=NEW... [nets OLD=NEW... (A*=B* prefixes)]
                                                 text SHEET OLD | NEW
+                                                redraw SHEET|*: ICs with their R/C/L wired to the pins
                                                 style: title, heading, note, titleblock, newsheet,
                                                 box, line, arrow, row (block diagrams, tables)
                                                 tidy REF... | tidy * (crowded symbols: wider body, stacked pins once)

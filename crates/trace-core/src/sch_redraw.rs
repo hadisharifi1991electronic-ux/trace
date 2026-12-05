@@ -1,0 +1,1258 @@
+//! Redraws a sheet as a vendor reference design draws it: each IC (any
+//! part with three or more pins) with its own circuit round it, the
+//! resistors, capacitors, inductors, beads and diodes wired straight to
+//! its pins. From each pin a wire runs out; the two-pin parts on that net
+//! hang down from it to GND (or to a labelled net), and one series part
+//! (an inductor, bead or series resistor) carries the wire on to the next
+//! net, which grows the same way. A net label (or the net's power port or
+//! port) is drawn only where a net goes on somewhere else. Parts not
+//! joined to an IC form rail groups: the rail's name, then its parts.
+//! Every circuit is then packed on the sheet, left to right in rows.
+//!
+//! The sheet's nets are checked before and after: pins that were joined
+//! stay joined and keep their names, or the sheet is left as it was.
+
+use crate::sch_edit::Xf;
+use crate::sch_select::SchSel;
+use crate::schematic::{Drawing, NetTag, Pt, SchGeom, SchShape, SchText, TagKind};
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+/// A sheet's connectivity: each group of joined pins (wires and same
+/// names) and the names it carries.
+pub type Sig = BTreeSet<(Vec<u32>, Vec<String>)>;
+
+/// Pin groups joined by wires or by names on the sheet.
+fn groups(d: &Drawing) -> (Vec<usize>, usize) {
+    let n = d.nets.len();
+    let mut up: Vec<usize> = (0..n).collect();
+    fn root(up: &mut [usize], mut i: usize) -> usize {
+        while up[i] != i {
+            up[i] = up[up[i]];
+            i = up[i];
+        }
+        i
+    }
+    let mut by_name: HashMap<&str, usize> = HashMap::new();
+    for (k, net) in d.nets.iter().enumerate() {
+        for &t in &net.tags {
+            let Some(tag) = d.tags.get(t as usize) else {
+                continue;
+            };
+            if tag.kind == TagKind::Directive {
+                continue;
+            }
+            match by_name.get(tag.text.as_str()) {
+                Some(&o) => {
+                    let (a, b) = (root(&mut up, o), root(&mut up, k));
+                    up[a] = b;
+                }
+                None => {
+                    by_name.insert(tag.text.as_str(), k);
+                }
+            }
+        }
+    }
+    let mut gid = vec![usize::MAX; d.pins.len()];
+    let mut ids: HashMap<usize, usize> = HashMap::new();
+    for (k, net) in d.nets.iter().enumerate() {
+        let r = root(&mut up, k);
+        let next = ids.len();
+        let g = *ids.entry(r).or_insert(next);
+        for &p in &net.pins {
+            gid[p as usize] = g;
+        }
+    }
+    // Pins on no net are groups of their own.
+    let mut count = ids.len();
+    for g in gid.iter_mut() {
+        if *g == usize::MAX {
+            *g = count;
+            count += 1;
+        }
+    }
+    (gid, count)
+}
+
+/// The sheet's connectivity, for checking a redraw.
+pub fn signature(d: &Drawing) -> Sig {
+    let (gid, n) = groups(d);
+    let mut pins: Vec<Vec<u32>> = vec![Vec::new(); n];
+    let mut names: Vec<BTreeSet<String>> = vec![BTreeSet::new(); n];
+    for (p, &g) in gid.iter().enumerate() {
+        pins[g].push(p as u32);
+    }
+    for net in &d.nets {
+        let Some(&p) = net.pins.first() else {
+            continue;
+        };
+        let g = gid[p as usize];
+        for &t in &net.tags {
+            if let Some(tag) = d.tags.get(t as usize) {
+                if tag.kind != TagKind::Directive && !tag.text.starts_with("N$") {
+                    names[g].insert(tag.text.clone());
+                }
+            }
+        }
+    }
+    pins.into_iter()
+        .zip(names)
+        .filter(|(p, _)| !p.is_empty())
+        .map(|(p, n)| (p, n.into_iter().collect()))
+        .collect()
+}
+
+/// A net label, power port or port as drawn, to place again.
+#[derive(Clone)]
+struct Tpl {
+    tag: NetTag,
+    shapes: Vec<SchShape>,
+    text: Option<SchText>,
+}
+
+struct Group {
+    name: Option<String>,
+    kind: TagKind,
+    pins: Vec<usize>,
+}
+
+struct Ctx {
+    gid: Vec<usize>,
+    groups: Vec<Group>,
+    /// Two-pin parts not yet drawn.
+    loose: BTreeSet<usize>,
+    fixed: HashSet<usize>,
+    tpl: HashMap<String, Tpl>,
+    ports_used: HashSet<String>,
+    /// Names drawn with their power port or port drawing.
+    drawn_kind: HashSet<String>,
+    /// Names drawn as a plain label.
+    labelled: HashSet<String>,
+    directives: Vec<(usize, Tpl)>,
+    /// Inductors and beads from a switch node to a rail: drawn in line
+    /// from that node (group -> part), and the rail's parts after them.
+    chain: HashMap<usize, usize>,
+    chain_to: HashSet<usize>,
+    /// The IC being drawn.
+    ic: usize,
+    /// Fixed parts drawn already (pulled into another's chain).
+    drawn: HashSet<usize>,
+    /// Parts hung so far (to tell whether a circuit hangs anything).
+    hung: usize,
+    /// The IC has many pins (an FPGA, transceiver, connector): its pins
+    /// are labelled, and their parts drawn in groups beside it.
+    big: bool,
+    /// What the circuit being drawn holds.
+    sel: SchSel,
+}
+
+/// A ground: GND, AGND, DGND, PGND, GND_A... (not an RF ground net such
+/// as RX1_RFGND, which is a signal here).
+fn is_gnd(name: &str) -> bool {
+    let n = name.to_uppercase();
+    [
+        "GND", "AGND", "DGND", "PGND", "SGND", "GNDA", "GNDD", "VSS", "0V",
+    ]
+    .contains(&n.as_str())
+        || n.starts_with("GND_")
+}
+
+fn part_pins(d: &Drawing, part: usize) -> Vec<usize> {
+    (0..d.pins.len())
+        .filter(|&i| d.pins[i].part as usize == part)
+        .collect()
+}
+
+fn same(a: Pt, b: Pt) -> bool {
+    (a[0] - b[0]).abs() < 0.5 && (a[1] - b[1]).abs() < 0.5
+}
+
+impl Ctx {
+    fn group_name(&self, g: usize, d: &Drawing) -> String {
+        match &self.groups[g].name {
+            Some(n) => n.clone(),
+            None => {
+                let p = self.groups[g].pins[0];
+                let pin = &d.pins[p];
+                let des = &d.parts[pin.part as usize].designator;
+                format!("N${des}_{}", pin.number)
+            }
+        }
+    }
+
+    /// A supply rail: a power port's net, or a name like 1P8V, VCC or VDD.
+    /// Chains stop at rails, and rails hang few parts each.
+    fn rail(&self, g: usize) -> bool {
+        let gr = &self.groups[g];
+        let name = gr.name.as_deref().unwrap_or("").to_uppercase();
+        let b = name.as_bytes();
+        let volts = b.first().is_some_and(|c| c.is_ascii_digit())
+            && name.contains('P')
+            && name.contains('V')
+            && ![
+                "_SW", "_FB", "_EN", "_PG", "_NRSS", "_SCONF", "_SENSE", "_SYNC",
+            ]
+            .iter()
+            .any(|x| name.contains(x));
+        gr.kind == TagKind::Power
+            || volts
+            || ["VCC", "VDD", "VIN", "VBAT"]
+                .iter()
+                .any(|v| name.starts_with(v))
+    }
+
+    fn gnd(&self, g: usize) -> bool {
+        self.groups[g].name.as_deref().is_some_and(is_gnd)
+    }
+
+    /// Loose two-pin parts with a pin on group `g` (and the other pin
+    /// elsewhere): (part, pin on g, other pin).
+    fn loose_on(&self, d: &Drawing, g: usize) -> Vec<(usize, usize, usize)> {
+        let mut out = Vec::new();
+        for &p in &self.loose {
+            let pp = part_pins(d, p);
+            if pp.len() != 2 {
+                continue;
+            }
+            let (a, b) = (pp[0], pp[1]);
+            let (a, b) = match (self.gid[a] == g, self.gid[b] == g) {
+                (true, false) => (a, b),
+                (false, true) => (b, a),
+                _ => continue,
+            };
+            // A rail leaves parts that belong to another IC's pin to it.
+            if self.rail(g) && self.ic != usize::MAX {
+                let o = self.gid[b];
+                let other_ic = self.groups[o].pins.iter().any(|&q| {
+                    let part = d.pins[q].part as usize;
+                    self.fixed.contains(&part) && part != self.ic
+                });
+                if other_ic && !self.gnd(o) {
+                    continue;
+                }
+            }
+            out.push((p, a, b));
+        }
+        out
+    }
+
+    /// Turns and moves part `part` so pin `pin` lands on `at` and its
+    /// other pin lies along `dir`; then sets its texts beside it.
+    fn place(&mut self, d: &mut Drawing, part: usize, pin: usize, at: Pt, dir: Pt) {
+        let other = part_pins(d, part)
+            .into_iter()
+            .find(|&q| q != pin)
+            .unwrap_or(pin);
+        let sel = SchSel {
+            parts: vec![part],
+            ..Default::default()
+        };
+        for _ in 0..4 {
+            let (a, b) = (d.pins[pin].at, d.pins[other].at);
+            let v = [b[0] - a[0], b[1] - a[1]];
+            if v[0] * dir[0] + v[1] * dir[1] > 0.5 * v[0].hypot(v[1]) {
+                break;
+            }
+            d.xf_sel_mode(&sel, Xf::Turn(a), false);
+        }
+        let a = d.pins[pin].at;
+        d.xf_sel_mode(&sel, Xf::Shift([at[0] - a[0], at[1] - a[1]]), false);
+        let (a, b) = (d.pins[pin].at, d.pins[other].at);
+        let mid = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+        let des = d.parts[part].designator.clone();
+        let vertical = (a[0] - b[0]).abs() < 1.0;
+        let mut k = 0;
+        for t in d.texts.iter_mut().filter(|t| t.part == Some(part as u32)) {
+            t.rot = 0;
+            let first = t.text.starts_with(&des);
+            if vertical {
+                let dy = if first {
+                    15.0
+                } else {
+                    -15.0 - 110.0 * k as f64
+                };
+                t.at = [mid[0] + 70.0, mid[1] + dy];
+                t.just = if first { 0 } else { 6 };
+            } else {
+                let dy = if first {
+                    70.0
+                } else {
+                    -70.0 - 110.0 * k as f64
+                };
+                t.at = [mid[0], mid[1] + dy];
+                t.just = if first { 1 } else { 7 };
+            }
+            if !first {
+                k += 1;
+            }
+        }
+        self.loose.remove(&part);
+        self.sel.parts.push(part);
+    }
+
+    fn wire(&mut self, d: &mut Drawing, pts: Vec<Pt>) {
+        if let Some(w) = d.add_wire(pts) {
+            self.sel.wires.push(w);
+        }
+    }
+
+    /// Puts group `g`'s name at `at` (the end of a wire running `dir`).
+    fn put_tag(&mut self, d: &mut Drawing, g: usize, at: Pt, dir: Pt) {
+        let name = self.group_name(g, d);
+        let kind = self.groups[g].kind;
+        let tpl = self.tpl.get(&name).cloned();
+        let use_tpl = match (kind, &tpl) {
+            (TagKind::Power, Some(_)) => true,
+            (TagKind::Port, Some(_)) => self.ports_used.insert(name.clone()),
+            _ => false,
+        };
+        let t = if let (true, Some(tp)) = (use_tpl, tpl) {
+            let t = d.tags.len();
+            let off = Xf::Shift([at[0] - tp.tag.at[0][0], at[1] - tp.tag.at[0][1]]);
+            let mut xfs = vec![off];
+            // A port's body points away from the wire it ends.
+            if tp.tag.at.len() == 2 {
+                let o = off.apply(tp.tag.at[1]);
+                let v = [o[0] - at[0], o[1] - at[1]];
+                if v[0] * dir[0] + v[1] * dir[1] < 0.0 {
+                    xfs.push(if dir[0] != 0.0 {
+                        Xf::MirrorX(at[0])
+                    } else {
+                        Xf::MirrorY(at[1])
+                    });
+                }
+            }
+            let mut tag = tp.tag.clone();
+            for x in &xfs {
+                for p in tag.at.iter_mut() {
+                    *p = x.apply(*p);
+                }
+            }
+            tag.graphic = None;
+            if let Some(mut tx) = tp.text.clone() {
+                for x in &xfs {
+                    x.text(&mut tx);
+                }
+                tag.graphic = Some(d.texts.len() as u32);
+                d.texts.push(tx);
+            }
+            for s in &tp.shapes {
+                let mut s = s.clone();
+                for x in &xfs {
+                    x.geom(&mut s.geom);
+                }
+                s.tag = Some(t as u32);
+                d.shapes.push(s);
+            }
+            d.tags.push(tag);
+            d.connect();
+            self.drawn_kind.insert(name.clone());
+            t
+        } else {
+            self.labelled.insert(name.clone());
+            let t = d.add_label(at, &name);
+            if dir[0] < 0.0 {
+                if let Some(g) = d.tags[t].graphic {
+                    d.texts[g as usize].just = 2;
+                }
+            }
+            t
+        };
+        self.sel.tags.push(t);
+    }
+
+    /// Draws group `g` from `start` (a pin end or a part's far pin)
+    /// outward along `dir`; `count` pins of g are already on it.
+    /// Returns how far the circuit reaches along `dir` (its x or y).
+    #[allow(clippy::too_many_arguments)]
+    fn grow(
+        &mut self,
+        d: &mut Drawing,
+        g: usize,
+        start: Pt,
+        dir: Pt,
+        count: usize,
+        named: bool,
+        depth: u32,
+    ) -> f64 {
+        let mut count = count;
+        let horiz = dir[0] != 0.0;
+        let along = |p: Pt| if horiz { p[0] } else { p[1] };
+        if self.gnd(g) {
+            let end = [start[0] + dir[0] * 100.0, start[1] + dir[1] * 100.0];
+            self.wire(d, vec![start, end]);
+            self.put_tag(d, g, end, [0.0, -1.0]);
+            return along(end);
+        }
+        let mut parts = self.loose_on(d, g);
+        // Pins on a part's top or bottom edge sit 100 mil apart: parts
+        // hung there would run into the next pin's wire.
+        if !horiz || (self.big && depth == 0) {
+            parts.clear();
+        }
+        // A rail fed by an inductor is drawn after that inductor.
+        if depth == 0 && self.chain_to.contains(&g) {
+            parts.clear();
+        }
+        if depth > 0 {
+            self.chain_to.remove(&g);
+        }
+        let chained = self
+            .chain
+            .get(&g)
+            .copied()
+            .filter(|p| self.loose.contains(p));
+        // One series part carries the wire on; the others hang from it.
+        let mut series = None;
+        if let Some(cp) = chained.filter(|_| horiz) {
+            if let Some(i) = parts.iter().position(|x| x.0 == cp) {
+                series = Some(parts.remove(i));
+            }
+        }
+        if series.is_none() && depth < 4 && horiz {
+            let score = |c: &Self, d: &Drawing, (_, _, b): &(usize, usize, usize)| -> i64 {
+                let o = c.gid[*b];
+                if c.gnd(o) || c.rail(o) {
+                    return -1;
+                }
+                let more = c.loose_on(d, o).len() as i64;
+                let fixed = c.groups[o]
+                    .pins
+                    .iter()
+                    .any(|&q| c.fixed.contains(&(d.pins[q].part as usize)));
+                more * 2 + (!fixed) as i64
+            };
+            if let Some((i, s)) = parts
+                .iter()
+                .enumerate()
+                .map(|(i, x)| (i, score(self, d, x)))
+                .max_by_key(|x| x.1)
+            {
+                if s > 0 && (parts.len() > 1 || s > 1 || depth > 0) {
+                    series = Some(parts.remove(i));
+                }
+            }
+        }
+        // A rail hangs a few parts here; the rest go to its rail group.
+        if self.rail(g) && parts.len() > 6 {
+            parts.truncate(6);
+        }
+        let mut cur = [start[0] + dir[0] * 200.0, start[1] + dir[1] * 200.0];
+        let mut pts = vec![start];
+        let mut reach = along(cur);
+        // Hanging parts: down from a wire across, sideways from one down.
+        let hang = if horiz { [0.0, -1.0] } else { [1.0, 0.0] };
+        let width = |d: &Drawing, p: usize| -> f64 {
+            let w = d
+                .texts
+                .iter()
+                .filter(|t| t.part == Some(p as u32))
+                .map(|t| t.text.chars().count() as f64 * 0.6 * t.size)
+                .fold(0.0, f64::max);
+            (((w + 230.0) / 50.0).ceil() * 50.0).max(350.0)
+        };
+        // Texts sit right of a hanging part: going left, each part first
+        // leaves room for its own texts.
+        let back = horiz && dir[0] < 0.0;
+        if back {
+            cur = start;
+        }
+        for (p, a, b) in parts {
+            if back {
+                cur = [cur[0] - width(d, p), cur[1]];
+            }
+            self.place(d, p, a, cur, hang);
+            self.hung += 1;
+            d.add_junction(cur);
+            pts.push(cur);
+            count += 1;
+            let o = self.gid[b];
+            let far = d.pins[b].at;
+            let o_has_more = self.groups[o].pins.len() > 1 || self.groups[o].name.is_some();
+            if o_has_more {
+                let end = [far[0] + hang[0] * 100.0, far[1] + hang[1] * 100.0];
+                self.wire(d, vec![far, end]);
+                self.put_tag(d, o, end, hang);
+            }
+            reach = along(cur);
+            if !back {
+                let step = width(d, p);
+                cur = [cur[0] + dir[0] * step, cur[1] + dir[1] * step];
+            }
+        }
+        let last = *pts.last().unwrap_or(&start);
+        if let Some((p, a, b)) = series {
+            let at = if pts.len() > 1 && !back {
+                cur
+            } else if pts.len() > 1 {
+                [cur[0] - 300.0, cur[1]]
+            } else {
+                [start[0] + dir[0] * 400.0, start[1] + dir[1] * 400.0]
+            };
+            self.place(d, p, a, at, dir);
+            pts.push(at);
+            self.wire(d, pts);
+            count += 1;
+            let far = d.pins[b].at;
+            let o = self.gid[b];
+            let n = self.groups[g].pins.len();
+            reach = self.grow(d, o, far, dir, 1, false, depth + 1);
+            // g still needs naming where it goes elsewhere.
+            if !named && (n > count || self.groups[g].name.is_some()) {
+                self.name_on_wire(d, g, start, at);
+            }
+            return reach;
+        }
+        if pts.len() == 1 {
+            // Nothing hangs here: a stub, and the name if it goes on.
+            let n = self.groups[g].pins.len();
+            if depth > 0 && n == count + 1 {
+                if let Some(r) = self.absorb(d, g, start, dir) {
+                    if !named && self.groups[g].name.is_some() {
+                        let to = [start[0] + dir[0] * 600.0, start[1]];
+                        self.name_on_wire(d, g, start, to);
+                    }
+                    return r;
+                }
+            }
+            if !named && (n > count || self.groups[g].name.is_some()) {
+                let end = [start[0] + dir[0] * 200.0, start[1] + dir[1] * 200.0];
+                self.wire(d, vec![start, end]);
+                self.put_tag(d, g, end, dir);
+                let w = self.groups[g].name.clone().unwrap_or_default().len().max(6) as f64 * 60.0;
+                return along(end) + if horiz { dir[0] } else { dir[1] } * (w + 100.0);
+            }
+            return along(start);
+        }
+        // The wire runs on past the last hanging part to the name, or to
+        // the part it leads to.
+        let n = self.groups[g].pins.len();
+        if n == count + 1 && horiz {
+            let from = [last[0] + dir[0] * 150.0, last[1]];
+            let mut run = pts.clone();
+            run.push(from);
+            if let Some(r) = self.absorb(d, g, from, dir) {
+                self.wire(d, run);
+                if !named && self.groups[g].name.is_some() {
+                    self.name_on_wire(d, g, start, from);
+                }
+                return r;
+            }
+        }
+        if !named && (n > count || self.groups[g].name.is_some()) {
+            let end = [last[0] + dir[0] * 200.0, last[1] + dir[1] * 200.0];
+            pts.push(end);
+            self.wire(d, pts);
+            self.put_tag(d, g, end, dir);
+            let w = self.groups[g].name.clone().unwrap_or_default().len().max(6) as f64 * 60.0;
+            return along(end) + if horiz { dir[0] } else { dir[1] } * (w + 100.0);
+        }
+        self.wire(d, pts);
+        reach + if horiz { dir[0] } else { dir[1] } * 250.0
+    }
+
+    /// Draws the circuits on `ic`'s pins (but `skip`, the pin a chain
+    /// reached it by; pins on side `back` are only named).
+    fn draw_pins(&mut self, d: &mut Drawing, ic: usize, skip: Option<usize>, back: Option<f64>) {
+        let (pmin, pmax) = (d.parts[ic].min, d.parts[ic].max);
+        let mut pins = part_pins(d, ic);
+        if let Some(q) = skip {
+            let at = d.pins[q].at;
+            pins.retain(|&p| !same(d.pins[p].at, at));
+        }
+        // Sides: (pin, outward direction).
+        let side = |d: &Drawing, p: usize| {
+            let (a, b) = (d.pins[p].at, d.pins[p].base);
+            let v = [a[0] - b[0], a[1] - b[1]];
+            if v[0].abs() >= v[1].abs() {
+                [v[0].signum(), 0.0]
+            } else {
+                [0.0, v[1].signum()]
+            }
+        };
+        for s in [-1.0, 1.0] {
+            let mut row: Vec<usize> = pins
+                .iter()
+                .copied()
+                .filter(|&p| side(d, p) == [s, 0.0])
+                .collect();
+            // Lowest pin first: its circuit lies nearest the part. Pins
+            // stacked on one spot are drawn once.
+            row.sort_by(|a, b| d.pins[*a].at[1].total_cmp(&d.pins[*b].at[1]));
+            row.dedup_by(|a, b| same(d.pins[*a].at, d.pins[*b].at));
+            let edge = if s < 0.0 { pmin[0] } else { pmax[0] };
+            // The side an absorbed part was reached from: labels only.
+            let save_big = self.big;
+            if back == Some(s) {
+                self.big = true;
+            }
+            // How far each drawn pin's circuit reaches. A pin's circuit
+            // starts past those of the pins just below it, whose parts
+            // hang down; pins further down are out of its way.
+            let mut done: Vec<(f64, f64)> = Vec::new();
+            for p in row {
+                let g = self.gid[p];
+                let at = d.pins[p].at;
+                let has = !self.loose_on(d, g).is_empty() && !self.gnd(g) && !self.big;
+                let hung = self.hung;
+                let near = done
+                    .iter()
+                    .filter(|(y, _)| at[1] - y < 800.0)
+                    .map(|(_, r)| r * s)
+                    .fold(f64::MIN, f64::max);
+                let lane = if near == f64::MIN {
+                    edge + s * 300.0
+                } else {
+                    (near * s + s * 250.0) * 1.0
+                };
+                let lane = if s < 0.0 {
+                    lane.min(edge - 300.0)
+                } else {
+                    lane.max(edge + 300.0)
+                };
+                let reach = if has {
+                    let mid = [lane, at[1]];
+                    if (mid[0] - at[0]).abs() > 1.0 {
+                        self.wire(d, vec![at, mid]);
+                    }
+                    self.grow(d, g, mid, [s, 0.0], 1, false, 0)
+                } else {
+                    self.grow(d, g, at, [s, 0.0], 1, false, 0)
+                };
+                // Only a circuit that hangs parts down is in the way.
+                if self.hung > hung {
+                    done.push((at[1], reach));
+                }
+            }
+            self.big = save_big;
+        }
+        for s in [-1.0, 1.0] {
+            let mut col: Vec<usize> = pins
+                .iter()
+                .copied()
+                .filter(|&p| side(d, p) == [0.0, s])
+                .collect();
+            col.sort_by(|a, b| d.pins[*a].at[0].total_cmp(&d.pins[*b].at[0]));
+            col.dedup_by(|a, b| same(d.pins[*a].at, d.pins[*b].at));
+            for p in col {
+                let g = self.gid[p];
+                let at = d.pins[p].at;
+                self.grow(d, g, at, [0.0, s], 1, false, 0);
+            }
+        }
+    }
+
+    /// At the end of a chain on group `g` (at `from`, running `dir`):
+    /// when the only pin left on g belongs to a small part not drawn yet
+    /// (a balun, filter, connector), that part joins the chain and its
+    /// own circuits grow from it. Returns how far it all reaches.
+    fn absorb(&mut self, d: &mut Drawing, g: usize, from: Pt, dir: Pt) -> Option<f64> {
+        if dir[1] != 0.0 || self.ic == usize::MAX || self.rail(g) || self.gnd(g) {
+            return None;
+        }
+        let left: Vec<usize> = self.groups[g]
+            .pins
+            .iter()
+            .copied()
+            .filter(|&q| {
+                let f = d.pins[q].part as usize;
+                !self.sel.parts.contains(&f) && !self.loose.contains(&f)
+            })
+            .collect();
+        let [q] = left.as_slice() else {
+            return None;
+        };
+        let q = *q;
+        let f = d.pins[q].part as usize;
+        if !self.fixed.contains(&f) || self.drawn.contains(&f) || part_pins(d, f).len() > 12 {
+            return None;
+        }
+        let v = [
+            d.pins[q].at[0] - d.pins[q].base[0],
+            d.pins[q].at[1] - d.pins[q].base[1],
+        ];
+        if v[0].abs() < v[1].abs() {
+            return None;
+        }
+        // Its other nets must be new to this circuit (not a second
+        // footprint option on the same nets), so nothing loops back.
+        for p in part_pins(d, f) {
+            let h = self.gid[p];
+            if p == q || self.gnd(h) {
+                continue;
+            }
+            if self.groups[h].pins.iter().any(|&o| {
+                let part = d.pins[o].part as usize;
+                part != f && self.sel.parts.contains(&part)
+            }) {
+                return None;
+            }
+        }
+        let sel = SchSel {
+            parts: vec![f],
+            no_erc: no_erc_of(d, f),
+            ..Default::default()
+        };
+        if v[0] * dir[0] > 0.0 {
+            d.xf_sel_mode(&sel, Xf::MirrorX(d.pins[q].at[0]), false);
+        }
+        let to = [from[0] + dir[0] * 600.0, from[1]];
+        let a = d.pins[q].at;
+        d.xf_sel_mode(&sel, Xf::Shift([to[0] - a[0], to[1] - a[1]]), false);
+        self.wire(d, vec![from, to]);
+        self.drawn.insert(f);
+        self.sel.parts.push(f);
+        self.sel.no_erc.extend(sel.no_erc);
+        let (save_ic, save_big) = (self.ic, self.big);
+        self.ic = f;
+        self.big = false;
+        self.draw_pins(d, f, Some(q), Some(-dir[0]));
+        self.ic = save_ic;
+        self.big = save_big;
+        let b = sel_box(d, &self.sel);
+        Some(if dir[0] > 0.0 { b[2] } else { b[0] })
+    }
+
+    /// A short branch up from the wire start..at carrying g's name.
+    fn name_on_wire(&mut self, d: &mut Drawing, g: usize, start: Pt, at: Pt) {
+        let sgn = (at[0] - start[0]).signum();
+        let x = start[0] + sgn * ((at[0] - start[0]).abs() / 2.0).min(150.0);
+        let x = (x / 10.0).round() * 10.0;
+        let p = [x, start[1]];
+        // The label sits on the wire itself.
+        let name = self.group_name(g, d);
+        self.labelled.insert(name.clone());
+        let t = d.add_label(p, &name);
+        if let Some(gr) = d.tags[t].graphic {
+            d.texts[gr as usize].just = 1;
+            d.texts[gr as usize].at = [x, start[1] + 20.0];
+        }
+        self.sel.tags.push(t);
+    }
+}
+
+/// Box of everything in `sel`: x0, y0, x1, y1.
+fn sel_box(d: &Drawing, sel: &SchSel) -> [f64; 4] {
+    let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    let mut add = |p: Pt| {
+        b[0] = b[0].min(p[0]);
+        b[1] = b[1].min(p[1]);
+        b[2] = b[2].max(p[0]);
+        b[3] = b[3].max(p[1]);
+    };
+    for &p in &sel.parts {
+        add(d.parts[p].min);
+        add(d.parts[p].max);
+        for t in d.texts.iter().filter(|t| t.part == Some(p as u32)) {
+            let r = crate::sch_attach::text_box(t);
+            add([r[0], r[1]]);
+            add([r[2], r[3]]);
+        }
+    }
+    for &w in &sel.wires {
+        for &p in &d.wires[w] {
+            add(p);
+        }
+    }
+    for &t in &sel.tags {
+        for &p in &d.tags[t].at {
+            add(p);
+        }
+        if let Some(g) = d.tags[t].graphic {
+            let r = crate::sch_attach::text_box(&d.texts[g as usize]);
+            add([r[0], r[1]]);
+            add([r[2], r[3]]);
+        }
+        for s in d.shapes.iter().filter(|s| s.tag == Some(t as u32)) {
+            if let SchGeom::Line(v) | SchGeom::Poly(v) = &s.geom {
+                for &p in v {
+                    add(p);
+                }
+            }
+        }
+    }
+    b
+}
+
+/// The No-ERC markers on a part's pins.
+fn no_erc_of(d: &Drawing, part: usize) -> Vec<usize> {
+    let pins: Vec<Pt> = part_pins(d, part).iter().map(|&p| d.pins[p].at).collect();
+    (0..d.no_erc.len())
+        .filter(|&i| pins.iter().any(|&p| same(p, d.no_erc[i])))
+        .collect()
+}
+
+fn tpl_of(d: &Drawing, t: usize) -> Tpl {
+    Tpl {
+        tag: d.tags[t].clone(),
+        shapes: d
+            .shapes
+            .iter()
+            .filter(|s| s.tag == Some(t as u32))
+            .cloned()
+            .collect(),
+        text: d.tags[t].graphic.map(|g| d.texts[g as usize].clone()),
+    }
+}
+
+/// Redraws the sheet (see the module notes). Returns the number of
+/// circuits drawn, or why the sheet was left alone.
+pub fn redraw(d: &mut Drawing) -> Result<usize, String> {
+    if !d.links.is_empty() || !d.harnesses.is_empty() || !d.buses.is_empty() {
+        return Err("sheet symbols, buses or harnesses: left alone".into());
+    }
+    if d.parts.is_empty() {
+        return Ok(0);
+    }
+    d.connect();
+    let before = signature(d);
+    let keep = d.clone();
+    match redraw_in(d) {
+        Ok(n) => {
+            d.connect();
+            let after = signature(d);
+            if after != before {
+                let lost: Vec<_> = before.difference(&after).collect();
+                let show = |(pins, names): &(Vec<u32>, Vec<String>)| {
+                    let p: Vec<String> = pins
+                        .iter()
+                        .take(4)
+                        .map(|&q| {
+                            let pin = &d.pins[q as usize];
+                            format!("{}.{}", d.parts[pin.part as usize].designator, pin.number)
+                        })
+                        .collect();
+                    format!("{} [{}]", p.join(" "), names.join(","))
+                };
+                let mut first = lost.first().map(|x| show(x)).unwrap_or_default();
+                if let Some((pins, _)) = lost.first() {
+                    if let Some(a) = after.iter().find(|(p, _)| p.contains(&pins[0])) {
+                        first = format!("{first} -> {}", show(a));
+                    }
+                }
+                let n = lost.len();
+                if std::env::var_os("TRACE_REDRAW_KEEP").is_none() {
+                    *d = keep;
+                }
+                return Err(format!("{n} nets would change (e.g. {first}): left alone"));
+            }
+            Ok(n)
+        }
+        Err(e) => {
+            *d = keep;
+            Err(e)
+        }
+    }
+}
+
+fn redraw_in(d: &mut Drawing) -> Result<usize, String> {
+    let (gid, n) = groups(d);
+    let mut gs: Vec<Group> = (0..n)
+        .map(|_| Group {
+            name: None,
+            kind: TagKind::Label,
+            pins: Vec::new(),
+        })
+        .collect();
+    for (p, &g) in gid.iter().enumerate() {
+        gs[g].pins.push(p);
+    }
+    let rank = |k: TagKind| match k {
+        TagKind::Power => 3,
+        TagKind::Port => 2,
+        TagKind::Label => 1,
+        _ => 0,
+    };
+    let mut tpl: HashMap<String, Tpl> = HashMap::new();
+    let mut directives = Vec::new();
+    for net in &d.nets {
+        let Some(&p) = net.pins.first() else {
+            continue;
+        };
+        let g = gid[p as usize];
+        for &t in &net.tags {
+            let tag = &d.tags[t as usize];
+            if tag.kind == TagKind::Directive {
+                directives.push((g, tpl_of(d, t as usize)));
+                continue;
+            }
+            if rank(tag.kind) > rank(gs[g].kind) || gs[g].name.is_none() {
+                gs[g].name = Some(tag.text.clone());
+                gs[g].kind = tag.kind;
+            }
+            let e = tpl
+                .entry(tag.text.clone())
+                .or_insert_with(|| tpl_of(d, t as usize));
+            if rank(tag.kind) > rank(e.tag.kind) {
+                *e = tpl_of(d, t as usize);
+            }
+        }
+    }
+    // A name's kind and drawing from every tag on the sheet, whether or
+    // not its wire reaches a pin.
+    for (t, tag) in d.tags.iter().enumerate() {
+        if tag.kind == TagKind::Directive {
+            continue;
+        }
+        let e = tpl.entry(tag.text.clone()).or_insert_with(|| tpl_of(d, t));
+        if rank(tag.kind) > rank(e.tag.kind) {
+            *e = tpl_of(d, t);
+        }
+    }
+    for g in gs.iter_mut() {
+        if let Some(tp) = g.name.as_ref().and_then(|n| tpl.get(n)) {
+            g.kind = tp.tag.kind;
+        }
+    }
+    if d.tags.iter().any(|t| t.kind == TagKind::SheetEntry) {
+        return Err("sheet entries: left alone".into());
+    }
+    let mut movable = HashSet::new();
+    let mut fixed = HashSet::new();
+    for i in 0..d.parts.len() {
+        // Connectors, transformers, ICs and crystals stay put even with
+        // two pins: circuits start from them.
+        let des = d.parts[i].designator.to_uppercase();
+        let anchor = ["J", "P", "T", "U", "Y", "X", "SW"].iter().any(|k| {
+            des.starts_with(k) && des[k.len()..].starts_with(|ch: char| ch.is_ascii_digit())
+        });
+        if part_pins(d, i).len() == 2 && !anchor {
+            movable.insert(i);
+        } else {
+            fixed.insert(i);
+        }
+    }
+    // Clear the wiring and every name on the sheet.
+    d.wires.clear();
+    d.junctions.clear();
+    let tag_texts: HashSet<u32> = d.tags.iter().filter_map(|t| t.graphic).collect();
+    d.shapes.retain(|s| {
+        s.wire.is_none()
+            && s.tag.is_none()
+            && !(s.part.is_none()
+                && s.stroke.is_none()
+                && matches!(s.geom, SchGeom::Arc { r, .. } if r[0] <= 25.0))
+    });
+    let mut k = 0u32;
+    d.texts.retain(|_| {
+        let keep = !tag_texts.contains(&k);
+        k += 1;
+        keep
+    });
+    d.tags.clear();
+    // Park every part far off, apart, so nothing touches by chance.
+    let mut x = -400_000.0;
+    let order: Vec<usize> = (0..d.parts.len()).collect();
+    for &i in &order {
+        let sel = SchSel {
+            parts: vec![i],
+            no_erc: no_erc_of(d, i),
+            ..Default::default()
+        };
+        let (mn, mx) = (d.parts[i].min, d.parts[i].max);
+        d.xf_sel_mode(&sel, Xf::Shift([x - mn[0], -400_000.0 - mn[1]]), false);
+        x += (mx[0] - mn[0]).max(200.0) + 2000.0;
+    }
+    d.connect();
+    let mut c = Ctx {
+        gid,
+        groups: gs,
+        loose: movable.iter().copied().collect(),
+        fixed: fixed.clone(),
+        tpl,
+        ports_used: HashSet::new(),
+        drawn_kind: HashSet::new(),
+        labelled: HashSet::new(),
+        directives,
+        chain: HashMap::new(),
+        chain_to: HashSet::new(),
+        ic: usize::MAX,
+        drawn: HashSet::new(),
+        hung: 0,
+        big: false,
+        sel: SchSel::default(),
+    };
+    // ICs in reading order of where they were.
+    let mut ics: Vec<usize> = fixed.into_iter().collect();
+    ics.sort_unstable();
+    // Switch nodes: an IC pin's net (not a rail) with an inductor or
+    // bead to a rail.
+    for &ic in &ics {
+        for p in part_pins(d, ic) {
+            let g = c.gid[p];
+            if c.rail(g) || c.gnd(g) || c.chain.contains_key(&g) {
+                continue;
+            }
+            for (part, _, b) in c.loose_on(d, g) {
+                let des = d.parts[part].designator.to_uppercase();
+                let coil = des.starts_with('L') || des.starts_with('E') || des.starts_with("FB");
+                let o = c.gid[b];
+                if coil && c.rail(o) && !c.gnd(o) {
+                    c.chain.insert(g, part);
+                    c.chain_to.insert(o);
+                    break;
+                }
+            }
+        }
+    }
+    let scratch = [400_000.0, 400_000.0];
+    let mut boxes: Vec<(SchSel, [f64; 4])> = Vec::new();
+    // Connectors first: signal chains start from them.
+    ics.sort_by_key(|&i| {
+        let des = d.parts[i].designator.to_uppercase();
+        (!(des.starts_with('J') || des.starts_with('P')), i)
+    });
+    for &ic in &ics {
+        if c.drawn.contains(&ic) {
+            continue;
+        }
+        c.drawn.insert(ic);
+        c.ic = ic;
+        c.big = part_pins(d, ic).len() >= 24;
+        c.sel = SchSel {
+            parts: vec![ic],
+            no_erc: no_erc_of(d, ic),
+            ..Default::default()
+        };
+        let mn = d.parts[ic].min;
+        let sel = c.sel.clone();
+        d.xf_sel_mode(
+            &sel,
+            Xf::Shift([scratch[0] - mn[0], scratch[1] - mn[1]]),
+            false,
+        );
+        c.draw_pins(d, ic, None, None);
+        place_directives(&mut c, d);
+        let b = sel_box(d, &c.sel);
+        boxes.push((std::mem::take(&mut c.sel), b));
+    }
+    c.ic = usize::MAX;
+    c.big = false;
+    c.chain_to.clear();
+    // Rail groups: parts joined to no IC.
+    while let Some(&p) = c.loose.iter().next() {
+        let pp = part_pins(d, p);
+        let (a, b) = (pp[0], pp[1]);
+        let (ga, gb) = (c.gid[a], c.gid[b]);
+        let root = if c.gnd(ga)
+            || (c.groups[ga].name.is_none() && c.groups[gb].name.is_some() && !c.gnd(gb))
+        {
+            gb
+        } else {
+            ga
+        };
+        c.sel = SchSel::default();
+        let start = scratch;
+        c.put_tag(d, root, start, [-1.0, 0.0]);
+        c.grow(d, root, start, [1.0, 0.0], 0, true, 0);
+        if c.loose.contains(&p) && ga != gb {
+            // Not drawn from either net (both grounds): on its own, a
+            // name at each end.
+            let at = [scratch[0], scratch[1] - 600.0];
+            c.place(d, p, a, at, [1.0, 0.0]);
+            let (pa, pb) = (d.pins[a].at, d.pins[b].at);
+            let (ea, eb) = ([pa[0] - 100.0, pa[1]], [pb[0] + 100.0, pb[1]]);
+            c.wire(d, vec![pa, ea]);
+            c.wire(d, vec![pb, eb]);
+            c.put_tag(d, ga, ea, [-1.0, 0.0]);
+            c.put_tag(d, gb, eb, [1.0, 0.0]);
+        }
+        if c.loose.contains(&p) {
+            // Both pins on one net: leave it parked.
+            c.loose.remove(&p);
+            continue;
+        }
+        place_directives(&mut c, d);
+        let bx = sel_box(d, &c.sel);
+        boxes.push((std::mem::take(&mut c.sel), bx));
+    }
+    // A name drawn only as labels whose sheet had it as a port or power
+    // port: a label wired to that port, so the sheet still has it.
+    let mut bridge: Vec<String> = c
+        .labelled
+        .iter()
+        .filter(|n| !c.drawn_kind.contains(*n))
+        .filter(|n| c.tpl.get(*n).is_some_and(|t| t.tag.kind != TagKind::Label))
+        .cloned()
+        .collect();
+    bridge.sort();
+    if !bridge.is_empty() {
+        c.sel = SchSel::default();
+        for (k, name) in bridge.iter().enumerate() {
+            let g = c
+                .groups
+                .iter()
+                .position(|gr| gr.name.as_deref() == Some(name.as_str()));
+            let Some(g) = g else { continue };
+            let y = scratch[1] - 250.0 * k as f64;
+            let (a, b) = ([scratch[0], y], [scratch[0] + 1200.0, y]);
+            c.wire(d, vec![a, b]);
+            let t = d.add_label([scratch[0] + 100.0, y], name);
+            c.sel.tags.push(t);
+            c.ports_used.remove(name);
+            c.put_tag(d, g, b, [1.0, 0.0]);
+        }
+        let bx = sel_box(d, &c.sel);
+        boxes.push((std::mem::take(&mut c.sel), bx));
+    }
+    // Pack the circuits in rows inside the frame, under the title.
+    let [fmin, fmax] = crate::sch_style::frame(d);
+    let gap = 450.0;
+    let (left, right, top) = (fmin[0] + 300.0, fmax[0] - 300.0, fmax[1] - 700.0);
+    let (mut x, mut y, mut row_h) = (left, top, 0.0f64);
+    let n = boxes.len();
+    for (sel, b) in boxes {
+        let (w, h) = (b[2] - b[0], b[3] - b[1]);
+        if x + w > right && x > left {
+            x = left;
+            y -= row_h + gap;
+            row_h = 0.0;
+        }
+        d.xf_sel_mode(&sel, Xf::Shift([x - b[0], y - b[3]]), false);
+        x += w + gap;
+        row_h = row_h.max(h);
+    }
+    // Parts never drawn (both pins on one net) go below the rest.
+    let rest: Vec<usize> = (0..d.parts.len())
+        .filter(|&i| d.parts[i].min[1] < -100_000.0)
+        .collect();
+    let mut x = left;
+    for i in rest {
+        let sel = SchSel {
+            parts: vec![i],
+            no_erc: no_erc_of(d, i),
+            ..Default::default()
+        };
+        let (mn, mx) = (d.parts[i].min, d.parts[i].max);
+        d.xf_sel_mode(&sel, Xf::Shift([x - mn[0], y - row_h - gap - mx[1]]), false);
+        x += mx[0] - mn[0] + 400.0;
+    }
+    d.connect();
+    Ok(n)
+}
+
+/// Directives of nets drawn in this circuit: on the circuit's first
+/// wire of that net.
+fn place_directives(c: &mut Ctx, d: &mut Drawing) {
+    let wires = c.sel.wires.clone();
+    let mut left = Vec::new();
+    for (g, tp) in std::mem::take(&mut c.directives) {
+        let spot = wires.iter().find_map(|&w| {
+            let pts = &d.wires[w];
+            let on = d.nets.iter().find(|n| n.wires.contains(&(w as u32)))?;
+            let p = on.pins.first()?;
+            (c.gid[*p as usize] == g).then(|| {
+                let (a, b) = (pts[0], pts[1]);
+                [((a[0] + b[0]) / 2.0 / 10.0).round() * 10.0, a[1]]
+            })
+        });
+        match spot {
+            Some(at)
+                if (d.wires.iter().any(|w| {
+                    w.windows(2)
+                        .any(|s| (s[0][1] - at[1]).abs() < 0.5 && (s[1][1] - at[1]).abs() < 0.5)
+                })) =>
+            {
+                let t = d.tags.len();
+                let off = Xf::Shift([at[0] - tp.tag.at[0][0], at[1] - tp.tag.at[0][1]]);
+                let mut tag = tp.tag.clone();
+                for p in tag.at.iter_mut() {
+                    *p = off.apply(*p);
+                }
+                tag.graphic = None;
+                if let Some(mut tx) = tp.text.clone() {
+                    off.text(&mut tx);
+                    tag.graphic = Some(d.texts.len() as u32);
+                    d.texts.push(tx);
+                }
+                for s in &tp.shapes {
+                    let mut s = s.clone();
+                    off.geom(&mut s.geom);
+                    s.tag = Some(t as u32);
+                    d.shapes.push(s);
+                }
+                d.tags.push(tag);
+                c.sel.tags.push(t);
+            }
+            _ => left.push((g, tp)),
+        }
+    }
+    c.directives = left;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schematic::*;
+
+    fn part(d: &mut Drawing, des: &str, min: Pt, max: Pt) -> u32 {
+        d.parts.push(SchPart {
+            designator: des.into(),
+            symbol: 0,
+            min,
+            max,
+            gate: 0,
+        });
+        (d.parts.len() - 1) as u32
+    }
+
+    fn pin(d: &mut Drawing, part: u32, at: Pt, base: Pt, n: &str) {
+        d.pins.push(SchPin {
+            at,
+            base,
+            part,
+            name: n.into(),
+            number: n.into(),
+            kind: PinKind::Passive,
+        });
+    }
+
+    #[test]
+    fn a_regulator_gets_its_parts_wired_to_its_pins() {
+        let mut d = Drawing {
+            size: [17000.0, 11000.0],
+            ..Default::default()
+        };
+        // U1: VIN on the left, SW and VO on the right.
+        let u = part(&mut d, "U1", [2000.0, 2000.0], [2600.0, 2400.0]);
+        pin(&mut d, u, [1900.0, 2300.0], [2000.0, 2300.0], "1");
+        pin(&mut d, u, [2700.0, 2300.0], [2600.0, 2300.0], "2");
+        pin(&mut d, u, [2700.0, 2100.0], [2600.0, 2100.0], "3");
+        // Every pin joined to its parts by labels only.
+        for (k, (p, name)) in [(0usize, "VIN"), (1, "SW"), (2, "1P8V")].iter().enumerate() {
+            let at = d.pins[*p].at;
+            let dx = if k == 0 { -100.0 } else { 100.0 };
+            d.add_wire(vec![at, [at[0] + dx, at[1]]]);
+            d.add_label([at[0] + dx, at[1]], name);
+        }
+        // C1 VIN-GND, L1 SW-1P8V, C2 1P8V-GND, far off.
+        let two = |d: &mut Drawing, des: &str, x: f64, a: &str, b: &str| {
+            let p = part(d, des, [x, 8000.0], [x + 300.0, 8040.0]);
+            pin(d, p, [x, 8000.0], [x + 50.0, 8000.0], "1");
+            pin(d, p, [x + 300.0, 8000.0], [x + 250.0, 8000.0], "2");
+            d.add_wire(vec![[x, 8000.0], [x - 100.0, 8000.0]]);
+            d.add_label([x - 100.0, 8000.0], a);
+            d.add_wire(vec![[x + 300.0, 8000.0], [x + 400.0, 8000.0]]);
+            d.add_label([x + 400.0, 8000.0], b);
+        };
+        two(&mut d, "C1", 6000.0, "VIN", "GND");
+        two(&mut d, "L1", 7000.0, "SW", "1P8V");
+        two(&mut d, "C2", 8000.0, "1P8V", "GND");
+        d.connect();
+        let before = signature(&d);
+        assert!(redraw(&mut d).is_ok());
+        assert_eq!(signature(&d), before);
+        // C1 now hangs from U1's VIN wire, L1 runs on from SW.
+        let wired = |d: &Drawing, a: usize, b: usize| {
+            d.nets
+                .iter()
+                .any(|n| n.pins.contains(&(a as u32)) && n.pins.contains(&(b as u32)))
+        };
+        assert!(wired(&d, 0, 3), "C1 on VIN by wire");
+        assert!(wired(&d, 1, 5), "L1 on SW by wire");
+        // SW is joined by wire alone; its name stays on it.
+        assert!(d
+            .tags
+            .iter()
+            .all(|t| t.text != "VIN" || t.kind == TagKind::Label));
+    }
+}

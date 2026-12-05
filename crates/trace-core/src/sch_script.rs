@@ -18,6 +18,10 @@
 //!   inductors joined to an IC pin only by a label beside that pin, where
 //!   there is room (`sch_attach`).
 //!
+//! - `redraw SHEET...` or `redraw *`: each IC with its resistors,
+//!   capacitors and inductors wired straight to its pins, packed on the
+//!   sheet (`sch_redraw`; a sheet whose nets would change is left alone).
+//!
 //! Styling (`sch_style`; no part, wire or net changes):
 //! - `title SHEET | TEXT`: large dark red title at the sheet's top left.
 //! - `heading SHEET X Y | TEXT`: a dark red section heading.
@@ -418,6 +422,26 @@ pub fn run(file: &mut SchFile, script: &str) -> Result<Vec<String>, String> {
                     }
                 }
                 log.push(format!("{}: {cmd}", sv.file));
+            }
+            "redraw" => {
+                let all = args.contains(&"*");
+                let mut n = 0;
+                for sv in file.sheets.iter_mut() {
+                    if !(all || args.iter().any(|a| sv.file.eq_ignore_ascii_case(a))) {
+                        continue;
+                    }
+                    match crate::sch_redraw::redraw(&mut sv.sheet.drawing) {
+                        Ok(k) => {
+                            n += 1;
+                            crate::sch_tidy::unclash(&mut sv.sheet.drawing);
+                            log.push(format!("{}: {k} circuits", sv.file));
+                        }
+                        Err(e) => log.push(format!("{}: {e}", sv.file)),
+                    }
+                }
+                if n == 0 && !all {
+                    return Err(at("redraw: no sheet redrawn".into()));
+                }
             }
             "titleblock" => {
                 let rest = line.split_once('|').map(|x| x.1).unwrap_or("");

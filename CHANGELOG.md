@@ -3,11 +3,12 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
-## Unreleased
+## 0.120.7 (2026-12-05)
 
 - **Off the board is white**: everything outside the board's edge, and
   inside board cutouts, is shaded white, so the board shape stands out as
   soon as it is set (Options pane: Off board, on by default).
+- The Shape tool's prompt names the Rectangle checkbox (it said "R").
 
 ## 0.120.6 (2026-12-05)
 

@@ -3,6 +3,32 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
+## 0.118.0 (2026-12-05)
+
+- **Find Text in the schematic (Ctrl+F)**, as in Altium: designators,
+  values, net labels, power ports, ports and pin names on the current
+  sheet or all sheets, case and whole-word options; the hit's sheet opens
+  and it is framed and outlined. F3 / Shift+F3 step through the hits.
+- **Part description and datasheet**: the selected part's description can
+  be edited (Ctrl+Enter applies), and its part number is searched on the
+  web, only while it is selected; the results open in the browser.
+- **Altium components in Place symbol**: a .PcbLib (footprints), or an
+  Altium sheet (.SchDoc) or project (.PrjPcb) as a library: each part on
+  its sheets can be placed.
+- **PCB holes**: plated holes are drawn black over the copper, slot holes
+  as rounded slots, pad names on top. Pads with Altium's "remove unused
+  pads" have no copper on those layers, so the DRC no longer reports
+  false shorts and clearances round them.
+- **Scripted sheet changes** (`trace schedit SHEETS SCRIPT OUT`): mark
+  parts not fitted, set values, delete or copy parts with their wiring,
+  change texts; `tidy` redraws crowded symbols and ports, `attach` wires
+  labelled resistors, capacitors and inductors to their IC pin where there
+  is room; styling: sheet titles, headings, one title block layout with
+  page numbers, and drawn block diagram and table sheets. The ERC skips
+  parts not fitted.
+- Altium sheets written by Trace: parts at negative coordinates no longer
+  break unique ids.
+
 ## 0.117.2 (2026-12-04)
 
 - **Moving a part works as Altium's Move**: the tracks stay where they

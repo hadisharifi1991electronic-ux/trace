@@ -3,6 +3,17 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
+## 0.120.3 (2026-12-05)
+
+- **3D opens in seconds the second time**: each part model's mesh is kept
+  on disk (`%LOCALAPPDATA%\Trace\meshcache`), and parts sharing one model
+  are meshed once. The first open is about three times faster too: a
+  spline face that took the mesher 90 s is now drawn directly.
+- **Screws drawn whole**: a chamfered screw tip was meshed on the wrong
+  side and stuck out below the board as a broken disk.
+- **Via rings no longer flicker**: bare gold via rings stand above the
+  pour round them.
+
 ## 0.120.2 (2026-12-05)
 
 - **3D opens faster**: part models start loading in the background as soon

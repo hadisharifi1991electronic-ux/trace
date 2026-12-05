@@ -2000,8 +2000,13 @@ fn power_rec(pool: &mut Pool, fonts: &mut Fonts, tag: &trace_core::NetTag, loc: 
 
 fn port_rec(pool: &mut Pool, fonts: &mut Fonts, tag: &trace_core::NetTag) -> Rec {
     let d = pool.d;
-    let (a, e) = (tag.at[0], *tag.at.get(1).unwrap_or(&tag.at[0]));
+    let (mut a, mut e) = (tag.at[0], *tag.at.get(1).unwrap_or(&tag.at[0]));
     let vertical = (a[0] - e[0]).abs() < 0.01 && (a[1] - e[1]).abs() > 0.01;
+    // Altium's ports run from their location up or right: one drawn the
+    // other way (a tidied port, say) starts from its other end.
+    if (if vertical { e[1] - a[1] } else { e[0] - a[0] }) < 0.0 {
+        std::mem::swap(&mut a, &mut e);
+    }
     let w = if vertical { e[1] - a[1] } else { e[0] - a[0] };
     let mut base = Rec::new(PORT);
     base.set("OWNERPARTID", "-1")
@@ -2068,7 +2073,76 @@ fn port_rec(pool: &mut Pool, fonts: &mut Fonts, tag: &trace_core::NetTag) -> Rec
             }
         }
     }
-    base.set("STYLE", if vertical { "4" } else { "0" });
+    // Not drawn exactly as Altium would (a tidied port, say): still take
+    // its own outline and name off the sheet, so they are not written again
+    // as loose lines and text over the port, and keep their font and colours.
+    // The outline's own height, else the default.
+    let h = heights.get(1).copied().unwrap_or(heights[0]);
+    let (lo, hi) = (w.min(0.0) - 10.0, w.max(0.0) + 10.0);
+    let inside = |p: Pt| {
+        let (s, t) = if vertical {
+            (p[1] - a[1], p[0] - a[0])
+        } else {
+            (p[0] - a[0], p[1] - a[1])
+        };
+        s >= lo && s <= hi && t.abs() <= h / 2.0 + 10.0
+    };
+    let mut found: Found = (Vec::new(), Vec::new());
+    for (i, s) in d.shapes.iter().enumerate() {
+        if pool.shape_used[i] {
+            continue;
+        }
+        if let SchGeom::Poly(v) = &s.geom {
+            if v.len() >= 3 && v.iter().all(|&p| inside(p)) {
+                found.0.push(i);
+            }
+        }
+    }
+    if let Some(t) = (0..d.texts.len())
+        .find(|&i| !pool.text_used[i] && d.texts[i].text == tag.text && inside(d.texts[i].at))
+    {
+        found.1.push(t);
+    }
+    // Arrow ends: a corner of the outline on the port's centre line at an end.
+    let (mut left, mut right) = (false, false);
+    for &i in &found.0 {
+        if let SchGeom::Poly(v) = &d.shapes[i].geom {
+            for p in v {
+                let (s, t) = if vertical {
+                    (p[1] - a[1], p[0] - a[0])
+                } else {
+                    (p[0] - a[0], p[1] - a[1])
+                };
+                // At the port's location (style's start) or its far end.
+                if t.abs() < 1.0 && s.abs() < 1.0 {
+                    left = true;
+                }
+                if t.abs() < 1.0 && (s - w).abs() < 1.0 {
+                    right = true;
+                }
+            }
+        }
+    }
+    let style = match (left, right) {
+        (true, true) => 3,
+        (true, false) => 1,
+        (false, true) => 2,
+        _ => 0,
+    } + if vertical { 4 } else { 0 };
+    base.len("HEIGHT", h).set("STYLE", style.to_string());
+    if let Some(s) = found.0.first().map(|&i| &d.shapes[i]) {
+        if let Some(c) = s.stroke {
+            base.color("COLOR", c);
+        }
+        if let Some(c) = s.fill {
+            base.color("AREACOLOR", c);
+        }
+    }
+    if let Some(&t) = found.1.first() {
+        base.color("TEXTCOLOR", d.texts[t].color)
+            .set("TEXTFONTID", fonts.id(&d.texts[t]).to_string());
+    }
+    pool.take(&found);
     base
 }
 

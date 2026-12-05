@@ -387,6 +387,8 @@ USAGE:
                                                 delete REF... (with the wires and labels only they use),
                                                 copy SHEET DX DY OLD=NEW... [nets OLD=NEW... (A*=B* prefixes)]
                                                 text SHEET OLD | NEW
+                                                style: title, heading, note, titleblock, newsheet,
+                                                box, line, arrow, row (block diagrams, tables)
                                                 tidy REF... | tidy * (crowded symbols: wider body, stacked pins once)
                                                 attach REF... | attach * (wire labelled R/C/L to their IC pin where free)
     trace annotate <sheet.SchDoc|project.PrjPcb|sch.tracesch> <out.tracesch> [--all] [--down] [--start N] [--per-sheet 100]

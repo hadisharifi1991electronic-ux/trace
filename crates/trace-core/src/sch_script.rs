@@ -17,6 +17,19 @@
 //! - `attach REF...` or `attach *`: wire resistors, capacitors and
 //!   inductors joined to an IC pin only by a label beside that pin, where
 //!   there is room (`sch_attach`).
+//!
+//! Styling (`sch_style`; no part, wire or net changes):
+//! - `title SHEET | TEXT`: large dark red title at the sheet's top left.
+//! - `heading SHEET X Y | TEXT`: a dark red section heading.
+//! - `note SHEET X Y SIZE RRGGBB [bold] | TEXT`: free text.
+//! - `titleblock | Project=..; Number=..; Rev=..; Drawn=..; Engineer=..;
+//!   Date=..; Company=..`: every sheet's title block, with its title,
+//!   file, paper size and page number.
+//! - `newsheet FILE SIZE [at N] | TITLE`: a new drawn sheet (SIZE A4, A3,
+//!   B, C, A2, A1, D or WxH mil), placed N-th (1 first).
+//! - `box SHEET X0 Y0 X1 Y1 [RRGGBB] | TEXT` (`\n` breaks lines),
+//!   `line` / `arrow SHEET WIDTH RRGGBB X Y X Y...`,
+//!   `row SHEET X Y W1,W2,... [H] [header] | CELL | CELL...`: drawing.
 
 use crate::sch_select::SchSel;
 use crate::{SchFile, Sheet};
@@ -334,6 +347,153 @@ pub fn run(file: &mut SchFile, script: &str) -> Result<Vec<String>, String> {
                     return Err(at(format!("no text {old:?} on {sheet}")));
                 }
                 log.push(format!("{}: {n} texts changed", sv.file));
+            }
+            "title" | "heading" | "note" | "box" | "line" | "arrow" | "row" => {
+                let rest = line.split_once('|').map(|x| x.1.trim()).unwrap_or("");
+                let head: Vec<&str> = line
+                    .split('|')
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .skip(1)
+                    .collect();
+                let (sheet, nums) = head
+                    .split_first()
+                    .ok_or_else(|| at(format!("{cmd} SHEET ...")))?;
+                let sv = file
+                    .sheets
+                    .iter_mut()
+                    .find(|s| s.file.eq_ignore_ascii_case(sheet))
+                    .ok_or_else(|| at(format!("no sheet {sheet}")))?;
+                let d = &mut sv.sheet.drawing;
+                let num = |k: usize| -> Result<f64, String> {
+                    nums.get(k)
+                        .and_then(|v| v.parse::<f64>().ok())
+                        .ok_or_else(|| at(format!("{cmd}: number {} missing", k + 1)))
+                };
+                let rgb = |k: usize| -> Result<crate::schematic::Rgb, String> {
+                    nums.get(k)
+                        .and_then(|v| crate::sch_style::parse_rgb(v))
+                        .ok_or_else(|| at(format!("{cmd}: colour RRGGBB expected")))
+                };
+                use crate::sch_style as st;
+                match cmd {
+                    "title" => st::set_title(d, rest),
+                    "heading" => st::heading(d, [num(0)?, num(1)?], rest),
+                    "note" => st::note(
+                        d,
+                        [num(0)?, num(1)?],
+                        num(2)?,
+                        rgb(3)?,
+                        nums.get(4) == Some(&"bold"),
+                        rest,
+                    ),
+                    "box" => st::block(
+                        d,
+                        [num(0)?, num(1)?],
+                        [num(2)?, num(3)?],
+                        nums.get(4).and_then(|v| st::parse_rgb(v)),
+                        rest,
+                    ),
+                    "line" | "arrow" => {
+                        let mut pts = Vec::new();
+                        let mut k = 2;
+                        while k + 1 < nums.len() {
+                            pts.push([num(k)?, num(k + 1)?]);
+                            k += 2;
+                        }
+                        st::line(d, pts, num(0)?, rgb(1)?, cmd == "arrow");
+                    }
+                    _ => {
+                        let widths: Vec<f64> = nums
+                            .get(2)
+                            .unwrap_or(&"")
+                            .split(',')
+                            .filter_map(|v| v.parse().ok())
+                            .collect();
+                        let h = nums.get(3).and_then(|v| v.parse().ok()).unwrap_or(150.0);
+                        let cells: Vec<&str> = rest.split('|').collect();
+                        let header = nums.contains(&"header");
+                        st::row(d, [num(0)?, num(1)?], &widths, h, &cells, header);
+                    }
+                }
+                log.push(format!("{}: {cmd}", sv.file));
+            }
+            "titleblock" => {
+                let rest = line.split_once('|').map(|x| x.1).unwrap_or("");
+                let fields: Vec<(String, String)> = rest
+                    .split(';')
+                    .filter_map(|kv| kv.split_once('='))
+                    .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+                    .collect();
+                let pages = file.sheets.len();
+                for (i, sv) in file.sheets.iter_mut().enumerate() {
+                    crate::sch_style::title_block(
+                        &mut sv.sheet.drawing,
+                        &fields,
+                        &sv.file,
+                        i + 1,
+                        pages,
+                    );
+                }
+                log.push(format!("{pages} title blocks"));
+            }
+            "newsheet" => {
+                let rest = line.split_once('|').map(|x| x.1.trim()).unwrap_or("");
+                let name = args
+                    .first()
+                    .ok_or_else(|| at("newsheet FILE SIZE [at N] | TITLE".into()))?;
+                if file
+                    .sheets
+                    .iter()
+                    .any(|s| s.file.eq_ignore_ascii_case(name))
+                {
+                    return Err(at(format!("sheet {name} is there already")));
+                }
+                let size = match args.get(1).copied().unwrap_or("A3") {
+                    "A4" => [11693.0, 8268.0],
+                    "A3" => [16535.0, 11693.0],
+                    "A2" => [23386.0, 16535.0],
+                    "A1" => [33110.0, 23386.0],
+                    "A" => [11000.0, 8500.0],
+                    "B" => [17000.0, 11000.0],
+                    "C" => [22000.0, 17000.0],
+                    "D" => [34000.0, 22000.0],
+                    o => {
+                        let v: Vec<f64> = o.split('x').filter_map(|x| x.parse().ok()).collect();
+                        match v.as_slice() {
+                            [w, h] => [*w, *h],
+                            _ => return Err(at(format!("size {o}?"))),
+                        }
+                    }
+                };
+                let pos = match (args.get(2), args.get(3)) {
+                    (Some(&"at"), Some(n)) => {
+                        n.parse::<usize>()
+                            .map_err(|_| at(format!("at {n}?")))?
+                            .clamp(1, file.sheets.len() + 1)
+                            - 1
+                    }
+                    _ => file.sheets.len(),
+                };
+                let mut d = crate::sch_style::new_sheet(size);
+                if !rest.is_empty() {
+                    crate::sch_style::set_title(&mut d, rest);
+                }
+                let sheet = Sheet {
+                    name: name.trim_end_matches(".SchDoc").to_string(),
+                    drawing: d,
+                    ..Default::default()
+                };
+                file.sheets.insert(
+                    pos,
+                    crate::schematic::SavedSheet {
+                        file: name.to_string(),
+                        sheet,
+                        ..Default::default()
+                    },
+                );
+                log.push(format!("{name}: new sheet, page {}", pos + 1));
             }
             o => return Err(at(format!("unknown command {o}"))),
         }

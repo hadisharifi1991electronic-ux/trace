@@ -1749,7 +1749,7 @@ impl App {
             _ => "the shape",
         };
         self.message = Some((
-            format!("Drawing {what}: click each corner, click the first corner to close it (R in the bar: rectangle)."),
+            format!("Drawing {what}: click each corner, click the first corner to close it (tick Rectangle in the bar for two-corner rectangles)."),
             false,
         ));
     }

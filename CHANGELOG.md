@@ -3,6 +3,26 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
+## 0.120.0 (2026-12-05)
+
+- **Active Bar as Altium's**: 15 tool groups over the board, each with its
+  drop-down (the small triangle, or a right-click): selection filter,
+  select, move, align, place component, route, tune, via, pour and region,
+  keepout, edit shapes, dimension, string, measure and bond wire, 3D.
+- **3D as the board was designed**: Altium's own extruded part bodies are
+  read from the PcbDoc and drawn at their heights and colours, with no
+  guessed boxes where the file has bodies; the solder mask and silk take
+  the board's 3D colours ("As designed").
+- **Chip resistors, capacitors and inductors** look like the parts: tinned
+  end caps, a resistor's white ceramic under its black coat, a capacitor's
+  tan body.
+- **STEP models that failed now load**: a face the tessellator cannot take
+  no longer drops the whole solid (the full SMA bodies show), and threaded
+  barrels of edge-launch SMAs are drawn without spikes.
+- **Schematic redraw**: RF chains drawn as ADI draws its evaluation boards
+  (SMA → match → balun → chip, one channel per row), and circuits spread
+  over the sheet rather than packed at the top.
+
 ## 0.119.0 (2026-12-05)
 
 - **Schematic redraw** (`redraw SHEET...` or `redraw *` in a `trace schedit`

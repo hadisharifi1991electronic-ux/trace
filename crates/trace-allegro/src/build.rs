@@ -924,7 +924,23 @@ impl<'a> Builder<'a> {
                 if layer.class != class::BOARD_GEOMETRY && layer.class != class::PACKAGE_GEOMETRY {
                     continue;
                 }
+                // Allegro's own subclasses (codes as KiCad's importer reads
+                // them): BOARD_GEOMETRY SOLDERMASK_BOTTOM/TOP 0xED/0xEE;
+                // PACKAGE_GEOMETRY PASTEMASK 0xEC/0xED, SOLDERMASK 0xF3/0xF4.
+                let fixed = match (layer.class, layer.sub) {
+                    (class::BOARD_GEOMETRY, 0xEE) => Some(Some((true, false))),
+                    (class::BOARD_GEOMETRY, 0xED) => Some(Some((false, false))),
+                    (class::PACKAGE_GEOMETRY, 0xF4) => Some(Some((true, false))),
+                    (class::PACKAGE_GEOMETRY, 0xF3) => Some(Some((false, false))),
+                    (class::PACKAGE_GEOMETRY, 0xED) => Some(Some((true, true))),
+                    (class::PACKAGE_GEOMETRY, 0xEC) => Some(Some((false, true))),
+                    (_, s) if s >= 0xE0 => Some(None),
+                    _ => None,
+                };
                 let kind = *kinds.entry((layer.class, layer.sub)).or_insert_with(|| {
+                    if let Some(k) = fixed {
+                        return k;
+                    }
                     let n = self.sub_name(layer.class, layer.sub)?.to_ascii_uppercase();
                     let top = n.ends_with("MASK_TOP");
                     if !top && !n.ends_with("MASK_BOTTOM") {

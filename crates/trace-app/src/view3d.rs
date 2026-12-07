@@ -1151,10 +1151,40 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
                     .collect()
             })
             .collect();
-        if copper.is_empty() {
-            continue;
+        // Tracks and arcs that reach into an opening.
+        let mut ob = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for p in g.polygons.iter().filter(|p| p.layer == LayerRef::Other(id)) {
+            for q in &p.outline {
+                let (x, y) = (mil(q.x), mil(q.y));
+                ob = [ob[0].min(x), ob[1].min(y), ob[2].max(x), ob[3].max(y)];
+            }
         }
-        let shapes = copper.overlay(&opens, OverlayRule::Intersect, FillRule::EvenOdd);
+        let lines: Vec<Vec<[f64; 2]>> = scene
+            .prims
+            .iter()
+            .filter(|p| {
+                matches!(p.source, Source::Track(_) | Source::Arc(_))
+                    && p.slot == Slot::Copper(layer as u8)
+            })
+            .filter(|p| {
+                let pb = p.geom.bbox();
+                pb[2] >= ob[0] && pb[0] <= ob[2] && pb[3] >= ob[1] && pb[1] <= ob[3]
+            })
+            .map(|p| {
+                bld.geom_ring(&p.geom)
+                    .iter()
+                    .map(|q| [q[0] as f64, q[1] as f64])
+                    .collect()
+            })
+            .filter(|r: &Vec<[f64; 2]>| r.len() >= 3)
+            .collect();
+        let mut shapes = Vec::new();
+        if !copper.is_empty() {
+            shapes.extend(copper.overlay(&opens, OverlayRule::Intersect, FillRule::EvenOdd));
+        }
+        if !lines.is_empty() {
+            shapes.extend(lines.overlay(&opens, OverlayRule::Intersect, FillRule::NonZero));
+        }
         let [_, z1] = st.cu[layer];
         let (z, nz) = if layer == 0 {
             (z1 + Z_FINISH + 0.001, 1.0)

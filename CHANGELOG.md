@@ -3,6 +3,14 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
+## Unreleased
+
+- **Allegro's own solder mask layers**: shapes on BOARD GEOMETRY /
+  SOLDERMASK_TOP and _BOTTOM and PACKAGE GEOMETRY / SOLDERMASK and
+  PASTEMASK now come in as mask openings (0.120.9 read only named user
+  subclasses), and in 3D the tracks inside an opening are bare gold too,
+  not only pours.
+
 ## 0.120.9 (2026-12-07)
 
 - **3D of boards without dielectric thicknesses** (some Allegro .brd

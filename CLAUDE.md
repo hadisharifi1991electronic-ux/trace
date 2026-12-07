@@ -424,5 +424,13 @@ Queued after the crossover, in this order (estimates at the pace of
    saw an open (S11 0 dB everywhere); now refined about it first (edges
    under 2.5x its smallest size).
 
+Queued next (Hadi, 2026-12-07: "when the weekly is reset"): optimise the
+EM simulator, then more antenna features. Candidates: solver memory and
+speed (more unknowns in Hadi's 3-4 GB: order=1 paths, iterative or
+out-of-core solve, fewer passes to converge), the shallow-dip accuracy
+gap (2a); antennas: PIFA, slot and Vivaldi kinds, probe position tuning,
+PML on by default for antennas and in the HFSS/openEMS exports, mutual
+coupling and array S-parameters, the 3D pattern in the viewer.
+
 Hadi's PC (3-4 GB free) limits solves to about 250k unknowns: small or
 high-frequency antennas here, large ones through the HFSS export.

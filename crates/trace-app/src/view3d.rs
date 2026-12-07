@@ -170,10 +170,29 @@ fn stack(board: &trace_core::Board, n: usize) -> Stack {
         }
     };
     let total: f32 = rows.iter().map(|l| th(l)).sum();
+    // Usable only when laminate of some thickness parts every two copper
+    // layers: a file without dielectric thicknesses (some Allegro boards)
+    // would stack the planes face to face, and the inner ones would show
+    // through the outer laminate.
+    let parted = {
+        let mut gap = None::<f32>;
+        let mut ok = true;
+        for l in &rows {
+            if matches!(l.kind, LayerKind::Copper) {
+                if gap.is_some_and(|g| g < 0.01) {
+                    ok = false;
+                }
+                gap = Some(0.0);
+            } else if let Some(g) = &mut gap {
+                *g += th(l);
+            }
+        }
+        ok
+    };
     let mut cu = Vec::new();
     let mut diel = Vec::new();
     let half;
-    if ncu == n && total > 0.2 {
+    if ncu == n && total > 0.2 && parted {
         half = total / 2.0;
         let mut z = half;
         let mut cores = 0;
@@ -198,7 +217,12 @@ fn stack(board: &trace_core::Board, n: usize) -> Stack {
         }
     } else {
         let t = board.stackup.total_thickness().mm() as f32;
-        let total = if t > 0.2 { t } else { 1.6 };
+        // No usable thickness: 1.6 mm, or about 0.12 mm a layer for many.
+        let total = if t > 0.2 && parted {
+            t
+        } else {
+            (n as f32 * 0.12).max(1.6)
+        };
         half = total / 2.0;
         let c = 0.035;
         let gap = if n > 1 {

@@ -3479,14 +3479,32 @@ impl eframe::App for App {
         }
         // Layer keys, as in Altium: Shift+S single layer mode, + and - the
         // next and previous copper layer.
-        if board2d && self.scene.is_some() && !typing {
-            let (single, next, prev) = ctx.input_mut(|i| {
+        let step = self.cmd.layer_step.take();
+        if board2d && self.scene.is_some() && (!typing || step.is_some()) {
+            let (mut single, mut next, mut prev) = ctx.input_mut(|i| {
+                // Keys, or the characters (a numpad or layout that sends
+                // only text).
+                let text = |c: &str| {
+                    i.events
+                        .iter()
+                        .any(|e| matches!(e, egui::Event::Text(t) if t == c))
+                };
+                let plus = i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals);
+                let minus = i.key_pressed(egui::Key::Minus);
+                let (tp, tm) = (text("+"), text("-"));
                 (
                     i.consume_key(egui::Modifiers::SHIFT, egui::Key::S),
-                    i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals),
-                    i.key_pressed(egui::Key::Minus),
+                    plus || (!minus && tp),
+                    minus || (!plus && tm),
                 )
             });
+            if typing {
+                (single, next, prev) = (false, false, false);
+            }
+            if let Some(down) = step {
+                next = down;
+                prev = !down;
+            }
             if single {
                 self.set_single(self.single.is_none());
             }

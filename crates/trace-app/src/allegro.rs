@@ -12,6 +12,9 @@ use eframe::egui::{self, Color32, Pos2, RichText, Shape};
 #[derive(Default)]
 pub struct Cmd {
     pub text: String,
+    /// A plus or minus typed alone into the empty command line: the layer
+    /// keys, taken by the board (true: the next layer down).
+    pub layer_step: Option<bool>,
     /// A point typed (`x`, `ix`, `iy`), to be taken as a click on the
     /// board next frame.
     pub pick: Option<[f32; 2]>,
@@ -215,6 +218,11 @@ impl App {
                     .desired_width(320.0)
                     .hint_text("x 100 200 · zoom fit · help"),
             );
+            // + and - alone change the layer, as on the board.
+            if matches!(self.cmd.text.as_str(), "+" | "=" | "-") {
+                self.cmd.layer_step = Some(self.cmd.text != "-");
+                self.cmd.text.clear();
+            }
             if r.has_focus() {
                 let (up, down) = ui.input(|i| {
                     (

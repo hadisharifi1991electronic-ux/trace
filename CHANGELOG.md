@@ -3,6 +3,15 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
+## Unreleased
+
+- **3D of boards without dielectric thicknesses** (some Allegro .brd
+  files): the copper layers were stacked face to face and the inner
+  planes showed through the top as orange stripes. Such a stack now gets
+  even laminate between layers (about 0.12 mm a layer, 1.6 mm at least).
+- **+ and - change the layer** even after a command was typed in the
+  command line (it kept the keyboard), and from the numpad.
+
 ## 0.120.8 (2026-12-05)
 
 - **Holes are white too**: the drill holes of vias and through-hole pads

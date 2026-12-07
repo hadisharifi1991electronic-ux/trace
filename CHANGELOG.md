@@ -3,7 +3,7 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
-## Unreleased
+## 0.120.9 (2026-12-07)
 
 - **3D of boards without dielectric thicknesses** (some Allegro .brd
   files): the copper layers were stacked face to face and the inner

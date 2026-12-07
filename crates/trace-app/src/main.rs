@@ -2389,39 +2389,64 @@ impl App {
             let Some(scene) = &mut self.scene else { return };
             let mut new_active = None;
             let mut keepout = false;
-            egui::ScrollArea::horizontal()
-                .id_salt("layer_tabs")
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        for l in scene.layers.iter_mut() {
-                            let current = l.slot == self.active;
-                            let copper = matches!(l.slot, Slot::Copper(_));
-                            let ko = l.slot == Slot::Keepout;
-                            let r = toolbar::layer_tab(ui, &l.name, l.color, current, l.visible)
-                                .on_hover_text(if copper {
-                                    "Click: make this the current layer. Right-click: show or hide. + / - change layer."
-                                } else if ko {
-                                    "Keep-Out layer. Click: draw a keepout region (no copper, tracks or vias inside). Right-click: show or hide."
-                                } else {
-                                    "Click or right-click: show or hide"
-                                });
-                            if current && r.rect.width() > 0.0 && self.scroll_tab {
-                                r.scroll_to_me(None);
-                            }
-                            if r.clicked() && ko {
-                                keepout = true;
-                                l.visible = true;
-                            } else if r.clicked() && copper {
-                                new_active = Some(l.slot);
-                                l.visible = true;
-                            } else if (r.clicked() && !copper) || r.secondary_clicked() {
-                                l.visible = !l.visible;
-                            }
-                        }
+            let active = self.active;
+            let scroll_tab = self.scroll_tab;
+            // One tab: what a click on it does.
+            let mut tab = |ui: &mut egui::Ui, l: &mut scene::Layer| {
+                let current = l.slot == active;
+                let copper = matches!(l.slot, Slot::Copper(_));
+                let ko = l.slot == Slot::Keepout;
+                let r = toolbar::layer_tab(ui, &l.name, l.color, current, l.visible)
+                    .on_hover_text(if copper {
+                        "Click: make this the current layer. Right-click: show or hide. + / - change layer."
+                    } else if ko {
+                        "Keep-Out layer. Click: draw a keepout region (no copper, tracks or vias inside). Right-click: show or hide."
+                    } else {
+                        "Click or right-click: show or hide"
                     });
+                if current && r.rect.width() > 0.0 && scroll_tab {
+                    r.scroll_to_me(None);
+                }
+                if r.clicked() && ko {
+                    keepout = true;
+                    l.visible = true;
+                } else if r.clicked() && copper {
+                    new_active = Some(l.slot);
+                    l.visible = true;
+                } else if (r.clicked() && !copper) || r.secondary_clicked() {
+                    l.visible = !l.visible;
+                }
+            };
+            // The overlay, keep-out and mechanical tabs stay in sight at the
+            // right, as Altium keeps them; the copper tabs scroll.
+            let pinned = |s: Slot| {
+                matches!(
+                    s,
+                    Slot::TopSilk | Slot::BottomSilk | Slot::Keepout | Slot::Mechanical
+                )
+            };
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for l in scene.layers.iter_mut().rev().filter(|l| pinned(l.slot)) {
+                    tab(ui, l);
+                }
+                ui.add_space(6.0);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    egui::ScrollArea::horizontal()
+                        .id_salt("layer_tabs")
+                        .scroll_bar_visibility(
+                            egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                        )
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                for l in scene.layers.iter_mut().filter(|l| !pinned(l.slot)) {
+                                    tab(ui, l);
+                                }
+                            });
+                        });
                 });
+            });
             self.scroll_tab = false;
             if let Some(slot) = new_active {
                 self.active = slot;

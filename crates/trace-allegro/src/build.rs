@@ -90,6 +90,7 @@ impl<'a> Builder<'a> {
         self.parts();
         self.outline();
         self.board_silk();
+        self.keepouts();
         let g = &self.board.geometry;
         self.board.stats = BoardStats {
             tracks: g.tracks.len(),
@@ -840,6 +841,50 @@ impl<'a> Builder<'a> {
             }
         }
         self.board.geometry.outline = self.points(&best);
+    }
+
+    /// Route keepouts (class ROUTE KEEPOUT), once each however many copper
+    /// layers they are drawn on, as Trace's keepouts: shown on the Keep-Out
+    /// layer and kept clear by via stitching. Trace keeps no layer with
+    /// them, so one drawn on a few layers counts on all.
+    fn keepouts(&mut self) {
+        const ROUTE_KEEPOUT: u8 = 0x0F;
+        let ll = self.db.header.ll_shapes;
+        type Ring = Vec<(f64, f64)>;
+        let mut seen: HashMap<Vec<(i64, i64)>, Ring> = HashMap::new();
+        for b in self.db.walk(ll.head, ll.tail) {
+            let Data::Shape {
+                layer, first_seg, ..
+            } = b.data
+            else {
+                continue;
+            };
+            if layer.class != ROUTE_KEEPOUT {
+                continue;
+            }
+            let pts = self.chain(first_seg);
+            if pts.len() < 3 {
+                continue;
+            }
+            let key: Vec<(i64, i64)> = pts
+                .iter()
+                .map(|&(x, y)| (x.round() as i64, y.round() as i64))
+                .collect();
+            seen.entry(key).or_insert(pts);
+        }
+        let mut rings: Vec<Ring> = seen.into_values().collect();
+        rings.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        for pts in rings {
+            self.board.geometry.polygons.push(Polygon {
+                teardrop: false,
+                layer: LayerRef::Keepout,
+                net: None,
+                outline: self.points(&pts),
+                holes: Vec::new(),
+                pour: None,
+                component: None,
+            });
+        }
     }
 
     /// Board-level silkscreen drawn outside parts.

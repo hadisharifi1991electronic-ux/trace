@@ -11,6 +11,13 @@ is moved to the Recycle Bin.
   even laminate between layers (about 0.12 mm a layer, 1.6 mm at least).
 - **+ and - change the layer** even after a command was typed in the
   command line (it kept the keyboard), and from the numpad.
+- **Layer tabs as in Altium**: Top Overlay, Bottom Overlay, Keep-Out
+  Layer and Mechanical 1 stay pinned at the right of the tab bar (they
+  were hidden past many copper tabs); the copper tabs scroll.
+- **Keep-Out layer drawn**: keepout regions show with a magenta edge and a
+  light wash. Allegro boards bring their route keepouts onto it.
+- Pours on the current layer are drawn darker in the Allegro look, so
+  pads and tracks stand out from them as in Allegro.
 
 ## 0.120.8 (2026-12-05)
 

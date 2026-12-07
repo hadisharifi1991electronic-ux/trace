@@ -502,14 +502,14 @@ impl Scene {
         }
         layers.push(Layer {
             slot: Slot::TopSilk,
-            name: "Top silk".into(),
+            name: "Top Overlay".into(),
             color: [230, 230, 230],
             visible: true,
             count: 0,
         });
         layers.push(Layer {
             slot: Slot::BottomSilk,
-            name: "Bottom silk".into(),
+            name: "Bottom Overlay".into(),
             color: [180, 140, 255],
             visible: false,
             count: 0,
@@ -517,7 +517,7 @@ impl Scene {
         // Always there, as in Altium: keepout regions and lines go on it.
         layers.push(Layer {
             slot: Slot::Keepout,
-            name: "Keep-Out".into(),
+            name: "Keep-Out Layer".into(),
             color: [255, 0, 255],
             visible: true,
             count: g
@@ -530,7 +530,7 @@ impl Scene {
             // Shown once something is drawn there in Trace (a dimension).
             layers.push(Layer {
                 slot: Slot::Mechanical,
-                name: "Mechanical".into(),
+                name: "Mechanical 1".into(),
                 color: [236, 170, 90],
                 visible: false,
                 count: 0,

@@ -890,7 +890,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         } * dim;
         if *slot == app.active {
             // The active layer's pours: solid copper under its tracks.
-            let [r, g, b] = mix(base, *color, if allegro { 0.6 } else { 0.45 } * dim);
+            let [r, g, b] = mix(base, *color, 0.45 * dim);
             draw_fills(&mut shapes, scene, &view, visible, |f| {
                 (f.slot == *slot).then_some(Color32::from_rgb(r, g, b))
             });
@@ -1444,6 +1444,27 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     st,
                 ));
             }
+        }
+    }
+    // The Keep-Out layer: keepout regions, a light wash and a magenta edge.
+    if scene.layer_visible(Slot::Keepout) {
+        let ko = Color32::from_rgb(255, 0, 255);
+        draw_fills(&mut shapes, scene, &view, visible, |f| {
+            (f.slot == Slot::Keepout).then_some(Color32::from_rgba_unmultiplied(255, 0, 255, 28))
+        });
+        for p in scene
+            .board
+            .geometry
+            .polygons
+            .iter()
+            .filter(|p| p.layer == trace_core::LayerRef::Keepout && p.outline.len() >= 3)
+        {
+            let pts: Vec<Pos2> = p
+                .outline
+                .iter()
+                .map(|q| view.to_screen(q.x.mil() as f32, q.y.mil() as f32))
+                .collect();
+            shapes.push(Shape::closed_line(pts, Stroke::new(1.2_f32, ko)));
         }
     }
     if let Some([x, y]) = app.marker {

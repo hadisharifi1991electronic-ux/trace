@@ -1108,6 +1108,70 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
         }
     }
 
+    // Mask openings drawn as shapes (Top/Bottom Solder): bare laminate
+    // across the opening, gold-finished copper where pours lie inside it.
+    for (layer, id) in [(0usize, 37u8), (last, 38)] {
+        use i_overlay::core::fill_rule::FillRule;
+        use i_overlay::core::overlay_rule::OverlayRule;
+        use i_overlay::float::single::SingleFloatOverlay;
+        if !bare(layer) || (layer == last && last == 0 && id == 38) {
+            continue;
+        }
+        let ring = |bld: &Builder, r: &[trace_core::Point]| -> Vec<[f64; 2]> {
+            r.iter()
+                .map(|p| {
+                    let q = bld.pt(mil(p.x), mil(p.y));
+                    [q[0] as f64, q[1] as f64]
+                })
+                .collect()
+        };
+        let opens: Vec<Vec<[f64; 2]>> = g
+            .polygons
+            .iter()
+            .filter(|p| p.layer == LayerRef::Other(id) && p.outline.len() >= 3)
+            .map(|p| ring(&bld, &p.outline))
+            .collect();
+        if opens.is_empty() {
+            continue;
+        }
+        let f32s = |c: &Vec<[f64; 2]>| -> Vec<[f32; 2]> {
+            c.iter().map(|q| [q[0] as f32, q[1] as f32]).collect()
+        };
+        for o in &opens {
+            mask_opening(&mut bld, layer, &f32s(o), None);
+        }
+        let copper: Vec<Vec<Vec<[f64; 2]>>> = g
+            .polygons
+            .iter()
+            .filter(|p| p.layer == LayerRef::Copper(layer as u8) && p.outline.len() >= 3)
+            .map(|p| {
+                std::iter::once(&p.outline)
+                    .chain(p.holes.iter())
+                    .map(|r| ring(&bld, r))
+                    .collect()
+            })
+            .collect();
+        if copper.is_empty() {
+            continue;
+        }
+        let shapes = copper.overlay(&opens, OverlayRule::Intersect, FillRule::EvenOdd);
+        let [_, z1] = st.cu[layer];
+        let (z, nz) = if layer == 0 {
+            (z1 + Z_FINISH + 0.001, 1.0)
+        } else {
+            (st.cu[layer][0] - Z_FINISH - 0.001, -1.0)
+        };
+        bld.tag = layer_tag(layer);
+        bld.shine = METAL;
+        for shape in shapes {
+            let rings: Vec<Vec<[f32; 2]>> = shape.iter().map(f32s).collect();
+            let (v, t) = tessellate(&rings);
+            bld.face(&v, &t, z, nz, FINISH);
+        }
+        bld.tag = TAG_MISC;
+        bld.shine = MATTE;
+    }
+
     // Vias: annular rings on the layers they join, joined by a barrel.
     for v in &g.vias {
         let (x, y) = (mil(v.at.x), mil(v.at.y));

@@ -838,6 +838,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             Slot::TopSilk => 100,
             Slot::Mechanical => 120,
             Slot::Keepout => 110,
+            Slot::TopMask => 90,
+            Slot::BottomMask => -90,
             Slot::BottomSilk => -100,
             Slot::Pours | Slot::Other => -1000,
         }
@@ -1465,6 +1467,39 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 .map(|q| view.to_screen(q.x.mil() as f32, q.y.mil() as f32))
                 .collect();
             shapes.push(Shape::closed_line(pts, Stroke::new(1.2_f32, ko)));
+        }
+    }
+    // Solder mask openings drawn as shapes: a light wash where the copper
+    // is left bare, edged in the layer's colour.
+    for (slot, id) in [(Slot::TopMask, 37u8), (Slot::BottomMask, 38)] {
+        if !scene.layer_visible(slot) {
+            continue;
+        }
+        let Some(c) = scene
+            .layers
+            .iter()
+            .find(|l| l.slot == slot)
+            .map(|l| l.color)
+        else {
+            continue;
+        };
+        let edge = Color32::from_rgb(c[0], c[1], c[2]);
+        draw_fills(&mut shapes, scene, &view, visible, |f| {
+            (f.slot == slot).then_some(Color32::from_rgba_unmultiplied(c[0], c[1], c[2], 40))
+        });
+        for p in scene
+            .board
+            .geometry
+            .polygons
+            .iter()
+            .filter(|p| p.layer == trace_core::LayerRef::Other(id) && p.outline.len() >= 3)
+        {
+            let pts: Vec<Pos2> = p
+                .outline
+                .iter()
+                .map(|q| view.to_screen(q.x.mil() as f32, q.y.mil() as f32))
+                .collect();
+            shapes.push(Shape::closed_line(pts, Stroke::new(1.2_f32, edge)));
         }
     }
     if let Some([x, y]) = app.marker {

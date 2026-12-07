@@ -16,6 +16,11 @@ is moved to the Recycle Bin.
   were hidden past many copper tabs); the copper tabs scroll.
 - **Keep-Out layer drawn**: keepout regions show with a magenta edge and a
   light wash. Allegro boards bring their route keepouts onto it.
+- **Solder mask openings from Allegro**: shapes on a board or package
+  geometry subclass named ...SOLDERMASK_TOP, ...GOLDMASK_TOP or
+  ...PASTEMASK_TOP (and _BOTTOM) come in as Top/Bottom Solder openings
+  (paste ones on the paste layer too). A Top Solder / Bottom Solder tab
+  shows them, and in 3D the copper inside them is bare gold.
 - Pours on the current layer are drawn darker in the Allegro look, so
   pads and tracks stand out from them as in Allegro.
 

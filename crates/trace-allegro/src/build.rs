@@ -91,6 +91,7 @@ impl<'a> Builder<'a> {
         self.outline();
         self.board_silk();
         self.keepouts();
+        self.mask_openings();
         let g = &self.board.geometry;
         self.board.stats = BoardStats {
             tracks: g.tracks.len(),
@@ -878,6 +879,91 @@ impl<'a> Builder<'a> {
             self.board.geometry.polygons.push(Polygon {
                 teardrop: false,
                 layer: LayerRef::Keepout,
+                net: None,
+                outline: self.points(&pts),
+                holes: Vec::new(),
+                pour: None,
+                component: None,
+            });
+        }
+    }
+
+    /// The name of user subclass `sub` of `class`, if it has one.
+    fn sub_name(&self, class: u8, sub: u8) -> Option<String> {
+        let id = *self.db.header.layer_lists.get(class as usize)?;
+        let Some(Data::LayerList(list)) = self.db.get(id).map(|b| &b.data) else {
+            return None;
+        };
+        Some(match &list.get(sub as usize)?.0 {
+            LayerName::Text(s) => s.clone(),
+            LayerName::Id(id) => self.db.string(*id).to_string(),
+        })
+    }
+
+    /// Board-level mask and paste openings: shapes on a BOARD_GEOMETRY or
+    /// PACKAGE_GEOMETRY subclass named *SOLDERMASK_TOP, *GOLDMASK_TOP or
+    /// *PASTEMASK_TOP (and _BOTTOM). A paste opening is a mask opening
+    /// too (paste only goes on bare copper).
+    fn mask_openings(&mut self) {
+        // (mask, paste) for each subclass, looked up once.
+        let mut kinds: HashMap<(u8, u8), Option<(bool, bool)>> = HashMap::new();
+        let mut found: Vec<(u8, Vec<(f64, f64)>)> = Vec::new();
+        let h = &self.db.header;
+        for ll in [h.ll_shapes, h.ll_rects_shapes] {
+            for b in self.db.walk(ll.head, ll.tail) {
+                let (layer, pts) = match b.data {
+                    Data::Shape {
+                        layer, first_seg, ..
+                    } => (layer, Err(first_seg)),
+                    Data::Rect { layer, coords, .. } => {
+                        let [x0, y0, x1, y1] = coords.map(|v| v as f64);
+                        (layer, Ok(vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)]))
+                    }
+                    _ => continue,
+                };
+                if layer.class != class::BOARD_GEOMETRY && layer.class != class::PACKAGE_GEOMETRY {
+                    continue;
+                }
+                let kind = *kinds.entry((layer.class, layer.sub)).or_insert_with(|| {
+                    let n = self.sub_name(layer.class, layer.sub)?.to_ascii_uppercase();
+                    let top = n.ends_with("MASK_TOP");
+                    if !top && !n.ends_with("MASK_BOTTOM") {
+                        return None;
+                    }
+                    let mask = ["SOLDERMASK_", "GOLDMASK_", "PASTEMASK_"]
+                        .iter()
+                        .any(|k| n.contains(k));
+                    mask.then_some((top, n.contains("PASTEMASK_")))
+                });
+                let Some((top, paste)) = kind else {
+                    continue;
+                };
+                let pts = match pts {
+                    Ok(p) => p,
+                    Err(first) => self.chain(first),
+                };
+
+                if pts.len() < 3 {
+                    continue;
+                }
+                found.push((if top { 37 } else { 38 }, pts.clone()));
+                if paste {
+                    found.push((if top { 35 } else { 36 }, pts));
+                }
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        for (id, pts) in found {
+            let key: Vec<(i64, i64)> = pts
+                .iter()
+                .map(|&(x, y)| (x.round() as i64, y.round() as i64))
+                .collect();
+            if !seen.insert((id, key)) {
+                continue;
+            }
+            self.board.geometry.polygons.push(Polygon {
+                teardrop: false,
+                layer: LayerRef::Other(id),
                 net: None,
                 outline: self.points(&pts),
                 holes: Vec::new(),

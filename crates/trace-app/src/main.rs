@@ -2422,7 +2422,12 @@ impl App {
             let pinned = |s: Slot| {
                 matches!(
                     s,
-                    Slot::TopSilk | Slot::BottomSilk | Slot::Keepout | Slot::Mechanical
+                    Slot::TopSilk
+                        | Slot::BottomSilk
+                        | Slot::Keepout
+                        | Slot::TopMask
+                        | Slot::BottomMask
+                        | Slot::Mechanical
                 )
             };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

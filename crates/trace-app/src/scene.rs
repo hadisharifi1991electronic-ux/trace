@@ -18,6 +18,9 @@ pub enum Slot {
     Mechanical,
     /// The Keep-Out layer: keepout regions and lines (no copper inside).
     Keepout,
+    /// Solder mask openings drawn as shapes (Altium's Top/Bottom Solder).
+    TopMask,
+    BottomMask,
     Other,
 }
 
@@ -194,6 +197,8 @@ pub fn layer_color(slot: Slot, copper: u8, allegro: bool) -> [u8; 3] {
         (Slot::BottomSilk, true) => [255, 160, 255],
         (Slot::Mechanical, _) => [236, 170, 90],
         (Slot::Keepout, _) => [255, 0, 255],
+        (Slot::TopMask, _) => [200, 120, 255],
+        (Slot::BottomMask, _) => [255, 170, 90],
         (Slot::Other, _) => [128, 128, 128],
     }
 }
@@ -371,6 +376,8 @@ impl Scene {
             LayerRef::BottomSilk => Slot::BottomSilk,
             LayerRef::Mechanical(_) => Slot::Mechanical,
             LayerRef::Keepout => Slot::Keepout,
+            LayerRef::Other(37) => Slot::TopMask,
+            LayerRef::Other(38) => Slot::BottomMask,
             _ => Slot::Other,
         };
         let g = &board.geometry;
@@ -526,6 +533,25 @@ impl Scene {
                 .filter(|p| p.layer == LayerRef::Keepout)
                 .count(),
         });
+        for (slot, id, name, visible) in [
+            (Slot::TopMask, 37, "Top Solder", true),
+            (Slot::BottomMask, 38, "Bottom Solder", false),
+        ] {
+            let count = g
+                .polygons
+                .iter()
+                .filter(|p| p.layer == LayerRef::Other(id))
+                .count();
+            if count > 0 {
+                layers.push(Layer {
+                    slot,
+                    name: name.into(),
+                    color: layer_color(slot, 1, false),
+                    visible,
+                    count,
+                });
+            }
+        }
         if prims.iter().any(|p| p.slot == Slot::Mechanical) {
             // Shown once something is drawn there in Trace (a dimension).
             layers.push(Layer {

@@ -3,7 +3,7 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
-## Unreleased
+## 0.120.10 (2026-12-07)
 
 - **Allegro's own solder mask layers**: shapes on BOARD GEOMETRY /
   SOLDERMASK_TOP and _BOTTOM and PACKAGE GEOMETRY / SOLDERMASK and

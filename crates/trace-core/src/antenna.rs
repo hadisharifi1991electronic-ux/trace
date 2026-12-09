@@ -1549,7 +1549,8 @@ impl Antenna {
     /// Moves the feed so the input resistance at resonance, `r` ohm now,
     /// reads 50: a probe or inset on a patch (R = R_edge cos² of π times
     /// the distance in from the edge over the length), a slot's feed
-    /// offset (R = R_centre cos²(π off / ls)). False for kinds without
+    /// offset (R = R_centre cos²(π off / ls)), a PIFA's feed from its short
+    /// (higher further out). False for kinds without
     /// such a knob.
     pub fn match_feed(&mut self, r: f64) -> bool {
         use std::f64::consts::PI;
@@ -1592,6 +1593,16 @@ impl Antenna {
                 };
                 let off = x.clamp(0.0, a.ls / 2.0 - a.wf / 2.0 - 0.5);
                 a.off = r1(off);
+            }
+            Antenna::Pifa(a) => {
+                // A quarter-wave resonator shorted at one end: the same
+                // law over twice its current path, from the open end.
+                let path = a.l + a.w + a.hp - a.ws;
+                let Some(x) = from_edge(path - a.fd, 2.0 * path) else {
+                    return false;
+                };
+                let lo = (a.ws + a.wfd) / 2.0 + 0.3;
+                a.fd = r1((path - x).clamp(lo, (a.l - a.wfd).max(lo)));
             }
             _ => return false,
         }
@@ -1866,6 +1877,9 @@ mod tests {
         let mut s = Antenna::new("slot", 2.45, 4.4, 0.02, 1.57).unwrap();
         let before = s.get("off").unwrap();
         assert!(s.match_feed(100.0) && s.get("off").unwrap() > before);
+        let mut pf = Antenna::new("pifa", 2.45, 4.4, 0.02, 1.57).unwrap();
+        let before = pf.get("fd").unwrap();
+        assert!(pf.match_feed(20.0) && pf.get("fd").unwrap() > before);
         assert!(!Antenna::new("dipole", 2.45, 4.4, 0.02, 1.57)
             .unwrap()
             .match_feed(80.0));

@@ -54,7 +54,9 @@ pub struct AntennaWindow {
     taper: Taper,
     note: Option<String>,
     /// A model for the 3D window, taken by the app.
-    to_3d: Option<(Model, String, f64)>,
+    to_3d: Option<(Model, String, f64, Option<FarField>)>,
+    /// Open the 3D window with the pattern once solved (`TRACE_OPEN=...:3d`).
+    auto_3d: bool,
     /// Solve on the next frame (`TRACE_OPEN=antenna:...`).
     autostart: bool,
     opt: Opt,
@@ -137,6 +139,7 @@ impl Default for AntennaWindow {
             taper: Taper::Uniform,
             note: None,
             to_3d: None,
+            auto_3d: false,
             autostart: false,
             opt: Opt::new(),
             opt_key: None,
@@ -149,7 +152,7 @@ impl Default for AntennaWindow {
 
 impl AntennaWindow {
     /// A model the user asked to see in the 3D window (taken once).
-    pub fn take_3d(&mut self) -> Option<(Model, String, f64)> {
+    pub fn take_3d(&mut self) -> Option<(Model, String, f64, Option<FarField>)> {
         self.to_3d.take()
     }
 
@@ -179,6 +182,8 @@ impl AntennaWindow {
                 self.opt.budget = budget.parse().unwrap_or(4);
                 self.opt_key = Some(key.to_string());
                 solve = false;
+            } else if o == "3d" {
+                self.auto_3d = true;
             } else if o == "nosolve" {
                 solve = false;
             } else if let Some(list) = o.strip_prefix("vary=") {
@@ -314,6 +319,12 @@ impl AntennaWindow {
                     self.done = Some(d);
                     self.run = None;
                     self.reshape();
+                    if std::mem::take(&mut self.auto_3d) {
+                        if let Ok(m) = self.ant.model() {
+                            let name = label(self.kind_name()).to_string();
+                            self.to_3d = Some((m, name, self.f_ghz, self.shown.clone()));
+                        }
+                    }
                 }
                 Ok(Err(e)) => {
                     self.note = Some(e);
@@ -483,7 +494,12 @@ impl AntennaWindow {
             if ui.button("3D model").clicked() {
                 match self.ant.model() {
                     Ok(m) => {
-                        self.to_3d = Some((m, label(self.kind_name()).to_string(), self.f_ghz))
+                        self.to_3d = Some((
+                            m,
+                            label(self.kind_name()).to_string(),
+                            self.f_ghz,
+                            self.shown.clone(),
+                        ))
                     }
                     Err(e) => self.note = Some(e),
                 }

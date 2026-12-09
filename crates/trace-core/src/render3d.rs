@@ -1389,6 +1389,19 @@ fn outlines(r: &mut Raster, sc: &Scene, v: &View, cam: &Cam) {
 }
 
 /// The picture.
+/// Where scene points (mil) land in a `v.w` x `v.h` picture of `v`, with
+/// their distance from the eye; None behind it. For drawing over a
+/// rendered picture (the antenna pattern in the app).
+pub fn project(sc: &Scene, v: &View, pts: &[[f64; 3]]) -> Vec<Option<([f64; 2], f64)>> {
+    let cam = Cam::new(sc, v);
+    pts.iter()
+        .map(|&p| {
+            let z = dot(sub(p, cam.eye), cam.f);
+            cam.project(p, v.w, v.h).map(|xy| (xy, z))
+        })
+        .collect()
+}
+
 pub fn render(sc: &Scene, fields: Option<&FieldGrid>, v: &View) -> Raster {
     let cam = Cam::new(sc, v);
     let paint = fields.map(|g| {

@@ -4183,8 +4183,9 @@ impl eframe::App for App {
         }
         // The antenna designer and the 3D model window need no board.
         self.antenna.show(ctx);
-        if let Some((m, title, f)) = self.antenna.take_3d() {
+        if let Some((m, title, f, ff)) = self.antenna.take_3d() {
             self.model3d.set_model(m, &title, f);
+            self.model3d.set_pattern(ff);
         }
         self.model3d.show(ctx);
         // The Smith chart needs no board (Touchstone files alone).

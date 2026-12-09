@@ -1,7 +1,10 @@
 //! STEP export (ISO 10303, AP214, millimetres) for mechanical CAD: the board
 //! as a solid with its outline, cut-outs and drilled holes, and each part as
 //! a box sized from its pads, all in one assembly with the parts named by
-//! designator. Board bottom face at z = 0. Plated runs of the edge are
+//! designator. Parts with 3D bodies are written as those instead: extruded
+//! bodies as prisms, and STEP models (given as meshes) as faceted solids,
+//! one per face colour, each model written once and placed per part.
+//! Board bottom face at z = 0. Plated runs of the edge are
 //! thin copper solids just outside the outline, the board's full height,
 //! with their bare band on the top and bottom faces.
 
@@ -17,6 +20,17 @@ pub struct StepOptions {
     pub vias: bool,
     /// Leave out holes smaller than this (mm).
     pub min_hole: f64,
+    /// Write the parts' own 3D bodies where they have them (else boxes).
+    pub models: bool,
+}
+
+/// A part model's triangles in its own frame (mm), with a colour per
+/// vertex (empty for grey).
+#[derive(Clone, Copy, Debug)]
+pub struct PartModel<'a> {
+    pub positions: &'a [[f32; 3]],
+    pub indices: &'a [u32],
+    pub colors: &'a [[u8; 3]],
 }
 
 impl Default for StepOptions {
@@ -25,6 +39,7 @@ impl Default for StepOptions {
             parts: true,
             vias: false,
             min_hole: 0.0,
+            models: true,
         }
     }
 }
@@ -37,6 +52,8 @@ pub struct StepReport {
     pub skipped: usize,
     pub cutouts: usize,
     pub parts: usize,
+    /// Parts written with their own 3D bodies (models or extrusions).
+    pub modelled: usize,
     /// Plated runs of the board's edge written as copper solids.
     pub plated: usize,
     /// Bond wires written as gold tubes.
@@ -458,6 +475,11 @@ struct Ctx {
 /// A product with one solid: returns (product definition, shape
 /// representation, its origin axis).
 fn product(w: &mut W, cx: &Ctx, name: &str, solid: Option<usize>) -> (usize, usize, usize) {
+    product_of(w, cx, name, solid.as_slice())
+}
+
+/// A product made of several solids.
+fn product_of(w: &mut W, cx: &Ctx, name: &str, solids: &[usize]) -> (usize, usize, usize) {
     let n = text(name);
     let p = w.add(format!("PRODUCT('{n}','{n}','',(#{}))", cx.prod));
     w.add(format!("PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,(#{p}))"));
@@ -468,12 +490,13 @@ fn product(w: &mut W, cx: &Ctx, name: &str, solid: Option<usize>) -> (usize, usi
     ));
     let pds = w.add(format!("PRODUCT_DEFINITION_SHAPE('','',#{pd})"));
     let origin = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-    let rep = match solid {
-        Some(s) => w.add(format!(
-            "ADVANCED_BREP_SHAPE_REPRESENTATION('{n}',(#{s},#{origin}),#{})",
+    let items: String = solids.iter().map(|s| format!("#{s},")).collect();
+    let rep = match solids {
+        [_, ..] => w.add(format!(
+            "ADVANCED_BREP_SHAPE_REPRESENTATION('{n}',({items}#{origin}),#{})",
             cx.geo
         )),
-        None => w.add(format!(
+        [] => w.add(format!(
             "SHAPE_REPRESENTATION('{n}',(#{origin}),#{})",
             cx.geo
         )),
@@ -490,6 +513,19 @@ fn place(
     child: (usize, usize, usize),
     name: &str,
 ) {
+    place_at(w, n, parent, child, name, parent.2);
+}
+
+/// Puts a child product in the assembly with its origin on axis `to` (an
+/// AXIS2_PLACEMENT_3D in the parent's frame).
+fn place_at(
+    w: &mut W,
+    n: usize,
+    parent: (usize, usize, usize),
+    child: (usize, usize, usize),
+    name: &str,
+    to: usize,
+) {
     let t = text(name);
     let nauo = w.add(format!(
         "NEXT_ASSEMBLY_USAGE_OCCURRENCE('NAUO{n}','{t}','',#{},#{},$)",
@@ -497,8 +533,8 @@ fn place(
     ));
     let pds = w.add(format!("PRODUCT_DEFINITION_SHAPE('','',#{nauo})"));
     let idt = w.add(format!(
-        "ITEM_DEFINED_TRANSFORMATION('','',#{},#{})",
-        child.2, parent.2
+        "ITEM_DEFINED_TRANSFORMATION('','',#{},#{to})",
+        child.2
     ));
     let rr = w.add(format!(
         "(REPRESENTATION_RELATIONSHIP('','',#{},#{})REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#{idt})SHAPE_REPRESENTATION_RELATIONSHIP())",
@@ -526,11 +562,281 @@ fn style(w: &mut W, solid: usize, rgb: [u8; 3]) -> usize {
     w.add(format!("STYLED_ITEM('color',(#{psa}),#{solid})"))
 }
 
-/// The board as an AP214 STEP file.
+/// Writes each fitted part's own bodies: extrusions as prisms in place,
+/// models (meshed) once each and placed per part. Adds the parts written
+/// to `own` and returns the last assembly usage number.
+#[allow(clippy::too_many_arguments)]
+fn own_bodies(
+    w: &mut W,
+    cx: &Ctx,
+    board: &Board,
+    t: f64,
+    models: &[Option<PartModel>],
+    off: &std::collections::HashSet<usize>,
+    top: (usize, usize, usize),
+    mut k: usize,
+    styled: &mut Vec<usize>,
+    own: &mut std::collections::HashSet<usize>,
+) -> usize {
+    let g = &board.geometry;
+    // Parts sharing one model file share one product.
+    let mut same: std::collections::HashMap<&[u8], u32> = Default::default();
+    let twin: Vec<u32> = g
+        .models
+        .iter()
+        .enumerate()
+        .map(|(i, m)| *same.entry(&m.step[..]).or_insert(i as u32))
+        .collect();
+    let mut written: std::collections::HashMap<u32, (usize, usize, usize)> = Default::default();
+    let mut count: std::collections::HashMap<usize, usize> = Default::default();
+    for body in &g.bodies {
+        let Some(ci) = body.component.map(|c| c as usize) else {
+            continue;
+        };
+        let Some(comp) = board.components.get(ci) else {
+            continue;
+        };
+        if off.contains(&ci) {
+            continue;
+        }
+        let n = count.entry(ci).or_insert(0);
+        *n += 1;
+        let d = if *n == 1 {
+            comp.designator.clone()
+        } else {
+            format!("{}_{}", comp.designator, n)
+        };
+        let (x0, y0) = (body.at.x.mm(), body.at.y.mm());
+        if let Some(e) = &body.extruded {
+            let (s, c) = body.rotation_deg.to_radians().sin_cos();
+            let mut v: Vec<[f64; 2]> = e
+                .outline
+                .iter()
+                .map(|q| {
+                    let (u, w) = (q[0] * 0.0254, q[1] * 0.0254);
+                    [x0 + u * c - w * s, y0 + u * s + w * c]
+                })
+                .collect();
+            v.dedup_by(|a, b| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-4);
+            if v.len() < 3 || area2(&v).abs() < 1e-8 {
+                continue;
+            }
+            if area2(&v) < 0.0 {
+                v.reverse();
+            }
+            let (lo, hi) = (e.lo.mm(), e.hi.mm());
+            let (z0, z1) = if body.bottom {
+                (-hi, -lo)
+            } else {
+                (t + lo, t + hi)
+            };
+            let solid = prism(w, &d, &[Ring::Poly(v)], z0, z1);
+            styled.push(style(w, solid, e.color));
+            let p = product(w, cx, &d, Some(solid));
+            k += 1;
+            place(w, k, top, p, &d);
+            own.insert(ci);
+            continue;
+        }
+        let id = twin.get(body.model as usize).copied().unwrap_or(body.model);
+        let Some(Some(m)) = models.get(id as usize) else {
+            continue;
+        };
+        let p = match written.get(&id) {
+            Some(&p) => p,
+            None => {
+                let mname = g
+                    .models
+                    .get(id as usize)
+                    .map(|m| m.name.clone())
+                    .unwrap_or_default();
+                let mname = if mname.is_empty() {
+                    format!("Model{id}")
+                } else {
+                    mname
+                };
+                let solids = model_solids(w, &mname, m, styled);
+                if solids.is_empty() {
+                    continue;
+                }
+                let p = faceted_product(w, cx, &mname, &solids);
+                written.insert(id, p);
+                p
+            }
+        };
+        // The 3D view's placement: the model turned about x, y, z, then
+        // about the board normal; on the bottom turned over about x.
+        let [rx, ry, rz] = body.model_rotation_deg;
+        let m = mul(
+            rot((rz - body.rotation_deg).to_radians(), 2),
+            mul(rot(ry.to_radians(), 1), rot(rx.to_radians(), 0)),
+        );
+        let flip = if body.bottom { -1.0 } else { 1.0 };
+        let col = |j: usize| [m[0][j], flip * m[1][j], flip * m[2][j]];
+        let dz = body.standoff.mm();
+        let z = if body.bottom { -dz } else { t + dz };
+        let to = w.axis([x0, y0, z], col(2), col(0));
+        k += 1;
+        place_at(w, k, top, p, &d, to);
+        own.insert(ci);
+    }
+    k
+}
+
+type Mat = [[f64; 3]; 3];
+
+fn mul(a: Mat, b: Mat) -> Mat {
+    let mut r = [[0.0; 3]; 3];
+    for (i, row) in r.iter_mut().enumerate() {
+        for (j, v) in row.iter_mut().enumerate() {
+            *v = (0..3).map(|k| a[i][k] * b[k][j]).sum();
+        }
+    }
+    r
+}
+
+fn rot(a: f64, axis: usize) -> Mat {
+    let (s, c) = a.sin_cos();
+    match axis {
+        0 => [[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]],
+        1 => [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]],
+        _ => [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]],
+    }
+}
+
+/// A model mesh as faceted solids, one per face colour: vertices closer
+/// than 0.1 um are welded and slivers dropped.
+fn model_solids(w: &mut W, name: &str, m: &PartModel, styled: &mut Vec<usize>) -> Vec<usize> {
+    let mut weld: std::collections::HashMap<[i64; 3], usize> = Default::default();
+    let mut pts: Vec<[f64; 3]> = Vec::new();
+    let ids: Vec<usize> = m
+        .positions
+        .iter()
+        .map(|p| {
+            let q = p.map(f64::from);
+            let key = q.map(|v| (v * 1e4).round() as i64);
+            *weld.entry(key).or_insert_with(|| {
+                pts.push(q);
+                pts.len() - 1
+            })
+        })
+        .collect();
+    let mut by_colour: std::collections::BTreeMap<[u8; 3], Vec<[usize; 3]>> = Default::default();
+    for t in m.indices.chunks_exact(3) {
+        let [a, b, c] = [t[0], t[1], t[2]].map(|i| i as usize);
+        let (Some(&ia), Some(&ib), Some(&ic)) = (ids.get(a), ids.get(b), ids.get(c)) else {
+            continue;
+        };
+        if ia == ib || ib == ic || ia == ic {
+            continue;
+        }
+        let (p, q, r) = (pts[ia], pts[ib], pts[ic]);
+        let u = [q[0] - p[0], q[1] - p[1], q[2] - p[2]];
+        let v = [r[0] - p[0], r[1] - p[1], r[2] - p[2]];
+        let n = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        if (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt() < 1e-9 {
+            continue;
+        }
+        let rgb = m.colors.get(a).copied().unwrap_or([168, 168, 172]);
+        by_colour.entry(rgb).or_default().push([ia, ib, ic]);
+    }
+    let mut out = Vec::new();
+    for (i, (rgb, tris)) in by_colour.into_iter().enumerate() {
+        // Each solid gets its own points (the writer makes vertices).
+        let mut map: std::collections::HashMap<usize, usize> = Default::default();
+        let mut sp = Vec::new();
+        let tris: Vec<[usize; 3]> = tris
+            .iter()
+            .map(|t| {
+                t.map(|i| {
+                    *map.entry(i).or_insert_with(|| {
+                        sp.push(pts[i]);
+                        sp.len() - 1
+                    })
+                })
+            })
+            .collect();
+        let s = faceted(w, &format!("{name}_{}", i + 1), &sp, &tris);
+        styled.push(style(w, s, rgb));
+        out.push(s);
+    }
+    out
+}
+
+/// A triangle mesh as a FACETED_BREP: shared points, a poly loop per
+/// triangle on its plane (smaller than an advanced B-rep: no edges).
+fn faceted(w: &mut W, name: &str, pts: &[[f64; 3]], tris: &[[usize; 3]]) -> usize {
+    let ids: Vec<usize> = pts.iter().map(|&p| w.pt(p)).collect();
+    let faces: Vec<String> = tris
+        .iter()
+        .map(|t| {
+            let lp = w.add(format!(
+                "POLY_LOOP('',(#{},#{},#{}))",
+                ids[t[0]], ids[t[1]], ids[t[2]]
+            ));
+            let b = w.add(format!("FACE_OUTER_BOUND('',#{lp},.T.)"));
+            let (a, p, q) = (pts[t[0]], pts[t[1]], pts[t[2]]);
+            let u = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+            let v = [q[0] - a[0], q[1] - a[1], q[2] - a[2]];
+            let n = [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ];
+            let unit = |d: [f64; 3]| {
+                let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-15);
+                d.map(|x| x / l)
+            };
+            let pl = w.plane(a, unit(n), unit(u));
+            format!("#{}", w.add(format!("FACE_SURFACE('',(#{b}),#{pl},.T.)")))
+        })
+        .collect();
+    let shell = w.add(format!("CLOSED_SHELL('',({}))", faces.join(",")));
+    w.add(format!("FACETED_BREP('{}',#{shell})", text(name)))
+}
+
+/// A product made of faceted solids.
+fn faceted_product(w: &mut W, cx: &Ctx, name: &str, solids: &[usize]) -> (usize, usize, usize) {
+    let n = text(name);
+    let p = w.add(format!("PRODUCT('{n}','{n}','',(#{}))", cx.prod));
+    w.add(format!("PRODUCT_RELATED_PRODUCT_CATEGORY('part',$,(#{p}))"));
+    let pf = w.add(format!("PRODUCT_DEFINITION_FORMATION('','',#{p})"));
+    let pd = w.add(format!(
+        "PRODUCT_DEFINITION('design','',#{pf},#{})",
+        cx.pdef
+    ));
+    let pds = w.add(format!("PRODUCT_DEFINITION_SHAPE('','',#{pd})"));
+    let origin = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let items: String = solids.iter().map(|s| format!("#{s},")).collect();
+    let rep = w.add(format!(
+        "FACETED_BREP_SHAPE_REPRESENTATION('{n}',({items}#{origin}),#{})",
+        cx.geo
+    ));
+    w.add(format!("SHAPE_DEFINITION_REPRESENTATION(#{pds},#{rep})"));
+    (pd, rep, origin)
+}
+
+/// The board as an AP214 STEP file, parts as boxes or their extruded
+/// bodies.
 pub fn to_step(
     board: &Board,
     name: &str,
     opt: &StepOptions,
+) -> Result<(String, StepReport), String> {
+    to_step_with(board, name, opt, &[])
+}
+
+/// The board as an AP214 STEP file, with `models[i]` the mesh of
+/// `board.geometry.models[i]` where it could be read.
+pub fn to_step_with(
+    board: &Board,
+    name: &str,
+    opt: &StepOptions,
+    models: &[Option<PartModel>],
 ) -> Result<(String, StepReport), String> {
     let outline = ring_mm(&board.geometry.outline);
     if outline.len() < 3 || area2(&outline).abs() < 1e-6 {
@@ -674,8 +980,28 @@ pub fn to_step(
     place(&mut w, k, top, bp, "PCB");
     if opt.parts {
         let off = trace_core::variant::not_fitted(board);
+        let mut own = std::collections::HashSet::new();
+        if opt.models {
+            k = own_bodies(
+                &mut w,
+                &cx,
+                board,
+                t,
+                models,
+                &off,
+                top,
+                k,
+                &mut styled,
+                &mut own,
+            );
+            rep.modelled = own.len();
+            rep.parts += own.len();
+        }
         let bodies: Vec<PartBody> = part_bodies(board);
-        for b in bodies.iter().filter(|b| !off.contains(&b.component)) {
+        for b in bodies
+            .iter()
+            .filter(|b| !off.contains(&b.component) && !own.contains(&b.component))
+        {
             let d = &board.components[b.component].designator;
             let (z0, z1) = b.z(t);
             let ring = Ring::Poly(b.corners.to_vec());
@@ -831,6 +1157,91 @@ mod tests {
         // Each edge is used once each way.
         let edges = s.matches("EDGE_CURVE(").count();
         assert_eq!(s.matches("ORIENTED_EDGE(").count(), 2 * edges);
+    }
+
+    #[test]
+    fn parts_with_their_own_models_and_extrusions() {
+        let mut b = Board::default();
+        b.geometry.outline = vec![
+            Point::mil(0.0, 0.0),
+            Point::mil(2000.0, 0.0),
+            Point::mil(2000.0, 1000.0),
+            Point::mil(0.0, 1000.0),
+        ];
+        for (i, d) in ["U1", "U2", "U3"].iter().enumerate() {
+            b.components.push(Component {
+                designator: (*d).into(),
+                footprint: "X".into(),
+                library_ref: None,
+                x: Length::from_mil(400.0 + 500.0 * i as f64),
+                y: Length::from_mil(500.0),
+                rotation_deg: 0.0,
+                side: if i == 1 { Side::Bottom } else { Side::Top },
+                sheet: None,
+                params: Default::default(),
+            });
+        }
+        b.geometry.models.push(Model3d {
+            name: "tetra".into(),
+            step: std::sync::Arc::new(Vec::new()),
+        });
+        let body = |c: u32, x: f64, bottom: bool, extruded: Option<Extrusion>| Body3d {
+            component: Some(c),
+            model: if extruded.is_some() { u32::MAX } else { 0 },
+            at: Point::mil(x, 500.0),
+            rotation_deg: 90.0,
+            model_rotation_deg: [0.0; 3],
+            standoff: Length::from_mil(0.0),
+            bottom,
+            opacity: 1.0,
+            extruded,
+        };
+        b.geometry.bodies.push(body(0, 400.0, false, None));
+        b.geometry.bodies.push(body(1, 900.0, true, None));
+        b.geometry.bodies.push(body(
+            2,
+            1400.0,
+            false,
+            Some(Extrusion {
+                outline: vec![[-50.0, -30.0], [50.0, -30.0], [50.0, 30.0], [-50.0, 30.0]],
+                lo: Length::from_mil(0.0),
+                hi: Length::from_mil(40.0),
+                color: [10, 10, 10],
+            }),
+        ));
+        let pos = [
+            [0.0f32, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ];
+        let idx = [0u32, 2, 1, 0, 1, 3, 1, 2, 3, 0, 3, 2];
+        let col = [[200u8, 0, 0]; 4];
+        let m = PartModel {
+            positions: &pos,
+            indices: &idx,
+            colors: &col,
+        };
+        let (s, r) = to_step_with(&b, "test", &StepOptions::default(), &[Some(m)]).unwrap();
+        assert_eq!(r.modelled, 3);
+        assert_eq!(r.parts, 3);
+        // The model is written once and placed twice; the extrusion is a
+        // prism of its own.
+        assert_eq!(s.matches("PRODUCT('tetra'").count(), 1);
+        assert_eq!(s.matches("NEXT_ASSEMBLY_USAGE_OCCURRENCE(").count(), 4);
+        assert!(s.contains("'U1'") && s.contains("'U2'") && s.contains("PRODUCT('U3'"));
+        assert!(s.contains("COLOUR_RGB('',0.784314,0.,0.)"));
+        // Board and extrusion; the tetrahedron is faceted.
+        assert_eq!(s.matches("MANIFOLD_SOLID_BREP").count(), 2);
+        assert_eq!(s.matches("FACETED_BREP('").count(), 1);
+        assert_eq!(s.matches("POLY_LOOP(").count(), 4);
+        // Without models the parts are left out (they have no pads).
+        let o = StepOptions {
+            models: false,
+            ..Default::default()
+        };
+        let (_, r) = to_step_with(&b, "test", &o, &[Some(m)]).unwrap();
+        assert_eq!(r.modelled, 0);
     }
 
     #[test]

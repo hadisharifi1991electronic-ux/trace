@@ -5,6 +5,12 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **STEP export with the parts' own 3D models**: parts with STEP models
+  are written as faceted solids (one per face colour, with the model's
+  colours), each model once and placed per part as the 3D view places it
+  (bottom parts turned over); extruded bodies become prisms. Parts
+  without bodies stay boxes. `trace step ... --no-models` for boxes only.
+  The SDR card: 2130 modelled parts, 64 MB, read back by OpenCascade.
 - **Footprint wizard (IPC-7351B)**: the footprint editor's Wizard… makes
   chips (resistor, capacitor, inductor, diode), SOIC/SOP, QFP, QFN/DFN
   (with an exposed pad) and BGA footprints from the package's

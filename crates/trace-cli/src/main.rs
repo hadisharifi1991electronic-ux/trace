@@ -449,7 +449,7 @@ USAGE:
     trace odb <board> <out.tgz|folder>          ODB++ job: layers, drills, parts and nets in one package
     trace assembly <board> <out.pdf> [--a4]     Assembly drawing: top and bottom views with part bodies,
                                                 designators and pin 1 marks, then the parts list (A3)
-    trace step <board> <out.step> [--vias] [--no-parts] [--min-hole 0.3]
+    trace step <board> <out.step> [--vias] [--no-parts] [--no-models] [--min-hole 0.3]
                                                 STEP (AP214) model for mechanical CAD: the board solid with its
                                                 cut-outs and holes (vias with --vias, mm), parts as boxes
     trace fabdrawing <board> <out.pdf> [--a4]   Fabrication drawing: outline with drill symbols and
@@ -7236,6 +7236,7 @@ fn step_cmd(file: &str, out: &str, rest: &[&str]) -> Res {
         match rest[i] {
             "--vias" => opt.vias = true,
             "--no-parts" => opt.parts = false,
+            "--no-models" => opt.models = false,
             "--min-hole" => {
                 i += 1;
                 let v = rest.get(i).ok_or("--min-hole needs a size in mm")?;
@@ -7253,7 +7254,22 @@ fn step_cmd(file: &str, out: &str, rest: &[&str]) -> Res {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "board".into());
-    let (text, r) = trace_export::to_step(&b, &name, &opt)?;
+    let meshed = if opt.parts && opt.models && !b.geometry.models.is_empty() {
+        meshes(&b)
+    } else {
+        Vec::new()
+    };
+    let refs: Vec<Option<trace_export::PartModel>> = meshed
+        .iter()
+        .map(|m| {
+            m.as_ref().map(|m| trace_export::PartModel {
+                positions: &m.positions,
+                indices: &m.indices,
+                colors: &m.colors,
+            })
+        })
+        .collect();
+    let (text, r) = trace_export::to_step_with(&b, &name, &opt, &refs)?;
     std::fs::write(out, &text)?;
     println!(
         "Wrote {out}: board {:.2} mm thick, {} holes, {} cut-outs, {} parts, {} KB",
@@ -7263,6 +7279,14 @@ fn step_cmd(file: &str, out: &str, rest: &[&str]) -> Res {
         r.parts,
         text.len().div_ceil(1024)
     );
+    if r.modelled > 0 {
+        println!(
+            "  {} parts with their own 3D bodies ({} of {} models read)",
+            r.modelled,
+            meshed.iter().filter(|m| m.is_some()).count(),
+            meshed.len()
+        );
+    }
     if r.plated > 0 {
         println!("  {} plated edge runs as copper", r.plated);
     }
@@ -7965,47 +7989,7 @@ fn reuse_cmd(file: &str, block: &str, anchor: &str, out: &str, rest: &[&str]) ->
 /// Each of the board's part models meshed, where the reader manages it in
 /// half a minute.
 fn meshes(b: &trace_core::Board) -> Vec<Option<trace_step::Mesh>> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
-    let steps: Vec<_> = b.geometry.models.iter().map(|m| m.step.clone()).collect();
-    let n = steps.len();
-    let out = Arc::new(Mutex::new((0..n).map(|_| None).collect::<Vec<_>>()));
-    let next = Arc::new(AtomicUsize::new(0));
-    let steps = Arc::new(steps);
-    let workers = std::thread::available_parallelism()
-        .map_or(2, |n| n.get())
-        .clamp(1, 8);
-    let handles: Vec<_> = (0..workers)
-        .map(|_| {
-            let (steps, out, next) = (steps.clone(), out.clone(), next.clone());
-            std::thread::spawn(move || loop {
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                let Some(step) = steps.get(i).cloned() else {
-                    break;
-                };
-                // A model the reader chokes on must not hold up the others.
-                let (tx, rx) = std::sync::mpsc::channel();
-                std::thread::spawn(move || {
-                    let r = std::panic::catch_unwind(|| trace_step::mesh(&step).ok())
-                        .ok()
-                        .flatten();
-                    let _ = tx.send(r);
-                });
-                let mesh = rx
-                    .recv_timeout(std::time::Duration::from_secs(30))
-                    .ok()
-                    .flatten();
-                if let Ok(mut o) = out.lock() {
-                    o[i] = mesh;
-                }
-            })
-        })
-        .collect();
-    for h in handles {
-        let _ = h.join();
-    }
-    let v = out.lock().map(|mut o| std::mem::take(&mut *o));
-    v.unwrap_or_default()
+    trace_step::mesh_all(b.geometry.models.iter().map(|m| m.step.clone()).collect())
 }
 
 fn clear3d_cmd(file: &str, rest: &[&str]) -> Res {

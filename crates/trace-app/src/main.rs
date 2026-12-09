@@ -1077,7 +1077,29 @@ impl App {
                 Ok((t.into_bytes(), format!("IPC-2581 ({n} features)")))
             }
             ExportKind::Step => {
-                trace_export::to_step(b, &stem, &Default::default()).map(|(t, r)| {
+                // The parts' own models: as the 3D view read them, else
+                // read now.
+                let meshed: Vec<Option<std::sync::Arc<trace_step::Mesh>>> =
+                    match self.view3d.meshes(&b.geometry.models) {
+                        Ok(m) => m.to_vec(),
+                        Err(_) => trace_step::mesh_all(
+                            b.geometry.models.iter().map(|m| m.step.clone()).collect(),
+                        )
+                        .into_iter()
+                        .map(|m| m.map(std::sync::Arc::new))
+                        .collect(),
+                    };
+                let refs: Vec<Option<trace_export::PartModel>> = meshed
+                    .iter()
+                    .map(|m| {
+                        m.as_ref().map(|m| trace_export::PartModel {
+                            positions: &m.positions,
+                            indices: &m.indices,
+                            colors: &m.colors,
+                        })
+                    })
+                    .collect();
+                trace_export::to_step_with(b, &stem, &Default::default(), &refs).map(|(t, r)| {
                     (
                         t.into_bytes(),
                         format!(

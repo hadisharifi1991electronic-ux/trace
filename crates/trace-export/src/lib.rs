@@ -27,5 +27,5 @@ pub use kicad::fracture;
 pub use kicad::to_kicad;
 pub use odb::{odb_files, odb_tgz, to_odb};
 pub use schpdf::sheets_pdf;
-pub use step::{to_step, StepOptions, StepReport};
+pub use step::{to_step, to_step_with, PartModel, StepOptions, StepReport};
 pub use svg::sheet_svg;

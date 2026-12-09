@@ -31,6 +31,49 @@ impl Mesh {
     }
 }
 
+/// Meshes many STEP models on a few threads; a model that cannot be read,
+/// panics the reader or takes over 30 s is `None`.
+pub fn mesh_all(steps: Vec<std::sync::Arc<Vec<u8>>>) -> Vec<Option<Mesh>> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    let n = steps.len();
+    let out = Arc::new(Mutex::new((0..n).map(|_| None).collect::<Vec<_>>()));
+    let next = Arc::new(AtomicUsize::new(0));
+    let steps = Arc::new(steps);
+    let workers = std::thread::available_parallelism()
+        .map_or(2, |n| n.get())
+        .clamp(1, 8);
+    let handles: Vec<_> = (0..workers)
+        .map(|_| {
+            let (steps, out, next) = (steps.clone(), out.clone(), next.clone());
+            std::thread::spawn(move || loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(step) = steps.get(i).cloned() else {
+                    break;
+                };
+                // A model the reader chokes on must not hold up the others.
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let r = std::panic::catch_unwind(|| mesh(&step).ok()).ok().flatten();
+                    let _ = tx.send(r);
+                });
+                let mesh = rx
+                    .recv_timeout(std::time::Duration::from_secs(30))
+                    .ok()
+                    .flatten();
+                if let Ok(mut o) = out.lock() {
+                    o[i] = mesh;
+                }
+            })
+        })
+        .collect();
+    for h in handles {
+        let _ = h.join();
+    }
+    let v = out.lock().map(|mut o| std::mem::take(&mut *o));
+    v.unwrap_or_default()
+}
+
 /// Grey for faces the file gives no colour.
 pub const DEFAULT_COLOR: [u8; 3] = [168, 168, 172];
 

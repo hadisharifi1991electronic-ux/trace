@@ -617,6 +617,24 @@ impl App {
         ) {
             self.swap.open = true;
         }
+        if item(
+            ui,
+            has,
+            "Re-annotate by position",
+            "",
+            "Number each kind of part (R, C, U...) again in rows from the top of the board, left to right, top side first; the open schematic follows",
+        ) {
+            self.reannotate();
+        }
+        if item(
+            ui,
+            has && !self.schem.slots.is_empty(),
+            "Update Schematic from PCB",
+            "",
+            "Carry the board's designators, values and footprints to the open schematic",
+        ) {
+            self.update_schematic(&Default::default());
+        }
         ui.separator();
         if item(ui, has, "Backdrill long via stubs", "", "Every via whose stub is longer than its rule allows (the back drilling rule, or 10 mil on pair nets)") {
             if let Some(scene) = &self.scene {

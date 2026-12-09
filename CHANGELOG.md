@@ -5,6 +5,16 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **Back annotation**: Tools > Re-annotate by position renumbers each
+  kind of part in rows from the top of the board (top side first) and
+  renames the open schematic to match; Update Schematic from PCB carries
+  the board's designators, values and footprints to the sheets (one undo
+  step; renames made with no schematic open wait for it).
+- **Pin swap groups and the pin optimiser**: in the Pin and gate swap
+  window, which pins of a part may trade nets (kept as the part's
+  `PinSwapGroups` parameter; swaps outside a group are refused), and
+  Optimise pins, which swaps the unrouted pins within their groups to
+  shorten the ratsnest; the sheets follow.
 - **Output Job**: a saved set of outputs made in one go (File > Output
   Job…, `trace outjob <board> [job.traceoutjob] [folder]`): Gerber, NC
   drill, IPC-356, fabrication drawing, ODB++, IPC-2581, BOM, pick and

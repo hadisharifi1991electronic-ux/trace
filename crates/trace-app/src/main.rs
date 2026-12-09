@@ -247,6 +247,8 @@ pub struct App {
     tests: testwin::TestWindow,
     polys: polywin::PolyWindow,
     jobs: jobwin::JobWindow,
+    /// Board renames not yet carried to the sheets (old -> new).
+    pending_renames: std::collections::BTreeMap<String, String>,
     reuse: reusewin::ReuseWindow,
     clear3d: clearwin::ClearWindow,
     autoroute: autowin::AutoWindow,
@@ -376,6 +378,7 @@ impl App {
             tests: testwin::TestWindow::default(),
             polys: polywin::PolyWindow::default(),
             jobs: jobwin::JobWindow::default(),
+            pending_renames: Default::default(),
             reuse: reusewin::ReuseWindow::default(),
             clear3d: clearwin::ClearWindow::default(),
             autoroute: autowin::AutoWindow::default(),
@@ -1043,6 +1046,71 @@ impl App {
         });
     }
 
+    /// Positional re-annotation of the board; the open sheets follow.
+    fn reannotate(&mut self) {
+        let Some(scene) = &self.scene else { return };
+        let goal = trace_core::backannot::Positional::default();
+        let renames = trace_core::backannot::positional(&scene.board, &goal);
+        let Some(e) = trace_core::backannot::rename_board(&scene.board, &renames) else {
+            self.message = Some(("Every part is already numbered by position.".into(), false));
+            return;
+        };
+        self.apply_edits("Re-annotate by position", vec![e]);
+        if let Some(scene) = self.scene.as_mut() {
+            trace_core::variant::rename(&mut scene.board, &renames);
+        }
+        let n = renames.len();
+        if self.schem.slots.is_empty() {
+            self.message = Some((
+                format!("{n} parts renumbered; no schematic is open, so open it and use Update Schematic from PCB"),
+                false,
+            ));
+            self.pending_renames.extend(renames);
+        } else {
+            self.update_schematic(&renames);
+            if let Some((m, bad)) = self.message.take() {
+                self.message = Some((format!("{n} parts renumbered; {m}"), bad));
+            }
+        }
+    }
+
+    /// Update Schematic from PCB: `renames` made on the board (with any
+    /// still waiting for the sheets), then values and footprints.
+    fn update_schematic(&mut self, renames: &std::collections::BTreeMap<String, String>) {
+        let Some(scene) = &self.scene else { return };
+        let mut all = std::mem::take(&mut self.pending_renames);
+        // Chains (R3 -> R2 earlier, R2 -> R1 now) end where the last one does.
+        for (from, to) in renames {
+            let first = all
+                .iter()
+                .find(|(_, v)| *v == from)
+                .map(|(k, _)| k.clone())
+                .unwrap_or_else(|| from.clone());
+            all.insert(first, to.clone());
+        }
+        all.retain(|k, v| k != v);
+        let changes = {
+            let sheets = self.schem.open_sheets();
+            trace_core::backannot::changes(&scene.board, &sheets, &all)
+        };
+        if changes.is_empty() {
+            self.message = Some(("The schematic already matches the board.".into(), false));
+            return;
+        }
+        let n = self.schem.back_annotate(&changes);
+        let renamed = changes
+            .iter()
+            .filter(|c| matches!(c, trace_core::backannot::BackChange::Rename { .. }))
+            .count();
+        self.message = Some((
+            format!(
+                "Schematic updated: {renamed} parts renamed, {} values and footprints ({n} changes on the sheets)",
+                changes.len() - renamed
+            ),
+            false,
+        ));
+    }
+
     /// Runs an Output Job into its folder beside the board file.
     fn run_output_job(&mut self, job: &trace_core::outjob::OutputJob) {
         let Some(scene) = &self.scene else { return };
@@ -1524,6 +1592,54 @@ impl App {
         use trace_core::swap::swap_pads;
         let Some(scene) = &self.scene else { return };
         let board = &scene.board;
+        match &act {
+            swapwin::SwapAct::Groups(part, text) => {
+                let des = board.components[*part].designator.clone();
+                let g = trace_core::swap::parse_groups(text);
+                if let Some(e) = trace_core::swap::set_groups(board, *part, &g) {
+                    self.apply_edits(&format!("Pin swap groups of {des}"), vec![e]);
+                    self.message = Some((format!("{des}: {} swap groups", g.len()), false));
+                }
+                return;
+            }
+            swapwin::SwapAct::Optimise(part) => {
+                let des = board.components[*part].designator.clone();
+                match trace_core::swap::optimise(board, *part) {
+                    Ok(o) if o.swaps.is_empty() => {
+                        self.message = Some((
+                            format!("{des}: no swap within its groups shortens the ratsnest"),
+                            false,
+                        ))
+                    }
+                    Ok(o) => {
+                        let mut msg = format!(
+                            "{des}: {} pin swaps, ratsnest {:.1} -> {:.1} mm",
+                            o.swaps.len(),
+                            o.before,
+                            o.after
+                        );
+                        self.apply_edits(&format!("Optimise the pins of {des}"), o.edits);
+                        if self.schem.slots.is_empty() {
+                            msg.push_str(
+                                "; no schematic is open, so the sheets still have the old pins",
+                            );
+                        } else {
+                            let mut n = 0;
+                            for pair in &o.swaps {
+                                n += self.schem.swap_numbers(&des, std::slice::from_ref(pair));
+                            }
+                            if n > 0 {
+                                msg.push_str("; the sheets were changed to match");
+                            }
+                        }
+                        self.message = Some((msg, false));
+                    }
+                    Err(e) => self.message = Some((e, true)),
+                }
+                return;
+            }
+            _ => {}
+        }
         let sheets_open = !self.schem.slots.is_empty();
         let result = match &act {
             swapwin::SwapAct::Pins(part, a, b) => {
@@ -1533,6 +1649,7 @@ impl App {
                     (s, label, des, vec![(a.clone(), b.clone())])
                 })
             }
+            swapwin::SwapAct::Groups(..) | swapwin::SwapAct::Optimise(..) => return,
             swapwin::SwapAct::Gates(ga, gb) => {
                 self.schem.gate_pads(board, *ga, *gb).and_then(|pairs| {
                     let des = board.components[pairs[0].0 .0].designator.clone();

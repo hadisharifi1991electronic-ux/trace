@@ -359,6 +359,53 @@ impl Schematics {
         swap::gate_pads(board, &sheets, (idx(a.0)?, a.1), (idx(b.0)?, b.1))
     }
 
+    /// Back annotation: the board's renames, values and footprints carried
+    /// to the open sheets (and the sheets as the board last matched them,
+    /// so Update PCB sees nothing to undo), one undo step. Returns how
+    /// many changes were made.
+    pub fn back_annotate(&mut self, changes: &[trace_core::backannot::BackChange]) -> usize {
+        use trace_core::backannot::{self, BackChange};
+        let renames: std::collections::BTreeMap<String, String> = changes
+            .iter()
+            .filter_map(|c| match c {
+                BackChange::Rename { from, to } => Some((from.clone(), to.clone())),
+                _ => None,
+            })
+            .collect();
+        let mut group = Vec::new();
+        let mut n = 0;
+        for (i, slot) in self.slots.iter_mut().enumerate() {
+            let Some(sh) = slot.sheet.as_mut() else {
+                continue;
+            };
+            let before = sh.clone();
+            let k = backannot::apply(sh, changes);
+            if k > 0 {
+                group.push((i, before));
+                n += k;
+                if let Some(Some(b)) = self.baseline.get_mut(i) {
+                    backannot::rename_drawing(b, &renames);
+                }
+            }
+        }
+        if n > 0 {
+            let touched: Vec<usize> = group.iter().map(|g| g.0).collect();
+            self.undo.push(group);
+            self.redo.clear();
+            for i in touched {
+                self.after_edit(i);
+            }
+            self.dirty = true;
+            self.erc.stale = true;
+        }
+        n
+    }
+
+    /// The open sheets, for comparing with the board.
+    pub fn open_sheets(&self) -> Vec<&Sheet> {
+        self.slots.iter().filter_map(|s| s.sheet.as_ref()).collect()
+    }
+
     /// Trades pin numbers on the sheets after the board swapped them: each
     /// pair of part `designator`, one undo step. The sheets as the board
     /// last matched them change too, so Update PCB sees nothing to undo.

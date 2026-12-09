@@ -13,6 +13,11 @@ pub enum SwapAct {
     Pins(usize, String, String),
     /// Two drawn gates: (sheet slot, part on the sheet).
     Gates((usize, usize), (usize, usize)),
+    /// Set a part's pin swap groups (their text).
+    Groups(usize, String),
+    /// Swap the part's free pins within their groups to shorten the
+    /// ratsnest.
+    Optimise(usize),
 }
 
 #[derive(Default)]
@@ -24,6 +29,9 @@ pub struct SwapWindow {
     b: Option<String>,
     ga: Option<usize>,
     gb: Option<usize>,
+    /// The swap groups being edited, and the part they are for.
+    groups: String,
+    groups_of: Option<usize>,
 }
 
 impl SwapWindow {
@@ -114,7 +122,14 @@ impl SwapWindow {
                             });
                     }
                 });
-                let ok = matches!((&self.a, &self.b), (Some(a), Some(b)) if a != b);
+                let allowed = match (&self.a, &self.b) {
+                    (Some(a), Some(b)) => trace_core::swap::may_swap(board, part, a, b),
+                    _ => Ok(()),
+                };
+                if let Err(e) = &allowed {
+                    ui.colored_label(egui::Color32::from_rgb(220, 120, 80), e);
+                }
+                let ok = allowed.is_ok() && matches!((&self.a, &self.b), (Some(a), Some(b)) if a != b);
                 if ui
                     .add_enabled(ok, egui::Button::new(RichText::new("Swap pins").strong()))
                     .on_hover_text("The two pads trade nets; tracks and vias leading only to one of them go with it")
@@ -123,6 +138,39 @@ impl SwapWindow {
                     if let (Some(a), Some(b)) = (&self.a, &self.b) {
                         act = Some(SwapAct::Pins(part, a.clone(), b.clone()));
                     }
+                }
+                ui.separator();
+                ui.strong("Swap groups");
+                let saved = board.components[part]
+                    .params
+                    .get(trace_core::swap::GROUPS_PARAM)
+                    .cloned()
+                    .unwrap_or_default();
+                if self.groups_of != Some(part) {
+                    self.groups_of = Some(part);
+                    self.groups = saved.replace(';', "; ");
+                }
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.groups)
+                            .hint_text("1,2,3; 5,6")
+                            .desired_width(220.0),
+                    )
+                    .on_hover_text("Pins that may trade nets: pad names joined by commas, groups by semicolons. None: any two pins may swap");
+                    let text = trace_core::swap::groups_text(&trace_core::swap::parse_groups(&self.groups));
+                    if ui
+                        .add_enabled(text != saved, egui::Button::new("Set"))
+                        .clicked()
+                    {
+                        act = Some(SwapAct::Groups(part, text));
+                    }
+                });
+                if ui
+                    .add_enabled(!saved.is_empty(), egui::Button::new("Optimise pins"))
+                    .on_hover_text("Swap the unrouted pins within their groups so each lands nearer the rest of its net (shorter, less crossed ratsnest)")
+                    .clicked()
+                {
+                    act = Some(SwapAct::Optimise(part));
                 }
                 ui.separator();
                 ui.strong("Gates");

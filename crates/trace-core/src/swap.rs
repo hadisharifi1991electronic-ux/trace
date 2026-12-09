@@ -262,6 +262,168 @@ pub fn swap_pads(board: &Board, pairs: &[(PadRef, PadRef)]) -> Result<Swapped, S
     Ok(out)
 }
 
+/// The part parameter that holds its pin swap groups: pad names in a
+/// group joined by commas, groups by semicolons ("1,2,3;5,6").
+pub const GROUPS_PARAM: &str = "PinSwapGroups";
+
+/// A part's pin swap groups (none: any two pins may swap).
+pub fn groups(c: &crate::Component) -> Vec<Vec<String>> {
+    c.params
+        .get(GROUPS_PARAM)
+        .map(|t| parse_groups(t))
+        .unwrap_or_default()
+}
+
+/// Groups from their text ("1,2,3; 5,6"): groups of fewer than two pins
+/// are left out.
+pub fn parse_groups(text: &str) -> Vec<Vec<String>> {
+    text.split(';')
+        .map(|g| {
+            g.split([',', ' '])
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(String::from)
+                .collect::<Vec<_>>()
+        })
+        .filter(|g| g.len() >= 2)
+        .collect()
+}
+
+/// The groups as their text.
+pub fn groups_text(g: &[Vec<String>]) -> String {
+    g.iter().map(|g| g.join(",")).collect::<Vec<_>>().join(";")
+}
+
+/// The board with part `part`'s swap groups set (none clears them), as an
+/// edit.
+pub fn set_groups(board: &Board, part: usize, g: &[Vec<String>]) -> Option<Edit> {
+    let before = crate::edit::Prims::of(board);
+    let mut after = before.clone();
+    let c = after.components.get_mut(part)?;
+    if g.is_empty() {
+        c.params.remove(GROUPS_PARAM)?;
+    } else {
+        c.params.insert(GROUPS_PARAM.into(), groups_text(g));
+    }
+    Some(Edit::Parts {
+        before: Box::new(before),
+        after: Box::new(after),
+        area: None,
+    })
+}
+
+/// May pins `a` and `b` of part `part` swap? Yes when the part has no
+/// groups or both are in one of them.
+pub fn may_swap(board: &Board, part: usize, a: &str, b: &str) -> Result<(), String> {
+    let Some(c) = board.components.get(part) else {
+        return Err("no such part".into());
+    };
+    let g = groups(c);
+    let has = |g: &Vec<String>, n: &str| g.iter().any(|p| p.eq_ignore_ascii_case(n));
+    if g.is_empty() || g.iter().any(|g| has(g, a) && has(g, b)) {
+        Ok(())
+    } else {
+        Err(format!(
+            "pins {a} and {b} of {} are not in one swap group",
+            c.designator
+        ))
+    }
+}
+
+/// What the pin optimiser found.
+#[derive(Clone, Debug, Default)]
+pub struct Optimised {
+    /// The swaps, in order (pad names).
+    pub swaps: Vec<(String, String)>,
+    pub edits: Vec<Edit>,
+    /// Total ratsnest length of the pins it could move, before and after
+    /// (mm).
+    pub before: f64,
+    pub after: f64,
+}
+
+/// Swaps the unrouted pins of part `part` within its swap groups so each
+/// lands nearer the rest of its net (Altium's pin swap optimiser): the
+/// sum, over those pins, of the distance to the nearest pad of the same
+/// net on another part, made smaller by pairwise swaps while one helps.
+pub fn optimise(board: &Board, part: usize) -> Result<Optimised, String> {
+    let c = board.components.get(part).ok_or("no such part")?;
+    let gs = groups(c);
+    if gs.is_empty() {
+        return Err(format!(
+            "{} has no pin swap groups: set them first",
+            c.designator
+        ));
+    }
+    let g = &board.geometry;
+    // Pads of each net on other parts (mm).
+    let mut others: HashMap<u32, Vec<[f64; 2]>> = HashMap::new();
+    for p in &g.pads {
+        if let (Some(n), true) = (p.net, p.component != Some(part as u32)) {
+            others
+                .entry(n)
+                .or_default()
+                .push([p.at.x.mm(), p.at.y.mm()]);
+        }
+    }
+    let cost = |at: [f64; 2], net: Option<u32>| -> f64 {
+        net.and_then(|n| others.get(&n))
+            .map(|v| {
+                v.iter()
+                    .map(|q| (q[0] - at[0]).hypot(q[1] - at[1]))
+                    .fold(f64::MAX, f64::min)
+            })
+            .filter(|d| d.is_finite() && *d < f64::MAX)
+            .unwrap_or(0.0)
+    };
+    let mut out = Optimised::default();
+    let mut work = board.clone();
+    for group in &gs {
+        // The group's free pins: on a net, no routing on them.
+        let mut pins: Vec<(String, [f64; 2], Option<u32>)> = Vec::new();
+        for name in group {
+            let Some(&i) = pads_named(board, part, name).first() else {
+                continue;
+            };
+            let p = &g.pads[i];
+            if p.net.is_none() || !matches!(stub(board, i), Ok(s) if s.is_empty()) {
+                continue;
+            }
+            pins.push((p.name.clone(), [p.at.x.mm(), p.at.y.mm()], p.net));
+        }
+        out.before += pins.iter().map(|p| cost(p.1, p.2)).sum::<f64>();
+        for _ in 0..pins.len() * pins.len() {
+            let mut best: Option<(f64, usize, usize)> = None;
+            for i in 0..pins.len() {
+                for j in i + 1..pins.len() {
+                    if pins[i].2 == pins[j].2 {
+                        continue;
+                    }
+                    let d = cost(pins[i].1, pins[j].2) + cost(pins[j].1, pins[i].2)
+                        - cost(pins[i].1, pins[i].2)
+                        - cost(pins[j].1, pins[j].2);
+                    if d < -1e-6 && best.is_none_or(|b| d < b.0) {
+                        best = Some((d, i, j));
+                    }
+                }
+            }
+            let Some((_, i, j)) = best else { break };
+            let (a, b) = (pins[i].0.clone(), pins[j].0.clone());
+            let s = swap_pads(&work, &[((part, a.clone()), (part, b.clone()))])?;
+            for e in &s.edits {
+                e.apply(&mut work);
+            }
+            out.edits.extend(s.edits);
+            out.swaps.push((a, b));
+            let n = pins[i].2;
+            pins[i].2 = pins[j].2;
+            pins[j].2 = n;
+        }
+        out.after += pins.iter().map(|p| cost(p.1, p.2)).sum::<f64>();
+    }
+    Ok(out)
+}
+
 /// One drawn gate of a multi-part component: (sheet, part index).
 pub type GateRef = (usize, usize);
 
@@ -518,6 +680,51 @@ mod tests {
         });
         b.geometry.tracks.push(track(100.0, 1000.0, 0.0, 1));
         b
+    }
+
+    #[test]
+    fn swap_groups_limit_and_the_optimiser_untangles() {
+        let mut b = board();
+        assert!(may_swap(&b, 0, "1", "2").is_ok());
+        let e = set_groups(&b, 0, &parse_groups("1, 3; 2,4")).unwrap();
+        e.apply(&mut b);
+        assert_eq!(b.components[0].params[GROUPS_PARAM], "1,3;2,4");
+        assert!(may_swap(&b, 0, "1", "2").is_err());
+        assert!(may_swap(&b, 0, "1", "3").is_ok());
+        // U1 pins 3 and 4 (no routing) cross: 3 on C sits by R1.2 on B's
+        // side and 4 the other way round.
+        let pad = |c: u32, name: &str, x: f64, net: u32| Pad {
+            layer: LayerRef::Copper(0),
+            net: Some(net),
+            component: Some(c),
+            name: name.into(),
+            at: Point::mil(x, 500.0),
+            size_x: Length::from_mil(20.0),
+            size_y: Length::from_mil(20.0),
+            hole: Length(0),
+            shape: PadShape::Round,
+            rotation_deg: 0.0,
+            outline: Vec::new(),
+            stack: Vec::new(),
+            fab: Default::default(),
+        };
+        b.geometry.pads.push(pad(0, "3", 0.0, 2));
+        b.geometry.pads.push(pad(0, "4", 100.0, 0));
+        b.geometry.pads.push(pad(1, "2", -1000.0, 0));
+        b.geometry.pads.push(pad(1, "3", 1100.0, 2));
+        // Pin 1 has a stub, so only 2..4 move; only 3 can (1 is routed).
+        assert!(optimise(&b, 0).unwrap().swaps.is_empty());
+        let e = set_groups(&b, 0, &parse_groups("3,4")).unwrap();
+        e.apply(&mut b);
+        let o = optimise(&b, 0).unwrap();
+        assert_eq!(o.swaps, vec![("3".to_string(), "4".to_string())]);
+        assert!((o.before - 55.88).abs() < 0.01 && (o.after - 50.8).abs() < 0.01);
+        for e in &o.edits {
+            e.apply(&mut b);
+        }
+        assert_eq!(b.geometry.pads[3].net, Some(0));
+        assert_eq!(b.geometry.pads[4].net, Some(2));
+        assert!(set_groups(&b, 0, &[]).is_some());
     }
 
     #[test]

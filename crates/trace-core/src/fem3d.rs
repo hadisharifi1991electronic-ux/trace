@@ -3566,7 +3566,8 @@ fn build_at(
     tlog("pattern");
     // The iterative solver's factor is taken at f_pre: keep ε·mass, on
     // the same pattern.
-    let mut emass: Vec<[f32; 2]> = if iter {
+    // p-multigrid factors at the frequency itself: no ε·mass kept.
+    let mut emass: Vec<[f32; 2]> = if iter && !pmg {
         vec![[0.0; 2]; trip.val.len()]
     } else {
         Vec::new()
@@ -3624,7 +3625,7 @@ fn build_at(
                 let v = stiff[a * nb + c] - ke * mass[a * nb + c];
                 let k = trip.at(da, dc);
                 trip.val[k] += v;
-                if iter {
+                if !emass.is_empty() {
                     let em = asm.eps[ti] * mass[a * nb + c];
                     emass[k][0] += em.re as f32;
                     emass[k][1] += em.im as f32;
@@ -5491,7 +5492,13 @@ fn pmg_solve(
             let m = SymFactor::<f32>::from_csr(nw, &block, |q, v| {
                 let k = wat[q];
                 let (r, c) = (wl[block.row_of(q)] as usize, a.col[k] as usize);
-                (v + sh * em(k)) * (d[r] * d[c])
+                let v = (v + sh * em(k)) * (d[r] * d[c]);
+                // Without ε·mass the loss goes on the scaled diagonal.
+                if emass.is_empty() && r == c {
+                    v - c64::new(0.0, alpha)
+                } else {
+                    v
+                }
             })?;
             let mut t =
                 faer::Mat::<c64>::from_fn(nw, 1, |r, _| c64::new(1.0, (r % 7) as f64 * 0.1));

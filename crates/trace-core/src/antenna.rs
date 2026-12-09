@@ -1537,9 +1537,64 @@ impl Antenna {
         }
     }
 
+    /// Moves the feed so the input resistance at resonance, `r` ohm now,
+    /// reads 50: a probe or inset on a patch (R = R_edge cos² of π times
+    /// the distance in from the edge over the length), a slot's feed
+    /// offset (R = R_centre cos²(π off / ls)). False for kinds without
+    /// such a knob.
+    pub fn match_feed(&mut self, r: f64) -> bool {
+        use std::f64::consts::PI;
+        if !(r.is_finite() && r > 0.5) {
+            return false;
+        }
+        // From the edge: x in, length l, x' with R(x') = 50.
+        let from_edge = |x: f64, l: f64| -> Option<f64> {
+            let c = (PI * x / l).cos();
+            if c.abs() < 0.05 {
+                return None;
+            }
+            let r_edge = r / (c * c);
+            Some(l / PI * (50.0 / r_edge).min(1.0).sqrt().acos())
+        };
+        match self {
+            Antenna::Stacked(a) if a.edge => {
+                let Some(x) = from_edge(a.inset, a.l1) else {
+                    return false;
+                };
+                a.inset = r1(x.clamp(0.5, 0.45 * a.l1));
+            }
+            Antenna::Stacked(a) => {
+                let Some(x) = from_edge(a.l1 / 2.0 - a.feed, a.l1) else {
+                    return false;
+                };
+                let lim = a.l1 / 2.0 - a.ptfe_r - 0.3;
+                a.feed = r1((a.l1 / 2.0 - x).clamp(0.5, lim.max(0.5)));
+            }
+            Antenna::Inset(a) => {
+                let Some(x) = from_edge(a.inset, a.l) else {
+                    return false;
+                };
+                a.inset = r1(x.clamp(0.5, 0.45 * a.l));
+            }
+            Antenna::Slot(a) => {
+                // Highest at the centre: the same law from there.
+                let Some(x) = from_edge(a.off.abs(), a.ls) else {
+                    return false;
+                };
+                let off = x.clamp(0.0, a.ls / 2.0 - a.wf / 2.0 - 0.5);
+                a.off = r1(off);
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// FEM tuning: solves S11 over f ± 15%, finds the dip and scales the
-    /// resonant size by f_dip / f, up to `iters` times or until the dip is
-    /// within 0.5%. Gives each solve's (dimensions, dip GHz, dip dB).
+    /// resonant size by f_dip / f, and moves the feed (`match_feed`) for
+    /// 50 ohm there when the dip is shallower than -20 dB, up to `iters`
+    /// times or until the dip is within 0.5% and that deep (or the kind
+    /// has no feed to move). Gives each solve's (dimensions, dip GHz, dip
+    /// dB).
     pub fn tune(
         &mut self,
         f_ghz: f64,
@@ -1559,15 +1614,26 @@ impl Antenna {
             let (fd, s) =
                 r.f.iter()
                     .zip(&r.s)
-                    .map(|(f, s)| (*f, s[0].norm()))
-                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(f, s)| (*f, s[0]))
+                    .min_by(|a, b| a.1.norm().total_cmp(&b.1.norm()))
                     .ok_or("tune: no sweep points")?;
-            out.push((self.describe(), fd, 20.0 * s.max(1e-12).log10()));
-            if (fd / f_ghz - 1.0).abs() < 0.005 {
+            let db = 20.0 * s.norm().max(1e-12).log10();
+            out.push((self.describe(), fd, db));
+            let on_f = (fd / f_ghz - 1.0).abs() < 0.005;
+            let one = faer::c64::new(1.0, 0.0);
+            let zin = (one + s) / (one - s) * 50.0;
+            let mut probe = *self;
+            let can_match = probe.match_feed(zin.re);
+            if on_f && (db < -20.0 || !can_match) {
                 break;
             }
+            if db >= -20.0 && can_match {
+                *self = probe;
+            }
             // At the sweep's end the dip is outside it: step by its edge.
-            self.scale_resonant(fd / f_ghz);
+            if !on_f {
+                self.scale_resonant(fd / f_ghz);
+            }
         }
         Ok(out)
     }
@@ -1705,16 +1771,29 @@ impl Antenna {
         }
     }
 
+    /// The model with PML walls (see `model_with`).
     pub fn model(&self) -> Result<Model, String> {
-        match self {
-            Antenna::Stacked(a) => a.model(),
-            Antenna::Inset(a) => a.model(),
-            Antenna::Dipole(a) => a.model(),
-            Antenna::Monopole(a) => a.model(),
-            Antenna::Pifa(a) => a.model(),
-            Antenna::Slot(a) => a.model(),
-            Antenna::Vivaldi(a) => a.model(),
+        self.model_with(true)
+    }
+
+    /// The model; with `pml`, the air round it thinned to about 0.12 λ
+    /// (its `air` is λ/4) and a 0.1 λ PML outside. (patch245: 35 mm of air
+    /// to a radiation wall read -20.5 dB at the dip, 15 mm and a 12 mm PML
+    /// -23.4 dB, HFSS -27.5, in fewer unknowns.)
+    pub fn model_with(&self, pml: bool) -> Result<Model, String> {
+        let (mut m, air) = match self {
+            Antenna::Stacked(a) => (a.model()?, a.air),
+            Antenna::Inset(a) => (a.model()?, a.air),
+            Antenna::Dipole(a) => (a.model()?, a.air),
+            Antenna::Monopole(a) => (a.model()?, a.air),
+            Antenna::Pifa(a) => (a.model()?, a.air),
+            Antenna::Slot(a) => (a.model()?, a.air),
+            Antenna::Vivaldi(a) => (a.model()?, a.air),
+        };
+        if pml && air > 0.0 {
+            m.absorb(0.52 * air * MM, 0.4 * air * MM);
         }
+        Ok(m)
     }
 }
 
@@ -1765,6 +1844,22 @@ mod tests {
         }
         let d = Dipole::for_freq(2.4);
         assert!((d.len - 56.8).abs() < 0.3, "{d:?}");
+        // Feed matching: too low a resistance moves the probe out to the
+        // edge, too high moves the inset deeper; 50 leaves them.
+        let p = Antenna::Stacked(StackedPatch::probe_patch(2.45));
+        let (mut lo, mut hi, mut ok) = (p, p, p);
+        assert!(lo.match_feed(25.0) && hi.match_feed(100.0) && ok.match_feed(50.0));
+        let f = |a: &Antenna| a.get("feed").unwrap();
+        assert!(f(&lo) > f(&p) && f(&hi) < f(&p) && (f(&ok) - f(&p)).abs() <= 0.1);
+        let mut i = Antenna::new("patch_inset", 2.45, 4.4, 0.02, 1.57).unwrap();
+        let before = i.get("inset").unwrap();
+        assert!(i.match_feed(100.0) && i.get("inset").unwrap() > before);
+        let mut s = Antenna::new("slot", 2.45, 4.4, 0.02, 1.57).unwrap();
+        let before = s.get("off").unwrap();
+        assert!(s.match_feed(100.0) && s.get("off").unwrap() > before);
+        assert!(!Antenna::new("dipole", 2.45, 4.4, 0.02, 1.57)
+            .unwrap()
+            .match_feed(80.0));
         let s = StackedPatch::probe_patch(4.0);
         assert!(!s.parasitic && s.feed > 2.0 && s.feed < s.l1 / 2.0, "{s:?}");
         assert_eq!(s.model().unwrap().sheets.len(), 2);

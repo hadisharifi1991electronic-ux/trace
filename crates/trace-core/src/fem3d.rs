@@ -671,6 +671,28 @@ fn merge_lines(hard: &[f64], soft: &[f64], d: f64) -> Vec<f64> {
 }
 
 impl Model {
+    /// Moves every radiation wall without a wave port on it in by `shrink`
+    /// (m), then, for `pml` > 0, puts a PML that thick outside it (the box
+    /// grows by it), backed by conductor.
+    pub fn absorb(&mut self, shrink: f64, pml: f64) {
+        for f in 0..6 {
+            let port_face = self.ports.iter().any(|p| 2 * p.axis + p.high as usize == f);
+            if self.walls[f] != Wall::Radiation || port_face {
+                continue;
+            }
+            let (a, out) = (f / 2, if f % 2 == 0 { -1.0 } else { 1.0 });
+            let at = if f % 2 == 0 {
+                &mut self.lo[a]
+            } else {
+                &mut self.hi[a]
+            };
+            *at += out * (pml - shrink);
+            if pml > 0.0 {
+                self.walls[f] = Wall::Pml(pml);
+            }
+        }
+    }
+
     fn tol(&self) -> f64 {
         let d = sub(self.hi, self.lo);
         1e-9 * d[0].max(d[1]).max(d[2])

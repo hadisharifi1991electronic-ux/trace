@@ -1585,6 +1585,7 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
     };
     // The parametric antenna, for hfss= with vary= (HFSS design variables).
     let mut ant_vary: Option<trace_core::antenna::Antenna> = None;
+    let ant_pml = !kv.contains_key("pml") && !kv.contains_key("shrink");
     let mut model = match kind {
         "waveguide" => {
             let slab = match kv.get("slab") {
@@ -1750,7 +1751,8 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
                 println!("{ak} tuned: {}", a.describe());
             }
             ant_vary = Some(a);
-            a.model()?
+            // PML walls unless pml= or shrink= sets the walls here.
+            a.model_with(ant_pml)?
         }
         _ => return Err(format!("unknown model {kind}")),
     };
@@ -1758,28 +1760,7 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
     // thick outside each one (the box grows by it), backed by conductor.
     let shrink = num("shrink", 0.0)? * 1e-3;
     let pml = num("pml", 0.0)? * 1e-3;
-    let walls = |model: &mut fem3d::Model| {
-        for f in 0..6 {
-            // (Not a face with a wave port on it: the port stays on the box.)
-            let port_face = model
-                .ports
-                .iter()
-                .any(|p| 2 * p.axis + p.high as usize == f);
-            if model.walls[f] != fem3d::Wall::Radiation || port_face {
-                continue;
-            }
-            let (a, out) = (f / 2, if f % 2 == 0 { -1.0 } else { 1.0 });
-            let at = if f % 2 == 0 {
-                &mut model.lo[a]
-            } else {
-                &mut model.hi[a]
-            };
-            *at += out * (pml - shrink);
-            if pml > 0.0 {
-                model.walls[f] = fem3d::Wall::Pml(pml);
-            }
-        }
-    };
+    let walls = |model: &mut fem3d::Model| model.absorb(shrink, pml);
     walls(&mut model);
     let crossover = kind == "crossover";
     let f = num("f", if crossover { 6.0 } else { 10.0 })?;
@@ -1869,7 +1850,7 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
                 let at = |dv: f64| -> Result<String, String> {
                     let mut b = a;
                     b.set(p[0], value + dv);
-                    let mut m = b.model()?;
+                    let mut m = b.model_with(ant_pml)?;
                     walls(&mut m);
                     Ok(trace_core::hfss::script(&m, &setup, &title).script)
                 };

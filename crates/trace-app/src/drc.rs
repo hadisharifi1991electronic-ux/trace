@@ -94,6 +94,14 @@ pub fn color(kind: Kind) -> Color32 {
         Kind::ViaStub => Color32::from_rgb(180, 140, 255),
         Kind::Backdrill => Color32::from_rgb(150, 230, 150),
         Kind::WireBond => Color32::from_rgb(255, 200, 60),
+        Kind::Height => Color32::from_rgb(255, 160, 220),
+        Kind::NetAntennae => Color32::from_rgb(255, 230, 120),
+        Kind::SmdToCorner | Kind::SmdNeckDown => Color32::from_rgb(140, 230, 255),
+        Kind::ViasUnderSmd | Kind::ViaCount | Kind::ViaStyle => Color32::from_rgb(210, 160, 255),
+        Kind::AcuteAngle => Color32::from_rgb(255, 140, 90),
+        Kind::Length => Color32::from_rgb(120, 255, 200),
+        Kind::Unpoured => Color32::from_rgb(200, 255, 120),
+        Kind::EdgePlating => Color32::from_rgb(255, 190, 90),
         Kind::Unrouted => Color32::from_rgb(120, 180, 255),
     }
 }
@@ -607,9 +615,11 @@ impl Drc {
 /// Altium's rule category for a kind.
 fn category(k: Kind) -> &'static str {
     match k {
-        Kind::Short | Kind::Clearance | Kind::Unrouted => "Electrical",
-        Kind::Width => "Routing",
-        Kind::PartClearance => "Placement",
+        Kind::Short | Kind::Clearance | Kind::Unrouted | Kind::Unpoured => "Electrical",
+        Kind::Width | Kind::ViaStyle => "Routing",
+        Kind::SmdToCorner | Kind::SmdNeckDown => "SMT",
+        Kind::PartClearance | Kind::Height => "Placement",
+        Kind::Length | Kind::ViasUnderSmd | Kind::ViaCount => "High speed",
         Kind::ReturnPath | Kind::Crosstalk | Kind::ViaStub | Kind::Backdrill => "Signal integrity",
         _ => "Manufacturing",
     }

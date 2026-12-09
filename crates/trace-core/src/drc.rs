@@ -19,6 +19,8 @@ use std::collections::{HashMap, HashSet};
 
 #[path = "drc_fab.rs"]
 mod fab;
+#[path = "drc_more.rs"]
+mod more;
 #[path = "drc_si.rs"]
 pub(crate) mod si;
 pub use fab::{height_rules, mask_rule, outline_gap, part_room, HeightRule, MaskRule, PartRoom};
@@ -109,11 +111,34 @@ pub enum Kind {
     /// A bond wire off its pad, on the wrong net, too long, or too near
     /// another wire.
     WireBond,
+    /// A part taller or lower than its Height rule.
+    Height,
+    /// A track end joined to nothing.
+    NetAntennae,
+    /// A bend too close to the surface pad the track leaves.
+    SmdToCorner,
+    /// A track too wide for the surface pad it leaves.
+    SmdNeckDown,
+    /// A via inside a surface pad.
+    ViasUnderSmd,
+    /// More vias than the Maximum Via Count rule allows.
+    ViaCount,
+    /// A via outside the Routing Via Style sizes.
+    ViaStyle,
+    /// Two tracks meeting at too sharp an angle.
+    AcuteAngle,
+    /// A net routed shorter or longer than its Length rule.
+    Length,
+    /// A pour with no copper (changed, never poured).
+    Unpoured,
+    /// Copper of another net on a plated edge's band, or a plated edge
+    /// off the outline.
+    EdgePlating,
     Unrouted,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 17] = [
+    pub const ALL: [Kind; 28] = [
         Kind::Short,
         Kind::Clearance,
         Kind::Width,
@@ -130,6 +155,17 @@ impl Kind {
         Kind::ViaStub,
         Kind::Backdrill,
         Kind::WireBond,
+        Kind::Height,
+        Kind::NetAntennae,
+        Kind::SmdToCorner,
+        Kind::SmdNeckDown,
+        Kind::ViasUnderSmd,
+        Kind::ViaCount,
+        Kind::ViaStyle,
+        Kind::AcuteAngle,
+        Kind::Length,
+        Kind::Unpoured,
+        Kind::EdgePlating,
         Kind::Unrouted,
     ];
     pub fn label(self) -> &'static str {
@@ -150,6 +186,17 @@ impl Kind {
             Kind::ViaStub => "Via stub",
             Kind::Backdrill => "Backdrill",
             Kind::WireBond => "Wire bond",
+            Kind::Height => "Height",
+            Kind::NetAntennae => "Net antennae",
+            Kind::SmdToCorner => "SMD to corner",
+            Kind::SmdNeckDown => "SMD neck-down",
+            Kind::ViasUnderSmd => "Vias under SMD",
+            Kind::ViaCount => "Via count",
+            Kind::ViaStyle => "Via style",
+            Kind::AcuteAngle => "Acute angle",
+            Kind::Length => "Length",
+            Kind::Unpoured => "Modified polygon",
+            Kind::EdgePlating => "Plated edge",
             Kind::Unrouted => "Unrouted net",
         }
     }
@@ -167,6 +214,13 @@ impl Kind {
                 | Kind::PartClearance
                 | Kind::Backdrill
                 | Kind::WireBond
+                | Kind::Height
+                | Kind::NetAntennae
+                | Kind::SmdToCorner
+                | Kind::SmdNeckDown
+                | Kind::ViasUnderSmd
+                | Kind::AcuteAngle
+                | Kind::EdgePlating
         )
     }
 }
@@ -1522,7 +1576,7 @@ fn copper(board: &Board) -> (Vec<Copper>, Vec<Area>) {
     (out, areas)
 }
 
-/// Checks the board. At most `limit` violations are returned.
+/// Checks the board. At most `limit` violations of each kind are returned.
 pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
     let info = NetInfo::new(board);
     let mut rules: Vec<&Rule> = board
@@ -1862,6 +1916,7 @@ pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
     si::check(board, &info, &mut out);
     crate::backdrill::check(board, fallback, &mut out);
     crate::bondcheck::check(board, &mut out);
+    more::check(board, &info, &items, &areas, &mut out);
 
     out.sort_by(|a, b| {
         let rank = |k: Kind| Kind::ALL.iter().position(|&x| x == k).unwrap_or(0);
@@ -1871,7 +1926,14 @@ pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
                 .unwrap_or(std::cmp::Ordering::Equal),
         )
     });
-    out.truncate(limit);
+    // At most `limit` of each kind, so thousands of one kind do not hide
+    // the others.
+    let mut seen: HashMap<Kind, usize> = HashMap::new();
+    out.retain(|v| {
+        let n = seen.entry(v.kind).or_insert(0);
+        *n += 1;
+        *n <= limit
+    });
     out
 }
 
@@ -1918,6 +1980,17 @@ pub fn describe(board: &Board, v: &Violation) -> String {
         Kind::ReturnPath | Kind::Crosstalk => si::describe(board, v),
         Kind::ViaStub | Kind::Backdrill => crate::backdrill::describe(board, v),
         Kind::WireBond => crate::bondcheck::describe(board, v),
+        Kind::Height
+        | Kind::NetAntennae
+        | Kind::SmdToCorner
+        | Kind::SmdNeckDown
+        | Kind::ViasUnderSmd
+        | Kind::ViaCount
+        | Kind::ViaStyle
+        | Kind::AcuteAngle
+        | Kind::Length
+        | Kind::Unpoured
+        | Kind::EdgePlating => more::describe(board, v),
         _ => fab::describe(board, v),
     }
 }
@@ -2303,5 +2376,234 @@ mod tests {
             "{v:?}"
         );
         assert_eq!(v.iter().filter(|v| v.kind == Kind::Width).count(), 1);
+    }
+
+    fn smd_pad(net: u32, x: f64, y: f64) -> Pad {
+        Pad {
+            layer: LayerRef::Copper(0),
+            net: Some(net),
+            component: None,
+            name: "1".into(),
+            at: p(x, y),
+            size_x: Length::from_mil(40.0),
+            size_y: Length::from_mil(20.0),
+            hole: Length(0),
+            shape: PadShape::Rect,
+            rotation_deg: 0.0,
+            outline: Vec::new(),
+            stack: Vec::new(),
+            fab: Default::default(),
+        }
+    }
+
+    fn seg(net: u32, a: (f64, f64), b: (f64, f64), w: f64) -> Track {
+        Track {
+            component: None,
+            layer: LayerRef::Copper(0),
+            net: Some(net),
+            start: p(a.0, a.1),
+            end: p(b.0, b.1),
+            width: Length::from_mil(w),
+            text: false,
+        }
+    }
+
+    fn kinds(b: &Board, k: Kind) -> Vec<Violation> {
+        check(b, 10_000)
+            .into_iter()
+            .filter(|v| v.kind == k)
+            .collect()
+    }
+
+    #[test]
+    fn net_antennae_finds_dangling_ends() {
+        let mut b = board();
+        b.rules.push(rule(
+            "NetAntennae",
+            ["All", "All"],
+            1,
+            &[("NETANTENNAETOLERANCE", "0mil")],
+        ));
+        b.geometry.pads.push(smd_pad(0, 0.0, 0.0));
+        b.geometry.pads.push(smd_pad(0, 500.0, 0.0));
+        // Pad to pad: joined at both ends.
+        b.geometry
+            .tracks
+            .push(seg(0, (0.0, 0.0), (500.0, 0.0), 8.0));
+        // A stub off the middle: its far end leads nowhere.
+        b.geometry
+            .tracks
+            .push(seg(0, (250.0, 0.0), (250.0, 300.0), 8.0));
+        let v = kinds(&b, Kind::NetAntennae);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert!((v[0].at[1] - 300.0).abs() < 1e-6);
+        assert!(describe(&b, &v[0]).contains("joined to nothing"));
+    }
+
+    #[test]
+    fn smd_neck_down_and_corner() {
+        let mut b = board();
+        b.rules
+            .push(rule("SMDNeckDown", ["All", "All"], 1, &[("PERCENT", "50")]));
+        b.rules.push(rule(
+            "SMDToCorner",
+            ["All", "All"],
+            1,
+            &[("DISTANCE", "30mil")],
+        ));
+        b.geometry.pads.push(smd_pad(0, 0.0, 0.0));
+        // 15 mil wide out of a 20 mil pad (75%), bending 10 mil past the
+        // pad's edge (x = 20).
+        b.geometry
+            .tracks
+            .push(seg(0, (0.0, 0.0), (30.0, 0.0), 15.0));
+        b.geometry
+            .tracks
+            .push(seg(0, (30.0, 0.0), (30.0, 200.0), 15.0));
+        let neck = kinds(&b, Kind::SmdNeckDown);
+        assert_eq!(neck.len(), 1);
+        assert!((neck[0].found - 75.0).abs() < 1e-6);
+        let corner = kinds(&b, Kind::SmdToCorner);
+        assert_eq!(corner.len(), 1, "{corner:?}");
+        assert!((corner[0].found - 10.0).abs() < 0.5, "{}", corner[0].found);
+    }
+
+    #[test]
+    fn vias_under_pads_count_style_and_acute_angles() {
+        let mut b = board();
+        b.rules.push(rule(
+            "ViasUnderSMD",
+            ["All", "All"],
+            1,
+            &[("ALLOWED", "FALSE")],
+        ));
+        b.rules.push(rule(
+            "MaximumViaCount",
+            ["All", "All"],
+            1,
+            &[("LIMIT", "1")],
+        ));
+        b.rules.push(rule(
+            "RoutingVias",
+            ["All", "All"],
+            1,
+            &[
+                ("MINWIDTH", "20mil"),
+                ("MAXWIDTH", "40mil"),
+                ("MINHOLEWIDTH", "8mil"),
+                ("MAXHOLEWIDTH", "20mil"),
+            ],
+        ));
+        b.rules
+            .push(rule("AcuteAngle", ["All", "All"], 1, &[("MINIMUM", "90")]));
+        let layer = |name: &str| StackLayer {
+            name: name.into(),
+            altium_id: None,
+            kind: LayerKind::Copper,
+            thickness: Length(0),
+            dielectric_constant: None,
+            loss_tangent: None,
+            roughness_um: None,
+            material: None,
+            spec_ghz: None,
+            etch_factor: None,
+        };
+        b.stackup.layers = vec![layer("Top"), layer("Bot")];
+        b.geometry.pads.push(smd_pad(0, 0.0, 0.0));
+        for (x, d) in [(0.0, 24.0), (300.0, 16.0)] {
+            b.geometry.vias.push(Via {
+                net: Some(0),
+                from_layer: 0,
+                to_layer: 1,
+                at: p(x, 0.0),
+                diameter: Length::from_mil(d),
+                hole: Length::from_mil(10.0),
+                rings: Vec::new(),
+                fab: Default::default(),
+            });
+        }
+        // A 45 degree joint.
+        b.geometry
+            .tracks
+            .push(seg(1, (500.0, 0.0), (600.0, 0.0), 8.0));
+        b.geometry
+            .tracks
+            .push(seg(1, (600.0, 0.0), (500.0, 100.0), 8.0));
+        assert_eq!(kinds(&b, Kind::ViasUnderSmd).len(), 1);
+        let n = kinds(&b, Kind::ViaCount);
+        assert_eq!((n.len(), n[0].found), (1, 2.0));
+        let st = kinds(&b, Kind::ViaStyle);
+        assert_eq!(st.len(), 1);
+        assert!((st[0].found - 16.0).abs() < 1e-6);
+        let ac = kinds(&b, Kind::AcuteAngle);
+        assert_eq!(ac.len(), 1);
+        assert!((ac[0].found - 45.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn length_rule_and_unpoured_pours() {
+        let mut b = board();
+        b.rules.push(rule(
+            "Length",
+            ["InNet('A')", "All"],
+            1,
+            &[("MINLIMIT", "0mil"), ("MAXLIMIT", "500mil")],
+        ));
+        b.rules
+            .push(rule("UnpouredPolygon", ["All", "All"], 1, &[]));
+        b.nets[0].routed_length = Length::from_mil(800.0);
+        b.nets[1].routed_length = Length::from_mil(800.0);
+        b.geometry.pours.push(Pour {
+            layer: LayerRef::Copper(0),
+            net: Some(1),
+            outline: vec![p(0.0, 0.0), p(10.0, 0.0), p(10.0, 10.0)],
+            remove_dead: false,
+            order: 0,
+            min_island: 0.0,
+            connect: None,
+            hatch: None,
+            shelved: false,
+        });
+        let l = kinds(&b, Kind::Length);
+        assert_eq!(l.len(), 1, "only net A has the rule");
+        assert_eq!(l[0].nets[0], Some(0));
+        assert_eq!(kinds(&b, Kind::Unpoured).len(), 1);
+        b.geometry.pours[0].shelved = true;
+        assert!(kinds(&b, Kind::Unpoured).is_empty());
+    }
+
+    #[test]
+    fn plated_edge_keeps_other_nets_off_its_band() {
+        let mut b = board();
+        b.geometry.outline = vec![
+            p(0.0, 0.0),
+            p(2000.0, 0.0),
+            p(2000.0, 2000.0),
+            p(0.0, 2000.0),
+        ];
+        b.edge_plating.push(EdgePlating {
+            from: p(0.0, 0.0),
+            to: p(2000.0, 0.0),
+            net: Some(0),
+            band: Length::from_mil(40.0),
+        });
+        // Net B 30 mil in from the plated edge: on the 40 mil band.
+        b.geometry
+            .tracks
+            .push(seg(1, (500.0, 30.0), (900.0, 30.0), 8.0));
+        // Net A (the plating's) on the band is fine; B far in is too.
+        b.geometry
+            .tracks
+            .push(seg(0, (500.0, 20.0), (900.0, 20.0), 8.0));
+        b.geometry
+            .tracks
+            .push(seg(1, (500.0, 1000.0), (900.0, 1000.0), 8.0));
+        let v = kinds(&b, Kind::EdgePlating);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!(v[0].nets, [Some(1), Some(0)]);
+        // A run off the outline.
+        b.edge_plating[0].from = p(100.0, 500.0);
+        b.edge_plating[0].to = p(900.0, 500.0);
+        assert!(kinds(&b, Kind::EdgePlating).iter().any(|v| v.found < 0.0));
     }
 }

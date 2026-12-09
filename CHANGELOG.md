@@ -5,6 +5,14 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **More design rules in the DRC**: Height (parts taller or lower than
+  their rule, from their 3D bodies), Net Antennae (track ends joined to
+  nothing), SMD To Corner, SMD Neck-Down, Vias Under SMD, Maximum Via
+  Count, Routing Via Style, Acute Angle, Length and Modified Polygon
+  (pours left without copper), each where the board has the rule; plated
+  edges are checked too (other nets' copper on the plating band, runs off
+  the outline). The violation limit now applies to each kind, so
+  thousands of one kind no longer hide the others.
 - **Hatched pours, split planes, Polygon Manager**: a pour can be
   hatched (90° or 45° grid, horizontal, vertical, or outline only; line
   width and pitch) or shelved (outline kept, no copper). Altium split

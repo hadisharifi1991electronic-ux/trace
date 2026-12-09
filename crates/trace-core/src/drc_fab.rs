@@ -59,18 +59,18 @@ pub fn mask_rule(board: &Board) -> MaskRule {
 }
 
 /// An object as rule scopes see it: net, kind, part.
-type Who = (Option<u32>, Obj, Option<u32>);
+pub(super) type Who = (Option<u32>, Obj, Option<u32>);
 
 /// The enabled rules of one kind, by priority, and their scopes judged
 /// once per object.
-struct Rules<'a> {
-    list: Vec<&'a Rule>,
+pub(super) struct Rules<'a> {
+    pub(super) list: Vec<&'a Rule>,
     info: &'a NetInfo,
     cache: HashMap<(usize, usize, Who), Tri>,
 }
 
 impl<'a> Rules<'a> {
-    fn new(board: &'a Board, info: &'a NetInfo, kind: &str) -> Self {
+    pub(super) fn new(board: &'a Board, info: &'a NetInfo, kind: &str) -> Self {
         let mut list: Vec<&Rule> = board
             .rules
             .iter()
@@ -84,7 +84,7 @@ impl<'a> Rules<'a> {
         }
     }
 
-    fn one(&mut self, r: usize, k: usize, w: Who) -> Tri {
+    pub(super) fn one(&mut self, r: usize, k: usize, w: Who) -> Tri {
         let rule = self.list[r];
         let info = self.info;
         *self.cache.entry((r, k, w)).or_insert_with(|| {
@@ -93,7 +93,7 @@ impl<'a> Rules<'a> {
         })
     }
 
-    fn pair(&mut self, r: usize, a: Who, b: Who) -> Tri {
+    pub(super) fn pair(&mut self, r: usize, a: Who, b: Who) -> Tri {
         let x = and(self.one(r, 0, a), self.one(r, 1, b));
         let y = and(self.one(r, 0, b), self.one(r, 1, a));
         match (x, y) {
@@ -106,7 +106,10 @@ impl<'a> Rules<'a> {
     /// The rules that may decide, by priority: each one that might take
     /// the object (its scope asks what Trace cannot judge), up to and
     /// including the first that does.
-    fn deciding(&mut self, mut takes: impl FnMut(&mut Self, usize) -> Tri) -> Vec<usize> {
+    pub(super) fn deciding(
+        &mut self,
+        mut takes: impl FnMut(&mut Self, usize) -> Tri,
+    ) -> Vec<usize> {
         let mut out = Vec::new();
         for r in 0..self.list.len() {
             match takes(self, r) {
@@ -121,7 +124,7 @@ impl<'a> Rules<'a> {
         out
     }
 
-    fn mil(&self, r: usize, k: &str) -> Option<f64> {
+    pub(super) fn mil(&self, r: usize, k: &str) -> Option<f64> {
         param(self.list[r], k)
             .and_then(Length::parse)
             .map(Length::mil)
@@ -163,7 +166,7 @@ fn cells(b: [f64; 4], reach: f64) -> impl Iterator<Item = (i32, i32)> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn viol(
+pub(super) fn viol(
     kind: Kind,
     layer: Option<u8>,
     at: P,

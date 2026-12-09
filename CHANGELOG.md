@@ -3,6 +3,19 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
+## Unreleased
+
+- **3D FEM uses far less memory**: order-2 solves are preconditioned by
+  p-multigrid (only the order-1 Whitney block is factored, in single
+  precision, at each frequency; Gauss-Seidel sweeps on the rest) and the
+  factor uses a nested-dissection ordering. At 433k unknowns the peak
+  went from 12.8 GB (killed) to 1.9 GB with the same S11, in half the
+  time; patch245's four adaptive passes (263k to 603k unknowns) run
+  35-45% faster and the whole sweep peaks at 3.2 GB.
+  `TRACE_FEM_PRE=full` and `TRACE_FEM_ORDER=amd` keep the old solver.
+- **One-port antennas solve again**: the copper check wrongly asked the
+  driven port to reach another port.
+
 ## 0.120.10 (2026-12-07)
 
 - **Allegro's own solder mask layers**: shapes on BOARD GEOMETRY /

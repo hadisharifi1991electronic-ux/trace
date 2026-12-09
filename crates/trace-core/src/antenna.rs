@@ -968,6 +968,356 @@ impl Monopole {
     }
 }
 
+/// KEYS, `set`, `get` and `describe` for an antenna of plain f64 fields.
+macro_rules! keyed {
+    ($t:ty { $($f:ident),* $(,)? }) => {
+        impl $t {
+            pub const KEYS: &'static [&'static str] = &[$(stringify!($f)),*];
+
+            pub fn set(&mut self, key: &str, v: f64) -> bool {
+                match key {
+                    $(stringify!($f) => self.$f = v,)*
+                    _ => return false,
+                }
+                true
+            }
+
+            pub fn get(&self, key: &str) -> Option<f64> {
+                match key {
+                    $(stringify!($f) => Some(self.$f),)*
+                    _ => None,
+                }
+            }
+
+            pub fn describe(&self) -> String {
+                let v: Vec<String> = vec![$(format!("{}={}", stringify!($f), self.$f)),*];
+                v.join(" ")
+            }
+        }
+    };
+}
+
+/// A planar inverted-F antenna, mm: a plate `hp` over a ground plane at
+/// one end of the ground, shorted to it by a strip `ws` wide at the
+/// plate's corner, fed by a strip `fd` from the short with a lumped 50 ohm
+/// port across its bottom `gap`. Air between plate and ground.
+#[derive(Clone, Copy, Debug)]
+pub struct Pifa {
+    /// Plate length (x, along the ground's end) and width (y).
+    pub l: f64,
+    pub w: f64,
+    pub hp: f64,
+    /// Shorting strip and feed strip widths, the feed's distance from the
+    /// short (centre to centre) and the port's gap over the ground.
+    pub ws: f64,
+    pub wfd: f64,
+    pub fd: f64,
+    pub gap: f64,
+    /// Ground plane size (x, y).
+    pub gx: f64,
+    pub gy: f64,
+    pub air: f64,
+}
+
+keyed!(Pifa {
+    l,
+    w,
+    hp,
+    ws,
+    wfd,
+    fd,
+    gap,
+    gx,
+    gy,
+    air
+});
+
+impl Pifa {
+    /// l + w + hp - ws = λ/4 (the narrow-short PIFA's current path), the
+    /// plate 2.5:1, 0.03 λ high, on a 0.4 x 0.8 λ ground (a phone board).
+    pub fn for_freq(f_ghz: f64) -> Pifa {
+        let lam = C0 / (f_ghz * 1e9) * 1e3;
+        let hp = r1(0.03 * lam);
+        let ws = 2.0;
+        let lw = 0.25 * lam - hp + ws;
+        Pifa {
+            l: r1(lw / 1.4),
+            w: r1(lw * 0.4 / 1.4),
+            hp,
+            ws,
+            wfd: 1.0,
+            fd: r1(0.04 * lam),
+            gap: 1.0,
+            gx: r1(0.4 * lam),
+            gy: r1(0.8 * lam),
+            air: (0.25 * lam).round(),
+        }
+    }
+
+    pub fn model(&self) -> Result<Model, String> {
+        let c = *self;
+        if c.l <= 0.0 || c.w <= 0.0 || c.hp <= c.gap || c.gap <= 0.0 {
+            return Err("pifa: sizes must be positive, hp > gap".into());
+        }
+        if c.ws > c.w || c.wfd > c.w || c.fd <= (c.ws + c.wfd) / 2.0 || c.fd >= c.l {
+            return Err("pifa: the feed must sit on the plate, clear of the short".into());
+        }
+        if c.l > c.gx || c.w > c.gy {
+            return Err("pifa: the plate is larger than the ground".into());
+        }
+        let (gx, gy, a) = (c.gx / 2.0, c.gy / 2.0, c.air);
+        // The plate along the ground's +y end, the short at its -x end.
+        let (x0, y1) = (-c.l / 2.0, gy);
+        let y0 = y1 - c.w;
+        let xs = x0 + c.ws / 2.0;
+        let xf = xs + c.fd;
+        let (fy0, fy1) = (y1 - c.wfd, y1);
+        // A vertical strip in the plane x = at, (y, z) corners.
+        let wall = |at: f64, ylo: f64, yhi: f64, zlo: f64, zhi: f64| Sheet {
+            axis: 0,
+            at: at * MM,
+            poly: [[ylo, zlo], [yhi, zlo], [yhi, zhi], [ylo, zhi]]
+                .iter()
+                .map(|p| [p[0] * MM, p[1] * MM])
+                .collect(),
+            holes: Vec::new(),
+            disc: None,
+            net: 1,
+        };
+        Ok(Model {
+            lo: [(-gx - a) * MM, (-gy - a) * MM, (-a) * MM],
+            hi: [(gx + a) * MM, (gy + a) * MM, (c.hp + a) * MM],
+            walls: [Wall::Radiation; 6],
+            er: 1.0,
+            solids: Vec::new(),
+            sheets: vec![
+                sheet(0.0, &[[-gx, -gy], [gx, -gy], [gx, gy], [-gx, gy]], 0),
+                sheet(c.hp, &[[x0, y0], [-x0, y0], [-x0, y1], [x0, y1]], 1),
+                wall(xs, y1 - c.ws, y1, 0.0, c.hp),
+                wall(xf, fy0, fy1, c.gap, c.hp),
+            ],
+            ports: Vec::new(),
+            copper: None,
+            lumped: vec![fem3d::Lumped {
+                name: "P1".into(),
+                axis: 0,
+                z: xf * MM,
+                // (y, z): the feed strip's width, from the ground up to it.
+                lo: [fy0 * MM, 0.0],
+                hi: [fy1 * MM, c.gap * MM],
+                dir: 1,
+                r: 50.0,
+            }],
+        })
+    }
+}
+
+/// A microstrip-fed slot, mm: a slot `ls` x `ws` in the ground (z = 0)
+/// along x, the line on top crossing it `off` from the slot's centre and
+/// running `stub` past it (an open λg/4 stub), a lumped port at the
+/// board's -y edge.
+#[derive(Clone, Copy, Debug)]
+pub struct Slot {
+    pub er: f64,
+    pub tand: f64,
+    pub h: f64,
+    pub ls: f64,
+    pub ws: f64,
+    pub off: f64,
+    pub wf: f64,
+    pub stub: f64,
+    /// Board size (x, y).
+    pub gx: f64,
+    pub gy: f64,
+    pub air: f64,
+}
+
+keyed!(Slot {
+    er,
+    tand,
+    h,
+    ls,
+    ws,
+    off,
+    wf,
+    stub,
+    gx,
+    gy,
+    air
+});
+
+impl Slot {
+    /// A half-wave slot in εeff = (εr + 1) / 2, fed 0.3 of its length off
+    /// centre (a centre-fed slot reads about 500 ohm), the stub λg/4.
+    pub fn for_freq(f_ghz: f64, er: f64, tand: f64, h: f64) -> Slot {
+        let lam = C0 / (f_ghz * 1e9) * 1e3;
+        let ls = 0.5 * lam / ((er + 1.0) / 2.0).sqrt();
+        let wf = microstrip_width(50.0, er, h);
+        let ee = (er + 1.0) / 2.0 + (er - 1.0) / 2.0 / (1.0 + 12.0 * h / wf).sqrt();
+        Slot {
+            er,
+            tand,
+            h,
+            ls: r1(ls),
+            ws: r1((0.015 * lam).max(1.0)),
+            off: r1(0.3 * ls),
+            wf: (wf * 100.0).round() / 100.0,
+            stub: r1(0.25 * lam / ee.sqrt()),
+            gx: r1(ls + 0.3 * lam),
+            gy: r1(0.6 * lam),
+            air: (0.25 * lam).round(),
+        }
+    }
+
+    pub fn model(&self) -> Result<Model, String> {
+        let c = *self;
+        if c.ls <= c.ws || c.ws <= 0.0 || c.wf <= 0.0 || c.h <= 0.0 || c.stub <= 0.0 {
+            return Err("slot: sizes must be positive, ls > ws".into());
+        }
+        if c.off.abs() + c.wf / 2.0 >= c.ls / 2.0 || c.ls >= c.gx || c.stub + c.ws >= c.gy / 2.0 {
+            return Err("slot: the feed must cross the slot, all on the board".into());
+        }
+        let (gx, gy, a) = (c.gx / 2.0, c.gy / 2.0, c.air);
+        let r = c.ws / 2.0;
+        let mut gnd = sheet(0.0, &[[-gx, -gy], [gx, -gy], [gx, gy], [-gx, gy]], 0);
+        // A capsule: round ends, ls overall.
+        gnd.holes = vec![(
+            [(-c.ls / 2.0 + r) * MM, 0.0],
+            [(c.ls / 2.0 - r) * MM, 0.0],
+            r * MM,
+        )];
+        let (x0, x1) = (c.off - c.wf / 2.0, c.off + c.wf / 2.0);
+        Ok(Model {
+            lo: [(-gx - a) * MM, (-gy - a) * MM, (-a) * MM],
+            hi: [(gx + a) * MM, (gy + a) * MM, (c.h + a) * MM],
+            walls: [Wall::Radiation; 6],
+            er: 1.0,
+            solids: vec![dbox([-gx, -gy, 0.0], [gx, gy, c.h], c.er, c.tand)],
+            sheets: vec![
+                gnd,
+                sheet(c.h, &[[x0, -gy], [x1, -gy], [x1, c.stub], [x0, c.stub]], 1),
+            ],
+            ports: Vec::new(),
+            copper: None,
+            lumped: vec![fem3d::Lumped {
+                name: "P1".into(),
+                axis: 1,
+                z: -gy * MM,
+                lo: [x0 * MM, 0.0],
+                hi: [x1 * MM, c.h * MM],
+                dir: 1,
+                r: 50.0,
+            }],
+        })
+    }
+}
+
+/// An exponentially tapered slot (Vivaldi), mm: one metal layer on top of
+/// the laminate, the slot opening from `w0` at the throat (y = 0) to
+/// `wo` at the board's end (y = `lt`), a slotline back to a round cavity
+/// `rc` at y = -`d`, a lumped 50 ohm port across the slot at y = -`d`/2.
+/// For a band upwards of f: the mouth about λ/2, the taper about λ.
+#[derive(Clone, Copy, Debug)]
+pub struct Vivaldi {
+    pub er: f64,
+    pub tand: f64,
+    pub h: f64,
+    pub lt: f64,
+    pub wo: f64,
+    pub w0: f64,
+    pub d: f64,
+    pub rc: f64,
+    /// Metal beside the mouth and behind the cavity.
+    pub margin: f64,
+    pub air: f64,
+}
+
+keyed!(Vivaldi {
+    er,
+    tand,
+    h,
+    lt,
+    wo,
+    w0,
+    d,
+    rc,
+    margin,
+    air
+});
+
+/// Points along each side of the Vivaldi's taper.
+const TAPER_STEPS: usize = 10;
+
+impl Vivaldi {
+    pub fn for_freq(f_ghz: f64, er: f64, tand: f64, h: f64) -> Vivaldi {
+        let lam = C0 / (f_ghz * 1e9) * 1e3;
+        let rc = r1(0.05 * lam);
+        Vivaldi {
+            er,
+            tand,
+            h,
+            lt: r1(0.8 * lam),
+            wo: r1(0.5 * lam),
+            w0: 0.5,
+            d: r1(rc + 3.0),
+            rc,
+            margin: r1(0.05 * lam),
+            air: (0.25 * lam).round(),
+        }
+    }
+
+    pub fn model(&self) -> Result<Model, String> {
+        let c = *self;
+        if c.w0 <= 0.0 || c.wo <= c.w0 || c.lt <= 0.0 || c.rc <= c.w0 || c.h <= 0.0 {
+            return Err("vivaldi: sizes must be positive, wo > w0, rc > w0".into());
+        }
+        if c.d <= c.rc + 1.0 {
+            return Err("vivaldi: d must leave a slotline (d > rc + 1 mm)".into());
+        }
+        let bx = c.wo / 2.0 + c.margin;
+        let (yb, yt) = (-c.d - c.rc - c.margin, c.lt);
+        let rate = (c.wo / c.w0).ln() / c.lt;
+        let half = |y: f64| c.w0 / 2.0 * (rate * y).exp();
+        let n = TAPER_STEPS;
+        let mut poly = vec![[-bx, yb], [bx, yb], [bx, yt]];
+        for i in (0..=n).rev() {
+            let y = c.lt * i as f64 / n as f64;
+            poly.push([half(y), y]);
+        }
+        poly.push([c.w0 / 2.0, -c.d]);
+        poly.push([-c.w0 / 2.0, -c.d]);
+        for i in 0..=n {
+            let y = c.lt * i as f64 / n as f64;
+            poly.push([-half(y), y]);
+        }
+        poly.push([-bx, yt]);
+        let mut metal = sheet(c.h, &poly, 1);
+        metal.holes = vec![([0.0, -c.d * MM], [0.0, -c.d * MM], c.rc * MM)];
+        let yp = -c.d / 2.0;
+        let a = c.air;
+        Ok(Model {
+            lo: [(-bx - a) * MM, (yb - a) * MM, (-a) * MM],
+            hi: [(bx + a) * MM, (yt + a) * MM, (c.h + a) * MM],
+            walls: [Wall::Radiation; 6],
+            er: 1.0,
+            solids: vec![dbox([-bx, yb, 0.0], [bx, yt, c.h], c.er, c.tand)],
+            sheets: vec![metal],
+            ports: Vec::new(),
+            copper: None,
+            lumped: vec![fem3d::Lumped {
+                name: "P1".into(),
+                axis: 2,
+                z: c.h * MM,
+                // (x, y): across the slot, a square of its width.
+                lo: [-c.w0 / 2.0 * MM, (yp - c.w0 / 2.0) * MM],
+                hi: [c.w0 / 2.0 * MM, (yp + c.w0 / 2.0) * MM],
+                dir: 0,
+                r: 50.0,
+            }],
+        })
+    }
+}
+
 /// Any of the parametric antennas, by kind name.
 #[derive(Clone, Copy, Debug)]
 pub enum Antenna {
@@ -976,6 +1326,9 @@ pub enum Antenna {
     Inset(InsetPatch),
     Dipole(Dipole),
     Monopole(Monopole),
+    Pifa(Pifa),
+    Slot(Slot),
+    Vivaldi(Vivaldi),
 }
 
 /// How well an antenna covers a band: from one S11 sweep.
@@ -1167,6 +1520,20 @@ impl Antenna {
             }
             Antenna::Dipole(a) => a.len = r1(a.len * k),
             Antenna::Monopole(a) => a.len = r1(a.len * k),
+            Antenna::Pifa(a) => {
+                a.l = r1(a.l * k);
+                a.w = r1(a.w * k);
+            }
+            Antenna::Slot(a) => {
+                a.ls = r1(a.ls * k);
+                a.off = r1(a.off * k);
+                a.stub = r1(a.stub * k);
+            }
+            // Its lowest frequency moves with the mouth and the taper.
+            Antenna::Vivaldi(a) => {
+                a.wo = r1(a.wo * k);
+                a.lt = r1(a.lt * k);
+            }
         }
     }
 
@@ -1211,6 +1578,9 @@ impl Antenna {
         "stacked_patch",
         "dipole",
         "monopole",
+        "pifa",
+        "slot",
+        "vivaldi",
     ];
 
     /// Starting dimensions of `kind` for `f_ghz` (the inset patch on
@@ -1222,6 +1592,9 @@ impl Antenna {
             "stacked_patch" => Antenna::Stacked(StackedPatch::for_band(f_ghz * 0.95, f_ghz * 1.05)),
             "dipole" => Antenna::Dipole(Dipole::for_freq(f_ghz)),
             "monopole" => Antenna::Monopole(Monopole::for_freq(f_ghz)),
+            "pifa" => Antenna::Pifa(Pifa::for_freq(f_ghz)),
+            "slot" => Antenna::Slot(Slot::for_freq(f_ghz, er, tand, h)),
+            "vivaldi" => Antenna::Vivaldi(Vivaldi::for_freq(f_ghz, er, tand, h)),
             _ => return None,
         })
     }
@@ -1232,6 +1605,9 @@ impl Antenna {
             Antenna::Inset(_) => InsetPatch::KEYS,
             Antenna::Dipole(_) => Dipole::KEYS,
             Antenna::Monopole(_) => Monopole::KEYS,
+            Antenna::Pifa(_) => Pifa::KEYS,
+            Antenna::Slot(_) => Slot::KEYS,
+            Antenna::Vivaldi(_) => Vivaldi::KEYS,
         }
     }
 
@@ -1299,6 +1675,9 @@ impl Antenna {
                 "air" => a.air,
                 _ => return None,
             },
+            (Antenna::Pifa(a), k) => return a.get(k),
+            (Antenna::Slot(a), k) => return a.get(k),
+            (Antenna::Vivaldi(a), k) => return a.get(k),
         })
     }
 
@@ -1308,6 +1687,9 @@ impl Antenna {
             Antenna::Inset(a) => a.set(key, v),
             Antenna::Dipole(a) => a.set(key, v),
             Antenna::Monopole(a) => a.set(key, v),
+            Antenna::Pifa(a) => a.set(key, v),
+            Antenna::Slot(a) => a.set(key, v),
+            Antenna::Vivaldi(a) => a.set(key, v),
         }
     }
 
@@ -1317,6 +1699,9 @@ impl Antenna {
             Antenna::Inset(a) => a.describe(),
             Antenna::Dipole(a) => a.describe(),
             Antenna::Monopole(a) => a.describe(),
+            Antenna::Pifa(a) => a.describe(),
+            Antenna::Slot(a) => a.describe(),
+            Antenna::Vivaldi(a) => a.describe(),
         }
     }
 
@@ -1326,6 +1711,9 @@ impl Antenna {
             Antenna::Inset(a) => a.model(),
             Antenna::Dipole(a) => a.model(),
             Antenna::Monopole(a) => a.model(),
+            Antenna::Pifa(a) => a.model(),
+            Antenna::Slot(a) => a.model(),
+            Antenna::Vivaldi(a) => a.model(),
         }
     }
 }

@@ -94,6 +94,19 @@ const GRADE: f64 = 8.0;
 /// The share of a lumped port's resistor kept as a local sheet (the rest
 /// carries an even current).
 const LUMPED_SHEET: f64 = 0.0;
+/// The process's resident memory in MB (Linux; 0 elsewhere), for the
+/// TRACE_FEM_TIME log.
+fn rss_mb() -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("VmRSS:"))
+                .and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
+        })
+        .map_or(0, |kb| kb / 1024)
+}
+
 /// Above this many unknowns the iterative solver is used.
 const ITER_MIN: usize = 150_000;
 /// For order 2 (p-multigrid, which factors only the order-1 block) the
@@ -3542,7 +3555,11 @@ fn build_at(
     let tm = std::time::Instant::now();
     let tlog = |what: &str| {
         if std::env::var_os("TRACE_FEM_TIME").is_some() {
-            eprintln!("  t {what}: {:.1} s", tm.elapsed().as_secs_f64());
+            eprintln!(
+                "  t {what}: {:.1} s, {} MB",
+                tm.elapsed().as_secs_f64(),
+                rss_mb()
+            );
         }
     };
     let asm = assemble_mesh(model, mesh, f_ghz, order)?;
@@ -3772,7 +3789,11 @@ fn solve_at(
     let tm = std::time::Instant::now();
     let tlog = |what: &str| {
         if std::env::var_os("TRACE_FEM_TIME").is_some() {
-            eprintln!("  t {what}: {:.1} s", tm.elapsed().as_secs_f64());
+            eprintln!(
+                "  t {what}: {:.1} s, {} MB",
+                tm.elapsed().as_secs_f64(),
+                rss_mb()
+            );
         }
     };
     let Built {
@@ -5321,7 +5342,11 @@ fn iter_solve(
     let tm = std::time::Instant::now();
     let tlog = |what: &str| {
         if std::env::var_os("TRACE_FEM_TIME").is_some() {
-            eprintln!("  t   {what}: {:.1} s", tm.elapsed().as_secs_f64());
+            eprintln!(
+                "  t   {what}: {:.1} s, {} MB",
+                tm.elapsed().as_secs_f64(),
+                rss_mb()
+            );
         }
     };
     tlog("factor+csr+coarse matrix");
@@ -5431,7 +5456,11 @@ fn pmg_solve(
         let tm = std::time::Instant::now();
         move |what: &str| {
             if std::env::var_os("TRACE_FEM_TIME").is_some() {
-                eprintln!("  t   {what}: {:.1} s", tm.elapsed().as_secs_f64());
+                eprintln!(
+                    "  t   {what}: {:.1} s, {} MB",
+                    tm.elapsed().as_secs_f64(),
+                    rss_mb()
+                );
             }
         }
     };

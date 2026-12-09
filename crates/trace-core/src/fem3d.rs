@@ -2864,6 +2864,21 @@ pub fn path_breaks(model: &Model, mesh: &Mesh) -> Vec<String> {
             }
         }
     }
+    // One driven port and no lumped one (an antenna's feed): its copper
+    // ends in the radiator by design, with nothing to reach.
+    let driven: std::collections::HashSet<usize> = ends.iter().map(|e| e.0).collect();
+    if driven.len() < 2 && model.lumped.is_empty() {
+        return ends
+            .iter()
+            .filter(|e| e.2.is_empty())
+            .map(|(pi, net, _)| {
+                format!(
+                    "port {}: no mesh copper of net {net} on the port face",
+                    model.ports[*pi].name
+                )
+            })
+            .collect();
+    }
     let mut out = Vec::new();
     for (k, (pi, net, comps)) in ends.iter().enumerate() {
         let whole = comps.iter().any(|c| {
@@ -3781,16 +3796,45 @@ fn solve_at(
         };
         let kp = 2.0 * std::f64::consts::PI * fp * 1e9 / C0;
         let shift = c64::new(k0 * k0 - kp * kp, 0.0);
-        iter_solve(
-            n,
-            trip,
-            &cols,
-            &node_gradients(&asm),
-            &emass,
-            shift,
-            fp,
-            cache,
-        )?
+        let full = std::env::var("TRACE_FEM_PRE").is_ok_and(|v| v == "full");
+        if asm.order >= 2 && !full {
+            // First-order unknowns: each tetrahedron's six Whitney functions.
+            let mut is_w = vec![false; n];
+            for d in &asm.dof {
+                for e in d[..6].iter().flatten() {
+                    is_w[*e as usize] = true;
+                }
+            }
+            let grads: Vec<Vec<(u32, f64)>> = node_gradients(&asm)
+                .into_iter()
+                .filter(|c| c.iter().all(|&(e, _)| is_w[e as usize]))
+                .collect();
+            // Its factor is small: made at this very frequency (a factor
+            // from the anchor frequency took 415 GMRES iterations at 3 GHz
+            // against 258 at 2.45 for patch245).
+            pmg_solve(
+                n,
+                trip,
+                &cols,
+                &grads,
+                &is_w,
+                &emass,
+                c64::new(0.0, 0.0),
+                f_ghz,
+                cache,
+            )?
+        } else {
+            iter_solve(
+                n,
+                trip,
+                &cols,
+                &node_gradients(&asm),
+                &emass,
+                shift,
+                fp,
+                cache,
+            )?
+        }
     } else {
         sym_solve(n, trip, &cols)?
     };
@@ -4374,10 +4418,32 @@ impl<T: Real> SymFactor<T> {
         }
         let sy = SymbolicSparseColMatRef::new_checked(m, m, &cp, None, &ri);
         let a = SparseColMatRef::new(sy, &vs);
+        // Nested dissection on the n unknowns, each one's two real rows
+        // kept together (TRACE_FEM_ORDER=amd for faer's minimum degree).
+        let amd_only = std::env::var("TRACE_FEM_ORDER").is_ok_and(|v| v == "amd");
+        let (fwd, inv) = if amd_only {
+            (Vec::new(), Vec::new())
+        } else {
+            let p = nd_order(csr);
+            let mut fwd = vec![0usize; m];
+            let mut inv = vec![0usize; m];
+            for (k, &v) in p.iter().enumerate() {
+                for h in 0..2 {
+                    fwd[2 * k + h] = 2 * v + h;
+                    inv[2 * v + h] = 2 * k + h;
+                }
+            }
+            (fwd, inv)
+        };
+        let ordering = if amd_only {
+            SymmetricOrdering::Amd
+        } else {
+            SymmetricOrdering::Custom(faer::perm::PermRef::new_checked(&fwd, &inv, m))
+        };
         let sym = factorize_symbolic_cholesky(
             a.symbolic(),
             faer::Side::Lower,
-            SymmetricOrdering::Amd,
+            ordering,
             CholeskySymbolicParams::default(),
         )
         .map_err(|e| format!("symbolic factorisation failed: {e:?}"))?;
@@ -4462,6 +4528,182 @@ fn sym_solve(n: usize, trip: Csr, rhs: &faer::Mat<c64>) -> Result<Vec<Vec<c64>>,
         .collect())
 }
 
+/// A fill-reducing order of a symmetric pattern (rows of `csr`, both
+/// triangles) by nested dissection: each part is split by a BFS level set
+/// from a far node (a separator one element thick through the middle),
+/// the two halves ordered first and the separator last; parts under
+/// `ND_LEAF` unknowns take faer's minimum degree. On 3D meshes this
+/// fills far less than minimum degree over the whole matrix.
+/// Returns new -> old.
+fn nd_order(csr: &Csr) -> Vec<usize> {
+    const ND_LEAF: usize = 4000;
+    let n = csr.n();
+    let mut out = vec![0usize; n];
+    let mut stamp = vec![0u32; n];
+    let mut level = vec![u32::MAX; n];
+    let mut next_id = 1u32;
+    // (nodes, first position)
+    let mut stack: Vec<(Vec<u32>, usize)> = vec![((0..n as u32).collect(), 0)];
+    let mut queue: Vec<u32> = Vec::new();
+    // BFS inside the part stamped `id` from `s`: fills `level` and
+    // `queue` (visit order); returns the last node reached.
+    let bfs = |s: u32, id: u32, stamp: &[u32], level: &mut [u32], queue: &mut Vec<u32>| -> u32 {
+        queue.clear();
+        queue.push(s);
+        level[s as usize] = 0;
+        let mut h = 0;
+        while h < queue.len() {
+            let v = queue[h] as usize;
+            h += 1;
+            for &w in &csr.col[csr.ptr[v]..csr.ptr[v + 1]] {
+                let wi = w as usize;
+                if stamp[wi] == id && level[wi] == u32::MAX {
+                    level[wi] = level[v] + 1;
+                    queue.push(w);
+                }
+            }
+        }
+        *queue.last().unwrap()
+    };
+    while let Some((nodes, lo)) = stack.pop() {
+        let id = next_id;
+        next_id += 1;
+        for &v in &nodes {
+            stamp[v as usize] = id;
+        }
+        let leaf = |nodes: &[u32], out: &mut [usize]| {
+            for (k, v) in amd_local(csr, nodes, id, &stamp).into_iter().enumerate() {
+                out[lo + k] = v as usize;
+            }
+        };
+        if nodes.len() <= ND_LEAF {
+            leaf(&nodes, &mut out);
+            continue;
+        }
+        // A far node: the last of a BFS, twice.
+        let clear = |level: &mut [u32], q: &[u32]| {
+            for &v in q {
+                level[v as usize] = u32::MAX;
+            }
+        };
+        let a = bfs(nodes[0], id, &stamp, &mut level, &mut queue);
+        if queue.len() < nodes.len() {
+            // Not connected: the part reached first, then the rest.
+            let reached = queue.clone();
+            clear(&mut level, &queue);
+            let mut rest = Vec::with_capacity(nodes.len() - reached.len());
+            for &v in &reached {
+                stamp[v as usize] = u32::MAX;
+            }
+            for &v in &nodes {
+                if stamp[v as usize] == id {
+                    rest.push(v);
+                }
+            }
+            let k = reached.len();
+            stack.push((reached, lo));
+            stack.push((rest, lo + k));
+            continue;
+        }
+        clear(&mut level, &queue);
+        let b = bfs(a, id, &stamp, &mut level, &mut queue);
+        clear(&mut level, &queue);
+        bfs(b, id, &stamp, &mut level, &mut queue);
+        let depth = level[*queue.last().unwrap() as usize] as usize;
+        let mut count = vec![0usize; depth + 1];
+        for &v in &queue {
+            count[level[v as usize] as usize] += 1;
+        }
+        // The level where half the part is reached.
+        let half = nodes.len() / 2;
+        let mut cum = 0;
+        let mut cut = 0;
+        for (l, &c) in count.iter().enumerate() {
+            if cum + c > half {
+                cut = l;
+                break;
+            }
+            cum += c;
+        }
+        if cut == 0 || cut >= depth {
+            clear(&mut level, &queue);
+            leaf(&nodes, &mut out);
+            continue;
+        }
+        let cut = cut as u32;
+        let (mut left, mut right, mut sep) = (Vec::new(), Vec::new(), Vec::new());
+        for &v in &queue {
+            let l = level[v as usize];
+            if l < cut {
+                left.push(v);
+            } else if l > cut {
+                right.push(v);
+            } else {
+                // Only nodes next to the far side need to separate.
+                let vi = v as usize;
+                let touches = csr.col[csr.ptr[vi]..csr.ptr[vi + 1]]
+                    .iter()
+                    .any(|&w| stamp[w as usize] == id && level[w as usize] == cut + 1);
+                if touches {
+                    sep.push(v);
+                } else {
+                    left.push(v);
+                }
+            }
+        }
+        clear(&mut level, &queue);
+        let (nl, nr) = (left.len(), right.len());
+        for (k, &v) in sep.iter().enumerate() {
+            out[lo + nl + nr + k] = v as usize;
+        }
+        stack.push((left, lo));
+        stack.push((right, lo + nl));
+    }
+    out
+}
+
+/// Minimum degree order of the part `nodes` (stamped `id`) of `csr`.
+fn amd_local(csr: &Csr, nodes: &[u32], id: u32, stamp: &[u32]) -> Vec<u32> {
+    use faer::dyn_stack::{MemBuffer, MemStack};
+    use faer::sparse::linalg::amd;
+    use faer::sparse::SymbolicSparseColMatRef;
+    let m = nodes.len();
+    if m < 3 {
+        return nodes.to_vec();
+    }
+    let mut local: HashMap<u32, u32> = HashMap::with_capacity(m);
+    for (k, &v) in nodes.iter().enumerate() {
+        local.insert(v, k as u32);
+    }
+    let mut cp = vec![0u32; m + 1];
+    let mut ri: Vec<u32> = Vec::new();
+    for (k, &v) in nodes.iter().enumerate() {
+        let vi = v as usize;
+        let start = ri.len();
+        for &w in &csr.col[csr.ptr[vi]..csr.ptr[vi + 1]] {
+            if stamp[w as usize] == id {
+                ri.push(local[&w]);
+            }
+        }
+        ri[start..].sort_unstable();
+        cp[k + 1] = ri.len() as u32;
+    }
+    let a = SymbolicSparseColMatRef::new_checked(m, m, &cp, None, &ri);
+    let mut perm = vec![0u32; m];
+    let mut inv = vec![0u32; m];
+    let mut mem = MemBuffer::new(amd::order_scratch::<u32>(m, ri.len()));
+    match amd::order(
+        &mut perm,
+        &mut inv,
+        a,
+        Default::default(),
+        MemStack::new(&mut mem),
+    ) {
+        Ok(_) => perm.iter().map(|&k| nodes[k as usize]).collect(),
+        Err(_) => nodes.to_vec(),
+    }
+}
+
 /// A sparse matrix by rows.
 struct Csr {
     ptr: Vec<usize>,
@@ -4495,6 +4737,11 @@ impl Csr {
 
     fn n(&self) -> usize {
         self.ptr.len() - 1
+    }
+
+    /// The row of entry `k`.
+    fn row_of(&self, k: usize) -> usize {
+        self.ptr.partition_point(|&p| p <= k) - 1
     }
 
     /// The pattern of a FEM matrix: every two unknowns of a tetrahedron,
@@ -4595,7 +4842,10 @@ fn gmres(
     tol: f64,
     max_it: usize,
 ) -> Result<Vec<usize>, String> {
-    const RESTART: usize = 25;
+    let restart: usize = std::env::var("TRACE_FEM_RESTART")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(25);
     struct St {
         v: Vec<Vec<c64>>,
         h: Vec<Vec<c64>>,
@@ -4655,10 +4905,10 @@ fn gmres(
                 ));
             }
             s.v = vec![r.iter().map(|q| q / beta).collect()];
-            s.h = vec![vec![czero(); RESTART]; RESTART + 1];
-            s.cs = vec![czero(); RESTART];
-            s.sn = vec![czero(); RESTART];
-            s.g = vec![czero(); RESTART + 1];
+            s.h = vec![vec![czero(); restart]; restart + 1];
+            s.cs = vec![czero(); restart];
+            s.sn = vec![czero(); restart];
+            s.g = vec![czero(); restart + 1];
             s.g[0] = c64::new(beta, 0.0);
             s.k = 0;
             s.open = true;
@@ -4706,7 +4956,7 @@ fn gmres(
                 if s.it.is_multiple_of(25) && std::env::var_os("TRACE_FEM_MESH").is_some() {
                     eprintln!("  gmres {}: residual {:.1e}", s.it, s.g[s.k].norm() / s.bn);
                 }
-                if s.k < RESTART && s.it < max_it && s.g[s.k].norm() / s.bn >= tol && wn > 1e-300 {
+                if s.k < restart && s.it < max_it && s.g[s.k].norm() / s.bn >= tol && wn > 1e-300 {
                     s.v.push(w.iter().map(|q| q / wn).collect());
                     continue;
                 }
@@ -4806,6 +5056,9 @@ pub struct Precond {
     n: usize,
     d: Vec<f64>,
     m: SymFactor<f32>,
+    /// The factor is of the first-order (Whitney) unknowns only: the
+    /// p-multigrid preconditioner (`pmg_solve`).
+    pmg: bool,
 }
 
 /// The most power any one excitation sends out over all ports, Σ|S|² down a
@@ -4953,7 +5206,7 @@ fn iter_solve(
     let slot = cache.unwrap_or(&mut local);
     if slot
         .as_ref()
-        .is_some_and(|p| p.n != n || (p.f - f_pre).abs() > 1e-9)
+        .is_some_and(|p| p.n != n || (p.f - f_pre).abs() > 1e-9 || p.pmg)
     {
         *slot = None;
     }
@@ -5009,7 +5262,13 @@ fn iter_solve(
             }
         }
         let m = made.ok_or("the preconditioner's factor broke down (NaN)")?;
-        *slot = Some(Precond { f: f_pre, n, d, m });
+        *slot = Some(Precond {
+            f: f_pre,
+            n,
+            d,
+            m,
+            pmg: false,
+        });
     }
     if let Some(pc) = slot.as_ref() {
         for r in 0..n {
@@ -5133,6 +5392,319 @@ fn iter_solve(
         .map(|y| y.iter().zip(d).map(|(v, s)| v * s).collect())
         .collect();
     Ok(out)
+}
+
+/// The iterative solve with a p-multigrid preconditioner (as Lee, Sun and
+/// Cendes's p-type multiplicative Schwarz): Gauss-Seidel on the
+/// second-order unknowns, then the first-order (Whitney) block solved by
+/// its single-precision factor and the nodal gradient correction, then
+/// Gauss-Seidel back. Only the Whitney block is factored, a fifth of the
+/// unknowns with first-order fill: a small part of the memory of
+/// factoring the whole order-2 matrix (433k unknowns: 9.8 GB).
+#[allow(clippy::too_many_arguments)]
+fn pmg_solve(
+    n: usize,
+    trip: Csr,
+    rhs: &faer::Mat<c64>,
+    grad: &[Vec<(u32, f64)>],
+    is_w: &[bool],
+    emass: &[[f32; 2]],
+    shift: c64,
+    f_pre: f64,
+    cache: Option<&mut Option<Precond>>,
+) -> Result<Vec<Vec<c64>>, String> {
+    let mut local = None;
+    let slot = cache.unwrap_or(&mut local);
+    if slot
+        .as_ref()
+        .is_some_and(|p| p.n != n || (p.f - f_pre).abs() > 1e-9 || !p.pmg)
+    {
+        *slot = None;
+    }
+    let tlog = {
+        let tm = std::time::Instant::now();
+        move |what: &str| {
+            if std::env::var_os("TRACE_FEM_TIME").is_some() {
+                eprintln!("  t   {what}: {:.1} s", tm.elapsed().as_secs_f64());
+            }
+        }
+    };
+    let mut a = trip;
+    // The Whitney unknowns and their place in the block.
+    let wl: Vec<u32> = (0..n as u32).filter(|&i| is_w[i as usize]).collect();
+    let nw = wl.len();
+    let mut loc = vec![u32::MAX; n];
+    for (k, &i) in wl.iter().enumerate() {
+        loc[i as usize] = k as u32;
+    }
+    // The W block's entries: (row-local, col-local, index into `a`).
+    let sub = |a: &Csr| -> (Vec<usize>, Vec<u32>, Vec<usize>) {
+        let mut ptr = Vec::with_capacity(nw + 1);
+        ptr.push(0usize);
+        let (mut col, mut at) = (Vec::new(), Vec::new());
+        for &i in &wl {
+            let i = i as usize;
+            for k in a.ptr[i]..a.ptr[i + 1] {
+                let c = loc[a.col[k] as usize];
+                if c != u32::MAX {
+                    col.push(c);
+                    at.push(k);
+                }
+            }
+            ptr.push(col.len());
+        }
+        (ptr, col, at)
+    };
+    let (wptr, wcol, wat) = sub(&a);
+    if slot.is_none() {
+        let mut diag = vec![0.0f64; n];
+        for r in 0..n {
+            for k in a.ptr[r]..a.ptr[r + 1] {
+                if a.col[k] as usize == r {
+                    diag[r] += a.val[k].norm();
+                }
+            }
+        }
+        let d: Vec<f64> = diag
+            .iter()
+            .map(|&v| if v > 1e-300 { 1.0 / v.sqrt() } else { 1.0 })
+            .collect();
+        let em = |k: usize| {
+            emass
+                .get(k)
+                .map_or(czero(), |m| c64::new(m[0] as f64, m[1] as f64))
+        };
+        let block = Csr {
+            ptr: wptr.clone(),
+            col: wcol.clone(),
+            val: wat.iter().map(|&k| a.val[k]).collect(),
+        };
+        let kp = 2.0 * std::f64::consts::PI * f_pre * 1e9 / C0;
+        let mut made = None;
+        for alpha in [0.0, 0.02, 0.1, 0.5] {
+            let sh = shift - c64::new(0.0, alpha * kp * kp);
+            let m = SymFactor::<f32>::from_csr(nw, &block, |q, v| {
+                let k = wat[q];
+                let (r, c) = (wl[block.row_of(q)] as usize, a.col[k] as usize);
+                (v + sh * em(k)) * (d[r] * d[c])
+            })?;
+            let mut t =
+                faer::Mat::<c64>::from_fn(nw, 1, |r, _| c64::new(1.0, (r % 7) as f64 * 0.1));
+            m.solve(&mut t);
+            if (0..nw).all(|r| t[(r, 0)].re.is_finite() && t[(r, 0)].im.is_finite()) {
+                made = Some(m);
+                break;
+            }
+        }
+        let m = made.ok_or("the preconditioner's factor broke down (NaN)")?;
+        *slot = Some(Precond {
+            f: f_pre,
+            n,
+            d,
+            m,
+            pmg: true,
+        });
+    }
+    let Some(pc) = slot.as_ref() else {
+        return Err("no preconditioner".into());
+    };
+    let (d, m) = (&pc.d, &pc.m);
+    for r in 0..n {
+        for k in a.ptr[r]..a.ptr[r + 1] {
+            a.val[k] *= d[r] * d[a.col[k] as usize];
+        }
+    }
+    let aw = Csr {
+        ptr: wptr,
+        col: wcol,
+        val: wat.iter().map(|&k| a.val[k]).collect(),
+    };
+    drop(wat);
+    // Nodal gradients in the block's scaled unknowns, and S = Gᵀ Aw G.
+    let g: Vec<Vec<(u32, f64)>> = grad
+        .iter()
+        .map(|c| {
+            c.iter()
+                .map(|&(e, sg)| (loc[e as usize], sg / d[e as usize]))
+                .collect()
+        })
+        .collect();
+    let mut owner: Vec<[(u32, f64); 2]> = vec![[(u32::MAX, 0.0); 2]; nw];
+    for (mi, c) in g.iter().enumerate() {
+        for &(e, w) in c {
+            let o = &mut owner[e as usize];
+            let k = if o[0].0 == u32::MAX { 0 } else { 1 };
+            o[k] = (mi as u32, w);
+        }
+    }
+    let mut st: Vec<Triplet<usize, usize, c64>> = Vec::new();
+    for r in 0..nw {
+        for &(mr, wr) in &owner[r] {
+            if mr == u32::MAX {
+                continue;
+            }
+            for p in aw.ptr[r]..aw.ptr[r + 1] {
+                for &(mc, wc) in &owner[aw.col[p] as usize] {
+                    if mc != u32::MAX {
+                        st.push(Triplet::new(
+                            mr as usize,
+                            mc as usize,
+                            aw.val[p] * (wr * wc),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    drop(owner);
+    let ng = g.len();
+    let sf = if ng > 0 {
+        Some(SymFactor::<f64>::new(ng, &st)?)
+    } else {
+        None
+    };
+    drop(st);
+    tlog("p-multigrid factors");
+    let coarse = |rs: &[Vec<c64>], zs: &mut [Vec<c64>]| {
+        let Some(sf) = &sf else { return };
+        let mut q = faer::Mat::<c64>::from_fn(ng, rs.len(), |mi, c| {
+            g[mi].iter().map(|&(e, w)| rs[c][e as usize] * w).sum()
+        });
+        sf.solve(&mut q);
+        for (c, z) in zs.iter_mut().enumerate() {
+            for (mi, col) in g.iter().enumerate() {
+                let qm = q[(mi, c)];
+                for &(e, w) in col {
+                    z[e as usize] += qm * w;
+                }
+            }
+        }
+    };
+    let resid_w = |rs: &[Vec<c64>], zs: &[Vec<c64>]| -> Vec<Vec<c64>> {
+        rs.iter()
+            .zip(zs)
+            .map(|(r, z)| {
+                let mut az = vec![czero(); nw];
+                aw.mul(z, &mut az);
+                r.iter().zip(&az).map(|(p, q)| p - q).collect()
+            })
+            .collect()
+    };
+    // The Whitney block: gradients, the factor on what is left, gradients.
+    let solve_w = |rs: &[Vec<c64>]| -> Vec<Vec<c64>> {
+        let mut zs = vec![vec![czero(); nw]; rs.len()];
+        coarse(rs, &mut zs);
+        let r2 = resid_w(rs, &zs);
+        let mut x = faer::Mat::<c64>::from_fn(nw, rs.len(), |r, c| r2[c][r]);
+        drop(r2);
+        m.solve(&mut x);
+        for (c, z) in zs.iter_mut().enumerate() {
+            for (r, zr) in z.iter_mut().enumerate() {
+                *zr += x[(r, c)];
+            }
+        }
+        let r3 = resid_w(rs, &zs);
+        coarse(&r3, &mut zs);
+        zs
+    };
+    // Gauss-Seidel over the second-order unknowns (z changes there only).
+    let hl: Vec<u32> = (0..n as u32).filter(|&i| !is_w[i as usize]).collect();
+    let dpos: Vec<usize> = (0..n)
+        .map(|r| {
+            (a.ptr[r]..a.ptr[r + 1])
+                .find(|&k| a.col[k] as usize == r)
+                .unwrap_or(usize::MAX)
+        })
+        .collect();
+    let gs = |r: &[c64], z: &mut [c64], forward: bool| {
+        let step = |i: usize, z: &mut [c64]| {
+            let dk = dpos[i];
+            if dk == usize::MAX {
+                return;
+            }
+            let mut acc = r[i];
+            for k in a.ptr[i]..a.ptr[i + 1] {
+                if k != dk {
+                    acc -= a.val[k] * z[a.col[k] as usize];
+                }
+            }
+            z[i] = acc / a.val[dk];
+        };
+        if forward {
+            for &i in &hl {
+                step(i as usize, z);
+            }
+        } else {
+            for &i in hl.iter().rev() {
+                step(i as usize, z);
+            }
+        }
+    };
+    // Two sweeps each side: 82 GMRES iterations against 138 with one
+    // (patch245 at 433k unknowns).
+    let sweeps: usize = std::env::var("TRACE_FEM_GS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(2);
+    let pre = |rs: &[&[c64]]| -> Vec<Vec<c64>> {
+        let mut zs: Vec<Vec<c64>> = vec![vec![czero(); n]; rs.len()];
+        // Each right-hand side's sweeps on its own thread.
+        std::thread::scope(|sc| {
+            for (r, z) in rs.iter().zip(zs.iter_mut()) {
+                let gs = &gs;
+                sc.spawn(move || {
+                    for _ in 0..sweeps {
+                        gs(r, z, true);
+                    }
+                });
+            }
+        });
+        // The residual on the Whitney unknowns, solved there.
+        let rw: Vec<Vec<c64>> = rs
+            .iter()
+            .zip(&zs)
+            .map(|(r, z)| {
+                let mut az = vec![czero(); n];
+                a.mul(z, &mut az);
+                wl.iter().map(|&i| r[i as usize] - az[i as usize]).collect()
+            })
+            .collect();
+        let zw = solve_w(&rw);
+        for (z, w) in zs.iter_mut().zip(&zw) {
+            for (k, &i) in wl.iter().enumerate() {
+                z[i as usize] += w[k];
+            }
+        }
+        std::thread::scope(|sc| {
+            for (r, z) in rs.iter().zip(zs.iter_mut()) {
+                let gs = &gs;
+                sc.spawn(move || {
+                    for _ in 0..sweeps {
+                        gs(r, z, false);
+                    }
+                });
+            }
+        });
+        zs
+    };
+    let bs: Vec<Vec<c64>> = (0..rhs.ncols())
+        .map(|c| (0..n).map(|r| rhs[(r, c)] * d[r]).collect())
+        .collect();
+    let mut ys = vec![vec![czero(); n]; bs.len()];
+    let per = 26.0 * n as f64 * 16.0;
+    let batch = ((4.0e8 / per) as usize).clamp(1, bs.len().max(1));
+    let mut its = Vec::new();
+    for (b, y) in bs.chunks(batch).zip(ys.chunks_mut(batch)) {
+        its.extend(gmres(&a, &pre, b, y, 1e-9, 600)?);
+    }
+    tlog("gmres");
+    if std::env::var_os("TRACE_FEM_MESH").is_some() {
+        eprintln!("  gmres (p-multigrid, {nw} of {n} unknowns factored): {its:?} iterations");
+    }
+    Ok(ys
+        .into_iter()
+        .map(|y| y.iter().zip(d).map(|(v, s)| v * s).collect())
+        .collect())
 }
 
 /// Field and curl in tetrahedron `ti` at barycentric point `l`.

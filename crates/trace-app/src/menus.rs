@@ -469,6 +469,15 @@ impl App {
         if item(
             ui,
             has,
+            "Polygon Manager…",
+            "",
+            "Every pour: pour again, shelve, order, hatch; add a plane",
+        ) {
+            self.polys.open = true;
+        }
+        if item(
+            ui,
+            has,
             "Keepout region",
             "",
             "Draw on the Keep-Out layer: no copper, tracks or vias inside",

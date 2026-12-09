@@ -38,7 +38,13 @@ pub fn load(path: &Path) -> Result<Board, String> {
             file.version
         ));
     }
-    Ok(file.board)
+    let mut board = file.board;
+    // Pours saved without copper (written by a script, or never poured)
+    // are poured now; shelved pours stay empty.
+    if crate::pour::pour_missing(&mut board) > 0 {
+        crate::pour::mark_unpoured(&mut board);
+    }
+    Ok(board)
 }
 
 #[cfg(test)]

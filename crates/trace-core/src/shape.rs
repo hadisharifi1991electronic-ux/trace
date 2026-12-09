@@ -465,6 +465,8 @@ pub fn add(
                     order,
                     min_island: 0.0,
                     connect: None,
+                    hatch: None,
+                    shelved: false,
                 })
             });
             (e, ShapeRef::Pour(g.pours.len()))
@@ -558,6 +560,79 @@ pub fn pour_again(board: &Board, i: usize) -> Vec<Edit> {
     }
     let area = ShapeRef::Pour(i).ring(board).map(|r| bbox(&r));
     swap(board, area, |s| unpour(s, i))
+}
+
+/// An edit area covering any board (mil), so every pour is poured again.
+const EVERYWHERE: [f64; 4] = [-1e7, -1e7, 1e7, 1e7];
+
+/// Takes every pour's copper away so all are poured again, in order.
+pub fn pour_all_again(board: &Board) -> Vec<Edit> {
+    if board.geometry.pours.is_empty() {
+        return Vec::new();
+    }
+    swap(board, Some(EVERYWHERE), |s| {
+        s.polygons.retain(|p| p.pour.is_none())
+    })
+}
+
+/// Shelves pour `i` (copper taken away, outline kept) or restores it.
+pub fn shelve(board: &Board, i: usize, shelved: bool) -> Vec<Edit> {
+    set_pour(board, i, |p| p.shelved = shelved)
+}
+
+/// Moves pour `i` one place earlier (`up`) or later in the pour order,
+/// swapping order numbers with its neighbour; every pour on the board is
+/// poured again.
+pub fn reorder(board: &Board, i: usize, up: bool) -> Vec<Edit> {
+    let pours = &board.geometry.pours;
+    let mut by: Vec<usize> = (0..pours.len()).collect();
+    by.sort_by_key(|&k| (pours[k].order, k));
+    let Some(at) = by.iter().position(|&k| k == i) else {
+        return Vec::new();
+    };
+    let other = if up {
+        at.checked_sub(1)
+    } else {
+        Some(at + 1).filter(|&j| j < by.len())
+    };
+    let Some(j) = other.map(|j| by[j]) else {
+        return Vec::new();
+    };
+    swap(board, Some(EVERYWHERE), |s| {
+        // Renumber in the current order, then swap the two.
+        for (n, &k) in by.iter().enumerate() {
+            s.pours[k].order = n as i32;
+        }
+        let (a, b) = (s.pours[i].order, s.pours[j].order);
+        s.pours[i].order = b;
+        s.pours[j].order = a;
+        s.polygons.retain(|p| p.pour.is_none());
+    })
+}
+
+/// A plane: a pour over the whole board outline on copper layer `layer`
+/// for `net`, poured after every other pour so it keeps clear of the
+/// pours already on that layer (they split it, as on a split plane).
+pub fn new_plane(board: &Board, layer: u8, net: Option<u32>) -> Vec<Edit> {
+    let g = &board.geometry;
+    if g.outline.len() < 3 {
+        return Vec::new();
+    }
+    let order = g.pours.iter().map(|p| p.order).max().map_or(0, |o| o + 1);
+    let outline = g.outline.clone();
+    swap(board, Some(EVERYWHERE), |s| {
+        s.pours.push(Pour {
+            layer: LayerRef::Copper(layer),
+            net,
+            outline,
+            remove_dead: false,
+            order,
+            min_island: 0.0,
+            connect: None,
+            hatch: None,
+            shelved: false,
+        })
+    })
 }
 
 /// Puts a copper region on another net.

@@ -251,6 +251,93 @@ pub struct Pour {
     /// `None` follows the board's polygon connect rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connect: Option<PourConnect>,
+    /// Hatched instead of solid (`None`): a grid of copper lines inside a
+    /// border, as Altium's hatched polygons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hatch: Option<Hatch>,
+    /// Kept but not poured (Altium's shelved polygons): no copper until
+    /// restored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shelved: bool,
+}
+
+/// A hatched pour's lines.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Hatch {
+    pub style: HatchStyle,
+    /// Line width (mil); also the border's width.
+    pub width: f64,
+    /// Line pitch, centre to centre (mil).
+    pub grid: f64,
+}
+
+/// The hatch pattern (Altium's polygon hatch styles less Solid).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HatchStyle {
+    /// Lines along x and y.
+    Grid90,
+    /// Lines at 45 and 135 degrees.
+    Grid45,
+    Horizontal,
+    Vertical,
+    /// The border alone.
+    Outline,
+}
+
+impl HatchStyle {
+    pub const ALL: [HatchStyle; 5] = [
+        HatchStyle::Grid90,
+        HatchStyle::Grid45,
+        HatchStyle::Horizontal,
+        HatchStyle::Vertical,
+        HatchStyle::Outline,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HatchStyle::Grid90 => "90°",
+            HatchStyle::Grid45 => "45°",
+            HatchStyle::Horizontal => "Horizontal",
+            HatchStyle::Vertical => "Vertical",
+            HatchStyle::Outline => "Outline only",
+        }
+    }
+
+    /// Line angles in degrees.
+    pub fn angles(self) -> &'static [f64] {
+        match self {
+            HatchStyle::Grid90 => &[0.0, 90.0],
+            HatchStyle::Grid45 => &[45.0, 135.0],
+            HatchStyle::Horizontal => &[0.0],
+            HatchStyle::Vertical => &[90.0],
+            HatchStyle::Outline => &[],
+        }
+    }
+
+    /// Altium's HATCHSTYLE value, read both ways.
+    pub fn altium(self) -> &'static str {
+        match self {
+            HatchStyle::Grid90 => "90Degree",
+            HatchStyle::Grid45 => "45Degree",
+            HatchStyle::Horizontal => "Horizontal",
+            HatchStyle::Vertical => "Vertical",
+            HatchStyle::Outline => "None",
+        }
+    }
+
+    pub fn from_altium(s: &str) -> Option<HatchStyle> {
+        HatchStyle::ALL
+            .into_iter()
+            .find(|h| h.altium().eq_ignore_ascii_case(s.trim()))
+    }
+}
+
+impl Hatch {
+    pub const USUAL: Hatch = Hatch {
+        style: HatchStyle::Grid90,
+        width: 10.0,
+        grid: 30.0,
+    };
 }
 
 /// How a pour joins copper of its own net, by kind of object.

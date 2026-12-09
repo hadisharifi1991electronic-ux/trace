@@ -435,7 +435,9 @@ pub fn pour_missing(board: &mut Board) -> usize {
     let g = &board.geometry;
     let has: std::collections::HashSet<u32> = g.polygons.iter().filter_map(|p| p.pour).collect();
     let mut todo: Vec<usize> = (0..g.pours.len())
-        .filter(|&i| g.pours[i].outline.len() >= 3 && !has.contains(&(i as u32)))
+        .filter(|&i| {
+            g.pours[i].outline.len() >= 3 && !g.pours[i].shelved && !has.contains(&(i as u32))
+        })
         .collect();
     if todo.is_empty() {
         return 0;
@@ -514,7 +516,7 @@ pub fn mark_unpoured(board: &mut Board) {
 /// As `pour`, with `areas` standing for the board's copper areas.
 fn pour_among(board: &Board, areas: &[Polygon], index: usize) -> Vec<Polygon> {
     let g = &board.geometry;
-    let Some(def) = g.pours.get(index) else {
+    let Some(def) = g.pours.get(index).filter(|d| !d.shelved) else {
         return Vec::new();
     };
     let gaps = match plane_gap(board, &def.layer) {
@@ -859,6 +861,10 @@ fn pour_among(board: &Board, areas: &[Polygon], index: usize) -> Vec<Polygon> {
                         .any(|(h, &b)| within(a, b) && inside(a, h))
             })
         })
+        .flat_map(|s| match &def.hatch {
+            Some(h) => hatched(s, h),
+            None => vec![s],
+        })
         .map(|s| {
             let mut rings = s.into_iter();
             let outer = rings.next().unwrap_or_default();
@@ -876,6 +882,60 @@ fn pour_among(board: &Board, areas: &[Polygon], index: usize) -> Vec<Polygon> {
             }
         })
         .collect()
+}
+
+/// A poured area (outer ring and holes) as hatched copper: a border
+/// `width` wide inside every ring, and lines `width` wide on a `grid`
+/// pitch at the style's angles, the grid fixed to the board's origin so
+/// neighbouring pours line up.
+fn hatched(shape: Vec<Vec<P>>, h: &crate::Hatch) -> Vec<Vec<Vec<P>>> {
+    let w = h.width.max(0.1);
+    let grid = h.grid.max(w * 1.01);
+    let Some(outer) = shape.first() else {
+        return Vec::new();
+    };
+    let b = bbox(outer);
+    let mut pattern: Vec<Vec<P>> = Vec::new();
+    // The border: each edge swept by a capsule as wide as the band, so
+    // what lies inside the area is a band `w` wide.
+    for ring in &shape {
+        let n = ring.len();
+        for i in 0..n {
+            let mut c = capsule(ring[i], ring[(i + 1) % n], w);
+            if area(&c) < 0.0 {
+                c.reverse();
+            }
+            pattern.push(c);
+        }
+    }
+    let corners = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]];
+    for &deg in h.style.angles() {
+        let (s, c) = deg.to_radians().sin_cos();
+        let (u, nrm) = ([c, s], [-s, c]);
+        let dot = |p: P, d: P| p[0] * d[0] + p[1] * d[1];
+        let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+        let (mut t0, mut t1) = (f64::MAX, f64::MIN);
+        for &q in &corners {
+            lo = lo.min(dot(q, nrm));
+            hi = hi.max(dot(q, nrm));
+            t0 = t0.min(dot(q, u));
+            t1 = t1.max(dot(q, u));
+        }
+        let len = t1 - t0 + 2.0 * w;
+        let tm = (t0 + t1) / 2.0;
+        let mut k = (lo / grid).floor() as i64;
+        while (k as f64) * grid <= hi + grid {
+            let at = k as f64 * grid;
+            pattern.push(rect(
+                [at * nrm[0] + tm * u[0], at * nrm[1] + tm * u[1]],
+                len,
+                w,
+                deg,
+            ));
+            k += 1;
+        }
+    }
+    pattern.overlay(&shape, OverlayRule::Intersect, FillRule::NonZero)
 }
 
 /// Board area an edit changes, in mil, and the copper layers it is on.
@@ -1060,6 +1120,8 @@ mod tests {
             order: 0,
             min_island: 0.0,
             connect: None,
+            hatch: None,
+            shelved: false,
         });
         // A GND pad so the pour is live.
         b.geometry.pads.push(Pad {
@@ -1128,6 +1190,36 @@ mod tests {
     }
 
     #[test]
+    fn hatched_pour_is_a_border_and_a_grid() {
+        let mut b = board();
+        b.geometry.pours[0].hatch = Some(Hatch {
+            style: HatchStyle::Grid90,
+            width: 10.0,
+            grid: 50.0,
+        });
+        let h = pour(&b, 0);
+        assert_eq!(h.len(), 1, "one connected piece");
+        let cu = copper(&h);
+        // 20 lines each way 10 wide over 1000, less the crossings, plus a
+        // 10 wide border: about 36-40% copper.
+        assert!(cu > 300_000.0 && cu < 450_000.0, "{cu}");
+        // The openings are holes: (1000 - 2 * 10) / 50 gives about 19 x 19.
+        assert!(
+            h[0].holes.len() > 300 && h[0].holes.len() < 420,
+            "{}",
+            h[0].holes.len()
+        );
+        b.geometry.pours[0].hatch = Some(Hatch {
+            style: HatchStyle::Outline,
+            width: 10.0,
+            grid: 50.0,
+        });
+        let o = copper(&pour(&b, 0));
+        // The band comes out a little wider: the capsules circumscribe.
+        assert!((o - (1_000_000.0 - 980.0 * 980.0)).abs() < 1200.0, "{o}");
+    }
+
+    #[test]
     fn islands_without_own_copper_are_dropped() {
         let mut b = board();
         // A wall of another net cuts the pour in two; only the half with
@@ -1159,6 +1251,8 @@ mod tests {
             order: 1,
             min_island: 0.0,
             connect: None,
+            hatch: None,
+            shelved: false,
         });
         assert_eq!(pour_missing(&mut b), 1);
         assert!(b.geometry.polygons.iter().all(|p| p.pour == Some(0)));

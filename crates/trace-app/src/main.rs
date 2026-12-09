@@ -33,6 +33,7 @@ mod panes;
 mod pathwin;
 mod pdnwin;
 mod placing;
+mod polywin;
 mod power;
 mod reusewin;
 mod rfwin;
@@ -242,6 +243,7 @@ pub struct App {
     stitch: stitchwin::StitchWindow,
     tidy: tidywin::TidyWindow,
     tests: testwin::TestWindow,
+    polys: polywin::PolyWindow,
     reuse: reusewin::ReuseWindow,
     clear3d: clearwin::ClearWindow,
     autoroute: autowin::AutoWindow,
@@ -369,6 +371,7 @@ impl App {
             stitch: stitchwin::StitchWindow::default(),
             tidy: tidywin::TidyWindow::default(),
             tests: testwin::TestWindow::default(),
+            polys: polywin::PolyWindow::default(),
             reuse: reusewin::ReuseWindow::default(),
             clear3d: clearwin::ClearWindow::default(),
             autoroute: autowin::AutoWindow::default(),
@@ -517,6 +520,9 @@ impl App {
                 // checker dialog).
                 app.drc.open = true;
                 app.drc.dialog = rest == ":dialog";
+            } else if w == "polygons" {
+                // The Polygon Manager.
+                app.polys.open = true;
             } else if w == "imp" {
                 // The layer stack and impedance window.
                 app.imp.open = true;
@@ -4353,6 +4359,18 @@ impl eframe::App for App {
                 self.needs_fit = false;
                 self.marker = Some(p);
                 self.message = Some((text, false));
+            }
+            None => {}
+        }
+        let polys = self
+            .scene
+            .as_ref()
+            .and_then(|scene| self.polys.show(ctx, &scene.board));
+        match polys {
+            Some(polywin::PolyAct::Edit(label, edits)) => self.apply_edits(&label, edits),
+            Some(polywin::PolyAct::Show(b)) => {
+                self.focus = Some(Focus::Area(b));
+                self.needs_fit = false;
             }
             None => {}
         }

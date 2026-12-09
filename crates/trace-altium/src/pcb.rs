@@ -734,7 +734,7 @@ pub(crate) fn parse_pour(p: &Props, layers: &LayerMap) -> Pour {
     let poured = p
         .get("POLYGONTYPE")
         .is_none_or(|t| t.eq_ignore_ascii_case("Polygon"));
-    let outline = if solid && poured && !p.bool("SHELVED") && matches!(layer, LayerRef::Copper(_)) {
+    let outline = if solid && poured && matches!(layer, LayerRef::Copper(_)) {
         vertices(p)
     } else {
         Vec::new()
@@ -756,6 +756,23 @@ pub(crate) fn parse_pour(p: &Props, layers: &LayerMap) -> Pour {
             0.0
         },
         connect: None,
+        // Kept for the record: Altium saves a hatched pour's copper as
+        // tracks, so it is not poured again here.
+        hatch: p
+            .get("HATCHSTYLE")
+            .and_then(trace_core::HatchStyle::from_altium)
+            .map(|style| trace_core::Hatch {
+                style,
+                width: p
+                    .get("TRACKWIDTH")
+                    .and_then(Length::parse)
+                    .map_or(10.0, Length::mil),
+                grid: p
+                    .get("GRIDSIZE")
+                    .and_then(Length::parse)
+                    .map_or(30.0, Length::mil),
+            }),
+        shelved: p.bool("SHELVED"),
     }
 }
 
@@ -1191,8 +1208,84 @@ fn read_models<R: std::io::Read + std::io::Seek>(
 
 /// Altium internal planes are negative: copper everywhere but where the
 /// plane clearance cuts round other nets. Each plane layer with a net of
-/// its own gets a pour over the whole board, poured on load.
+/// its own gets a pour over the whole board, poured on load. Split
+/// planes (copper regions on a plane layer, each with its own net) become
+/// pours of their outline, filled first, and the lines drawn on a plane
+/// layer (split lines) become cutouts as wide as the line.
 pub(crate) fn plane_pours(board: &mut Board, props: &Props) {
+    let map = LayerMap::new(&board.stackup);
+    let plane = |l: &LayerRef| match l {
+        LayerRef::Other(id) if (39..=54).contains(id) => map.copper[*id as usize],
+        _ => None,
+    };
+    let g = &mut board.geometry;
+    // Split plane regions.
+    let mut splits = Vec::new();
+    g.areas.retain(|a| match (plane(&a.layer), a.net) {
+        (Some(l), Some(net)) if a.outline.len() >= 3 => {
+            splits.push((l, net, a.outline.clone()));
+            false
+        }
+        _ => true,
+    });
+    for (l, net, outline) in splits {
+        if let Some(n) = board.nets.get_mut(net as usize) {
+            n.has_pour = true;
+        }
+        g.pours.push(Pour {
+            layer: LayerRef::Copper(l),
+            net: Some(net),
+            outline,
+            remove_dead: false,
+            order: i32::MIN,
+            min_island: 0.0,
+            connect: None,
+            hatch: None,
+            shelved: false,
+        });
+    }
+    // Split lines.
+    let mut cuts = Vec::new();
+    g.tracks.retain(|t| match plane(&t.layer) {
+        Some(l) => {
+            cuts.push((l, vec![t.start, t.end], t.width));
+            false
+        }
+        None => true,
+    });
+    g.arcs.retain(|a| match plane(&a.layer) {
+        Some(l) => {
+            let mut sweep = a.end_deg - a.start_deg;
+            if sweep <= 0.0 {
+                sweep += 360.0;
+            }
+            let n = ((sweep / 10.0).ceil() as usize).max(1);
+            let (cx, cy, r) = (a.center.x.mil(), a.center.y.mil(), a.radius.mil());
+            let pts = (0..=n)
+                .map(|k| {
+                    let t = (a.start_deg + sweep * k as f64 / n as f64).to_radians();
+                    Point::mil(cx + r * t.cos(), cy + r * t.sin())
+                })
+                .collect();
+            cuts.push((l, pts, a.width));
+            false
+        }
+        None => true,
+    });
+    for (l, pts, w) in cuts {
+        for seg in pts.windows(2) {
+            g.cutouts.push(Polygon {
+                layer: LayerRef::Copper(l),
+                net: None,
+                outline: band(seg[0], seg[1], w.mil() / 2.0),
+                holes: Vec::new(),
+                pour: None,
+                component: None,
+                teardrop: false,
+            });
+        }
+    }
+
     let planes: Vec<(u8, u8)> = board
         .stackup
         .copper_layers()
@@ -1217,11 +1310,29 @@ pub(crate) fn plane_pours(board: &mut Board, props: &Props) {
             net: Some(net as u32),
             outline: board.geometry.outline.clone(),
             remove_dead: false,
-            order: i32::MIN,
+            // After the split regions, keeping clear of them.
+            order: i32::MIN + 1,
             min_island: 0.0,
             connect: None,
+            hatch: None,
+            shelved: false,
         });
     }
+}
+
+/// The outline round the segment `a`-`b` at distance `r` (mil), with
+/// square-cut ends `r` past each end.
+fn band(a: Point, b: Point, r: f64) -> Vec<Point> {
+    let (ax, ay, bx, by) = (a.x.mil(), a.y.mil(), b.x.mil(), b.y.mil());
+    let len = (bx - ax).hypot(by - ay).max(1e-9);
+    let (ux, uy) = ((bx - ax) / len * r, (by - ay) / len * r);
+    let (nx, ny) = (-uy, ux);
+    vec![
+        Point::mil(ax - ux - nx, ay - uy - ny),
+        Point::mil(bx + ux - nx, by + uy - ny),
+        Point::mil(bx + ux + nx, by + uy + ny),
+        Point::mil(ax - ux + nx, ay - uy + ny),
+    ]
 }
 
 fn p_str(p: &Props, k: &str) -> String {
@@ -1348,5 +1459,73 @@ mod tests {
         assert_eq!(m.id_of(2), Some(32));
         // Primitives on a plane layer (split lines) stay off the copper.
         assert!(matches!(m.get(40), LayerRef::Other(40)));
+    }
+
+    #[test]
+    fn split_planes_become_pours_and_split_lines_cutouts() {
+        let p = props(
+            "|V9_STACK_LAYER0_NAME=Top|V9_STACK_LAYER0_LAYERID=16777217|V9_STACK_LAYER0_COPTHICK=1.4mil\
+             |V9_STACK_LAYER1_NAME=D1|V9_STACK_LAYER1_LAYERID=17039361|V9_STACK_LAYER1_DIELHEIGHT=5mil\
+             |V9_STACK_LAYER2_NAME=PWR|V9_STACK_LAYER2_LAYERID=16842754|V9_STACK_LAYER2_COPTHICK=1.4mil\
+             |V9_STACK_LAYER3_NAME=D2|V9_STACK_LAYER3_LAYERID=17039362|V9_STACK_LAYER3_DIELHEIGHT=40mil\
+             |V9_STACK_LAYER4_NAME=Bot|V9_STACK_LAYER4_LAYERID=16842751|V9_STACK_LAYER4_COPTHICK=1.4mil\
+             |PLANE2NETNAME=(Multiple Nets)|",
+        );
+        let mut b = Board {
+            stackup: parse_stackup(&p),
+            nets: ["3V3", "1V8"]
+                .iter()
+                .map(|n| Net {
+                    name: n.to_string(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let sq = |x0: f64, x1: f64| {
+            vec![
+                Point::mil(x0, 0.0),
+                Point::mil(x1, 0.0),
+                Point::mil(x1, 1000.0),
+                Point::mil(x0, 1000.0),
+            ]
+        };
+        b.geometry.outline = sq(0.0, 1000.0);
+        for (net, x0, x1) in [(0, 0.0, 500.0), (1, 500.0, 1000.0)] {
+            b.geometry.areas.push(Polygon {
+                layer: LayerRef::Other(40),
+                net: Some(net),
+                outline: sq(x0, x1),
+                holes: Vec::new(),
+                pour: None,
+                component: None,
+                teardrop: false,
+            });
+        }
+        b.geometry.tracks.push(Track {
+            layer: LayerRef::Other(40),
+            net: None,
+            start: Point::mil(500.0, 0.0),
+            end: Point::mil(500.0, 1000.0),
+            width: Length::from_mil(20.0),
+            component: None,
+            text: false,
+        });
+        plane_pours(&mut b, &p);
+        let g = &b.geometry;
+        assert!(g.areas.is_empty() && g.tracks.is_empty());
+        assert_eq!(g.pours.len(), 2);
+        assert!(g.pours.iter().all(|q| q.layer == LayerRef::Copper(1)));
+        assert_eq!(g.cutouts.len(), 1);
+        trace_core::pour::pour_missing(&mut b);
+        // Each half poured, the 20 mil split line between them empty.
+        let left = b
+            .geometry
+            .polygons
+            .iter()
+            .find(|q| q.net == Some(0))
+            .unwrap();
+        let xmax = left.outline.iter().map(|q| q.x.mil()).fold(0.0, f64::max);
+        assert!(xmax <= 490.0 + 0.5, "{xmax}");
     }
 }

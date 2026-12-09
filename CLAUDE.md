@@ -222,7 +222,7 @@ laminate. Done in the CLI and FEM model (0641d06: `trace cutout
 in 0.116.0. Since 2026-12-04 plated edges are drawn in the 2D view too
 (`canvas::draw_edge_plating`, an orange band outside the outline) and
 written to STEP (`EdgePlating<n>` copper solids, 0.025 mm, full board
-height; `StepReport.plated`). Coins and the enclosure are not in STEP.
+height; `StepReport.plated`). Coins (copper prisms between their layers) and the enclosure (floor, walls, lid, 1 mm) are in STEP since 2026-12-09, as are the parts' own models (faceted, each model once; `to_step_with`).
 Each run has a bare gold band on the top and bottom faces
 (`EdgePlating.band`, default 1 mm, set in the window), as on real
 edge-plated boards: drawn in 2D, 3D and STEP (`EdgePlating<n>_Top/_Bottom`).

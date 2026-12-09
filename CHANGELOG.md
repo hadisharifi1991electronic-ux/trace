@@ -11,6 +11,7 @@ is moved to the Recycle Bin.
   (bottom parts turned over); extruded bodies become prisms. Parts
   without bodies stay boxes. `trace step ... --no-models` for boxes only.
   The SDR card: 2130 modelled parts, 64 MB, read back by OpenCascade.
+  Copper coins and the enclosure (floor, walls, lid) are in STEP too.
 - **Footprint wizard (IPC-7351B)**: the footprint editor's Wizard… makes
   chips (resistor, capacitor, inductor, diode), SOIC/SOP, QFP, QFN/DFN
   (with an exposed pad) and BGA footprints from the package's

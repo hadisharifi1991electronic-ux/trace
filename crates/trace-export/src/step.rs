@@ -58,6 +58,10 @@ pub struct StepReport {
     pub plated: usize,
     /// Bond wires written as gold tubes.
     pub bonds: usize,
+    /// Copper coins written as solids.
+    pub coins: usize,
+    /// The enclosure written (floor, walls and lid).
+    pub enclosure: bool,
     pub thickness: f64,
 }
 
@@ -767,6 +771,23 @@ fn model_solids(w: &mut W, name: &str, m: &PartModel, styled: &mut Vec<usize>) -
     out
 }
 
+/// Each copper layer's [bottom, top] z (mm, board bottom at 0), top layer
+/// first, from the stack-up scaled to the board's thickness `t`.
+fn copper_z(board: &Board, t: f64) -> Vec<[f64; 2]> {
+    let total = board.stackup.total_thickness().mm();
+    let k = if total > 0.05 { t / total } else { 0.0 };
+    let mut z = t;
+    let mut out = Vec::new();
+    for l in &board.stackup.layers {
+        let d = l.thickness.mm() * k;
+        if matches!(l.kind, trace_core::LayerKind::Copper) {
+            out.push([z - d, z]);
+        }
+        z -= d;
+    }
+    out
+}
+
 /// A triangle mesh as a FACETED_BREP: shared points, a poly loop per
 /// triangle on its plane (smaller than an advanced B-rep: no edges).
 fn faceted(w: &mut W, name: &str, pts: &[[f64; 3]], tris: &[[usize; 3]]) -> usize {
@@ -1049,6 +1070,78 @@ pub fn to_step_with(
         }
         rep.plated += 1;
     }
+    // Copper coins: solid copper from the top of their upper copper layer
+    // to the bottom of their lower one.
+    let cu = copper_z(board, t);
+    for (i, c) in board.coins.iter().enumerate() {
+        let mut v = ring_mm(&c.outline);
+        if v.len() < 3 || area2(&v).abs() < 1e-8 {
+            continue;
+        }
+        if area2(&v) < 0.0 {
+            v.reverse();
+        }
+        let (a, b) = (c.top.min(c.bottom) as usize, c.top.max(c.bottom) as usize);
+        let (z0, z1) = match (cu.get(a), cu.get(b)) {
+            (Some(hi), Some(lo)) => (lo[0], hi[1]),
+            _ => (0.0, t),
+        };
+        if z1 - z0 < 1e-4 {
+            continue;
+        }
+        let d = format!("Coin{}", i + 1);
+        let s = prism(&mut w, &d, &[Ring::Poly(v)], z0, z1);
+        styled.push(style(&mut w, s, [200, 120, 70]));
+        let p = product(&mut w, &cx, &d, Some(s));
+        k += 1;
+        place(&mut w, k, top, p, &d);
+        rep.coins += 1;
+    }
+    // The enclosure: a box 1 mm thick, its walls `gap` clear of the
+    // outline's bounds, floor under the bottom and lid over the top.
+    if let Some(e) = board.enclosure {
+        let (lo, hi) = outline
+            .iter()
+            .fold(([f64::MAX; 2], [f64::MIN; 2]), |(lo, hi), p| {
+                (
+                    [lo[0].min(p[0]), lo[1].min(p[1])],
+                    [hi[0].max(p[0]), hi[1].max(p[1])],
+                )
+            });
+        let g = e.gap_mm.max(0.0);
+        let th = 1.0;
+        let (x0, y0, x1, y1) = (lo[0] - g, lo[1] - g, hi[0] + g, hi[1] + g);
+        let (z0, z1) = (-e.floor_mm.max(0.0), t + e.lid_mm.max(0.0));
+        let rect = |a: [f64; 2], b: [f64; 2]| Ring::Poly(vec![a, [b[0], a[1]], b, [a[0], b[1]]]);
+        let parts = [
+            (
+                "Floor",
+                rect([x0 - th, y0 - th], [x1 + th, y1 + th]),
+                z0 - th,
+                z0,
+            ),
+            (
+                "Lid",
+                rect([x0 - th, y0 - th], [x1 + th, y1 + th]),
+                z1,
+                z1 + th,
+            ),
+            ("WallS", rect([x0 - th, y0 - th], [x1 + th, y0]), z0, z1),
+            ("WallN", rect([x0 - th, y1], [x1 + th, y1 + th]), z0, z1),
+            ("WallW", rect([x0 - th, y0], [x0, y1]), z0, z1),
+            ("WallE", rect([x1, y0], [x1 + th, y1]), z0, z1),
+        ];
+        let mut solids = Vec::new();
+        for (n, ring, a, b) in parts {
+            let s = prism(&mut w, &format!("Enclosure{n}"), &[ring], a, b);
+            styled.push(style(&mut w, s, [176, 180, 186]));
+            solids.push(s);
+        }
+        let p = product_of(&mut w, &cx, "Enclosure", &solids);
+        k += 1;
+        place(&mut w, k, top, p, "Enclosure");
+        rep.enclosure = true;
+    }
     // Bond wires: a gold tube along the loop, up from the top copper.
     for (i, b) in board.bonds.iter().enumerate() {
         let d = b.diameter.mm();
@@ -1279,6 +1372,42 @@ mod tests {
         assert!((n[0] - 1.0).abs() < 1e-9 && n[1].abs() < 1e-9);
         let n = outward(&o, [0.0, 0.0], [50.8, 0.0]).unwrap();
         assert!(n[0].abs() < 1e-9 && (n[1] + 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn coins_and_the_enclosure() {
+        let mut b = Board::default();
+        b.geometry.outline = vec![
+            Point::mil(0.0, 0.0),
+            Point::mil(2000.0, 0.0),
+            Point::mil(2000.0, 1000.0),
+            Point::mil(0.0, 1000.0),
+        ];
+        b.coins.push(Coin {
+            outline: vec![
+                Point::mil(100.0, 100.0),
+                Point::mil(300.0, 100.0),
+                Point::mil(300.0, 300.0),
+                Point::mil(100.0, 300.0),
+            ],
+            top: 0,
+            bottom: 1,
+            net: None,
+        });
+        b.enclosure = Some(Enclosure {
+            lid_mm: 5.0,
+            floor_mm: 2.0,
+            gap_mm: 1.0,
+        });
+        let (s, r) = to_step(&b, "test", &StepOptions::default()).unwrap();
+        assert_eq!(r.coins, 1);
+        assert!(r.enclosure);
+        assert!(s.contains("PRODUCT('Coin1'"));
+        assert!(s.contains("PRODUCT('Enclosure'"));
+        // Board, coin, floor, lid and four walls.
+        assert_eq!(s.matches("MANIFOLD_SOLID_BREP").count(), 8);
+        // The lid's top 1.6 + 5 + 1 mm up, the floor 2 + 1 mm down.
+        assert!(s.contains("7.6") && s.contains("-3.)"));
     }
 
     #[test]

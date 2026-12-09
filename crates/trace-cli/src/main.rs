@@ -7293,6 +7293,12 @@ fn step_cmd(file: &str, out: &str, rest: &[&str]) -> Res {
     if r.bonds > 0 {
         println!("  {} bond wires as solids", r.bonds);
     }
+    if r.coins > 0 {
+        println!("  {} copper coins as solids", r.coins);
+    }
+    if r.enclosure {
+        println!("  the enclosure (floor, walls and lid)");
+    }
     if r.skipped > 0 {
         println!(
             "  {} holes left out: they cross the board edge, a cut-out or another hole",

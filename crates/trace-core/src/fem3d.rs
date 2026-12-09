@@ -1363,7 +1363,24 @@ impl Model {
                 // plane), it only starts the gap too wide, which the passes
                 // refine; a broken trace leaves no path at all.
                 let _ = ring_pri;
-                push(a, b, r, w, 1);
+                // A slot a driven line crosses (a slot antenna's): it is
+                // the radiator, first too.
+                let (hlo, hhi) = (
+                    [a[0].min(b[0]) - r, a[1].min(b[1]) - r],
+                    [a[0].max(b[0]) + r, a[1].max(b[1]) + r],
+                );
+                let fed = self.sheets.iter().any(|t| {
+                    t.axis == s.axis
+                        && (t.at - s.at).abs() > tol
+                        && (driven(t.net) || at_lumped(t))
+                        && !t.poly.is_empty()
+                        && (0..2).all(|k| {
+                            let lo = t.poly.iter().map(|q| q[k]).fold(f64::MAX, f64::min);
+                            let hi = t.poly.iter().map(|q| q[k]).fold(f64::MIN, f64::max);
+                            lo <= hhi[k] && hi >= hlo[k]
+                        })
+                });
+                push(a, b, r, w, (!fed) as u8);
             }
             // A driven trace or pad: cells of 0.6 its width along it (a
             // 45-degree strip still has a chain of edges inside it).

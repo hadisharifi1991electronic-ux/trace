@@ -5,6 +5,13 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **Hatched pours, split planes, Polygon Manager**: a pour can be
+  hatched (90° or 45° grid, horizontal, vertical, or outline only; line
+  width and pitch) or shelved (outline kept, no copper). Altium split
+  planes come in as one pour per net, and split lines as gaps. Place >
+  Polygon Manager lists every pour with its layer, net, style and copper
+  area: pour again (one or all), shelve and restore, move in the pour
+  order, hatch, and add a plane over the whole board.
 - **3D FEM uses far less memory**: order-2 solves are preconditioned by
   p-multigrid (only the order-1 Whitney block is factored, in single
   precision, at each frequency; Gauss-Seidel sweeps on the rest) and the

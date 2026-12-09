@@ -11,7 +11,10 @@ is moved to the Recycle Bin.
   factor uses a nested-dissection ordering. At 433k unknowns the peak
   went from 12.8 GB (killed) to 1.9 GB with the same S11, in half the
   time; patch245's four adaptive passes (263k to 603k unknowns) run
-  35-45% faster and the whole sweep peaks at 3.2 GB.
+  35-45% faster and the whole sweep peaks at 3.2 GB. Order-2 solves go
+  iterative from 40k unknowns (was 150k: a direct factor at 140k took
+  7 GB), so patch5's eight passes to 609k unknowns peak at 3.9 GB, not
+  7.1, with the same S11 (dip 5.000 GHz).
   `TRACE_FEM_PRE=full` and `TRACE_FEM_ORDER=amd` keep the old solver.
 - **One-port antennas solve again**: the copper check wrongly asked the
   driven port to reach another port.

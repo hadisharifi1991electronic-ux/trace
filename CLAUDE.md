@@ -432,5 +432,13 @@ gap (2a); antennas: PIFA, slot and Vivaldi kinds, probe position tuning,
 PML on by default for antennas and in the HFSS/openEMS exports, mutual
 coupling and array S-parameters, the 3D pattern in the viewer.
 
+Solver memory (2026-12-09, on the branch): order 2 uses p-multigrid
+from 40k unknowns (f32 factor of the Whitney block at each frequency,
+nodal-gradient coarse solve, 2 Gauss-Seidel sweeps on the rest, GMRES
+restart 25) and a nested-dissection order (`nd_order`). patch245 603k
+unknowns peak 3.2 GB (dip 2.475 GHz -18.3 dB), patch5 609k 3.9 GB (5.000
+GHz -25.8 dB). Old paths: TRACE_FEM_PRE=full, TRACE_FEM_ORDER=amd;
+TRACE_FEM_GS, TRACE_FEM_RESTART tune it.
+
 Hadi's PC (3-4 GB free) limits solves to about 250k unknowns: small or
 high-frequency antennas here, large ones through the HFSS export.

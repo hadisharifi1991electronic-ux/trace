@@ -3923,8 +3923,13 @@ fn solve_at(
         if asm.order >= 2 && !full {
             // First-order unknowns: each tetrahedron's six Whitney functions.
             let mut is_w = vec![false; n];
-            for d in &asm.dof {
-                for e in d[..6].iter().flatten() {
+            // In a PML every unknown goes in the factored block: the
+            // stretched, lossy terms there stalled the Gauss-Seidel sweeps
+            // (GMRES stuck at residual 1).
+            let pml_w = std::env::var("TRACE_FEM_PMLW").as_deref() != Ok("0");
+            for (ti, d) in asm.dof.iter().enumerate() {
+                let all = pml_w && asm.pml[ti];
+                for e in d[..if all { d.len() } else { 6 }].iter().flatten() {
                     is_w[*e as usize] = true;
                 }
             }

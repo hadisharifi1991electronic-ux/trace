@@ -672,7 +672,7 @@ fn draw_pattern(
         Some(m) if (0..3).all(|a| m.lo[a] <= 0.0 && m.hi[a] >= 0.0) => [0.0; 3],
         _ => sc.centre(),
     };
-    let big = 0.8 * sc.radius();
+    let big = 0.6 * sc.radius();
     let mut pts = Vec::with_capacity(it.len() * ip.len());
     let mut level = Vec::with_capacity(pts.capacity());
     for &i in &it {
@@ -727,7 +727,7 @@ fn draw_pattern(
                 (c[0] * 255.0) as u8,
                 (c[1] * 255.0) as u8,
                 (c[2] * 255.0) as u8,
-                150,
+                90,
             );
             let pos = egui::pos2(
                 rect.left() + (xy[0] * sx) as f32,
@@ -741,7 +741,7 @@ fn draw_pattern(
     painter.with_clip_rect(rect).add(egui::Shape::mesh(mesh));
     let k = ff.peak();
     painter.text(
-        rect.left_top() + egui::vec2(8.0, 8.0),
+        rect.left_bottom() + egui::vec2(8.0, -44.0),
         egui::Align2::LEFT_TOP,
         format!(
             "Pattern {:.2} GHz: peak {:.1} dBi at θ {:.0}°, φ {:.0}°; {range:.0} dB range",

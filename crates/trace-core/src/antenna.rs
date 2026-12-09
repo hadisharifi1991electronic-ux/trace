@@ -1033,13 +1033,15 @@ keyed!(Pifa {
 });
 
 impl Pifa {
-    /// l + w + hp - ws = λ/4 (the narrow-short PIFA's current path), the
-    /// plate 2.5:1, 0.03 λ high, on a 0.4 x 0.8 λ ground (a phone board).
+    /// l + w + hp - ws = 0.3 λ (the textbook λ/4 read 2.95 GHz for a
+    /// 2.45 GHz design in the FEM: the plate's corners and the ground's
+    /// end shorten the path), the plate 2.5:1, 0.03 λ high, on a
+    /// 0.4 x 0.8 λ ground (a phone board).
     pub fn for_freq(f_ghz: f64) -> Pifa {
         let lam = C0 / (f_ghz * 1e9) * 1e3;
         let hp = r1(0.03 * lam);
         let ws = 2.0;
-        let lw = 0.25 * lam - hp + ws;
+        let lw = 0.3 * lam - hp + ws;
         Pifa {
             l: r1(lw / 1.4),
             w: r1(lw * 0.4 / 1.4),

@@ -666,7 +666,7 @@ pub fn delete(board: &Board, sel: &Sel) -> Vec<Edit> {
 }
 
 /// A part as copied: the part and everything it owns.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PartCopy {
     pub part: Component,
     pub pads: Vec<Pad>,
@@ -679,7 +679,7 @@ pub struct PartCopy {
 }
 
 /// What Copy keeps, for Paste.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Clip {
     pub parts: Vec<PartCopy>,
     pub tracks: Vec<Track>,

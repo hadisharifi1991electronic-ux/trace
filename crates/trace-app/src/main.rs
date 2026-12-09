@@ -47,6 +47,7 @@ mod schview;
 mod shapetool;
 mod simwin;
 mod smithwin;
+mod snipwin;
 mod stitchwin;
 mod studio;
 mod swapwin;
@@ -247,6 +248,7 @@ pub struct App {
     tests: testwin::TestWindow,
     polys: polywin::PolyWindow,
     jobs: jobwin::JobWindow,
+    snips: snipwin::SnipWindow,
     /// Board renames not yet carried to the sheets (old -> new).
     pending_renames: std::collections::BTreeMap<String, String>,
     reuse: reusewin::ReuseWindow,
@@ -378,6 +380,7 @@ impl App {
             tests: testwin::TestWindow::default(),
             polys: polywin::PolyWindow::default(),
             jobs: jobwin::JobWindow::default(),
+            snips: snipwin::SnipWindow::default(),
             pending_renames: Default::default(),
             reuse: reusewin::ReuseWindow::default(),
             clear3d: clearwin::ClearWindow::default(),
@@ -537,6 +540,8 @@ impl App {
             } else if w == "outjob" {
                 // The Output Job window.
                 app.jobs.open = true;
+            } else if w == "snippets" {
+                app.snips.open = true;
             } else if w == "imp" {
                 // The layer stack and impedance window.
                 app.imp.open = true;
@@ -1046,6 +1051,50 @@ impl App {
         });
     }
 
+    /// Makes a union of the selected parts, or breaks the unions they are
+    /// in.
+    fn union_sel(&mut self, make: bool) {
+        let Some(scene) = self.scene.as_mut() else {
+            return;
+        };
+        let b = &mut scene.board;
+        if make {
+            match trace_core::union::make(b, &self.edit.sel, "") {
+                Ok(u) => {
+                    let name = u.last().map(|u| u.name.clone()).unwrap_or_default();
+                    b.unions = u;
+                    self.dirty = true;
+                    self.message = Some((
+                        format!("{name}: its parts now move together (pressing any of them drags the whole union)"),
+                        false,
+                    ));
+                }
+                Err(e) => self.message = Some((e, true)),
+            }
+        } else {
+            let parts: Vec<String> = self
+                .edit
+                .sel
+                .parts
+                .iter()
+                .filter_map(|&i| b.components.get(i).map(|c| c.designator.clone()))
+                .collect();
+            let gone: Vec<String> = b
+                .unions
+                .iter()
+                .filter(|u| u.parts.iter().any(|p| parts.contains(p)))
+                .map(|u| u.name.clone())
+                .collect();
+            b.unions.retain(|u| !gone.contains(&u.name));
+            if gone.is_empty() {
+                self.message = Some(("None of the selected parts is in a union.".into(), false));
+            } else {
+                self.dirty = true;
+                self.message = Some((format!("Broke {}", gone.join(", ")), false));
+            }
+        }
+    }
+
     /// Positional re-annotation of the board; the open sheets follow.
     fn reannotate(&mut self) {
         let Some(scene) = &self.scene else { return };
@@ -1058,6 +1107,7 @@ impl App {
         self.apply_edits("Re-annotate by position", vec![e]);
         if let Some(scene) = self.scene.as_mut() {
             trace_core::variant::rename(&mut scene.board, &renames);
+            trace_core::union::rename(&mut scene.board, &renames);
         }
         let n = renames.len();
         if self.schem.slots.is_empty() {
@@ -4597,6 +4647,14 @@ impl eframe::App for App {
                 self.needs_fit = false;
             }
             None => {}
+        }
+        let snip = self
+            .scene
+            .as_ref()
+            .and_then(|scene| self.snips.show(ctx, &scene.board, &self.edit.sel));
+        if let Some(clip) = snip {
+            self.edit.clip = Some(clip);
+            self.paste_clip();
         }
         let job = self
             .scene

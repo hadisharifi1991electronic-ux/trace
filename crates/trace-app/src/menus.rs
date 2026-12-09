@@ -197,6 +197,34 @@ impl App {
         if item(ui, has, "Select all", "Ctrl+A", "") {
             self.select_all();
         }
+        let parts = self.edit.sel.parts.len();
+        if item(
+            ui,
+            has && parts >= 2,
+            "Make union",
+            "",
+            "The selected parts move as one from now on (Altium's union)",
+        ) {
+            self.union_sel(true);
+        }
+        if item(
+            ui,
+            has && parts >= 1,
+            "Break union",
+            "",
+            "The unions the selected parts are in come apart",
+        ) {
+            self.union_sel(false);
+        }
+        if item(
+            ui,
+            has,
+            "Snippets…",
+            "",
+            "Saved selections: keep what is selected, place one on the board",
+        ) {
+            self.snips.open = true;
+        }
         ui.separator();
         if item(ui, any, "Rotate selection 90°", "Ctrl+R", "") {
             self.rotate_sel(90.0);

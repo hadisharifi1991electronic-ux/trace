@@ -254,6 +254,23 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 app.edit.boxing = Some([x, y]);
             } else if in_sel && !single_part {
                 app.edit.dragging = Some([x, y]);
+            } else if let Some(u) = hit
+                .and_then(|i| scene.prims[i].component)
+                .filter(|_| app.find.comps)
+                .and_then(|c| trace_core::union::of_part(&scene.board, c as usize))
+            {
+                // A part of a union: the whole union is picked and dragged.
+                app.edit.sel = trace_core::union::select(&scene.board, u);
+                app.picked = None;
+                app.edit.dragging = Some([x, y]);
+                app.message = Some((
+                    format!(
+                        "Moving {} ({}): Edit > Break union to move its parts alone.",
+                        scene.board.unions[u].name,
+                        app.edit.sel.describe()
+                    ),
+                    false,
+                ));
             } else if let Some(c) = hit
                 .and_then(|i| scene.prims[i].component)
                 .filter(|_| app.find.comps)

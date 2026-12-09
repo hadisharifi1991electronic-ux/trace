@@ -5,6 +5,15 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **Unions**: Edit > Make union ties the selected parts together;
+  pressing any of them drags the whole union with the copper between its
+  parts (tracks, arcs and vias of their nets within their extent). Break
+  union takes it apart. Unions are saved with the board and follow
+  re-annotation.
+- **Snippets**: Edit > Snippets… keeps the selection (parts with their
+  drawing, tracks, arcs, vias) as a `.tracesnip` file in a snippets
+  folder and places one on any board like a paste (new designators, no
+  nets; STEP models stay behind, extruded bodies come along).
 - **Back annotation**: Tools > Re-annotate by position renumbers each
   kind of part in rows from the top of the board (top side first) and
   renames the open schematic to match; Update Schematic from PCB carries

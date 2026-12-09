@@ -96,6 +96,10 @@ const GRADE: f64 = 8.0;
 const LUMPED_SHEET: f64 = 0.0;
 /// Above this many unknowns the iterative solver is used.
 const ITER_MIN: usize = 150_000;
+/// For order 2 (p-multigrid, which factors only the order-1 block) the
+/// iterative solver starts much lower: a direct order-2 factor at 140k
+/// unknowns took 7 GB.
+const PMG_MIN: usize = 40_000;
 
 /// What a solid is made of.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -3554,7 +3558,8 @@ fn build_at(
         Q_TET2.to_vec()
     };
     let nb = if order >= 2 { 20 } else { 6 };
-    let iter = iterative.unwrap_or(n > ITER_MIN);
+    let pmg = order >= 2 && std::env::var("TRACE_FEM_PRE").as_deref() != Ok("full");
+    let iter = iterative.unwrap_or(n > if pmg { PMG_MIN } else { ITER_MIN });
     // Straight into the matrix's own pattern (every pair of unknowns that
     // share a tetrahedron), not a list of entries: a fifth of the memory.
     let mut trip = Csr::pattern(n, &asm.dof);

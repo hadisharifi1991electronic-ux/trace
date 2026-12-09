@@ -1033,15 +1033,14 @@ keyed!(Pifa {
 });
 
 impl Pifa {
-    /// l + w + hp - ws = 0.3 λ (the textbook λ/4 read 2.95 GHz for a
-    /// 2.45 GHz design in the FEM: the plate's corners and the ground's
-    /// end shorten the path), the plate 2.5:1, 0.03 λ high, on a
-    /// 0.4 x 0.8 λ ground (a phone board).
+    /// l + w + hp - ws = 0.28 λ (in the FEM a 2.45 GHz design read
+    /// 2.95 GHz with the textbook λ/4 and 2.275 GHz with 0.3 λ), the
+    /// plate 2.5:1, 0.03 λ high, on a 0.4 x 0.8 λ ground (a phone board).
     pub fn for_freq(f_ghz: f64) -> Pifa {
         let lam = C0 / (f_ghz * 1e9) * 1e3;
         let hp = r1(0.03 * lam);
         let ws = 2.0;
-        let lw = 0.3 * lam - hp + ws;
+        let lw = 0.28 * lam - hp + ws;
         Pifa {
             l: r1(lw / 1.4),
             w: r1(lw * 0.4 / 1.4),
@@ -1149,11 +1148,13 @@ keyed!(Slot {
 });
 
 impl Slot {
-    /// A half-wave slot in εeff = (εr + 1) / 2, fed 0.3 of its length off
+    /// A half-wave slot (see `ls` below), fed 0.3 of its length off
     /// centre (a centre-fed slot reads about 500 ohm), the stub λg/4.
     pub fn for_freq(f_ghz: f64, er: f64, tand: f64, h: f64) -> Slot {
         let lam = C0 / (f_ghz * 1e9) * 1e3;
-        let ls = 0.5 * lam / ((er + 1.0) / 2.0).sqrt();
+        // 1.22 x the half wave in (εr + 1) / 2: the FEM read 3.0 GHz for a
+        // 2.45 GHz slot of the plain formula on FR4 1.6 mm.
+        let ls = 1.22 * 0.5 * lam / ((er + 1.0) / 2.0).sqrt();
         let wf = microstrip_width(50.0, er, h);
         let ee = (er + 1.0) / 2.0 + (er - 1.0) / 2.0 / (1.0 + 12.0 * h / wf).sqrt();
         Slot {
@@ -1217,7 +1218,8 @@ impl Slot {
 /// An exponentially tapered slot (Vivaldi), mm: one metal layer on top of
 /// the laminate, the slot opening from `w0` at the throat (y = 0) to
 /// `wo` at the board's end (y = `lt`), a slotline back to a round cavity
-/// `rc` at y = -`d`, a lumped 50 ohm port across the slot at y = -`d`/2.
+/// `rc` at y = -`d`, a lumped 50 ohm port across the slotline halfway
+/// from the cavity to the throat.
 /// For a band upwards of f: the mouth about λ/2, the taper about λ.
 #[derive(Clone, Copy, Debug)]
 pub struct Vivaldi {
@@ -1248,7 +1250,7 @@ keyed!(Vivaldi {
 });
 
 /// Points along each side of the Vivaldi's taper.
-const TAPER_STEPS: usize = 10;
+const TAPER_STEPS: usize = 12;
 
 impl Vivaldi {
     pub fn for_freq(f_ghz: f64, er: f64, tand: f64, h: f64) -> Vivaldi {
@@ -1281,21 +1283,26 @@ impl Vivaldi {
         let rate = (c.wo / c.w0).ln() / c.lt;
         let half = |y: f64| c.w0 / 2.0 * (rate * y).exp();
         let n = TAPER_STEPS;
+        // Points closer together at the throat, where the slot is narrow
+        // (each edge sets the mesh beside it).
+        let g: f64 = 3.0;
+        let at = |i: usize| c.lt * ((g * i as f64 / n as f64).exp() - 1.0) / (g.exp() - 1.0);
         let mut poly = vec![[-bx, yb], [bx, yb], [bx, yt]];
         for i in (0..=n).rev() {
-            let y = c.lt * i as f64 / n as f64;
+            let y = at(i);
             poly.push([half(y), y]);
         }
         poly.push([c.w0 / 2.0, -c.d]);
         poly.push([-c.w0 / 2.0, -c.d]);
         for i in 0..=n {
-            let y = c.lt * i as f64 / n as f64;
+            let y = at(i);
             poly.push([-half(y), y]);
         }
         poly.push([-bx, yt]);
         let mut metal = sheet(c.h, &poly, 1);
         metal.holes = vec![([0.0, -c.d * MM], [0.0, -c.d * MM], c.rc * MM)];
-        let yp = -c.d / 2.0;
+        // Halfway along the slotline from the cavity's edge to the throat.
+        let yp = -(c.d - c.rc) / 2.0;
         let a = c.air;
         Ok(Model {
             lo: [(-bx - a) * MM, (yb - a) * MM, (-a) * MM],

@@ -1397,6 +1397,63 @@ impl Model {
                 }
             }
         }
+        // A long outline a lumped port drives (a Vivaldi's taper): cells
+        // of 0.6 each edge's length along it, so short edges (the taper's
+        // throat) are resolved where the merged grid would close the slot.
+        for s in &self.sheets {
+            if s.poly.len() <= 8 || !at_lumped(s) {
+                continue;
+            }
+            let (u, v) = others(s.axis);
+            let n = s.poly.len();
+            for i in 0..n {
+                let (a, b) = (s.poly[i], s.poly[(i + 1) % n]);
+                let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+                if len <= tol {
+                    continue;
+                }
+                let h = 0.6 * len;
+                let mut flo = [0.0; 3];
+                let mut fhi = [0.0; 3];
+                flo[s.axis] = s.at - 1e3 * tol;
+                fhi[s.axis] = s.at + 1e3 * tol;
+                flo[u] = a[0].min(b[0]) - h;
+                fhi[u] = a[0].max(b[0]) + h;
+                flo[v] = a[1].min(b[1]) - h;
+                fhi[v] = a[1].max(b[1]) + h;
+                out.push(Feature {
+                    axis: s.axis,
+                    lo: flo,
+                    hi: fhi,
+                    h,
+                    poly: None,
+                    pri: 0,
+                });
+            }
+        }
+        // Each lumped port: cells no wider than its narrower side over it
+        // and two sides round it (a Vivaldi's 0.5 mm feed gap in 12 mm
+        // cells read open).
+        for l in &self.lumped {
+            let (u, v) = others(l.axis);
+            let side = (l.hi[0] - l.lo[0]).min(l.hi[1] - l.lo[1]).max(tol);
+            let mut flo = [0.0; 3];
+            let mut fhi = [0.0; 3];
+            flo[l.axis] = l.z - 2.0 * side;
+            fhi[l.axis] = l.z + 2.0 * side;
+            flo[u] = l.lo[0] - 2.0 * side;
+            fhi[u] = l.hi[0] + 2.0 * side;
+            flo[v] = l.lo[1] - 2.0 * side;
+            fhi[v] = l.hi[1] + 2.0 * side;
+            out.push(Feature {
+                axis: l.axis,
+                lo: flo,
+                hi: fhi,
+                h: side,
+                poly: None,
+                pri: 0,
+            });
+        }
         out
     }
 
@@ -2092,13 +2149,18 @@ impl Mesh {
         max_rest: usize,
         log: bool,
     ) -> bool {
+        // The driven copper and the ports always get room to be resolved,
+        // even when the coarsest grid the box allows is over the budget
+        // already (an antenna in a PML: its feed gap stayed one cell and
+        // read open, S11 0 dB).
+        let start = self.tets.len();
         for pri in 0..2u8 {
             let fs: Vec<&Feature> = feats.iter().filter(|f| f.pri <= pri).collect();
             if fs.is_empty() {
                 continue;
             }
             let cap = if pri == 0 {
-                max_tets
+                max_tets.max(start + start / 2)
             } else {
                 max_rest.max(self.tets.len())
             };
@@ -3822,6 +3884,18 @@ fn build_at(
         // A0⁻¹ u from A0⁻¹ lsrc.
         lscale[li] = c64::new(0.0, wid / (k0 * ETA0));
         let ca = lp.current_axis();
+        if std::env::var_os("TRACE_FEM_PORTDBG").is_some() {
+            let free: std::collections::HashSet<u32> = faces
+                .iter()
+                .flat_map(|bf| asm.dof[bf.tet].iter().flatten().copied())
+                .collect();
+            eprintln!(
+                "  lumped {}: {} faces, {} unknowns on their tetrahedra",
+                lp.name,
+                faces.len(),
+                free.len()
+            );
+        }
         for bf in &faces {
             let (area, tr) = face_traces(mesh, &asm, bf);
             let d = &asm.dof[bf.tet];

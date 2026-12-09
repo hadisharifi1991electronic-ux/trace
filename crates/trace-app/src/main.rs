@@ -21,6 +21,7 @@ mod fanwin;
 mod fieldview;
 mod flexwin;
 mod fpview;
+mod fpwizwin;
 mod imp;
 mod jobs;
 mod mechwin;
@@ -520,6 +521,10 @@ impl App {
                 // checker dialog).
                 app.drc.open = true;
                 app.drc.dialog = rest == ":dialog";
+            } else if let Some(rest) = w.strip_prefix("fpwizard") {
+                // fpwizard[:family]: the footprint editor with the wizard.
+                app.fped.wizard_example(rest.trim_start_matches(':'));
+                app.mode_fp = true;
             } else if w == "polygons" {
                 // The Polygon Manager.
                 app.polys.open = true;

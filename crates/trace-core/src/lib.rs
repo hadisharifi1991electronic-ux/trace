@@ -40,6 +40,7 @@ pub mod file;
 pub mod flex;
 pub mod font;
 pub mod footprint;
+pub mod fpwizard;
 pub mod geometry;
 pub mod gloss;
 pub mod hfss;

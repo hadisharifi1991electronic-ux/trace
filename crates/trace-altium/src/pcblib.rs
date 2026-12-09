@@ -151,6 +151,9 @@ fn footprint(data: &[u8], params: Option<&Props>, wide: &HashMap<u32, String>) -
                 .extend(parse_text(b, &layers, wide).map(|t| fp_text(&t))),
             6 => fp.regions.extend(parse_fill(first, &layers)),
             11 => fp.regions.extend(parse_region(first, &layers)),
+            12 => fp
+                .bodies
+                .extend(crate::pcb::parse_extrusion(first).map(|(_, e)| e)),
             _ => {}
         }
     }

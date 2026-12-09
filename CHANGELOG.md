@@ -5,6 +5,15 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **Footprint wizard (IPC-7351B)**: the footprint editor's Wizard… makes
+  chips (resistor, capacitor, inductor, diode), SOIC/SOP, QFP, QFN/DFN
+  (with an exposed pad) and BGA footprints from the package's
+  dimensions and tolerances at density M, N or L: lands, silk broken
+  round the pads, pin-1 dot, assembly outline, courtyard, height, an
+  extruded 3D body and the IPC name (e.g. SOIC127P600X175-8N).
+- **3D bodies in footprint libraries**: footprints keep extruded bodies
+  (read from Altium .PcbLib files too, saved with the library) and put
+  them on the board when placed or changed.
 - **More design rules in the DRC**: Height (parts taller or lower than
   their rule, from their 3D bodies), Net Antennae (track ends joined to
   nothing), SMD To Corner, SMD Neck-Down, Vias Under SMD, Maximum Via

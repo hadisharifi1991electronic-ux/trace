@@ -90,6 +90,8 @@ pub struct FpEditor {
     /// The footprint and pad the row step was last guessed for.
     array_for: Option<(usize, usize)>,
     hover: Option<[f64; 2]>,
+    /// The footprint wizard's form, while open.
+    wizard: Option<crate::fpwizwin::Wizard>,
 }
 
 impl Default for FpEditor {
@@ -121,6 +123,7 @@ impl Default for FpEditor {
             array: (4, 0.0, -50.0),
             array_for: None,
             hover: None,
+            wizard: None,
         }
     }
 }
@@ -748,6 +751,16 @@ impl FpEditor {
                 self.dirty = true;
             }
             if ui
+                .selectable_label(self.wizard.is_some(), "Wizard…")
+                .on_hover_text("Make an IPC-7351 footprint from the package's dimensions: chips, SOIC, QFP, QFN, DFN, BGA")
+                .clicked()
+            {
+                self.wizard = match self.wizard {
+                    Some(_) => None,
+                    None => Some(Default::default()),
+                };
+            }
+            if ui
                 .add_enabled(self.fp().is_some(), egui::Button::new("Copy"))
                 .on_hover_text("A copy of this footprint under a new name")
                 .clicked()
@@ -774,6 +787,34 @@ impl FpEditor {
                 self.dirty = true;
             }
         });
+        if let Some(w) = &mut self.wizard {
+            ui.separator();
+            match w.ui(ui) {
+                Some(Ok(fp)) => {
+                    let name = fp.name.clone();
+                    let at = self.lib.footprints.iter().position(|f| f.name == name);
+                    let i = match at {
+                        // The same name again: replaced.
+                        Some(i) => {
+                            self.lib.footprints[i] = fp;
+                            i
+                        }
+                        None => {
+                            self.lib.footprints.push(fp);
+                            self.orig.push(String::new());
+                            self.lib.footprints.len() - 1
+                        }
+                    };
+                    self.select(i);
+                    self.needs_fit = true;
+                    self.dirty = true;
+                    pick = Some(Pick::Message(format!("Made {name}"), false));
+                }
+                Some(Err(e)) => pick = Some(Pick::Message(e, true)),
+                None => {}
+            }
+            ui.separator();
+        }
         ui.add(
             egui::TextEdit::singleline(&mut self.filter)
                 .hint_text("Find a footprint")
@@ -1728,6 +1769,20 @@ impl FpEditor {
     }
 
     /// Notes a result from the app (an update on the board, a save).
+    /// Opens the wizard on a family (`TRACE_OPEN=fpwizard:qfn`) and adds
+    /// its example footprint.
+    pub fn wizard_example(&mut self, family: &str) {
+        let w = crate::fpwizwin::Wizard::for_family(family);
+        if let Ok(fp) = w.make() {
+            self.lib.footprints.push(fp);
+            self.orig.push(String::new());
+            self.select(self.lib.footprints.len() - 1);
+            self.needs_fit = true;
+        }
+        self.source = "Wizard".into();
+        self.wizard = Some(w);
+    }
+
     pub fn set_note(&mut self, text: String, err: bool) {
         self.note = Some((text, err));
     }

@@ -48,6 +48,10 @@ pub struct Footprint {
     pub regions: Vec<Polygon>,
     #[serde(default)]
     pub texts: Vec<FpText>,
+    /// 3D bodies (Altium's extruded bodies) in the footprint frame: they
+    /// go on the board with the part.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bodies: Vec<crate::Extrusion>,
 }
 
 impl Default for Footprint {
@@ -62,6 +66,7 @@ impl Default for Footprint {
             arcs: Vec::new(),
             regions: Vec::new(),
             texts: Vec::new(),
+            bodies: Vec::new(),
         }
     }
 }
@@ -193,6 +198,20 @@ impl Footprint {
         for mut p in g.polygons.into_iter().chain(g.areas) {
             clean(&mut p.net, &mut p.component);
             fp.regions.push(p);
+        }
+        // Extruded bodies, back in the footprint frame.
+        for body in board.geometry.bodies.iter().filter(|b| b.component == me) {
+            let Some(e) = &body.extruded else { continue };
+            let (s, co) = body.rotation_deg.to_radians().sin_cos();
+            let (ax, ay) = (body.at.x.mil(), body.at.y.mil());
+            fp.bodies.push(crate::Extrusion {
+                outline: e
+                    .outline
+                    .iter()
+                    .map(|q| at.to_local([ax + q[0] * co - q[1] * s, ay + q[0] * s + q[1] * co]))
+                    .collect(),
+                ..e.clone()
+            });
         }
         // The designator's strokes: one text where they were.
         let mut by_layer: HashMap<LayerRef, ([f64; 4], Length)> = HashMap::new();
@@ -385,6 +404,48 @@ impl Footprint {
     }
 }
 
+/// Puts footprint `fp`'s bodies on `board` for part `index` where it
+/// sits, in place of the part's extruded bodies (its models stay). Does
+/// nothing when the footprint has no bodies.
+fn put_bodies(board: &mut Board, fp: &Footprint, index: usize) {
+    if fp.bodies.is_empty() {
+        return;
+    }
+    let Some(at) = Placement::of(board, index) else {
+        return;
+    };
+    let me = Some(index as u32);
+    let bottom = at.side == Side::Bottom;
+    let origin = [at.x.mil(), at.y.mil()];
+    let g = &mut board.geometry;
+    g.bodies
+        .retain(|b| b.component != me || b.extruded.is_none());
+    for e in &fp.bodies {
+        g.bodies.push(crate::Body3d {
+            component: me,
+            model: u32::MAX,
+            at: Point::mil(origin[0], origin[1]),
+            rotation_deg: 0.0,
+            model_rotation_deg: [0.0; 3],
+            standoff: Length(0),
+            bottom,
+            opacity: 1.0,
+            extruded: Some(crate::Extrusion {
+                // On the board's axes, about the part's origin.
+                outline: e
+                    .outline
+                    .iter()
+                    .map(|&q| {
+                        let b = at.to_board(q);
+                        [b[0] - origin[0], b[1] - origin[1]]
+                    })
+                    .collect(),
+                ..e.clone()
+            }),
+        });
+    }
+}
+
 /// The board's parts that use footprint `name`.
 pub fn parts_using(board: &Board, name: &str) -> Vec<usize> {
     board
@@ -450,6 +511,7 @@ pub fn replace(board: &Board, fp: &Footprint, parts: &[usize]) -> Option<Edit> {
         if let Some(c) = b.components.get_mut(i) {
             c.footprint = fp.name.clone();
         }
+        put_bodies(&mut b, fp, i);
     }
     Some(Edit::Parts {
         before: Box::new(before),
@@ -531,6 +593,7 @@ pub fn add_parts(board: &Board, parts: &[NewPart]) -> Option<Edit> {
         g.arcs.extend(new.arcs);
         g.polygons.extend(new.polygons);
         g.areas.extend(new.areas);
+        put_bodies(&mut b, &np.footprint, index);
     }
     Some(Edit::Parts {
         before: Box::new(before),

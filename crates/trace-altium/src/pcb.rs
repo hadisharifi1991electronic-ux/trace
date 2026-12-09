@@ -1135,45 +1135,29 @@ fn read_models<R: std::io::Read + std::io::Seek>(
             continue;
         };
         let p = Props::parse(&String::from_utf8_lossy(text));
-        let at = 22 + len.max(0) as usize;
         let component = u16_at(b, 7).filter(|&c| c != u16::MAX).map(u32::from);
         let len = |k: &str| p.get(k).and_then(Length::parse).unwrap_or_default();
         if p.int("MODEL.MODELTYPE") == Some(0) {
-            // An extruded body: its outline follows the text.
-            let n = u32_at(b, at).unwrap_or(0) as usize;
-            let outline: Vec<[f64; 2]> = (0..n.min(4096))
-                .map_while(|i| {
-                    let o = at + 4 + i * 16;
-                    Some([f64_at(b, o)? / 1e4, f64_at(b, o + 8)? / 1e4])
-                })
-                .collect();
-            if outline.len() < 3 {
+            let Some((_, e)) = parse_extrusion(b) else {
                 continue;
-            }
+            };
             let (x, y) = (len("MODEL.2D.X"), len("MODEL.2D.Y"));
-            let c = p.int("BODYCOLOR3D").unwrap_or(0x808080) as u32;
-            let lo = len("STANDOFFHEIGHT");
-            let hi = len("OVERALLHEIGHT");
-            if hi.0 <= lo.0 {
-                continue;
-            }
             g.bodies.push(trace_core::Body3d {
                 component,
                 model: u32::MAX,
                 at: Point { x, y },
                 rotation_deg: 0.0,
                 model_rotation_deg: [0.0; 3],
-                standoff: lo,
+                standoff: e.lo,
                 bottom: p.int("BODYPROJECTION") == Some(1),
                 opacity: p.float("BODYOPACITY3D").unwrap_or(1.0) as f32,
                 extruded: Some(trace_core::Extrusion {
-                    outline: outline
+                    outline: e
+                        .outline
                         .iter()
                         .map(|q| [q[0] - x.mil(), q[1] - y.mil()])
                         .collect(),
-                    lo,
-                    hi,
-                    color: [c as u8, (c >> 8) as u8, (c >> 16) as u8],
+                    ..e
                 }),
             });
             continue;
@@ -1204,6 +1188,38 @@ fn read_models<R: std::io::Read + std::io::Seek>(
         });
     }
     Ok(())
+}
+
+/// An extruded body record (Altium's `ComponentBody`, model type 0): its
+/// properties and its body with the outline in absolute mil. `None` for
+/// other bodies or a broken record.
+pub(crate) fn parse_extrusion(b: &[u8]) -> Option<(Props, trace_core::Extrusion)> {
+    let len = i32_at(b, 18)?.max(0) as usize;
+    let p = Props::parse(&String::from_utf8_lossy(b.get(22..22 + len)?));
+    if p.int("MODEL.MODELTYPE") != Some(0) {
+        return None;
+    }
+    let at = 22 + len;
+    let n = u32_at(b, at).unwrap_or(0) as usize;
+    let outline: Vec<[f64; 2]> = (0..n.min(4096))
+        .map_while(|i| {
+            let o = at + 4 + i * 16;
+            Some([f64_at(b, o)? / 1e4, f64_at(b, o + 8)? / 1e4])
+        })
+        .collect();
+    let get = |k: &str| p.get(k).and_then(Length::parse).unwrap_or_default();
+    let (lo, hi) = (get("STANDOFFHEIGHT"), get("OVERALLHEIGHT"));
+    if outline.len() < 3 || hi.0 <= lo.0 {
+        return None;
+    }
+    let c = p.int("BODYCOLOR3D").unwrap_or(0x808080) as u32;
+    let e = trace_core::Extrusion {
+        outline,
+        lo,
+        hi,
+        color: [c as u8, (c >> 8) as u8, (c >> 16) as u8],
+    };
+    Some((p, e))
 }
 
 /// Altium internal planes are negative: copper everywhere but where the

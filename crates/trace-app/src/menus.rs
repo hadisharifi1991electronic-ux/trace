@@ -115,6 +115,11 @@ impl App {
                     self.export_assembly();
                 }
             });
+            if item(ui, has, "Output Job…", "", "A saved set of outputs made in one go: Gerber, drill, IPC-356, drawings, ODB++, IPC-2581, BOM, pick and place, STEP, DXF") {
+                if let Some(scene) = &self.scene {
+                    self.jobs.open_for(&scene.board);
+                }
+            }
             ui.menu_button("Export", |ui| {
                 if item(ui, true, "STEP (3D)…", "", "The board solid with its holes and the parts, for mechanical CAD") {
                     self.export_file(ExportKind::Step);

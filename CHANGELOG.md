@@ -5,6 +5,13 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **Output Job**: a saved set of outputs made in one go (File > Output
+  Job…, `trace outjob <board> [job.traceoutjob] [folder]`): Gerber, NC
+  drill, IPC-356, fabrication drawing, ODB++, IPC-2581, BOM, pick and
+  place, test points, assembly drawing, STEP (with the part models) and
+  DXF, each on or off with its sub-folder and choices, for a variant,
+  optionally zipped. Kept with the board or in a `.traceoutjob` file
+  (`trace outjob --new`). The SDR card's whole set: 48 files in 20 s.
 - **STEP export with the parts' own 3D models**: parts with STEP models
   are written as faceted solids (one per face colour, with the model's
   colours), each model once and placed per part as the 3D view places it

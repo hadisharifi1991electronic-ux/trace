@@ -51,6 +51,9 @@ pub struct Board {
     /// The 3D colours the source board was saved with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look3d: Option<Look3d>,
+    /// The board's Output Job (the default one when none is saved).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_job: Option<crate::outjob::OutputJob>,
 }
 
 /// Board colours for the 3D view, as the design tool had them.

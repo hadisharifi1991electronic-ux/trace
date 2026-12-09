@@ -449,9 +449,17 @@ USAGE:
     trace odb <board> <out.tgz|folder>          ODB++ job: layers, drills, parts and nets in one package
     trace assembly <board> <out.pdf> [--a4]     Assembly drawing: top and bottom views with part bodies,
                                                 designators and pin 1 marks, then the parts list (A3)
+    trace outjob <board> [job.traceoutjob] [out folder]
+                                                Output Job: every output of the job (the board's saved
+                                                one, else all: Gerber, drill, IPC-356, fab drawing,
+                                                ODB++, IPC-2581, BOM, pick and place, test points,
+                                                assembly drawing, STEP, DXF), each in its folder
+    trace outjob --new <job.traceoutjob>        Write the default job to edit
     trace step <board> <out.step> [--vias] [--no-parts] [--no-models] [--min-hole 0.3]
                                                 STEP (AP214) model for mechanical CAD: the board solid with its
-                                                cut-outs and holes (vias with --vias, mm), parts as boxes
+                                                cut-outs and holes (vias with --vias, mm), parts as their
+                                                own 3D models and bodies (boxes with --no-models or none),
+                                                copper coins, plated edges, bond wires, the enclosure
     trace fabdrawing <board> <out.pdf> [--a4]   Fabrication drawing: outline with drill symbols and
                                                 dimensions, drill table, notes, then the stack-up (A3)
     trace layers <gerber folder|zip|board>      Show which layer each Gerber or drill file was taken as
@@ -878,6 +886,12 @@ pub fn main() -> ExitCode {
         ["assembly", file, out] => assembly(file, out, trace_export::Paper::A3),
         ["assembly", file, out, "--a4"] => assembly(file, out, trace_export::Paper::A4),
         ["step", file, out, rest @ ..] => step_cmd(file, out, rest),
+        ["outjob", "--new", out] => {
+            std::fs::write(out, trace_core::outjob::OutputJob::default().to_json())
+                .map(|_| println!("Wrote {out}: every output, edit it to taste"))
+                .map_err(Into::into)
+        }
+        ["outjob", file, rest @ ..] => outjob_cmd(file, rest),
         ["fabdrawing", file, out] => fab_drawing(file, out, trace_export::Paper::A3),
         ["fabdrawing", file, out, "--a4"] => fab_drawing(file, out, trace_export::Paper::A4),
         ["symbols", file] => symbols(file, None),
@@ -7225,6 +7239,73 @@ fn assembly(file: &str, out: &str, paper: trace_export::Paper) -> Res {
         side(trace_core::Side::Bottom),
         pdf.len().div_ceil(1024)
     );
+    Ok(())
+}
+
+/// Runs an Output Job: the one given (a .traceoutjob), else the board's,
+/// else every output; into the folder given, else the job's beside the
+/// board.
+fn outjob_cmd(file: &str, rest: &[&str]) -> Res {
+    let b = board(file)?;
+    let (job, dir) = match rest {
+        [j, d, ..] if j.ends_with(".traceoutjob") => (Some(*j), Some(*d)),
+        [j] if j.ends_with(".traceoutjob") => (Some(*j), None),
+        [d] => (None, Some(*d)),
+        [] => (None, None),
+        _ => return Err("usage: trace outjob <board> [job.traceoutjob] [out folder]".into()),
+    };
+    let job = match job {
+        Some(j) => trace_core::outjob::OutputJob::from_json(&std::fs::read_to_string(j)?)?,
+        None => b.output_job.clone().unwrap_or_default(),
+    };
+    let stem = Path::new(file)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "board".into());
+    let dir = match dir {
+        Some(d) => std::path::PathBuf::from(d),
+        None => Path::new(file)
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join(&job.folder),
+    };
+    let wants_models = job.outputs.iter().any(|o| {
+        o.enabled
+            && matches!(
+                o.kind,
+                trace_core::outjob::OutputKind::Step { models: true, .. }
+            )
+    });
+    let meshed = if wants_models && !b.geometry.models.is_empty() {
+        meshes(&b)
+    } else {
+        Vec::new()
+    };
+    let refs: Vec<Option<trace_export::PartModel>> = meshed
+        .iter()
+        .map(|m| {
+            m.as_ref().map(|m| trace_export::PartModel {
+                positions: &m.positions,
+                indices: &m.indices,
+                colors: &m.colors,
+            })
+        })
+        .collect();
+    let run = trace_export::run_job(&job, &b, &stem, &refs);
+    trace_export::write_job(&run, &dir)?;
+    println!("{} into {}", job.name, dir.display());
+    for l in &run.lines {
+        match &l.error {
+            Some(e) => println!("  {:<20} {e}", l.label),
+            None => println!(
+                "  {:<20} {} files, {} KB",
+                l.label,
+                l.files,
+                l.bytes.div_ceil(1024)
+            ),
+        }
+    }
+    println!("{}", run.summary());
     Ok(())
 }
 

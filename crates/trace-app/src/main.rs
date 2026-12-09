@@ -24,6 +24,7 @@ mod fpview;
 mod fpwizwin;
 mod imp;
 mod jobs;
+mod jobwin;
 mod mechwin;
 mod menus;
 mod model3d;
@@ -245,6 +246,7 @@ pub struct App {
     tidy: tidywin::TidyWindow,
     tests: testwin::TestWindow,
     polys: polywin::PolyWindow,
+    jobs: jobwin::JobWindow,
     reuse: reusewin::ReuseWindow,
     clear3d: clearwin::ClearWindow,
     autoroute: autowin::AutoWindow,
@@ -373,6 +375,7 @@ impl App {
             tidy: tidywin::TidyWindow::default(),
             tests: testwin::TestWindow::default(),
             polys: polywin::PolyWindow::default(),
+            jobs: jobwin::JobWindow::default(),
             reuse: reusewin::ReuseWindow::default(),
             clear3d: clearwin::ClearWindow::default(),
             autoroute: autowin::AutoWindow::default(),
@@ -528,6 +531,9 @@ impl App {
             } else if w == "polygons" {
                 // The Polygon Manager.
                 app.polys.open = true;
+            } else if w == "outjob" {
+                // The Output Job window.
+                app.jobs.open = true;
             } else if w == "imp" {
                 // The layer stack and impedance window.
                 app.imp.open = true;
@@ -1035,6 +1041,80 @@ impl App {
             ),
             Err(e) => (format!("Could not save: {e}"), true),
         });
+    }
+
+    /// Runs an Output Job into its folder beside the board file.
+    fn run_output_job(&mut self, job: &trace_core::outjob::OutputJob) {
+        let Some(scene) = &self.scene else { return };
+        let b = &scene.board;
+        let stem = scene
+            .path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "board".into());
+        let dir = scene
+            .path
+            .parent()
+            .unwrap_or(std::path::Path::new("."))
+            .join(&job.folder);
+        let wants = job.outputs.iter().any(|o| {
+            o.enabled
+                && matches!(
+                    o.kind,
+                    trace_core::outjob::OutputKind::Step { models: true, .. }
+                )
+        });
+        let meshed: Vec<Option<std::sync::Arc<trace_step::Mesh>>> =
+            if !wants || b.geometry.models.is_empty() {
+                Vec::new()
+            } else {
+                match self.view3d.meshes(&b.geometry.models) {
+                    Ok(m) => m.to_vec(),
+                    Err(_) => trace_step::mesh_all(
+                        b.geometry.models.iter().map(|m| m.step.clone()).collect(),
+                    )
+                    .into_iter()
+                    .map(|m| m.map(std::sync::Arc::new))
+                    .collect(),
+                }
+            };
+        let refs: Vec<Option<trace_export::PartModel>> = meshed
+            .iter()
+            .map(|m| {
+                m.as_ref().map(|m| trace_export::PartModel {
+                    positions: &m.positions,
+                    indices: &m.indices,
+                    colors: &m.colors,
+                })
+            })
+            .collect();
+        let run = trace_export::run_job(job, b, &stem, &refs);
+        let mut lines: Vec<(String, bool)> = run
+            .lines
+            .iter()
+            .map(|l| match &l.error {
+                Some(e) => (format!("{}: {e}", l.label), true),
+                None => (
+                    format!(
+                        "{}: {} files, {} KB",
+                        l.label,
+                        l.files,
+                        l.bytes.div_ceil(1024)
+                    ),
+                    false,
+                ),
+            })
+            .collect();
+        let msg = match trace_export::write_job(&run, &dir) {
+            Ok(()) => (
+                format!("{}: {} into {}", job.name, run.summary(), dir.display()),
+                false,
+            ),
+            Err(e) => (format!("Could not write into {}: {e}", dir.display()), true),
+        };
+        lines.push(msg.clone());
+        self.jobs.last = lines;
+        self.message = Some(msg);
     }
 
     /// One of the single-file board exports: fabrication drawing, IPC-2581,
@@ -4399,6 +4479,20 @@ impl eframe::App for App {
                 self.focus = Some(Focus::Area(b));
                 self.needs_fit = false;
             }
+            None => {}
+        }
+        let job = self
+            .scene
+            .as_ref()
+            .and_then(|scene| self.jobs.show(ctx, &scene.board));
+        match job {
+            Some(jobwin::JobAct::Keep(j)) => {
+                if let Some(scene) = self.scene.as_mut() {
+                    scene.board.output_job = Some(j);
+                    self.dirty = true;
+                }
+            }
+            Some(jobwin::JobAct::Run(j)) => self.run_output_job(&j),
             None => {}
         }
         let tested = self

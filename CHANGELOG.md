@@ -18,6 +18,27 @@ is moved to the Recycle Bin.
   `TRACE_FEM_PRE=full` and `TRACE_FEM_ORDER=amd` keep the old solver.
 - **One-port antennas solve again**: the copper check wrongly asked the
   driven port to reach another port.
+- **New antenna kinds**: `pifa` (planar inverted-F over a ground plane,
+  shorting and feed strips), `slot` (microstrip-fed slot in the ground,
+  fed off centre, open stub) and `vivaldi` (exponentially tapered slot,
+  round cavity, for a band upwards of f), in `trace fem antenna:KIND`
+  and the Antenna window.
+- **Antennas solve in PML walls by default**: the air thinned to about
+  0.12 λ with a 0.1 λ PML outside (deeper, truer dips in fewer unknowns
+  than λ/4 of air to a radiation wall); `pml=` or `shrink=` set the walls
+  by hand. The openEMS export already uses PML; the HFSS export puts its
+  radiation boundary on the box.
+- **Tuning moves the feed too**: `tune=N` and the window's tune now also
+  move a patch's probe or inset, or a slot's feed offset, for 50 ohm at
+  resonance when the dip is shallower than -20 dB.
+- **Coupled arrays**: `trace fem antenna:KIND ... array=NXxNY coupled=1`
+  solves the whole array in one model, a port per element: the full
+  S-matrix (coupling between elements, in the sNp file), each element's
+  active reflection for the steering and taper, the strongest coupling.
+- **3D pattern in the 3D model window**: after a solve in the Antenna
+  window, 3D model shows the gain round the antenna as a see-through
+  surface (dB below the peak over a set range), with the peak gain and
+  direction.
 
 ## 0.120.10 (2026-12-07)
 

@@ -1717,11 +1717,11 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
                     trace_core::antenna::Antenna::KINDS.join(", ")
                 )
             })?;
-            const GENERIC: [&str; 29] = [
+            const GENERIC: [&str; 30] = [
                 "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
                 "refine", "openems", "farfield", "ff_step", "ff_ref", "ff_kind", "ff_f", "ff_html",
                 "pml", "shrink", "tune", "array", "dx", "dy", "steer", "taper", "vary", "band",
-                "goal",
+                "goal", "coupled",
             ];
             for (k, v) in &kv {
                 if GENERIC.contains(k) {
@@ -1764,6 +1764,24 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
     walls(&mut model);
     let crossover = kind == "crossover";
     let f = num("f", if crossover { 6.0 } else { 10.0 })?;
+    // coupled=1 with array=: the whole array in one model, a port per
+    // element, so the S-matrix holds the coupling between elements.
+    let coupled = num("coupled", 0.0)? > 0.0;
+    let coupled_spec = if coupled {
+        let spec = array_spec(&kv, f)?.ok_or("coupled=1 needs array=NXxNY")?;
+        let at: Vec<(f64, f64)> = spec.weights(0.0).iter().map(|&(x, y, _)| (x, y)).collect();
+        model = model.tiled(&at)?;
+        println!(
+            "coupled array: {} x {} elements, {:.2} x {:.2} mm apart, one port each",
+            spec.nx,
+            spec.ny,
+            spec.dx * 1e3,
+            spec.dy * 1e3
+        );
+        Some(spec)
+    } else {
+        None
+    };
     let sweep_spec = kv
         .get("sweep")
         .copied()
@@ -1950,6 +1968,43 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
             .collect();
         println!("{f} GHz  {}", row.join("  "));
     }
+    if let Some(spec) = &coupled_spec {
+        // Each element's active reflection when all are driven for the
+        // steering and taper: Γm = Σn Smn an / am.
+        let k = (0..r.f.len())
+            .min_by(|&a, &b| (r.f[a] - f).abs().total_cmp(&(r.f[b] - f).abs()))
+            .ok_or("no S-parameters")?;
+        let k0 = 2.0 * std::f64::consts::PI * r.f[k] * 1e9 / 299_792_458.0;
+        let w: Vec<_> = spec.weights(k0).iter().map(|e| e.2).collect();
+        let act = trace_core::farfield::active_reflection(&r.s[k], &w);
+        println!(
+            "active reflection at {} GHz, steered to theta {} phi {}:",
+            r.f[k], spec.steer.0, spec.steer.1
+        );
+        for (m, g) in act.iter().enumerate() {
+            println!(
+                "  P{}: {:.2} dB {:.1} deg",
+                m + 1,
+                20.0 * g.norm().max(1e-12).log10(),
+                g.arg().to_degrees()
+            );
+        }
+        let worst = (0..n)
+            .flat_map(|i| (0..n).filter(move |&j| j != i).map(move |j| (i, j)))
+            .max_by(|a, b| {
+                r.s[k][a.0 * n + a.1]
+                    .norm()
+                    .total_cmp(&r.s[k][b.0 * n + b.1].norm())
+            });
+        if let Some((i, j)) = worst {
+            println!(
+                "strongest coupling: S{}{} {:.2} dB",
+                i + 1,
+                j + 1,
+                20.0 * r.s[k][i * n + j].norm().max(1e-12).log10()
+            );
+        }
+    }
     if crossover {
         crossover_report(&r, kv.get("ref").copied())?;
     }
@@ -1977,37 +2032,8 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
         // array=NXxNY [dx dy mm, λ/2 by default] [steer=θ:φ] [taper=
         // uniform|cos|cos2]: the pattern of a planar array of this element
         // (pattern multiplication, no mutual coupling).
-        if let Some(a) = kv.get("array") {
-            use trace_core::farfield::{ArraySpec, Taper};
-            let (nx, ny) = a
-                .split_once(['x', 'X'])
-                .and_then(|(x, y)| Some((x.parse::<usize>().ok()?, y.parse::<usize>().ok()?)))
-                .filter(|&(x, y)| x >= 1 && y >= 1)
-                .ok_or("array=NXxNY, e.g. array=4x4")?;
-            let half = 299_792_458.0 / (ff.f_ghz * 1e9) / 2.0 * 1e3;
-            let steer = match kv.get("steer") {
-                Some(v) => {
-                    let p: Vec<f64> = v.split(':').filter_map(|x| x.parse().ok()).collect();
-                    if p.len() != 2 {
-                        return Err("steer=THETA:PHI (degrees)".into());
-                    }
-                    (p[0], p[1])
-                }
-                None => (0.0, 0.0),
-            };
-            let spec = ArraySpec {
-                nx,
-                ny,
-                dx: num("dx", half)? * 1e-3,
-                dy: num("dy", half)? * 1e-3,
-                steer,
-                taper: match kv.get("taper").copied().unwrap_or("uniform") {
-                    "uniform" => Taper::Uniform,
-                    "cos" | "cosine" => Taper::Cosine,
-                    "cos2" => Taper::Cosine2,
-                    o => return Err(format!("taper: uniform, cos or cos2, not {o}")),
-                },
-            };
+        if let (Some(spec), false) = (array_spec(&kv, ff.f_ghz)?, coupled) {
+            let (nx, ny, steer) = (spec.nx, spec.ny, spec.steer);
             println!(
                 "array {nx} x {ny}, spacing {:.2} x {:.2} mm, steered to theta {} phi {}, {:?} taper",
                 spec.dx * 1e3,
@@ -2053,6 +2079,52 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
 }
 
 /// The antenna's figures from its far field.
+/// array=NXxNY [dx= dy= mm, λ/2 at f_ghz by default] [steer=θ:φ]
+/// [taper=uniform|cos|cos2].
+fn array_spec(
+    kv: &std::collections::HashMap<&str, &str>,
+    f_ghz: f64,
+) -> Result<Option<trace_core::farfield::ArraySpec>, String> {
+    use trace_core::farfield::{ArraySpec, Taper};
+    let Some(a) = kv.get("array") else {
+        return Ok(None);
+    };
+    let (nx, ny) = a
+        .split_once(['x', 'X'])
+        .and_then(|(x, y)| Some((x.parse::<usize>().ok()?, y.parse::<usize>().ok()?)))
+        .filter(|&(x, y)| x >= 1 && y >= 1)
+        .ok_or("array=NXxNY, e.g. array=4x4")?;
+    let half = 299_792_458.0 / (f_ghz * 1e9) / 2.0 * 1e3;
+    let mm = |k: &str| -> Result<f64, String> {
+        kv.get(k).map_or(Ok(half), |v| {
+            v.parse::<f64>().map_err(|_| format!("{k}: not a number"))
+        })
+    };
+    let steer = match kv.get("steer") {
+        Some(v) => {
+            let p: Vec<f64> = v.split(':').filter_map(|x| x.parse().ok()).collect();
+            if p.len() != 2 {
+                return Err("steer=THETA:PHI (degrees)".into());
+            }
+            (p[0], p[1])
+        }
+        None => (0.0, 0.0),
+    };
+    Ok(Some(ArraySpec {
+        nx,
+        ny,
+        dx: mm("dx")? * 1e-3,
+        dy: mm("dy")? * 1e-3,
+        steer,
+        taper: match kv.get("taper").copied().unwrap_or("uniform") {
+            "uniform" => Taper::Uniform,
+            "cos" | "cosine" => Taper::Cosine,
+            "cos2" => Taper::Cosine2,
+            o => return Err(format!("taper: uniform, cos or cos2, not {o}")),
+        },
+    }))
+}
+
 fn print_farfield(ff: &trace_core::farfield::FarField) {
     use trace_core::farfield::db;
     let k = ff.peak();

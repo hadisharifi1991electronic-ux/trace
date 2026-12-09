@@ -693,6 +693,80 @@ impl Model {
         }
     }
 
+    /// Copies of this model at each offset (x, y in m), one model: the
+    /// solids, sheets and lumped ports repeated (ports renamed P1, P2, ...
+    /// in the offsets' order), the box the union of the copies' boxes.
+    /// For an array's coupling; wave ports cannot be copied.
+    pub fn tiled(&self, at: &[(f64, f64)]) -> Result<Model, String> {
+        if !self.ports.is_empty() {
+            return Err(
+                "an array is copied with lumped ports only (this model has wave ports)".into(),
+            );
+        }
+        let shift3 = |p: [f64; 3], d: [f64; 3]| [p[0] + d[0], p[1] + d[1], p[2] + d[2]];
+        // The two in-plane offsets of a plane normal to `axis`.
+        let shift2 = |axis: usize, p: [f64; 2], d: [f64; 3]| {
+            let (u, v) = others(axis);
+            [p[0] + d[u], p[1] + d[v]]
+        };
+        let mut m = Model {
+            solids: Vec::new(),
+            sheets: Vec::new(),
+            lumped: Vec::new(),
+            ..self.clone()
+        };
+        let mut n = 0;
+        for (k, &(x, y)) in at.iter().enumerate() {
+            let d = [x, y, 0.0];
+            let (lo, hi) = (shift3(self.lo, d), shift3(self.hi, d));
+            for a in 0..3 {
+                m.lo[a] = if k == 0 { lo[a] } else { m.lo[a].min(lo[a]) };
+                m.hi[a] = if k == 0 { hi[a] } else { m.hi[a].max(hi[a]) };
+            }
+            for s in &self.solids {
+                let shape = match s.shape {
+                    Shape::Box { lo, hi } => Shape::Box {
+                        lo: shift3(lo, d),
+                        hi: shift3(hi, d),
+                    },
+                    Shape::Cyl { axis, c, r, lo, hi } => Shape::Cyl {
+                        axis,
+                        c: shift2(axis, c, d),
+                        r,
+                        lo: lo + d[axis],
+                        hi: hi + d[axis],
+                    },
+                };
+                m.solids.push(Solid {
+                    shape,
+                    fill: s.fill,
+                });
+            }
+            for s in &self.sheets {
+                let mv = |p: [f64; 2]| shift2(s.axis, p, d);
+                m.sheets.push(Sheet {
+                    axis: s.axis,
+                    at: s.at + d[s.axis],
+                    poly: s.poly.iter().map(|&p| mv(p)).collect(),
+                    holes: s.holes.iter().map(|&(a, b, r)| (mv(a), mv(b), r)).collect(),
+                    disc: s.disc.map(|(c, r)| (mv(c), r)),
+                    net: s.net,
+                });
+            }
+            for l in &self.lumped {
+                n += 1;
+                m.lumped.push(Lumped {
+                    name: format!("P{n}"),
+                    z: l.z + d[l.axis],
+                    lo: shift2(l.axis, l.lo, d),
+                    hi: shift2(l.axis, l.hi, d),
+                    ..l.clone()
+                });
+            }
+        }
+        Ok(m)
+    }
+
     fn tol(&self) -> f64 {
         let d = sub(self.hi, self.lo);
         1e-9 * d[0].max(d[1]).max(d[2])

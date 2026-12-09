@@ -1860,6 +1860,24 @@ mod tests {
         assert!(!Antenna::new("dipole", 2.45, 4.4, 0.02, 1.57)
             .unwrap()
             .match_feed(80.0));
+        // An array of copies: a port each, the box round them all.
+        let m = Antenna::new("patch_inset", 2.45, 4.4, 0.02, 1.57)
+            .unwrap()
+            .model()
+            .unwrap();
+        let t = m.tiled(&[(-0.03, 0.0), (0.03, 0.0)]).unwrap();
+        assert_eq!(t.lumped.len(), 2);
+        assert_eq!(t.lumped[1].name, "P2");
+        assert_eq!(t.sheets.len(), 2 * m.sheets.len());
+        assert!((t.hi[0] - m.hi[0] - 0.03).abs() < 1e-12);
+        assert!((t.lo[0] - m.lo[0] + 0.03).abs() < 1e-12);
+        assert!((t.lumped[1].lo[0] - m.lumped[0].lo[0] - 0.03).abs() < 1e-12);
+        // Active reflection: S11 plus the coupled wave from the other port.
+        use faer::c64;
+        let re = |x: f64| c64::new(x, 0.0);
+        let s = [re(0.1), re(0.2), re(0.2), re(0.1)];
+        let a = crate::farfield::active_reflection(&s, &[re(1.0), re(-1.0)]);
+        assert!((a[0] - re(-0.1)).norm() < 1e-12 && (a[1] - re(-0.1)).norm() < 1e-12);
         let s = StackedPatch::probe_patch(4.0);
         assert!(!s.parasitic && s.feed > 2.0 && s.feed < s.l1 / 2.0, "{s:?}");
         assert_eq!(s.model().unwrap().sheets.len(), 2);

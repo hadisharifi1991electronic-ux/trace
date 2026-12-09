@@ -339,6 +339,22 @@ pub struct ArraySpec {
     pub taper: Taper,
 }
 
+/// Each port's active reflection coefficient when all are driven with
+/// waves `w`: Γm = Σn Smn wn / wm (S row-major, n x n).
+pub fn active_reflection(s: &[c64], w: &[c64]) -> Vec<c64> {
+    let n = w.len();
+    (0..n)
+        .map(|m| {
+            let b: c64 = (0..n).map(|j| s[m * n + j] * w[j]).sum();
+            if w[m].norm() > 1e-30 {
+                b / w[m]
+            } else {
+                c64::new(0.0, 0.0)
+            }
+        })
+        .collect()
+}
+
 impl ArraySpec {
     /// Each element's position (m) and excitation.
     pub fn weights(&self, k0: f64) -> Vec<(f64, f64, c64)> {

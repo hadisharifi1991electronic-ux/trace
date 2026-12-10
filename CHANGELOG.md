@@ -5,6 +5,10 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Antenna tune=N no longer moves the feed after its last solve, where
+  nothing checks it: a slot's feed moved 14 to 11 mm there took the dip
+  from 2.40 to 2.80 GHz. A 2.45 GHz FR4 slot (FEM, 424k unknowns): ls
+  55.4 mm, off 14, stub 20.4, dip 2.44 GHz -14.6 dB.
 - A multi-board STEP assembly writes each part model once for all its
   boards (it was once per board).
 - Making or breaking a union, saving the Output Job and the unions'

@@ -1611,8 +1611,8 @@ impl Antenna {
 
     /// FEM tuning: solves S11 over f ± 15%, finds the dip and scales the
     /// resonant size by f_dip / f, and moves the feed (`match_feed`) for
-    /// 50 ohm there when the dip is shallower than -20 dB, up to `iters`
-    /// times or until the dip is within 0.5% and that deep (or the kind
+    /// 50 ohm there when the dip is shallower than -20 dB (not after the
+    /// last solve), up to `iters` times or until the dip is within 0.5% and that deep (or the kind
     /// has no feed to move). Gives each solve's (dimensions, dip GHz, dip
     /// dB).
     pub fn tune(
@@ -1629,7 +1629,8 @@ impl Antenna {
             ..base.clone()
         };
         let mut out = Vec::new();
-        for _ in 0..iters {
+        for it in 0..iters {
+            let last = it + 1 == iters;
             let r = fem3d::solve(&self.model()?, &setup, &mut progress)?;
             let (fd, s) =
                 r.f.iter()
@@ -1647,7 +1648,10 @@ impl Antenna {
             if on_f && (db < -20.0 || !can_match) {
                 break;
             }
-            if db >= -20.0 && can_match {
+            // Not after the last solve: nothing would check it, and a feed
+            // move can shift the resonance a lot (a slot's feed moved 14 to
+            // 11 mm took its dip from 2.40 to 2.80 GHz).
+            if db >= -20.0 && can_match && !last {
                 *self = probe;
             }
             // At the sweep's end the dip is outside it: step by its edge.

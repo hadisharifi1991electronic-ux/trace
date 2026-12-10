@@ -476,8 +476,11 @@ struct Ctx {
     pdef: usize,
     /// Part models written so far, by a hash of their STEP bytes: one
     /// product for each, shared by every board in the file.
-    models: std::cell::RefCell<std::collections::HashMap<(usize, u64), (usize, usize, usize)>>,
+    models: std::cell::RefCell<std::collections::HashMap<(usize, u64), Prod>>,
 }
+
+/// A product: (product definition, shape representation, origin axis).
+type Prod = (usize, usize, usize);
 
 /// A product with one solid: returns (product definition, shape
 /// representation, its origin axis).

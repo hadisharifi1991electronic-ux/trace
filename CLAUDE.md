@@ -398,7 +398,8 @@ Queued after the crossover, in this order (estimates at the pace of
    HFSS's bare GainTotal column is LINEAR), patch5 4.48 vs 4.8 dBi, RHCP
    gain 7.26 vs realised 7.45 (corr 0.990), fernandodeory dipole 2.23 vs
    2.20 dBi (0.08 dB rms whole pattern), FR4 patch 6.41 vs 6.42 dBi.
-   Still to do: the 3D pattern in the viewer, 2D cut plots in the CLI.
+   The 3D pattern is drawn in the 3D model window (`model3d.rs`,
+   `set_pattern`). Still to do: 2D cut plots in the CLI.
    New benchmarks from public HFSS projects (fernandodeory, no licence,
    local only in bench/hfss-reference/github): `trace fem patch_fr4`
    (S11 2.490 vs 2.450 GHz, +1.6%) and `trace fem dipole len=56.825`
@@ -451,7 +452,9 @@ speed (more unknowns in Hadi's 3-4 GB: order=1 paths, iterative or
 out-of-core solve, fewer passes to converge), the shallow-dip accuracy
 gap (2a); antennas: PIFA, slot and Vivaldi kinds, probe position tuning,
 PML on by default for antennas and in the HFSS/openEMS exports, mutual
-coupling and array S-parameters, the 3D pattern in the viewer.
+coupling and array S-parameters. (Done since: PIFA, slot, Vivaldi,
+probe and feed tuning, PML default for antennas; openEMS exports put
+their PML outside Trace's air, 2026-12-10.)
 
 Solver memory (2026-12-09, on the branch): order 2 uses p-multigrid
 from 40k unknowns (f32 factor of the Whitney block at each frequency,

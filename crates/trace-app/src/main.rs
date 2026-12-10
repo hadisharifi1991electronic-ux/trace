@@ -543,6 +543,9 @@ impl App {
             } else if w == "outjob" {
                 // The Output Job window.
                 app.jobs.open = true;
+            } else if w == "params" {
+                // The schematic's Parameter Manager.
+                app.schem.open_params();
             } else if w == "snippets" {
                 app.snips.open = true;
             } else if w == "multiboard" {

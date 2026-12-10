@@ -18,6 +18,7 @@ use trace_core::schematic::{Pt, TagKind};
 use trace_core::{Drawing, SavedSheet, SchFile, SchGeom, Sheet};
 
 mod erc;
+mod params;
 
 /// The one part, tag and wire a selection holds alone, for the side panel.
 fn singles(sel: &SchSel) -> (Option<usize>, Option<usize>, Option<usize>) {
@@ -353,6 +354,8 @@ pub struct Schematics {
     redo: Vec<Vec<(usize, Sheet)>>,
     /// Electrical rule check results, and annotation settings.
     erc: erc::ErcState,
+    /// The Parameter Manager window.
+    params: params::ParamState,
     /// How the sheets' nets join (the project's net identifier scope).
     pub scope: Scope,
     /// Designators renamed on the sheets: now -> as on the board.
@@ -2154,6 +2157,13 @@ impl Schematics {
                 self.erc.annotate_open = true;
             }
             if ui
+                .button("Parameters…")
+                .on_hover_text("Parameter Manager: every part on the open sheets in one table; edit values, footprints and descriptions, find and replace down a column")
+                .clicked()
+            {
+                self.open_params();
+            }
+            if ui
                 .button("Check (ERC)")
                 .on_hover_text("Electrical rule check: unconnected pins, one-pin nets, outputs driving each other, undriven inputs, duplicate designators, nets with two names, loose wire ends")
                 .clicked()
@@ -2577,6 +2587,7 @@ impl Schematics {
             Align(SchAlign),
             Place,
             Annotate,
+            Params,
             Erc,
         }
         let mut b: Option<B> = None;
@@ -2726,6 +2737,7 @@ impl Schematics {
                             if group(ui, Icon::Erc, false, true, "Validate (ERC): electrical rule check of the project", |ui| {
                                 mi(ui, b, true, "Check (ERC)", B::Erc);
                                 mi(ui, b, true, "Annotate…", B::Annotate);
+                                mi(ui, b, true, "Parameter Manager…", B::Params);
                             }) {
                                 *b = Some(B::Erc);
                             }
@@ -2755,6 +2767,7 @@ impl Schematics {
             Some(B::Align(how)) => self.bar_act = Some(Act::Align(how)),
             Some(B::Place) => self.libs.open = true,
             Some(B::Annotate) => self.erc.annotate_open = true,
+            Some(B::Params) => self.open_params(),
             Some(B::Erc) => self.run_erc(),
             None => {}
         }
@@ -4466,6 +4479,7 @@ impl Schematics {
         }
         self.erc_window(ui.ctx());
         self.annotate_window(ui.ctx());
+        self.params_window(ui.ctx());
         pick
     }
 }

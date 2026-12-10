@@ -286,8 +286,10 @@ STEP writes each model once for all boards (`Ctx.models`).
 7. Output Job: a saved set of outputs run in one go (Gerber, drill,
    ODB++, BOM, PnP, drawings, STEP).
 8. Unions and snippets; component pin and part swap groups in the UI.
-9. Schematic: parameter manager, sheet templates, SPICE simulation from
-   the sheet (if not there).
+9. Schematic: parameter manager (done 2026-12-10: `params.rs`, the
+   schematic's Parameters… window, `schview/params.rs`,
+   TRACE_OPEN=params), sheet templates, SPICE simulation from the sheet
+   (not there yet).
 10. Multi-board projects.
 11. (Done 2026-12-04.) Netlist export: `trace netlist` (text, `--net`,
    `--part`; `.NET` = Protel/Altium) and the schematic Navigator's

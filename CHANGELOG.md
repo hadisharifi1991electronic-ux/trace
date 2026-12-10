@@ -3,6 +3,16 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
+## Unreleased
+
+- **Parameter Manager** (schematic: Parameters… button, Active Bar's
+  Validate menu): every part on the open sheets in one table (sheet,
+  designator, library part, value, footprint, description), filtered by
+  text; edit cells in place or find and replace down a column (part of
+  the text or the whole text); changes show in orange until Apply writes
+  them as one undo step. Update PCB then takes values and footprints to
+  the board.
+
 ## 0.121.0 (2026-12-10)
 
 - Antenna tune=N makes one change a solve: the resonant size until the

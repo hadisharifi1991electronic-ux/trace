@@ -57,6 +57,7 @@ pub mod optimize;
 pub mod outjob;
 pub mod pairopt;
 pub mod panel;
+pub mod params;
 pub mod pathloss;
 pub mod pdn;
 pub mod pi;

@@ -25,6 +25,7 @@ mod fpwizwin;
 mod imp;
 mod jobs;
 mod jobwin;
+mod mbwin;
 mod mechwin;
 mod menus;
 mod model3d;
@@ -248,6 +249,7 @@ pub struct App {
     tests: testwin::TestWindow,
     polys: polywin::PolyWindow,
     jobs: jobwin::JobWindow,
+    multi: mbwin::MbWindow,
     snips: snipwin::SnipWindow,
     /// Board renames not yet carried to the sheets (old -> new).
     pending_renames: std::collections::BTreeMap<String, String>,
@@ -380,6 +382,7 @@ impl App {
             tests: testwin::TestWindow::default(),
             polys: polywin::PolyWindow::default(),
             jobs: jobwin::JobWindow::default(),
+            multi: mbwin::MbWindow::default(),
             snips: snipwin::SnipWindow::default(),
             pending_renames: Default::default(),
             reuse: reusewin::ReuseWindow::default(),
@@ -542,6 +545,8 @@ impl App {
                 app.jobs.open = true;
             } else if w == "snippets" {
                 app.snips.open = true;
+            } else if w == "multiboard" {
+                app.multi.open = true;
             } else if w == "imp" {
                 // The layer stack and impedance window.
                 app.imp.open = true;
@@ -4647,6 +4652,9 @@ impl eframe::App for App {
                 self.needs_fit = false;
             }
             None => {}
+        }
+        if let Some(mbwin::MbAct::Open(p)) = self.multi.show(ctx) {
+            self.load_board(p);
         }
         let snip = self
             .scene

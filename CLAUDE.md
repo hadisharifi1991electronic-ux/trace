@@ -255,7 +255,22 @@ session; the Trace work goes there, never in this public repo. Missing
 Trace features found on the way go to the top of the Altium parity list.
 
 Altium parity (Hadi, 2026-12-03: "add all the Altium features to
-Trace"). Gaps, in order; one commit each, on the branch:
+Trace"). Gaps, in order; one commit each, on the branch.
+PCB items 1-8 Hadi picked on 2026-12-09 are all done on the branch
+(2026-12-10): hatched pours, split planes and the Polygon Manager; DRC
+Height, NetAntennae, SMD, via, acute angle, length, unpoured and
+plated-edge rules (`drc_more.rs`; the limit is per kind); the IPC-7351B
+footprint wizard (`fpwizard.rs`, footprint editor's Wizard…) and 3D
+bodies in footprints (`Footprint.bodies`, read from PcbLib); STEP with
+the parts' own models (faceted, each model once), coins and the
+enclosure; the Output Job (`outjob.rs` in core and export, File >
+Output Job…, `trace outjob`); back annotation (`backannot.rs`:
+positional re-annotate, Update Schematic from PCB), pin swap groups
+(`PinSwapGroups` part parameter) and the pin optimiser (`swap::optimise`);
+unions (`union.rs`, `Board.unions`) and snippets (`snippet.rs`,
+`.tracesnip`); multi-board projects (`multiboard.rs`, `.tracemb`,
+`trace multiboard`). Not yet: a multi-board 3D/STEP assembly, undo for
+union and Output Job changes.
 1. (Done 2026-12-03, except footprint changes.) Update PCB: parts off
    the sheets come off the board (`Sources.keep_removed` to keep),
    tracks/arcs/vias follow pads that all go to one net

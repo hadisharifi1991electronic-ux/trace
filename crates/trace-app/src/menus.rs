@@ -413,6 +413,10 @@ impl App {
     }
 
     fn project_menu(&mut self, ui: &mut egui::Ui, has: bool) {
+        if item(ui, true, "Multi-board…", "", "Boards that make one product: where each sits, which connectors mate; check the nets across them") {
+            let current = self.scene.as_ref().map(|s| s.path.clone());
+            self.multi.open_with(current.as_deref());
+        }
         if item(ui, !self.schem.is_empty(), "Schematic sheets", "S", "Annotate, check (ERC), wire and Update PCB are in the Navigator panel while a sheet shows") {
             self.go_schematic();
         }

@@ -455,6 +455,12 @@ USAGE:
                                                 ODB++, IPC-2581, BOM, pick and place, test points,
                                                 assembly drawing, STEP, DXF), each in its folder
     trace outjob --new <job.traceoutjob>        Write the default job to edit
+    trace multiboard --new <out.tracemb> <board> <board> [...]
+                                                A multi-board project: the boards, where each sits, and
+                                                the connectors that mate (guessed from matching nets)
+    trace multiboard <file.tracemb>             Check it: each mated pin pair's nets (a net meeting no
+                                                net is an error, names that differ a warning), then the
+                                                system nets joined through the connectors
     trace step <board> <out.step> [--vias] [--no-parts] [--no-models] [--min-hole 0.3]
                                                 STEP (AP214) model for mechanical CAD: the board solid with its
                                                 cut-outs and holes (vias with --vias, mm), parts as their
@@ -892,6 +898,8 @@ pub fn main() -> ExitCode {
                 .map_err(Into::into)
         }
         ["outjob", file, rest @ ..] => outjob_cmd(file, rest),
+        ["multiboard", "--new", out, boards @ ..] => multiboard_new(out, boards),
+        ["multiboard", file] => multiboard_cmd(file),
         ["fabdrawing", file, out] => fab_drawing(file, out, trace_export::Paper::A3),
         ["fabdrawing", file, out, "--a4"] => fab_drawing(file, out, trace_export::Paper::A4),
         ["symbols", file] => symbols(file, None),
@@ -7306,6 +7314,131 @@ fn outjob_cmd(file: &str, rest: &[&str]) -> Res {
         }
     }
     println!("{}", run.summary());
+    Ok(())
+}
+
+/// The boards of a multi-board project, read from beside it.
+fn mb_boards(
+    mb: &trace_core::multiboard::MultiBoard,
+    dir: &Path,
+) -> Vec<Option<trace_core::Board>> {
+    mb.modules
+        .iter()
+        .map(|m| {
+            let p = dir.join(&m.path);
+            match board(&p.to_string_lossy()) {
+                Ok(b) => Some(b),
+                Err(e) => {
+                    eprintln!("{}: {e}", p.display());
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
+/// A new multi-board project from boards, with the links guessed.
+fn multiboard_new(out: &str, files: &[&str]) -> Res {
+    use trace_core::multiboard::{guess_links, Module, MultiBoard};
+    if files.len() < 2 {
+        return Err("usage: trace multiboard --new <out.tracemb> <board> <board> [...]".into());
+    }
+    let dir = Path::new(out).parent().unwrap_or(Path::new("."));
+    let modules: Vec<Module> = files
+        .iter()
+        .map(|f| {
+            let p = Path::new(f);
+            let rel = pathdiff(p, dir);
+            Module {
+                name: p
+                    .file_stem()
+                    .map_or("board".into(), |s| s.to_string_lossy().into_owned()),
+                path: rel,
+                at: [0.0; 3],
+                rotation_deg: 0.0,
+                flipped: false,
+            }
+        })
+        .collect();
+    let mut modules = modules;
+    for i in 1..modules.len() {
+        let base = modules[i].name.clone();
+        let mut k = 2;
+        while modules[..i].iter().any(|m| m.name == modules[i].name) {
+            modules[i].name = format!("{base}_{k}");
+            k += 1;
+        }
+    }
+    let mut mb = MultiBoard {
+        name: Path::new(out)
+            .file_stem()
+            .map_or("System".into(), |s| s.to_string_lossy().into_owned()),
+        modules,
+        links: Vec::new(),
+    };
+    let loaded = mb_boards(&mb, dir);
+    let refs: Vec<Option<&trace_core::Board>> = loaded.iter().map(|b| b.as_ref()).collect();
+    mb.links = guess_links(&refs);
+    std::fs::write(out, mb.to_json())?;
+    println!(
+        "Wrote {out}: {} boards, {} links guessed",
+        mb.modules.len(),
+        mb.links.len()
+    );
+    for l in &mb.links {
+        println!(
+            "  {}:{} <-> {}:{} ({})",
+            mb.modules[l.a.0].name,
+            l.a.1,
+            mb.modules[l.b.0].name,
+            l.b.1,
+            l.pins.label()
+        );
+    }
+    Ok(())
+}
+
+/// A path relative to `dir` when it is under it, else as given.
+fn pathdiff(p: &Path, dir: &Path) -> String {
+    let abs = |x: &Path| std::fs::canonicalize(x).unwrap_or_else(|_| x.to_path_buf());
+    let (p2, d2) = (abs(p), abs(dir));
+    p2.strip_prefix(&d2)
+        .map(|r| r.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| p.to_string_lossy().into_owned())
+}
+
+/// Checks a multi-board project and lists its system nets.
+fn multiboard_cmd(file: &str) -> Res {
+    use trace_core::multiboard::MultiBoard;
+    let mb = MultiBoard::from_json(&std::fs::read_to_string(file)?)?;
+    let dir = Path::new(file).parent().unwrap_or(Path::new("."));
+    let loaded = mb_boards(&mb, dir);
+    let refs: Vec<Option<&trace_core::Board>> = loaded.iter().map(|b| b.as_ref()).collect();
+    println!(
+        "{}: {} boards, {} links",
+        mb.name,
+        mb.modules.len(),
+        mb.links.len()
+    );
+    let issues = mb.check(&refs);
+    for i in &issues {
+        println!(
+            "  {} {}",
+            if i.error { "error  " } else { "warning" },
+            i.text
+        );
+    }
+    let errors = issues.iter().filter(|i| i.error).count();
+    println!("{errors} errors, {} warnings", issues.len() - errors);
+    let nets = mb.system_nets(&refs);
+    println!("{} system nets across boards:", nets.len());
+    for n in &nets {
+        let v: Vec<String> = n.iter().map(|(m, x)| format!("{m}:{x}")).collect();
+        println!("  {}", v.join(" = "));
+    }
+    if errors > 0 {
+        return Err(format!("{errors} errors").into());
+    }
     Ok(())
 }
 

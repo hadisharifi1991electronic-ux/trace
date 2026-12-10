@@ -49,6 +49,7 @@ pub mod hier;
 pub mod ibis;
 pub mod impedance;
 pub mod lcparts;
+pub mod multiboard;
 pub mod nettie;
 pub mod openems;
 pub mod openems3d;

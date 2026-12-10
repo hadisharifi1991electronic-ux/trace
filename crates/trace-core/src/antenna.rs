@@ -1610,9 +1610,9 @@ impl Antenna {
     }
 
     /// FEM tuning: solves S11 over f ± 15%, finds the dip and scales the
-    /// resonant size by f_dip / f, and moves the feed (`match_feed`) for
-    /// 50 ohm there when the dip is shallower than -20 dB (not after the
-    /// last solve), up to `iters` times or until the dip is within 0.5% and that deep (or the kind
+    /// resonant size by f_dip / f; once the dip is on f, moves the feed
+    /// (`match_feed`, a limited step) for 50 ohm when it is shallower than
+    /// -20 dB (not after the last solve), up to `iters` times or until the dip is within 0.5% and that deep (or the kind
     /// has no feed to move). Gives each solve's (dimensions, dip GHz, dip
     /// dB).
     pub fn tune(
@@ -1648,18 +1648,37 @@ impl Antenna {
             if on_f && (db < -20.0 || !can_match) {
                 break;
             }
-            // Not after the last solve: nothing would check it, and a feed
-            // move can shift the resonance a lot (a slot's feed moved 14 to
-            // 11 mm took its dip from 2.40 to 2.80 GHz).
-            if db >= -20.0 && can_match && !last {
-                *self = probe;
-            }
-            // At the sweep's end the dip is outside it: step by its edge.
+            // One change a solve: the resonance first, then the feed (a
+            // feed move shifts the resonance too: a slot's feed moved 14
+            // to 11 mm took its dip from 2.40 to 2.80 GHz, a PIFA's 9.3 to
+            // 18.2 mm from 2.43 to 2.82). Never after the last solve,
+            // where nothing would check it; at most a quarter of the feed
+            // distance (and 1 mm) a step.
             if !on_f {
                 self.scale_resonant(fd / f_ghz);
+            } else if db >= -20.0 && can_match && !last {
+                if let Some(k) = self.feed_key() {
+                    let (Some(a), Some(b)) = (self.get(k), probe.get(k)) else {
+                        continue;
+                    };
+                    let step = (0.25 * a.abs()).max(1.0);
+                    self.set(k, r1(a + (b - a).clamp(-step, step)));
+                }
             }
         }
         Ok(out)
+    }
+
+    /// The dimension `match_feed` moves.
+    pub fn feed_key(&self) -> Option<&'static str> {
+        Some(match self {
+            Antenna::Stacked(a) if a.edge => "inset",
+            Antenna::Stacked(_) => "feed",
+            Antenna::Inset(_) => "inset",
+            Antenna::Slot(_) => "off",
+            Antenna::Pifa(_) => "fd",
+            _ => return None,
+        })
     }
 
     pub const KINDS: &'static [&'static str] = &[
@@ -1861,6 +1880,9 @@ mod tests {
         // Every key reads back what was set.
         for k in Antenna::KINDS {
             let mut a = Antenna::new(k, 2.45, 4.4, 0.02, 1.57).unwrap();
+            if let Some(f) = a.feed_key() {
+                assert!(a.keys().contains(&f), "{k} {f}");
+            }
             for key in a.keys() {
                 assert!(a.set(key, 1.0), "{k} {key}");
                 assert_eq!(a.get(key), Some(1.0), "{k} {key}");

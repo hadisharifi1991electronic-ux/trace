@@ -5,9 +5,11 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
-- Antenna tune=N no longer moves the feed after its last solve, where
-  nothing checks it: a slot's feed moved 14 to 11 mm there took the dip
-  from 2.40 to 2.80 GHz. A 2.45 GHz FR4 slot (FEM, 424k unknowns): ls
+- Antenna tune=N makes one change a solve: the resonant size until the
+  dip is on f, then the feed (at most a quarter of its distance a step,
+  never after the last solve). A feed move shifts the resonance too: a
+  slot's feed moved 14 to 11 mm took the dip from 2.40 to 2.80 GHz, a
+  PIFA's 9.3 to 18.2 mm from 2.43 to 2.82. A 2.45 GHz FR4 slot (FEM, 424k unknowns): ls
   55.4 mm, off 14, stub 20.4, dip 2.44 GHz -14.6 dB.
 - A multi-board STEP assembly writes each part model once for all its
   boards (it was once per board).

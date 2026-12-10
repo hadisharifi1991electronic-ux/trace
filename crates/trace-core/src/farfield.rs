@@ -203,7 +203,7 @@ impl FarField {
             for a in (0..360).step_by(30) {
                 let t = (a as f64).to_radians();
                 let (x, y) = (cx + r * t.sin(), cy - r * t.cos());
-                let lab = if a > 180 { a as i32 - 360 } else { a as i32 };
+                let lab = if a > 180 { a - 360 } else { a };
                 let _ = writeln!(
                     s,
                     "<line x1='{cx}' y1='{cy}' x2='{x:.1}' y2='{y:.1}' stroke='#e4e4e4'/><text x='{:.1}' y='{:.1}' text-anchor='middle' fill='#666'>{lab}°</text>",

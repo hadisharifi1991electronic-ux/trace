@@ -19,6 +19,7 @@ use trace_core::{Drawing, SavedSheet, SchFile, SchGeom, Sheet};
 
 mod erc;
 mod params;
+mod template;
 
 /// The one part, tag and wire a selection holds alone, for the side panel.
 fn singles(sel: &SchSel) -> (Option<usize>, Option<usize>, Option<usize>) {
@@ -356,6 +357,8 @@ pub struct Schematics {
     erc: erc::ErcState,
     /// The Parameter Manager window.
     params: params::ParamState,
+    /// The Sheet Template window.
+    tpl: template::TplState,
     /// How the sheets' nets join (the project's net identifier scope).
     pub scope: Scope,
     /// Designators renamed on the sheets: now -> as on the board.
@@ -2164,6 +2167,13 @@ impl Schematics {
                 self.open_params();
             }
             if ui
+                .button("Template…")
+                .on_hover_text("Sheet template: paper, border zones and title block fields, for this sheet or all of them")
+                .clicked()
+            {
+                self.open_template();
+            }
+            if ui
                 .button("Check (ERC)")
                 .on_hover_text("Electrical rule check: unconnected pins, one-pin nets, outputs driving each other, undriven inputs, duplicate designators, nets with two names, loose wire ends")
                 .clicked()
@@ -2588,6 +2598,7 @@ impl Schematics {
             Place,
             Annotate,
             Params,
+            Template,
             Erc,
         }
         let mut b: Option<B> = None;
@@ -2738,6 +2749,7 @@ impl Schematics {
                                 mi(ui, b, true, "Check (ERC)", B::Erc);
                                 mi(ui, b, true, "Annotate…", B::Annotate);
                                 mi(ui, b, true, "Parameter Manager…", B::Params);
+                                mi(ui, b, true, "Sheet Template…", B::Template);
                             }) {
                                 *b = Some(B::Erc);
                             }
@@ -2768,6 +2780,7 @@ impl Schematics {
             Some(B::Place) => self.libs.open = true,
             Some(B::Annotate) => self.erc.annotate_open = true,
             Some(B::Params) => self.open_params(),
+            Some(B::Template) => self.open_template(),
             Some(B::Erc) => self.run_erc(),
             None => {}
         }
@@ -4480,6 +4493,7 @@ impl Schematics {
         self.erc_window(ui.ctx());
         self.annotate_window(ui.ctx());
         self.params_window(ui.ctx());
+        self.template_window(ui.ctx());
         pick
     }
 }

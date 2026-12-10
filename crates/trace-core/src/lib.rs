@@ -81,6 +81,7 @@ pub mod sch_tidy;
 pub mod schematic;
 pub mod select;
 pub mod shape;
+pub mod sheet_template;
 pub mod sim;
 pub mod smith;
 pub mod snippet;

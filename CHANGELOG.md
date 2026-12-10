@@ -12,6 +12,14 @@ is moved to the Recycle Bin.
   the text or the whole text); changes show in orange until Apply writes
   them as one undo step. Update PCB then takes values and footprints to
   the board.
+- **Sheet templates** (schematic: Template… button, Active Bar's Validate
+  menu): paper (A4-A2, A-D, or each sheet's own; never smaller than what
+  is drawn), a border with zone numbers and letters, and the title block
+  fields (project, number, rev, drawn by, engineer, date, company; the
+  sheet title, file, size and "Sheet n of N" filled in per sheet), put on
+  this sheet or every open sheet as one undo step, saved to and read from
+  a .tracetpl file. Applying again replaces the last template's border
+  marks and title block; parts and wires never move.
 
 ## 0.121.0 (2026-12-10)
 

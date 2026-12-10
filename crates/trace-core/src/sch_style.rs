@@ -11,7 +11,7 @@ pub const TITLE_RED: Rgb = [160, 0, 0];
 pub const TITLE_SIZE: f64 = 280.0;
 pub const HEADING_SIZE: f64 = 160.0;
 const NAVY: Rgb = [0, 0, 128];
-const FRAME: Rgb = [128, 0, 0];
+pub(crate) const FRAME: Rgb = [128, 0, 0];
 
 pub fn text(at: Pt, s: &str, size: f64, color: Rgb, bold: bool, just: u8) -> SchText {
     SchText {
@@ -28,7 +28,7 @@ pub fn text(at: Pt, s: &str, size: f64, color: Rgb, bold: bool, just: u8) -> Sch
     }
 }
 
-fn shape(geom: SchGeom, width: f64, stroke: Option<Rgb>, fill: Option<Rgb>) -> SchShape {
+pub(crate) fn shape(geom: SchGeom, width: f64, stroke: Option<Rgb>, fill: Option<Rgb>) -> SchShape {
     SchShape {
         geom,
         width,
@@ -42,14 +42,14 @@ fn shape(geom: SchGeom, width: f64, stroke: Option<Rgb>, fill: Option<Rgb>) -> S
 }
 
 /// Free texts: not a part's, not a net label's or port's.
-fn free_texts(d: &Drawing) -> Vec<usize> {
+pub(crate) fn free_texts(d: &Drawing) -> Vec<usize> {
     let tagged: Vec<u32> = d.tags.iter().filter_map(|g| g.graphic).collect();
     (0..d.texts.len())
         .filter(|&i| d.texts[i].part.is_none() && !tagged.contains(&(i as u32)))
         .collect()
 }
 
-fn is_free(s: &SchShape) -> bool {
+pub(crate) fn is_free(s: &SchShape) -> bool {
     s.part.is_none() && s.wire.is_none() && s.tag.is_none()
 }
 
@@ -120,7 +120,7 @@ pub fn title_of(d: &Drawing) -> Option<String> {
         .map(|t| t.text.clone())
 }
 
-fn remove_text(d: &mut Drawing, i: usize) {
+pub(crate) fn remove_text(d: &mut Drawing, i: usize) {
     d.texts.remove(i);
     let i = i as u32;
     for g in d.tags.iter_mut() {

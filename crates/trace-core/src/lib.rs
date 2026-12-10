@@ -85,6 +85,7 @@ pub mod sheet_template;
 pub mod sim;
 pub mod smith;
 pub mod snippet;
+pub mod spice;
 pub mod stackfile;
 pub mod stitch;
 pub mod swap;

@@ -382,6 +382,12 @@ USAGE:
                                                 The sheets' nets: one line per net, its name and its pins
                                                 (part.pin); --net or --part keep the nets with that name or part;
                                                 a .NET file (or --protel) is Protel/Altium: parts, then nets
+    trace spice <sheets|project|tracesch> <out.cir> [op | tran STEP STOP | ac N START STOP] [--run [v(node) ...]]
+                                                The sheets as a SPICE deck: R, C, L (4k7, 1R5, 100nF read right),
+                                                D (pins A, K), V and I sources (value DC 5, AC 1, PULSE(...)), any
+                                                part whose description starts SPICE: (its own line, {1} for pin 1's
+                                                node, {D} its designator); GND nets are node 0. --run solves it in
+                                                ngspice (PATH or TRACE_NGSPICE) and writes out.csv (AC in dB, deg)
     trace hierarchy <project.PrjPcb|sch.tracesch> [--scope S]
                                                 Sheet tree, and how the sheets' nets join (the project's
                                                 net identifier scope unless --scope says)
@@ -876,6 +882,7 @@ pub fn main() -> ExitCode {
         ["testpoints", file, rest @ ..] => testpoints_cmd(file, rest),
         ["erc", file, rest @ ..] => erc_cmd(file, rest),
         ["netlist", file, rest @ ..] => netlist_cmd(file, rest),
+        ["spice", file, out, rest @ ..] => spice_cmd(file, out, rest),
         ["hierarchy", file, rest @ ..] => hierarchy_cmd(file, rest),
         ["swap", file, part, a, b, out] => swap_cmd(file, part, a, b, out),
         ["annotate", file, out, rest @ ..] => annotate_cmd(file, out, rest),
@@ -8629,6 +8636,142 @@ fn netlist_cmd(file: &str, rest: &[&str]) -> Res {
             println!("{nets} nets to {o}");
         }
         None => print!("{text}"),
+    }
+    Ok(())
+}
+
+/// `trace spice <sheets> <out.cir> [op | tran STEP STOP | ac N START STOP]
+/// [--run [v(node)...]]`: the sheets as a SPICE deck; with --run, solved
+/// in ngspice and the vectors written beside it as CSV.
+fn spice_cmd(file: &str, out: &str, rest: &[&str]) -> Res {
+    use trace_core::spice::{self, Analysis};
+    let (given, rest) = take_scope(rest)?;
+    let num = |s: Option<&&str>, what: &str| -> Result<f64, String> {
+        let s = s.ok_or(format!("spice: give {what}"))?;
+        spice::number(s).ok_or(format!("spice: {what} {s:?} is not a number"))
+    };
+    let (analysis, used) = match rest.first().copied() {
+        None | Some("--run") => (Analysis::Op, 0),
+        Some("op") => (Analysis::Op, 1),
+        Some("tran") => (
+            Analysis::Tran {
+                step: num(rest.get(1), "the time step")?,
+                stop: num(rest.get(2), "the stop time")?,
+            },
+            3,
+        ),
+        Some("ac") => (
+            Analysis::Ac {
+                per_decade: rest
+                    .get(1)
+                    .and_then(|s| s.parse().ok())
+                    .ok_or("spice: ac needs points a decade")?,
+                start: num(rest.get(2), "the start frequency")?,
+                stop: num(rest.get(3), "the stop frequency")?,
+            },
+            4,
+        ),
+        Some(o) => return Err(format!("spice: unknown analysis {o} (op, tran, ac)").into()),
+    };
+    let rest = &rest[used..];
+    let run = rest.first() == Some(&"--run");
+    let want: Vec<&str> = if run { rest[1..].to_vec() } else { Vec::new() };
+    let (sheets, saved) = sheets_of(file)?;
+    let scope = scope_of(file, &saved, given)?;
+    let refs: Vec<&trace_core::Sheet> = sheets.iter().map(|s| &s.1).collect();
+    let names: Vec<&str> = sheets.iter().map(|s| s.0.as_str()).collect();
+    let title = std::path::Path::new(file)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let d = spice::deck(&title, &refs, Some(&names), scope, &analysis, None);
+    std::fs::write(out, &d.text)?;
+    println!(
+        "{out}: {} elements, {} nodes; {} parts left out",
+        d.elements,
+        d.nodes.len(),
+        d.skipped.len()
+    );
+    for (p, why) in d.skipped.iter().take(20) {
+        println!("  {p}: {why}");
+    }
+    if d.skipped.len() > 20 {
+        println!("  … and {} more", d.skipped.len() - 20);
+    }
+    if !run {
+        return Ok(());
+    }
+    let exe = spice::find_ngspice().ok_or(
+        "ngspice not found: install it (ngspice.sourceforge.io) or set TRACE_NGSPICE to its path",
+    )?;
+    let dir = std::env::temp_dir().join(format!("trace_spice_{}", std::process::id()));
+    let raw = dir.join("out.raw");
+    let d = spice::deck(&title, &refs, Some(&names), scope, &analysis, Some(&raw));
+    let (r, _log) = spice::run(&exe, &d.text, &dir)?;
+    let _ = std::fs::remove_dir_all(&dir);
+    let pick: Vec<usize> = if want.is_empty() {
+        (0..r.names.len()).collect()
+    } else {
+        let mut v = vec![0];
+        for w in &want {
+            let i = r
+                .names
+                .iter()
+                .position(|n| n.eq_ignore_ascii_case(w))
+                .ok_or(format!(
+                    "spice: no vector {w} (have {})",
+                    r.names.join(", ")
+                ))?;
+            v.push(i);
+        }
+        v
+    };
+    let csv = std::path::Path::new(out).with_extension("csv");
+    let mut t = String::new();
+    let head: Vec<String> = pick
+        .iter()
+        .flat_map(|&i| {
+            let n = &r.names[i];
+            if r.complex && i > 0 {
+                vec![format!("{n} dB"), format!("{n} deg")]
+            } else {
+                vec![n.clone()]
+            }
+        })
+        .collect();
+    t += &head.join(",");
+    t.push('\n');
+    let npts = r.values.first().map_or(0, |v| v.len());
+    for k in 0..npts {
+        let row: Vec<String> = pick
+            .iter()
+            .flat_map(|&i| {
+                let c = r.values[i][k];
+                if r.complex && i > 0 {
+                    vec![
+                        format!("{:.4}", 20.0 * c[0].hypot(c[1]).max(1e-30).log10()),
+                        format!("{:.3}", c[1].atan2(c[0]).to_degrees()),
+                    ]
+                } else {
+                    vec![format!("{:e}", c[0])]
+                }
+            })
+            .collect();
+        t += &row.join(",");
+        t.push('\n');
+    }
+    std::fs::write(&csv, &t)?;
+    println!(
+        "{}: {} ({} points, {} vectors)",
+        csv.display(),
+        r.plot,
+        npts,
+        pick.len()
+    );
+    if npts == 1 {
+        for &i in &pick {
+            println!("  {} = {:e}", r.names[i], r.values[i][0][0]);
+        }
     }
     Ok(())
 }

@@ -124,7 +124,7 @@ impl Default for AntennaWindow {
             tand: 0.02,
             h: 1.6,
             ant: Antenna::new(Antenna::KINDS[0], f, 4.4, 0.02, 1.6).expect("kind"),
-            dof: 350_000,
+            dof: trace_core::fem3d::unknowns_for_memory(350_000),
             order: 2,
             tune: 0,
             run: None,
@@ -450,7 +450,7 @@ impl AntennaWindow {
                     .prefix("up to ")
                     .suffix(" unknowns"),
             )
-            .on_hover_text("Mesh limit of the 3D FEM: about 10 kB of memory each");
+            .on_hover_text("Mesh limit of the 3D FEM: about 6.5 kB of memory each at the peak; the default fits the memory free when Trace started");
             egui::ComboBox::from_id_salt("ant_order")
                 .selected_text(if self.order == 1 {
                     "order 1"

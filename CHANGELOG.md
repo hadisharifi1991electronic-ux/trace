@@ -5,6 +5,10 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **3D FEM unknowns from the free memory**: the Antenna and 3D model
+  windows start at as many unknowns as 85% of the memory free when Trace
+  starts can hold (about 6.5 kB each at the peak), 150k-650k: about 390k
+  with 3 GB free, up from a fixed 350k and 200k.
 - **PML in the exports**: an openEMS export of a model with PML walls (the
   antennas' default) ends its grid where Trace's air ends and puts
   openEMS's 8 PML cells outside it; before, they sat inside the box and

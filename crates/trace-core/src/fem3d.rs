@@ -107,6 +107,75 @@ fn rss_mb() -> u64 {
         .map_or(0, |kb| kb / 1024)
 }
 
+/// Free physical memory in bytes (Linux MemAvailable, Windows
+/// GlobalMemoryStatusEx), if known.
+pub fn free_memory() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct MemoryStatusEx {
+            length: u32,
+            load: u32,
+            total_phys: u64,
+            avail_phys: u64,
+            total_page: u64,
+            avail_page: u64,
+            total_virtual: u64,
+            avail_virtual: u64,
+            avail_extended: u64,
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GlobalMemoryStatusEx(m: *mut MemoryStatusEx) -> i32;
+        }
+        let mut m = MemoryStatusEx {
+            length: std::mem::size_of::<MemoryStatusEx>() as u32,
+            load: 0,
+            total_phys: 0,
+            avail_phys: 0,
+            total_page: 0,
+            avail_page: 0,
+            total_virtual: 0,
+            avail_virtual: 0,
+            avail_extended: 0,
+        };
+        // SAFETY: `m` is a MEMORYSTATUSEX with its length set, as the call
+        // requires; it only writes into it.
+        let ok = unsafe { GlobalMemoryStatusEx(&mut m) };
+        (ok != 0).then_some(m.avail_phys)
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::read_to_string("/proc/meminfo").ok().and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("MemAvailable:"))
+                .and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
+                .map(|kb| kb * 1024)
+        })
+    }
+}
+
+/// Bytes a solve needs per unknown at its peak (order 2, p-multigrid:
+/// patch5 at 609k unknowns peaked at 3.9 GB, patch245 at 603k 3.2 GB).
+pub const BYTES_PER_UNKNOWN: f64 = 6_500.0;
+
+/// A default unknowns cap for the memory free now: 85% of it at
+/// `BYTES_PER_UNKNOWN`, between 150k and 650k (`fallback` when the free
+/// memory is unknown).
+pub fn unknowns_for_memory(fallback: usize) -> usize {
+    match free_memory() {
+        Some(b) => unknowns_for_bytes(b),
+        None => fallback,
+    }
+}
+
+/// The unknowns cap `unknowns_for_memory` gives for `bytes` free, rounded
+/// down to 10k.
+pub fn unknowns_for_bytes(bytes: u64) -> usize {
+    let n = (0.85 * bytes as f64 / BYTES_PER_UNKNOWN) as usize;
+    (n / 10_000 * 10_000).clamp(150_000, 650_000)
+}
+
 /// Above this many unknowns the iterative solver is used.
 const ITER_MIN: usize = 150_000;
 /// For order 2 (p-multigrid, which factors only the order-1 block) the
@@ -7373,6 +7442,15 @@ pub fn via(stackup: &crate::Stackup, setup: &crate::fdtd::ViaSetup) -> Result<Mo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unknowns_follow_free_memory() {
+        // Hadi's PC after a restart: about 3 GB free.
+        assert_eq!(unknowns_for_bytes(3_000_000_000), 390_000);
+        assert_eq!(unknowns_for_bytes(500_000_000), 150_000);
+        assert_eq!(unknowns_for_bytes(16_000_000_000), 650_000);
+        assert!(free_memory().is_some());
+    }
 
     #[test]
     fn refine_keeps_mesh_conforming() {

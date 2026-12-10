@@ -80,7 +80,7 @@ impl Default for Model3dWindow {
             phase: 0.0,
             f_ghz: 6.0,
             port: 0,
-            dof: 200_000,
+            dof: trace_core::fem3d::unknowns_for_memory(200_000),
             order: 2,
             run: None,
             note: None,
@@ -315,7 +315,7 @@ impl Model3dWindow {
                     .prefix("up to ")
                     .suffix(" unknowns"),
             )
-            .on_hover_text("Mesh limit of the 3D FEM solve: more is finer and slower, and takes more memory (about 10 kB each)");
+            .on_hover_text("Mesh limit of the 3D FEM solve: more is finer and slower, and takes more memory (about 6.5 kB each at the peak; the default fits the memory free when Trace started)");
             let busy = self.run.is_some();
             if ui
                 .add_enabled(!busy, egui::Button::new("Solve fields (3D FEM)"))

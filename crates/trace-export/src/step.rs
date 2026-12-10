@@ -474,6 +474,9 @@ struct Ctx {
     geo: usize,
     prod: usize,
     pdef: usize,
+    /// Part models written so far, by a hash of their STEP bytes: one
+    /// product for each, shared by every board in the file.
+    models: std::cell::RefCell<std::collections::HashMap<(usize, u64), (usize, usize, usize)>>,
 }
 
 /// A product with one solid: returns (product definition, shape
@@ -591,7 +594,13 @@ fn own_bodies(
         .enumerate()
         .map(|(i, m)| *same.entry(&m.step[..]).or_insert(i as u32))
         .collect();
-    let mut written: std::collections::HashMap<u32, (usize, usize, usize)> = Default::default();
+    let key = |id: u32| {
+        use std::hash::{Hash, Hasher};
+        let b = g.models.get(id as usize).map_or(&[][..], |m| &m.step[..]);
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        b.hash(&mut h);
+        (b.len(), h.finish())
+    };
     let mut count: std::collections::HashMap<usize, usize> = Default::default();
     for body in &g.bodies {
         let Some(ci) = body.component.map(|c| c as usize) else {
@@ -646,8 +655,9 @@ fn own_bodies(
         let Some(Some(m)) = models.get(id as usize) else {
             continue;
         };
-        let p = match written.get(&id) {
-            Some(&p) => p,
+        let known = cx.models.borrow().get(&key(id)).copied();
+        let p = match known {
+            Some(p) => p,
             None => {
                 let mname = g
                     .models
@@ -664,7 +674,7 @@ fn own_bodies(
                     continue;
                 }
                 let p = faceted_product(w, cx, &mname, &solids);
-                written.insert(id, p);
+                cx.models.borrow_mut().insert(key(id), p);
                 p
             }
         };
@@ -934,7 +944,12 @@ fn begin() -> (W, Ctx) {
     let geo = w.add(format!(
         "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{unc}))GLOBAL_UNIT_ASSIGNED_CONTEXT((#{mm},#{rad},#{sr}))REPRESENTATION_CONTEXT('Context #1','3D Context with UNIT and UNCERTAINTY'))"
     ));
-    let cx = Ctx { geo, prod, pdef };
+    let cx = Ctx {
+        geo,
+        prod,
+        pdef,
+        models: Default::default(),
+    };
     (w, cx)
 }
 
@@ -1446,6 +1461,21 @@ mod tests {
         };
         let (_, r) = to_step_with(&b, "test", &o, &[Some(m)]).unwrap();
         assert_eq!(r.modelled, 0);
+        // Two boards with the same model: it is written once in the file.
+        let ms = [Some(m)];
+        let one = |name| Placed {
+            board: &b,
+            name,
+            at: [0.0; 3],
+            rotation_deg: 0.0,
+            flipped: false,
+            models: &ms,
+        };
+        let (s, r) =
+            to_step_assembly("Sys", &[one("A"), one("B")], &StepOptions::default()).unwrap();
+        assert!(r.iter().all(|r| r.as_ref().is_ok_and(|r| r.modelled == 3)));
+        assert_eq!(s.matches("PRODUCT('tetra'").count(), 1);
+        assert_eq!(s.matches("FACETED_BREP('").count(), 1);
     }
 
     #[test]

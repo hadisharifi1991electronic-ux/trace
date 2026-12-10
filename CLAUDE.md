@@ -270,8 +270,8 @@ positional re-annotate, Update Schematic from PCB), pin swap groups
 unions (`union.rs`, `Board.unions`) and snippets (`snippet.rs`,
 `.tracesnip`); multi-board projects (`multiboard.rs`, `.tracemb`,
 `trace multiboard`, STEP assembly via `step::to_step_assembly`). Union and Output Job
-changes are undoable (`Edit::Unions`, `Edit::OutputJob`). Not yet: models
-shared across boards are written once per board.
+changes are undoable (`Edit::Unions`, `Edit::OutputJob`); a multi-board
+STEP writes each model once for all boards (`Ctx.models`).
 1. (Done 2026-12-03, except footprint changes.) Update PCB: parts off
    the sheets come off the board (`Sources.keep_removed` to keep),
    tracks/arcs/vias follow pads that all go to one net

@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- A multi-board STEP assembly writes each part model once for all its
+  boards (it was once per board).
 - Making or breaking a union, saving the Output Job and the unions'
   renames in Re-annotate by position can be undone (Ctrl+Z).
 - `trace fem antenna` help lists the pifa, slot and vivaldi kinds, the

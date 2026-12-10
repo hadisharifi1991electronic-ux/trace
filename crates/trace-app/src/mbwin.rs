@@ -65,6 +65,60 @@ impl MbWindow {
         self.boards.iter().map(|b| b.as_ref()).collect()
     }
 
+    /// The assembly as STEP: each board read, its models meshed.
+    fn write_step(&self, out: &Path) -> Result<String, String> {
+        let meshed: Vec<Vec<Option<trace_step::Mesh>>> = self
+            .boards
+            .iter()
+            .map(|b| match b {
+                Some(b) if !b.geometry.models.is_empty() => {
+                    trace_step::mesh_all(b.geometry.models.iter().map(|m| m.step.clone()).collect())
+                }
+                _ => Vec::new(),
+            })
+            .collect();
+        let refs: Vec<Vec<Option<trace_export::PartModel>>> = meshed
+            .iter()
+            .map(|v| {
+                v.iter()
+                    .map(|m| {
+                        m.as_ref().map(|m| trace_export::PartModel {
+                            positions: &m.positions,
+                            indices: &m.indices,
+                            colors: &m.colors,
+                        })
+                    })
+                    .collect()
+            })
+            .collect();
+        let placed: Vec<trace_export::Placed> = self
+            .mb
+            .modules
+            .iter()
+            .zip(&self.boards)
+            .zip(&refs)
+            .filter_map(|((m, b), r)| {
+                b.as_ref().map(|b| trace_export::Placed {
+                    board: b,
+                    name: &m.name,
+                    at: m.at,
+                    rotation_deg: m.rotation_deg,
+                    flipped: m.flipped,
+                    models: r,
+                })
+            })
+            .collect();
+        let (text, reps) =
+            trace_export::to_step_assembly(&self.mb.name, &placed, &Default::default())?;
+        std::fs::write(out, &text).map_err(|e| e.to_string())?;
+        let ok = reps.iter().filter(|r| r.is_ok()).count();
+        Ok(format!(
+            "Wrote {} ({ok} boards, {} KB)",
+            out.display(),
+            text.len().div_ceil(1024)
+        ))
+    }
+
     /// Opens the window on the board in hand, as a project of its own
     /// until boards are added.
     pub fn open_with(&mut self, current: Option<&Path>) {
@@ -321,6 +375,24 @@ impl MbWindow {
                     let nets = self.mb.system_nets(&refs);
                     self.issues = Some(issues);
                     self.nets = nets;
+                }
+                if ui
+                    .button("STEP assembly…")
+                    .on_hover_text(
+                        "Every board where it sits, with the parts' 3D models, as one STEP file",
+                    )
+                    .clicked()
+                {
+                    if let Some(p) = rfd::FileDialog::new()
+                        .add_filter("STEP", &["step", "stp"])
+                        .set_file_name(format!("{}.step", self.mb.name))
+                        .save_file()
+                    {
+                        self.note = Some(match self.write_step(&p) {
+                            Ok(m) => (m, false),
+                            Err(e) => (e, true),
+                        });
+                    }
                 }
                 if let Some(issues) = &self.issues {
                     let errors = issues.iter().filter(|i| i.error).count();

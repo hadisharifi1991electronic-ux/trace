@@ -461,6 +461,9 @@ USAGE:
     trace multiboard <file.tracemb>             Check it: each mated pin pair's nets (a net meeting no
                                                 net is an error, names that differ a warning), then the
                                                 system nets joined through the connectors
+    trace multiboard <file.tracemb> step <out.step> [--no-models] [--vias]
+                                                The whole product as one STEP assembly, each board where
+                                                its module sits
     trace step <board> <out.step> [--vias] [--no-parts] [--no-models] [--min-hole 0.3]
                                                 STEP (AP214) model for mechanical CAD: the board solid with its
                                                 cut-outs and holes (vias with --vias, mm), parts as their
@@ -900,6 +903,7 @@ pub fn main() -> ExitCode {
         ["outjob", file, rest @ ..] => outjob_cmd(file, rest),
         ["multiboard", "--new", out, boards @ ..] => multiboard_new(out, boards),
         ["multiboard", file] => multiboard_cmd(file),
+        ["multiboard", file, "step", out, rest @ ..] => multiboard_step(file, out, rest),
         ["fabdrawing", file, out] => fab_drawing(file, out, trace_export::Paper::A3),
         ["fabdrawing", file, out, "--a4"] => fab_drawing(file, out, trace_export::Paper::A4),
         ["symbols", file] => symbols(file, None),
@@ -7405,6 +7409,69 @@ fn pathdiff(p: &Path, dir: &Path) -> String {
     p2.strip_prefix(&d2)
         .map(|r| r.to_string_lossy().replace('\\', "/"))
         .unwrap_or_else(|_| p.to_string_lossy().into_owned())
+}
+
+/// A multi-board project as one STEP assembly.
+fn multiboard_step(file: &str, out: &str, rest: &[&str]) -> Res {
+    use trace_core::multiboard::MultiBoard;
+    let mut opt = trace_export::StepOptions::default();
+    for r in rest {
+        match *r {
+            "--no-models" => opt.models = false,
+            "--vias" => opt.vias = true,
+            o => return Err(format!("unknown option {o}").into()),
+        }
+    }
+    let mb = MultiBoard::from_json(&std::fs::read_to_string(file)?)?;
+    let dir = Path::new(file).parent().unwrap_or(Path::new("."));
+    let loaded = mb_boards(&mb, dir);
+    let meshed: Vec<Vec<Option<trace_step::Mesh>>> = loaded
+        .iter()
+        .map(|b| match b {
+            Some(b) if opt.models && !b.geometry.models.is_empty() => meshes(b),
+            _ => Vec::new(),
+        })
+        .collect();
+    let refs: Vec<Vec<Option<trace_export::PartModel>>> = meshed
+        .iter()
+        .map(|v| {
+            v.iter()
+                .map(|m| {
+                    m.as_ref().map(|m| trace_export::PartModel {
+                        positions: &m.positions,
+                        indices: &m.indices,
+                        colors: &m.colors,
+                    })
+                })
+                .collect()
+        })
+        .collect();
+    let placed: Vec<trace_export::Placed> = mb
+        .modules
+        .iter()
+        .zip(&loaded)
+        .zip(&refs)
+        .filter_map(|((m, b), r)| {
+            b.as_ref().map(|b| trace_export::Placed {
+                board: b,
+                name: &m.name,
+                at: m.at,
+                rotation_deg: m.rotation_deg,
+                flipped: m.flipped,
+                models: r,
+            })
+        })
+        .collect();
+    let (text, reps) = trace_export::to_step_assembly(&mb.name, &placed, &opt)?;
+    std::fs::write(out, &text)?;
+    println!("Wrote {out}: {} KB", text.len().div_ceil(1024));
+    for (p, r) in placed.iter().zip(&reps) {
+        match r {
+            Ok(r) => println!("  {}: {} parts, {} holes", p.name, r.parts, r.holes),
+            Err(e) => println!("  {}: left out ({e})", p.name),
+        }
+    }
+    Ok(())
 }
 
 /// Checks a multi-board project and lists its system nets.

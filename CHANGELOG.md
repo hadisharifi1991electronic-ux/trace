@@ -11,7 +11,9 @@ is moved to the Recycle Bin.
   mate (1 to 1, 1 to N, or rows swapped; cables), links guessed from
   matching net names, a check of every mated pin pair (a net meeting no
   net is an error, names that differ a warning; +3V3 and 3V3 are one)
-  and the system nets joined through the connectors.
+  and the system nets joined through the connectors. The whole product
+  as one STEP assembly (`trace multiboard <file> step <out.step>`, the
+  window's STEP assembly…), each board where its module sits.
 - **Unions**: Edit > Make union ties the selected parts together;
   pressing any of them drags the whole union with the copper between its
   parts (tracks, arcs and vias of their nets within their extent). Break

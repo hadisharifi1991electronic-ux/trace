@@ -29,5 +29,7 @@ pub use kicad::to_kicad;
 pub use odb::{odb_files, odb_tgz, to_odb};
 pub use outjob::{run_job, write_job, JobFile, JobLine, JobRun};
 pub use schpdf::sheets_pdf;
-pub use step::{to_step, to_step_with, PartModel, StepOptions, StepReport};
+pub use step::{
+    to_step, to_step_assembly, to_step_with, PartModel, Placed, StepOptions, StepReport,
+};
 pub use svg::sheet_svg;

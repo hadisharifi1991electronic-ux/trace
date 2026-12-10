@@ -859,6 +859,125 @@ pub fn to_step_with(
     opt: &StepOptions,
     models: &[Option<PartModel>],
 ) -> Result<(String, StepReport), String> {
+    let (mut w, cx) = begin();
+    let mut styled = Vec::new();
+    let (_, rep) = board_into(&mut w, &cx, board, name, opt, models, &mut styled)?;
+    Ok((finish(w, &cx, &styled, name), rep))
+}
+
+/// One board in a STEP assembly: where its origin sits (mm), turned about
+/// z (degrees), then turned over about x when `flipped`.
+pub struct Placed<'a> {
+    pub board: &'a Board,
+    pub name: &'a str,
+    pub at: [f64; 3],
+    pub rotation_deg: f64,
+    pub flipped: bool,
+    pub models: &'a [Option<PartModel<'a>>],
+}
+
+/// Several boards as one AP214 assembly (a multi-board product): each
+/// board a sub-assembly placed where it sits. A board that cannot be
+/// written (no outline) is left out and its report says why.
+pub fn to_step_assembly(
+    name: &str,
+    boards: &[Placed],
+    opt: &StepOptions,
+) -> Result<(String, Vec<Result<StepReport, String>>), String> {
+    let (mut w, cx) = begin();
+    let mut styled = Vec::new();
+    let top = product(&mut w, &cx, name, None);
+    let mut reports = Vec::new();
+    let mut k = 0;
+    for b in boards {
+        match board_into(&mut w, &cx, b.board, b.name, opt, b.models, &mut styled) {
+            Ok((p, r)) => {
+                let flip = if b.flipped { -1.0 } else { 1.0 };
+                let (s, c) = b.rotation_deg.to_radians().sin_cos();
+                // Columns of Rz * diag(1, flip, flip).
+                let x = [c, s, 0.0];
+                let z = [0.0, 0.0, flip];
+                let to = w.axis(b.at, z, x);
+                k += 1;
+                place_at(&mut w, 100_000 + k, top, p, b.name, to);
+                reports.push(Ok(r));
+            }
+            Err(e) => reports.push(Err(e)),
+        }
+    }
+    if k == 0 {
+        return Err("no board could be written".into());
+    }
+    Ok((finish(w, &cx, &styled, name), reports))
+}
+
+/// A new file: its contexts and units.
+fn begin() -> (W, Ctx) {
+    let mut w = W {
+        out: String::new(),
+        n: 0,
+    };
+    let app = w.add("APPLICATION_CONTEXT('core data for automotive mechanical design processes')");
+    w.add(format!(
+        "APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#{app})"
+    ));
+    let prod = w.add(format!("PRODUCT_CONTEXT('',#{app},'mechanical')"));
+    let pdef = w.add(format!(
+        "PRODUCT_DEFINITION_CONTEXT('part definition',#{app},'design')"
+    ));
+    let mm = w.add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
+    let rad = w.add("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))");
+    let sr = w.add("(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())");
+    let unc = w.add(format!(
+        "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-06),#{mm},'distance_accuracy_value','confusion accuracy')"
+    ));
+    let geo = w.add(format!(
+        "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{unc}))GLOBAL_UNIT_ASSIGNED_CONTEXT((#{mm},#{rad},#{sr}))REPRESENTATION_CONTEXT('Context #1','3D Context with UNIT and UNCERTAINTY'))"
+    ));
+    let cx = Ctx { geo, prod, pdef };
+    (w, cx)
+}
+
+/// The presentation list, then the file round the entities.
+fn finish(mut w: W, cx: &Ctx, styled: &[usize], name: &str) -> String {
+    let geo = cx.geo;
+    let list: Vec<String> = styled.iter().map(|s| format!("#{s}")).collect();
+    w.add(format!(
+        "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',({}),#{geo})",
+        list.join(",")
+    ));
+
+    let mut s = String::new();
+    s.push_str("ISO-10303-21;\nHEADER;\n");
+    let _ = writeln!(
+        s,
+        "FILE_DESCRIPTION(('{} board and parts'),'2;1');",
+        text(name)
+    );
+    let _ = writeln!(
+        s,
+        "FILE_NAME('{}.step','{}',(''),(''),'Trace {}','Trace','');",
+        text(name),
+        crate::assembly::today(),
+        env!("CARGO_PKG_VERSION")
+    );
+    s.push_str("FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));\nENDSEC;\nDATA;\n");
+    s.push_str(&w.out);
+    s.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
+    s
+}
+
+/// Writes one board (its solid, parts, plating, coins, enclosure, bond
+/// wires) as an assembly product: returns that product and the report.
+fn board_into(
+    w: &mut W,
+    cx: &Ctx,
+    board: &Board,
+    name: &str,
+    opt: &StepOptions,
+    models: &[Option<PartModel>],
+    styled: &mut Vec<usize>,
+) -> Result<((usize, usize, usize), StepReport), String> {
     let outline = ring_mm(&board.geometry.outline);
     if outline.len() < 3 || area2(&outline).abs() < 1e-6 {
         return Err("the board has no outline".into());
@@ -970,51 +1089,17 @@ pub fn to_step_with(
         rep.holes += 1;
     }
 
-    let mut w = W {
-        out: String::new(),
-        n: 0,
-    };
-    let app = w.add("APPLICATION_CONTEXT('core data for automotive mechanical design processes')");
-    w.add(format!(
-        "APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#{app})"
-    ));
-    let prod = w.add(format!("PRODUCT_CONTEXT('',#{app},'mechanical')"));
-    let pdef = w.add(format!(
-        "PRODUCT_DEFINITION_CONTEXT('part definition',#{app},'design')"
-    ));
-    let mm = w.add("(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))");
-    let rad = w.add("(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.))");
-    let sr = w.add("(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT())");
-    let unc = w.add(format!(
-        "UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-06),#{mm},'distance_accuracy_value','confusion accuracy')"
-    ));
-    let geo = w.add(format!(
-        "(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{unc}))GLOBAL_UNIT_ASSIGNED_CONTEXT((#{mm},#{rad},#{sr}))REPRESENTATION_CONTEXT('Context #1','3D Context with UNIT and UNCERTAINTY'))"
-    ));
-    let cx = Ctx { geo, prod, pdef };
-    let top = product(&mut w, &cx, name, None);
-    let mut styled = Vec::new();
-    let pcb = prism(&mut w, "PCB", &rings, 0.0, t);
-    styled.push(style(&mut w, pcb, [26, 92, 52]));
-    let bp = product(&mut w, &cx, &format!("{name}_PCB"), Some(pcb));
+    let top = product(w, cx, name, None);
+    let pcb = prism(w, "PCB", &rings, 0.0, t);
+    styled.push(style(w, pcb, [26, 92, 52]));
+    let bp = product(w, cx, &format!("{name}_PCB"), Some(pcb));
     let mut k = 1;
-    place(&mut w, k, top, bp, "PCB");
+    place(w, k, top, bp, "PCB");
     if opt.parts {
         let off = trace_core::variant::not_fitted(board);
         let mut own = std::collections::HashSet::new();
         if opt.models {
-            k = own_bodies(
-                &mut w,
-                &cx,
-                board,
-                t,
-                models,
-                &off,
-                top,
-                k,
-                &mut styled,
-                &mut own,
-            );
+            k = own_bodies(w, cx, board, t, models, &off, top, k, styled, &mut own);
             rep.modelled = own.len();
             rep.parts += own.len();
         }
@@ -1026,11 +1111,11 @@ pub fn to_step_with(
             let d = &board.components[b.component].designator;
             let (z0, z1) = b.z(t);
             let ring = Ring::Poly(b.corners.to_vec());
-            let s = prism(&mut w, d, &[ring], z0, z1);
-            styled.push(style(&mut w, s, b.colour));
-            let p = product(&mut w, &cx, d, Some(s));
+            let s = prism(w, d, &[ring], z0, z1);
+            styled.push(style(w, s, b.colour));
+            let p = product(w, cx, d, Some(s));
             k += 1;
-            place(&mut w, k, top, p, d);
+            place(w, k, top, p, d);
             rep.parts += 1;
         }
     }
@@ -1062,11 +1147,11 @@ pub fn to_step_with(
             }
         }
         for (d, ring, z0, z1) in solids {
-            let s = prism(&mut w, &d, &[ring], z0, z1);
-            styled.push(style(&mut w, s, [214, 172, 82]));
-            let p = product(&mut w, &cx, &d, Some(s));
+            let s = prism(w, &d, &[ring], z0, z1);
+            styled.push(style(w, s, [214, 172, 82]));
+            let p = product(w, cx, &d, Some(s));
             k += 1;
-            place(&mut w, k, top, p, &d);
+            place(w, k, top, p, &d);
         }
         rep.plated += 1;
     }
@@ -1090,11 +1175,11 @@ pub fn to_step_with(
             continue;
         }
         let d = format!("Coin{}", i + 1);
-        let s = prism(&mut w, &d, &[Ring::Poly(v)], z0, z1);
-        styled.push(style(&mut w, s, [200, 120, 70]));
-        let p = product(&mut w, &cx, &d, Some(s));
+        let s = prism(w, &d, &[Ring::Poly(v)], z0, z1);
+        styled.push(style(w, s, [200, 120, 70]));
+        let p = product(w, cx, &d, Some(s));
         k += 1;
-        place(&mut w, k, top, p, &d);
+        place(w, k, top, p, &d);
         rep.coins += 1;
     }
     // The enclosure: a box 1 mm thick, its walls `gap` clear of the
@@ -1133,13 +1218,13 @@ pub fn to_step_with(
         ];
         let mut solids = Vec::new();
         for (n, ring, a, b) in parts {
-            let s = prism(&mut w, &format!("Enclosure{n}"), &[ring], a, b);
-            styled.push(style(&mut w, s, [176, 180, 186]));
+            let s = prism(w, &format!("Enclosure{n}"), &[ring], a, b);
+            styled.push(style(w, s, [176, 180, 186]));
             solids.push(s);
         }
-        let p = product_of(&mut w, &cx, "Enclosure", &solids);
+        let p = product_of(w, cx, "Enclosure", &solids);
         k += 1;
-        place(&mut w, k, top, p, "Enclosure");
+        place(w, k, top, p, "Enclosure");
         rep.enclosure = true;
     }
     // Bond wires: a gold tube along the loop, up from the top copper.
@@ -1155,48 +1240,74 @@ pub fn to_step_with(
             .collect();
         let (pts, tris) = tube(&path, d, 8);
         let name = format!("BondWire{}", i + 1);
-        let s = mesh(&mut w, &name, &pts, &tris);
+        let s = mesh(w, &name, &pts, &tris);
         let rgb = match b.metal {
             trace_core::BondMetal::Gold => [230, 190, 80],
             trace_core::BondMetal::Aluminium => [200, 200, 205],
             trace_core::BondMetal::Copper => [200, 120, 70],
         };
-        styled.push(style(&mut w, s, rgb));
-        let p = product(&mut w, &cx, &name, Some(s));
+        styled.push(style(w, s, rgb));
+        let p = product(w, cx, &name, Some(s));
         k += 1;
-        place(&mut w, k, top, p, &name);
+        place(w, k, top, p, &name);
         rep.bonds += 1;
     }
-    let list: Vec<String> = styled.iter().map(|s| format!("#{s}")).collect();
-    w.add(format!(
-        "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',({}),#{geo})",
-        list.join(",")
-    ));
-
-    let mut s = String::new();
-    s.push_str("ISO-10303-21;\nHEADER;\n");
-    let _ = writeln!(
-        s,
-        "FILE_DESCRIPTION(('{} board and parts'),'2;1');",
-        text(name)
-    );
-    let _ = writeln!(
-        s,
-        "FILE_NAME('{}.step','{}',(''),(''),'Trace {}','Trace','');",
-        text(name),
-        crate::assembly::today(),
-        env!("CARGO_PKG_VERSION")
-    );
-    s.push_str("FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));\nENDSEC;\nDATA;\n");
-    s.push_str(&w.out);
-    s.push_str("ENDSEC;\nEND-ISO-10303-21;\n");
-    Ok((s, rep))
+    Ok((top, rep))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use trace_core::*;
+
+    #[test]
+    fn boards_in_one_assembly() {
+        let mut b = Board::default();
+        b.geometry.outline = vec![
+            Point::mil(0.0, 0.0),
+            Point::mil(2000.0, 0.0),
+            Point::mil(2000.0, 1000.0),
+            Point::mil(0.0, 1000.0),
+        ];
+        let nob = Board::default();
+        let placed = [
+            Placed {
+                board: &b,
+                name: "Main",
+                at: [0.0; 3],
+                rotation_deg: 0.0,
+                flipped: false,
+                models: &[],
+            },
+            Placed {
+                board: &b,
+                name: "Top",
+                at: [0.0, 25.4, 12.0],
+                rotation_deg: 0.0,
+                flipped: true,
+                models: &[],
+            },
+            Placed {
+                board: &nob,
+                name: "Empty",
+                at: [0.0; 3],
+                rotation_deg: 0.0,
+                flipped: false,
+                models: &[],
+            },
+        ];
+        let (s, r) = to_step_assembly("Sys", &placed, &StepOptions::default()).unwrap();
+        assert!(r[0].is_ok() && r[1].is_ok() && r[2].is_err());
+        assert!(
+            s.contains("PRODUCT('Sys'")
+                && s.contains("PRODUCT('Main'")
+                && s.contains("PRODUCT('Top'")
+        );
+        assert_eq!(s.matches("MANIFOLD_SOLID_BREP").count(), 2);
+        // The second board turned over about x at z = 12.
+        assert!(s.contains("CARTESIAN_POINT('',(0.,25.4,12.))"));
+        assert!(s.contains("DIRECTION('',(0.,0.,-1.))"));
+    }
 
     #[test]
     fn writes_a_drilled_board_with_parts() {

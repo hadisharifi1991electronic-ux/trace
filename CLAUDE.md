@@ -269,8 +269,9 @@ positional re-annotate, Update Schematic from PCB), pin swap groups
 (`PinSwapGroups` part parameter) and the pin optimiser (`swap::optimise`);
 unions (`union.rs`, `Board.unions`) and snippets (`snippet.rs`,
 `.tracesnip`); multi-board projects (`multiboard.rs`, `.tracemb`,
-`trace multiboard`). Not yet: a multi-board 3D/STEP assembly, undo for
-union and Output Job changes.
+`trace multiboard`, STEP assembly via `step::to_step_assembly`). Not yet:
+undo for union and Output Job changes; models shared across boards are
+written once per board.
 1. (Done 2026-12-03, except footprint changes.) Update PCB: parts off
    the sheets come off the board (`Sources.keep_removed` to keep),
    tracks/arcs/vias follow pads that all go to one net

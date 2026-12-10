@@ -5,6 +5,10 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Making or breaking a union, saving the Output Job and the unions'
+  renames in Re-annotate by position can be undone (Ctrl+Z).
+- `trace fem antenna` help lists the pifa, slot and vivaldi kinds, the
+  feed matching in tune=N and the PML walls on by default.
 - **Multi-board projects**: Project > Multi-board… (and `trace multiboard
   --new <out.tracemb> <boards...>`, `trace multiboard <file.tracemb>`):
   the boards of one product with where each sits, the connectors that

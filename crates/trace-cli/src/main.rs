@@ -23,11 +23,14 @@ USAGE:
                                                 Optimise an antenna's dimensions with the 3D FEM: the worst return
                                                 loss over the band (plus a fifth of its mean), two=1 rewarding two
                                                 resonances; Bayesian (GP, UCB) by default
-    trace fem antenna <patch_inset|patch_probe|stacked_patch|dipole|monopole> f=GHZ [key=value ...]
+    trace fem antenna <patch_inset|patch_probe|stacked_patch|dipole|monopole|pifa|slot|vivaldi>
+                    f=GHZ [key=value ...]
                                                 A parametric antenna: starting dimensions for f from the textbook
                                                 formulas (patch_inset on er tand h, FR4 1.6 mm by default), any
                                                 dimension in mm by name; tune=N moves the resonant size until the
-                                                S11 dip sits on f (up to N solves); then the 3D FEM keys below
+                                                S11 dip sits on f (up to N solves), moving the feed (probe, inset,
+                                                slot offset, PIFA feed) for 50 ohm; PML walls unless pml= or shrink=
+                                                is given; then the 3D FEM keys below
                                                 (farfield=, pml=, hfss=, openems=...); with farfield=, array=NXxNY
                                                 [dx= dy= mm] [steer=THETA:PHI] [taper=uniform|cos|cos2] gives the
                                                 pattern of a planar array of the element

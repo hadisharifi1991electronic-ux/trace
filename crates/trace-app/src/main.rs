@@ -1059,18 +1059,21 @@ impl App {
     /// Makes a union of the selected parts, or breaks the unions they are
     /// in.
     fn union_sel(&mut self, make: bool) {
-        let Some(scene) = self.scene.as_mut() else {
+        let Some(scene) = self.scene.as_ref() else {
             return;
         };
-        let b = &mut scene.board;
+        let b = &scene.board;
+        let before = b.unions.clone();
         if make {
             match trace_core::union::make(b, &self.edit.sel, "") {
                 Ok(u) => {
                     let name = u.last().map(|u| u.name.clone()).unwrap_or_default();
-                    b.unions = u;
-                    self.dirty = true;
+                    self.apply_edits(
+                        &format!("Made union {name}"),
+                        vec![trace_core::edit::Edit::Unions { before, after: u }],
+                    );
                     self.message = Some((
-                        format!("{name}: its parts now move together (pressing any of them drags the whole union)"),
+                        format!("{name}: its parts now move together (pressing any of them drags the whole union). Ctrl+Z undoes it."),
                         false,
                     ));
                 }
@@ -1090,12 +1093,15 @@ impl App {
                 .filter(|u| u.parts.iter().any(|p| parts.contains(p)))
                 .map(|u| u.name.clone())
                 .collect();
-            b.unions.retain(|u| !gone.contains(&u.name));
             if gone.is_empty() {
                 self.message = Some(("None of the selected parts is in a union.".into(), false));
             } else {
-                self.dirty = true;
-                self.message = Some((format!("Broke {}", gone.join(", ")), false));
+                let mut after = before.clone();
+                after.retain(|u| !gone.contains(&u.name));
+                self.apply_edits(
+                    &format!("Broke {}", gone.join(", ")),
+                    vec![trace_core::edit::Edit::Unions { before, after }],
+                );
             }
         }
     }
@@ -1109,10 +1115,15 @@ impl App {
             self.message = Some(("Every part is already numbered by position.".into(), false));
             return;
         };
-        self.apply_edits("Re-annotate by position", vec![e]);
+        let mut edits = vec![e];
+        let before = scene.board.unions.clone();
+        let after = trace_core::union::renamed(&before, &renames);
+        if after != before {
+            edits.push(trace_core::edit::Edit::Unions { before, after });
+        }
+        self.apply_edits("Re-annotate by position", edits);
         if let Some(scene) = self.scene.as_mut() {
             trace_core::variant::rename(&mut scene.board, &renames);
-            trace_core::union::rename(&mut scene.board, &renames);
         }
         let n = renames.len();
         if self.schem.slots.is_empty() {
@@ -4670,9 +4681,15 @@ impl eframe::App for App {
             .and_then(|scene| self.jobs.show(ctx, &scene.board));
         match job {
             Some(jobwin::JobAct::Keep(j)) => {
-                if let Some(scene) = self.scene.as_mut() {
-                    scene.board.output_job = Some(j);
-                    self.dirty = true;
+                if let Some(scene) = self.scene.as_ref() {
+                    let before = scene.board.output_job.clone().map(Box::new);
+                    self.apply_edits(
+                        "Saved the Output Job",
+                        vec![trace_core::edit::Edit::OutputJob {
+                            before,
+                            after: Some(Box::new(j)),
+                        }],
+                    );
                 }
             }
             Some(jobwin::JobAct::Run(j)) => self.run_output_job(&j),

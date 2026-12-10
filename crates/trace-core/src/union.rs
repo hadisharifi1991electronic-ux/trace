@@ -135,13 +135,23 @@ pub fn leave(unions: &[Union], parts: &[String]) -> Vec<Union> {
 
 /// Designators renamed: unions follow.
 pub fn rename(board: &mut Board, renames: &std::collections::BTreeMap<String, String>) {
-    for u in &mut board.unions {
+    board.unions = renamed(&board.unions, renames);
+}
+
+/// `unions` with their parts renamed.
+pub fn renamed(
+    unions: &[Union],
+    renames: &std::collections::BTreeMap<String, String>,
+) -> Vec<Union> {
+    let mut out = unions.to_vec();
+    for u in &mut out {
         for p in &mut u.parts {
             if let Some(n) = renames.get(p) {
                 *p = n.clone();
             }
         }
     }
+    out
 }
 
 #[cfg(test)]
@@ -220,5 +230,26 @@ mod tests {
         assert_eq!(b.unions.len(), 1);
         assert_eq!(b.unions[0].parts, ["C1", "R1"]);
         assert!(make(&b, &Sel::default(), "x").is_err());
+        // Undo puts the old union back, and the Output Job with it.
+        let mut h = crate::edit::History::default();
+        let before = b.unions.clone();
+        h.apply(
+            &mut b,
+            "break",
+            vec![
+                crate::edit::Edit::Unions {
+                    before: before.clone(),
+                    after: Vec::new(),
+                },
+                crate::edit::Edit::OutputJob {
+                    before: None,
+                    after: Some(Box::default()),
+                },
+            ],
+        );
+        assert!(b.unions.is_empty() && b.output_job.is_some());
+        h.undo(&mut b);
+        assert_eq!(b.unions, before);
+        assert!(b.output_job.is_none());
     }
 }

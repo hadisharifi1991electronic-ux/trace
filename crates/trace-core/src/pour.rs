@@ -974,7 +974,9 @@ fn touched(board: &Board, e: &Edit) -> Option<([f64; 4], Vec<u8>)> {
         | Edit::Flex { .. }
         | Edit::Mechanical { .. }
         | Edit::Rules { .. }
-        | Edit::Classes { .. } => None,
+        | Edit::Classes { .. }
+        | Edit::Unions { .. }
+        | Edit::OutputJob { .. } => None,
         Edit::Netlist { pads, .. } => {
             // Pads that change net: pours about them connect differently.
             let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];

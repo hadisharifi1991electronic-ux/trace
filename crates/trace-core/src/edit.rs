@@ -203,6 +203,16 @@ pub enum Edit {
         before: Box<Mechanical>,
         after: Box<Mechanical>,
     },
+    /// Replaces the unions (parts that move together).
+    Unions {
+        before: Vec<crate::union::Union>,
+        after: Vec<crate::union::Union>,
+    },
+    /// Replaces the board's saved Output Job.
+    OutputJob {
+        before: Option<Box<crate::outjob::OutputJob>>,
+        after: Option<Box<crate::outjob::OutputJob>>,
+    },
 }
 
 fn insert<T: Clone>(list: &mut Vec<T>, index: usize, item: &T) {
@@ -251,6 +261,8 @@ impl Edit {
                 board.bends = after.1.clone();
             }
             Edit::Mechanical { after, .. } => after.put(board),
+            Edit::Unions { after, .. } => board.unions = after.clone(),
+            Edit::OutputJob { after, .. } => board.output_job = after.as_deref().cloned(),
             Edit::Fab { pads, vias } => {
                 for &(i, _, f) in pads {
                     if let Some(p) = board.geometry.pads.get_mut(i) {
@@ -365,6 +377,14 @@ impl Edit {
                 after: before.clone(),
             },
             Edit::Mechanical { before, after } => Edit::Mechanical {
+                before: after.clone(),
+                after: before.clone(),
+            },
+            Edit::Unions { before, after } => Edit::Unions {
+                before: after.clone(),
+                after: before.clone(),
+            },
+            Edit::OutputJob { before, after } => Edit::OutputJob {
                 before: after.clone(),
                 after: before.clone(),
             },

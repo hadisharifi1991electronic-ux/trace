@@ -290,7 +290,9 @@ STEP writes each model once for all boards (`Ctx.models`).
    schematic's Parameters… window, `schview/params.rs`,
    TRACE_OPEN=params), sheet templates (done 2026-12-10:
    `sheet_template.rs`, `.tracetpl`, `schview/template.rs`,
-   TRACE_OPEN=template), SPICE simulation from the sheet (not there yet).
+   TRACE_OPEN=template), SPICE simulation from the sheet (done 2026-12-10: `spice.rs`
+   deck/ngspice run/raw reader, `schview/spicewin.rs`, `trace spice`,
+   TRACE_OPEN=spice; R/C/L/D/V/I and `SPICE:` descriptions only).
 10. Multi-board projects.
 11. (Done 2026-12-04.) Netlist export: `trace netlist` (text, `--net`,
    `--part`; `.NET` = Protel/Altium) and the schematic Navigator's

@@ -543,6 +543,9 @@ impl App {
             } else if w == "outjob" {
                 // The Output Job window.
                 app.jobs.open = true;
+            } else if w == "spice" {
+                // The schematic's SPICE window.
+                app.schem.open_spice();
             } else if w == "template" {
                 // The schematic's Sheet Template window.
                 app.schem.open_template();

@@ -5,6 +5,15 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **SPICE from the sheet** (schematic: SPICE… button, Active Bar's
+  Validate menu; `trace spice <sheets> <out.cir> op|tran STEP STOP|ac N
+  START STOP [--run]`): the open sheets' R, C, L, diodes and V/I sources
+  as a SPICE deck (values such as 4k7, 1R5, 100nF read; GND nets are node
+  0; a part whose description starts `SPICE:` gives its own line; DNI parts
+  and anything else are listed as skipped). With ngspice installed (PATH,
+  C:\\Spice64\\bin, or TRACE_NGSPICE) Trace runs it and plots the result:
+  node voltages for an operating point, waveforms for a transient, dB on a
+  log axis for an AC sweep.
 - **Parameter Manager** (schematic: Parameters… button, Active Bar's
   Validate menu): every part on the open sheets in one table (sheet,
   designator, library part, value, footprint, description), filtered by

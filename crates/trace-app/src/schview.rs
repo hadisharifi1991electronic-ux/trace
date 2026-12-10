@@ -19,6 +19,7 @@ use trace_core::{Drawing, SavedSheet, SchFile, SchGeom, Sheet};
 
 mod erc;
 mod params;
+mod spicewin;
 mod template;
 
 /// The one part, tag and wire a selection holds alone, for the side panel.
@@ -359,6 +360,8 @@ pub struct Schematics {
     params: params::ParamState,
     /// The Sheet Template window.
     tpl: template::TplState,
+    /// The SPICE window.
+    spice: spicewin::SpiceState,
     /// How the sheets' nets join (the project's net identifier scope).
     pub scope: Scope,
     /// Designators renamed on the sheets: now -> as on the board.
@@ -2174,6 +2177,13 @@ impl Schematics {
                 self.open_template();
             }
             if ui
+                .button("SPICE…")
+                .on_hover_text("Simulate the open sheets in ngspice: operating point, transient or AC sweep; or write the SPICE deck")
+                .clicked()
+            {
+                self.open_spice();
+            }
+            if ui
                 .button("Check (ERC)")
                 .on_hover_text("Electrical rule check: unconnected pins, one-pin nets, outputs driving each other, undriven inputs, duplicate designators, nets with two names, loose wire ends")
                 .clicked()
@@ -2599,6 +2609,7 @@ impl Schematics {
             Annotate,
             Params,
             Template,
+            Spice,
             Erc,
         }
         let mut b: Option<B> = None;
@@ -2750,6 +2761,7 @@ impl Schematics {
                                 mi(ui, b, true, "Annotate…", B::Annotate);
                                 mi(ui, b, true, "Parameter Manager…", B::Params);
                                 mi(ui, b, true, "Sheet Template…", B::Template);
+                                mi(ui, b, true, "SPICE Simulation…", B::Spice);
                             }) {
                                 *b = Some(B::Erc);
                             }
@@ -2781,6 +2793,7 @@ impl Schematics {
             Some(B::Annotate) => self.erc.annotate_open = true,
             Some(B::Params) => self.open_params(),
             Some(B::Template) => self.open_template(),
+            Some(B::Spice) => self.open_spice(),
             Some(B::Erc) => self.run_erc(),
             None => {}
         }
@@ -4494,6 +4507,7 @@ impl Schematics {
         self.annotate_window(ui.ctx());
         self.params_window(ui.ctx());
         self.template_window(ui.ctx());
+        self.spice_window(ui.ctx());
         pick
     }
 }

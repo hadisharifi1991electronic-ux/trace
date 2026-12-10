@@ -141,6 +141,99 @@ impl FarField {
         Some(line[hi].0 - line[lo].0)
     }
 
+    /// One plane's gain (dBi) round 360 degrees: (angle from +z, degrees,
+    /// -180..180; negative on the phi + 180 side), for a polar cut.
+    pub fn cut(&self, phi: f64) -> Vec<(f64, f64)> {
+        let n = self.phi.len();
+        let find = |p: f64| {
+            self.phi
+                .iter()
+                .position(|&q| ((q - p).rem_euclid(360.0)).min((p - q).rem_euclid(360.0)) < 1e-6)
+        };
+        let mut line = Vec::new();
+        if let Some(jb) = find(phi + 180.0) {
+            for (i, t) in self.theta.iter().enumerate().rev() {
+                if *t > 0.0 {
+                    line.push((-t, db(self.gain(i * n + jb))));
+                }
+            }
+        }
+        if let Some(j) = find(phi) {
+            for (i, t) in self.theta.iter().enumerate() {
+                line.push((*t, db(self.gain(i * n + j))));
+            }
+        }
+        line
+    }
+
+    /// The phi = 0 and phi = 90 planes' gain as two polar plots (SVG):
+    /// 0 degrees (+z) up, rings every 10 dB down to 40 dB below the peak.
+    pub fn cuts_svg(&self, title: &str) -> String {
+        use std::fmt::Write as _;
+        let peak = (0..self.u.len())
+            .map(|k| db(self.gain(k)))
+            .fold(f64::MIN, f64::max);
+        let top = (peak / 5.0).ceil() * 5.0;
+        let span = 40.0;
+        let (w, h, r) = (760.0, 430.0, 160.0);
+        let mut s = String::new();
+        let _ = write!(
+            s,
+            "<svg xmlns='http://www.w3.org/2000/svg' width='{w}' height='{h}' viewBox='0 0 {w} {h}' font-family='Helvetica,Arial,sans-serif' font-size='11'>\n\
+             <rect width='100%' height='100%' fill='white'/>\n\
+             <text x='{}' y='20' text-anchor='middle' font-size='14'>{} at {:.3} GHz, gain (dBi), peak {:.2} dBi</text>\n",
+            w / 2.0,
+            xml(title),
+            self.f_ghz,
+            peak
+        );
+        for (pi, phi) in [0.0, 90.0].into_iter().enumerate() {
+            let (cx, cy) = (190.0 + 380.0 * pi as f64, 230.0);
+            let rad = |g: f64| r * ((g - (top - span)) / span).clamp(0.0, 1.0);
+            for k in 0..=4 {
+                let g = top - 10.0 * k as f64;
+                let _ = writeln!(
+                    s,
+                    "<circle cx='{cx}' cy='{cy}' r='{:.1}' fill='none' stroke='#ccc'/><text x='{:.1}' y='{:.1}' fill='#888' font-size='9'>{g:.0}</text>",
+                    rad(g),
+                    cx + 3.0,
+                    cy - rad(g) - 2.0
+                );
+            }
+            for a in (0..360).step_by(30) {
+                let t = (a as f64).to_radians();
+                let (x, y) = (cx + r * t.sin(), cy - r * t.cos());
+                let lab = if a > 180 { a as i32 - 360 } else { a as i32 };
+                let _ = writeln!(
+                    s,
+                    "<line x1='{cx}' y1='{cy}' x2='{x:.1}' y2='{y:.1}' stroke='#e4e4e4'/><text x='{:.1}' y='{:.1}' text-anchor='middle' fill='#666'>{lab}°</text>",
+                    cx + (r + 14.0) * t.sin(),
+                    cy - (r + 14.0) * t.cos() + 4.0
+                );
+            }
+            let pts: Vec<String> = self
+                .cut(phi)
+                .iter()
+                .map(|&(t, g)| {
+                    let a = t.to_radians();
+                    format!("{:.1},{:.1}", cx + rad(g) * a.sin(), cy - rad(g) * a.cos())
+                })
+                .collect();
+            let _ = writeln!(
+                s,
+                "<polyline points='{}' fill='none' stroke='#c0392b' stroke-width='2'/>\n\
+                 <text x='{cx}' y='{}' text-anchor='middle' font-size='12'>phi = {phi:.0}° plane{}</text>",
+                pts.join(" "),
+                cy + r + 34.0,
+                self.beamwidth(phi)
+                    .map(|b| format!(", beamwidth {b:.0}°"))
+                    .unwrap_or_default()
+            );
+        }
+        s.push_str("</svg>\n");
+        s
+    }
+
     /// The interactive far-field page: the 3D pattern (round `model`'s
     /// geometry when given), two polar cuts, the antenna's figures; gain,
     /// realised gain, directivity and the θ, φ, RHCP and LHCP parts.
@@ -392,6 +485,12 @@ impl ArraySpec {
         let lim = lam / (1.0 + self.steer.0.to_radians().sin().abs());
         (self.nx > 1 && self.dx > lim + 1e-12) || (self.ny > 1 && self.dy > lim + 1e-12)
     }
+}
+
+fn xml(t: &str) -> String {
+    t.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 pub fn db(v: f64) -> f64 {
@@ -694,6 +793,23 @@ mod tests {
             s11: None,
             points: 0,
         }
+    }
+
+    #[test]
+    fn polar_cuts() {
+        let ff = isotropic();
+        let c = ff.cut(90.0);
+        // Both halves of the plane: -180 .. 180, the 0 dBi of a lossless
+        // isotropic radiator all round.
+        assert_eq!(c.len(), 361);
+        assert_eq!(c[0].0, -180.0);
+        assert_eq!(c[360].0, 180.0);
+        assert!(c.iter().all(|&(_, g)| g.abs() < 1e-9), "{:?}", &c[..3]);
+        let svg = ff.cuts_svg("iso <test>");
+        assert!(svg.starts_with("<svg") && svg.ends_with("</svg>\n"));
+        assert_eq!(svg.matches("<polyline").count(), 2);
+        assert!(svg.contains("iso &lt;test&gt;"));
+        assert!(!svg.contains("NaN"));
     }
 
     #[test]

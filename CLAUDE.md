@@ -399,7 +399,8 @@ Queued after the crossover, in this order (estimates at the pace of
    gain 7.26 vs realised 7.45 (corr 0.990), fernandodeory dipole 2.23 vs
    2.20 dBi (0.08 dB rms whole pattern), FR4 patch 6.41 vs 6.42 dBi.
    The 3D pattern is drawn in the 3D model window (`model3d.rs`,
-   `set_pattern`). Still to do: 2D cut plots in the CLI.
+   `set_pattern`). 2D cuts in the CLI: `ff_svg=out.svg`
+   (`FarField::cuts_svg`).
    New benchmarks from public HFSS projects (fernandodeory, no licence,
    local only in bench/hfss-reference/github): `trace fem patch_fr4`
    (S11 2.490 vs 2.450 GHz, +1.6%) and `trace fem dipole len=56.825`

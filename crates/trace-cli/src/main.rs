@@ -46,7 +46,8 @@ USAGE:
                                                 farfield=out.csv: the far field (gain, directivity, efficiency,
                                                 polarisation, beamwidths; HFSS's CSV layout); ff_step (deg, 2),
                                                 ff_f (GHz), ff_kind=gain|realized|dir|rhcp|lhcp, ff_ref=hfss.csv,
-                                                ff_html=out.html (3D pattern round the model, polar cuts)
+                                                ff_html=out.html (3D pattern round the model, polar cuts),
+                                                ff_svg=out.svg (phi 0/90 polar cuts)
                                                 crossover: an X2AS-class SMT RF/DC crossover (5.08 mm, DC-6 GHz) on a
                                                 50 ohm microstrip test board, graded against the X2AS limits. Keys in
                                                 mm: body thick z_gnd z_strip w_strip w_end taper r_cast clear pcb_h
@@ -1676,10 +1677,10 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
         "crossover" => {
             // An X2AS-class SMT crossover on its test board; dimensions in
             // mm by name (trace_core::crossover::Crossover::KEYS).
-            const GENERIC: [&str; 25] = [
+            const GENERIC: [&str; 26] = [
                 "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
                 "refine", "openems", "farfield", "ff_step", "ff_ref", "ff_kind", "ff_f", "ff_html",
-                "pml", "shrink", "array", "dx", "dy", "steer", "taper",
+                "ff_svg", "pml", "shrink", "array", "dx", "dy", "steer", "taper",
             ];
             let mut c = trace_core::crossover::Crossover::default();
             for (k, v) in &kv {
@@ -1700,10 +1701,10 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
             // A probe-fed (SMA) patch with a parasitic over it; dimensions
             // in mm by name (trace_core::antenna::StackedPatch::KEYS),
             // starting from the formulas for band=LO:HI GHz.
-            const GENERIC: [&str; 26] = [
+            const GENERIC: [&str; 27] = [
                 "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
                 "refine", "openems", "farfield", "ff_step", "ff_ref", "ff_kind", "ff_f", "ff_html",
-                "band", "pml", "shrink", "array", "dx", "dy", "steer", "taper",
+                "ff_svg", "band", "pml", "shrink", "array", "dx", "dy", "steer", "taper",
             ];
             let mut a = match kv.get("band") {
                 Some(b) => {
@@ -1753,11 +1754,11 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
                     trace_core::antenna::Antenna::KINDS.join(", ")
                 )
             })?;
-            const GENERIC: [&str; 30] = [
+            const GENERIC: [&str; 31] = [
                 "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
                 "refine", "openems", "farfield", "ff_step", "ff_ref", "ff_kind", "ff_f", "ff_html",
-                "pml", "shrink", "tune", "array", "dx", "dy", "steer", "taper", "vary", "band",
-                "goal", "coupled",
+                "ff_svg", "pml", "shrink", "tune", "array", "dx", "dy", "steer", "taper", "vary",
+                "band", "goal", "coupled",
             ];
             for (k, v) in &kv {
                 if GENERIC.contains(k) {
@@ -2103,6 +2104,12 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
             std::fs::write(h, ff.html(&format!("{kind_name} far field"), Some(&model)))
                 .map_err(|e| format!("{h}: {e}"))?;
             println!("wrote {h} (interactive far field)");
+        }
+        // ff_svg=OUT.svg: the phi 0 and 90 planes as polar plots.
+        if let Some(p) = kv.get("ff_svg") {
+            std::fs::write(p, ff.cuts_svg(&format!("{kind_name} far field")))
+                .map_err(|e| format!("{p}: {e}"))?;
+            println!("wrote {p} (polar cuts)");
         }
         if let Some(rp) = kv.get("ff_ref") {
             let text = std::fs::read_to_string(rp).map_err(|e| format!("{rp}: {e}"))?;

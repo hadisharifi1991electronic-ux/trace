@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **Polar cuts from the CLI** (`ff_svg=out.svg` with `farfield=`): the
+  phi 0 and 90 planes' gain as two polar plots, with the beamwidths.
 - **3D FEM unknowns from the free memory**: the Antenna and 3D model
   windows start at as many unknowns as 85% of the memory free when Trace
   starts can hold (about 6.5 kB each at the peak), 150k-650k: about 390k

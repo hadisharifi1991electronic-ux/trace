@@ -5,6 +5,12 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **PML in the exports**: an openEMS export of a model with PML walls (the
+  antennas' default) ends its grid where Trace's air ends and puts
+  openEMS's 8 PML cells outside it; before, they sat inside the box and
+  took almost all of the antenna's air. Open faces of other models with
+  nothing touching them get the same. HFSS keeps a radiation boundary on
+  the box face, with the PML's space as air (noted in the export).
 - **SPICE from the sheet** (schematic: SPICE… button, Active Bar's
   Validate menu; `trace spice <sheets> <out.cir> op|tran STEP STOP|ac N
   START STOP [--run]`): the open sheets' R, C, L, diodes and V/I sources

@@ -574,6 +574,12 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
             }
         }
     }
+    if model.walls.iter().any(|w| w.pml() > 0.0) {
+        notes.push(
+            "Trace's PML walls: HFSS gets a radiation boundary on the box face, the PML's space as air (more air than Trace's, as HFSS wants about lambda/4)"
+                .into(),
+        );
+    }
     let _ = writeln!(w);
 
     // Ports.

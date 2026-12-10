@@ -147,8 +147,9 @@ pub fn script(model: &Model, setup: &Setup, title: &str, stem: &str) -> Result<E
             &mut body,
             format!(
                 "bg.AddBox({}, {}, priority=0)",
-                vec3(model.lo),
-                vec3(model.hi)
+                // Past the box: the PML openEMS adds outside it too.
+                vec3(model.lo.map(|x| x - 1.0)),
+                vec3(model.hi.map(|x| x + 1.0))
             ),
         );
     }
@@ -390,6 +391,50 @@ pub fn script(model: &Model, setup: &Setup, title: &str, stem: &str) -> Result<E
     if ports.is_empty() {
         return Err("the model has no ports".into());
     }
+    // Open faces with nothing reaching them: the grid stops where Trace's
+    // air does (inside a PML Trace puts there) and openEMS's 8 PML cells
+    // go outside it, so they take none of the air (8 cells at 40 per
+    // wavelength are 0.2 lambda, about all the air an antenna model has).
+    let mut inner = [[0.0; 2]; 3];
+    let mut out = [[false; 2]; 3];
+    for a in 0..3 {
+        let feat = &lines[a][2..];
+        let f_lo = feat.iter().cloned().fold(f64::MAX, f64::min);
+        let f_hi = feat.iter().cloned().fold(f64::MIN, f64::max);
+        for side in 0..2 {
+            let f = 2 * a + side;
+            let face = if side == 0 { model.lo[a] } else { model.hi[a] };
+            let w = model.walls[f];
+            let port_face = model
+                .ports
+                .iter()
+                .any(|p| 2 * p.axis + p.high as usize == f);
+            let at = if side == 0 {
+                face + w.pml()
+            } else {
+                face - w.pml()
+            };
+            let clear = if side == 0 {
+                f_lo > at + tol
+            } else {
+                f_hi < at - tol
+            };
+            if w.is_open() && !port_face && clear {
+                inner[a][side] = at;
+                out[a][side] = true;
+            } else {
+                inner[a][side] = face;
+            }
+        }
+        lines[a][0] = inner[a][0];
+        lines[a][1] = inner[a][1];
+    }
+    if model.walls.iter().any(|w| w.pml() > 0.0) {
+        notes.push(
+            "Trace's PML walls: the grid ends where Trace's air does and openEMS's own PML (8 cells) lies outside it"
+                .into(),
+        );
+    }
     // A face a wave port sits on absorbs (in Trace the port is that
     // face; a PEC wall there would short the strip).
     let bc: Vec<&str> = model
@@ -475,7 +520,18 @@ res_diel = res_air / np.sqrt(ER_MAX)
         list(&lines[2])
     );
     s += &format!("DENSE = [{}]\n", dense_txt.join(", "));
-    s += &format!("BC = [{}]\n\n", bc.join(", "));
+    s += &format!("BC = [{}]\n", bc.join(", "));
+    let py = |b: bool| if b { "True" } else { "False" };
+    s += &format!(
+        "# Faces whose PML lies outside the grid's air (8 cells of res_air added).\n\
+         PML_OUT = [({}, {}), ({}, {}), ({}, {})]\n\n",
+        py(out[0][0]),
+        py(out[0][1]),
+        py(out[1][0]),
+        py(out[1][1]),
+        py(out[2][0]),
+        py(out[2][1])
+    );
     s += r#"def grid(mesh):
     for a in range(3):
         L = sorted(LINES[a])
@@ -491,6 +547,10 @@ res_diel = res_air / np.sqrt(ER_MAX)
                 out.append(x)
         if hi - out[-1] > 1e-9:
             out[-1] = hi
+        if PML_OUT[a][0]:
+            out = [lo - k * res_air for k in range(8, 0, -1)] + out
+        if PML_OUT[a][1]:
+            out = out + [hi + k * res_air for k in range(1, 9)]
         mesh.AddLine('xyz'[a], out)
         mesh.SmoothMeshLines('xyz'[a], res_air, 1.4)
 
@@ -581,5 +641,38 @@ mod tests {
         let e5 = script(&crate::bench::patch5(), &setup, "patch5", "patch5").unwrap();
         assert!(e5.script.contains("AddLumpedPort(1, 50"));
         assert!(script(&crate::bench::patch_rhcp_waveport(), &setup, "rhcp", "rhcp").is_err());
+    }
+
+    #[test]
+    fn pml_goes_outside_the_air() {
+        let setup = Setup {
+            f_adapt: 2.45,
+            sweep: vec![2.2, 2.7],
+            ..Setup::default()
+        };
+        let a = crate::antenna::Antenna::Dipole(crate::antenna::Dipole::for_freq(2.45));
+        let md = a.model_with(true).unwrap();
+        let e = script(&md, &setup, "dipole", "dipole").unwrap();
+        // Every open face of a dipole in air gets its PML outside.
+        assert!(
+            e.script
+                .contains("PML_OUT = [(True, True), (True, True), (True, True)]"),
+            "{}",
+            e.script
+                .lines()
+                .find(|l| l.starts_with("PML_OUT"))
+                .unwrap_or("")
+        );
+        // The grid ends at Trace's air, not at the PML's back.
+        let pml = md.walls[1].pml();
+        assert!(pml > 0.0);
+        let x_hi = m(md.hi[0] - pml);
+        let lines = e.script.lines().find(|l| l.starts_with("LINES")).unwrap();
+        assert!(lines.contains(&x_hi), "{x_hi} in {lines}");
+        // patch245's wave port face keeps openEMS's PML inside.
+        let p = script(&crate::bench::patch245(), &setup, "p", "p").unwrap();
+        assert!(!p
+            .script
+            .contains("PML_OUT = [(True, True), (True, True), (True, True)]"));
     }
 }

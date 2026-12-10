@@ -3,7 +3,7 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
-## Unreleased
+## 0.121.0 (2026-12-10)
 
 - Antenna tune=N makes one change a solve: the resonant size until the
   dip is on f, then the feed (at most a quarter of its distance a step,

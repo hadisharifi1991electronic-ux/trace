@@ -2032,6 +2032,16 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
             .collect();
         println!("{f} GHz  {}", row.join("  "));
     }
+    if r.f.len() > 2 {
+        for i in 0..n {
+            if let Some((fd, db)) = r.dip(i) {
+                println!(
+                    "dip S{0}{0}: {fd:.4} GHz {db:.2} dB (between the samples)",
+                    i + 1
+                );
+            }
+        }
+    }
     if let Some(spec) = &coupled_spec {
         // Each element's active reflection when all are driven for the
         // steering and taper: Γm = Σn Smn an / am.

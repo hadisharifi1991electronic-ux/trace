@@ -1181,7 +1181,7 @@ fn s11_db(sol: &Solution) -> Vec<(f64, f64)> {
 
 fn s11_summary(sol: &Solution) -> String {
     let c = s11_db(sol);
-    let Some(&(fd, sd)) = c.iter().min_by(|a, b| a.1.total_cmp(&b.1)) else {
+    let Some((fd, sd)) = sol.dip(0) else {
         return String::new();
     };
     let band: Vec<f64> = c.iter().filter(|p| p.1 <= -10.0).map(|p| p.0).collect();

@@ -608,6 +608,43 @@ impl Solution {
     pub fn n(&self) -> usize {
         self.ports.len()
     }
+    /// The deepest |S(port, port)| over the sweep, in GHz and dB, found on
+    /// the sweep's own rational interpolant between the samples (a sharp
+    /// null falls between 10 MHz samples; the solved points fix the
+    /// curve, so this adds no solves). Falls back to the samples when
+    /// fewer than three points were solved.
+    pub fn dip(&self, port: usize) -> Option<(f64, f64)> {
+        let n = self.n();
+        let k = port * n + port;
+        let db = |v: f64| 20.0 * v.max(1e-12).log10();
+        let (i, best) = self
+            .s
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| s.get(k).map(|v| (i, v.norm())))
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        let solved: Vec<(f64, Vec<c64>, Vec<PortInfo>)> = self
+            .f
+            .iter()
+            .zip(&self.s)
+            .filter(|(f, _)| self.solved.iter().any(|g| (*g - **f).abs() < 1e-9))
+            .map(|(f, s)| (*f, s.clone(), Vec::new()))
+            .collect();
+        if solved.len() < 3 || self.f.len() < 2 {
+            return Some((self.f[i], db(best)));
+        }
+        let lo = self.f[i.saturating_sub(1)];
+        let hi = self.f[(i + 1).min(self.f.len() - 1)];
+        let mut out = (self.f[i], best);
+        for j in 0..=400 {
+            let f = lo + (hi - lo) * j as f64 / 400.0;
+            let v = interp_s(&solved, f)[k].norm();
+            if v < out.1 {
+                out = (f, v);
+            }
+        }
+        Some((out.0, db(out.1)))
+    }
     /// Touchstone (RI) text.
     pub fn touchstone(&self) -> String {
         use std::fmt::Write;

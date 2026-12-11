@@ -1635,13 +1635,14 @@ impl Antenna {
         for it in 0..iters {
             let last = it + 1 == iters;
             let r = fem3d::solve(&self.model()?, &setup, &mut progress)?;
-            let (fd, s) =
+            let (_, s) =
                 r.f.iter()
                     .zip(&r.s)
                     .map(|(f, s)| (*f, s[0]))
                     .min_by(|a, b| a.1.norm().total_cmp(&b.1.norm()))
                     .ok_or("tune: no sweep points")?;
-            let db = 20.0 * s.norm().max(1e-12).log10();
+            // The dip between the samples (the sample's S for the feed).
+            let (fd, db) = r.dip(0).ok_or("tune: no sweep points")?;
             out.push((self.describe(), fd, db));
             let on_f = (fd / f_ghz - 1.0).abs() < 0.005;
             let one = faer::c64::new(1.0, 0.0);

@@ -499,6 +499,10 @@ with radiation walls at maxdof=1.15M converged to dS 0.020 in 6 passes
 2.4816 GHz -20.1 dB, as at 606k (-20.5 between the samples): the gap to
 HFSS (-27.5) is in the model (boundary, copper, port), not the unknowns.
 `Solution::dip` now reads the dip off the sweep's interpolant.
+The boundary is ruled out too (2026-12-11): the same model with 15 mm PML
+(pml=15, maxdof=1.15M, 5 passes to 1.05M unknowns, dS 0.019, 8.5 GB,
+101 min) dips at 2.4777 GHz -19.5 dB. Left: copper thickness and loss,
+the port.
 
 Hadi's PC (3-4 GB free) limits solves to about 250k unknowns: small or
 high-frequency antennas here, large ones through the HFSS export.

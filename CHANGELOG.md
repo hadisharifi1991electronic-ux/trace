@@ -5,6 +5,9 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- DRC: stacked copies of a track or via no longer list the same violation
+  again (an imported board listed one short up to eight times).
+
 - LTspice schematic export: a long value (a PULSE source) gets a wider
   slot instead of running over the next part; `trace spice ... out.asc`
   reports LTspice, the simulator the file is built for.

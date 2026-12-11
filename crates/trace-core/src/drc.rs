@@ -1918,6 +1918,28 @@ pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
     crate::bondcheck::check(board, &mut out);
     more::check(board, &info, &items, &areas, &mut out);
 
+    // One report per place: copies of the same track or via (imported
+    // boards often hold them, stacked) each met the same neighbour and
+    // listed one short up to eight times.
+    let mut once = std::collections::HashSet::new();
+    out.retain(|v| {
+        let mut nets = v.nets;
+        let mut objs = v.objects.map(|o| o.map(|o| format!("{o:?}")));
+        if (nets[1], &objs[1]) < (nets[0], &objs[0]) {
+            nets.swap(0, 1);
+            objs.swap(0, 1);
+        }
+        once.insert((
+            v.kind,
+            v.layer,
+            (v.at[0] * 10.0).round() as i64,
+            (v.at[1] * 10.0).round() as i64,
+            nets,
+            objs,
+            (v.found * 100.0).round() as i64,
+            v.rule.clone(),
+        ))
+    });
     out.sort_by(|a, b| {
         let rank = |k: Kind| Kind::ALL.iter().position(|&x| x == k).unwrap_or(0);
         rank(a.kind).cmp(&rank(b.kind)).then(
@@ -2376,6 +2398,16 @@ mod tests {
             "{v:?}"
         );
         assert_eq!(v.iter().filter(|v| v.kind == Kind::Width).count(), 1);
+        // A stacked copy of the crossing track (imported boards hold them)
+        // does not list the same shorts again.
+        let copy = b.geometry.tracks.last().unwrap().clone();
+        b.geometry.tracks.push(copy);
+        let v = check(&b, 100);
+        assert_eq!(
+            v.iter().filter(|v| v.kind == Kind::Short).count(),
+            2,
+            "{v:?}"
+        );
     }
 
     fn smd_pad(net: u32, x: f64, y: f64) -> Pad {

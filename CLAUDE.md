@@ -359,8 +359,14 @@ STEP writes each model once for all boards (`Ctx.models`).
    green violation overlay (`drc::OVERLAY`) on the items' prims, ring and
    found/need text at the gap. TRACE_OPEN=drc[:dialog]. The core check
    still runs every kind (CORE_LIMIT 20000), filtered afterwards. On the
-   SDR card copy it lists 374 shorts and 126 clearance violations: not
-   looked into yet (unnamed N5347_* nets touching pads).
+   SDR card copy it lists 374 shorts and 126 clearance violations.
+   Looked into (2026-12-11): the shorts are in the file, not Trace's
+   reading: P2012 (RJ45) sits turned 90 degrees from its routing (15 of 18
+   pads fit the tracks turned back), tracks run through J2092's holes,
+   R2057's sense tracks overlap, U2133's corner pads overlap 2.4 mil, vias
+   sit in through-hole pads. Stacked copies of tracks listed each short up
+   to 8 times: `check` now reports one per place (374 -> 307, 122 net
+   pairs). Notes in sdr-card-final trace-notes/03-drc-shorts.md.
 
 16. (Done 2026-12-04, Hadi: "when a clearance is set and I move a part,
    highlight the clearance round it".) While a part is dragged

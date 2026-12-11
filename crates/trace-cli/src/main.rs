@@ -8987,8 +8987,12 @@ fn spice_cmd(file: &str, out: &str, rest: &[&str]) -> Res {
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_default();
+    let asc = out.to_ascii_lowercase().ends_with(".asc");
+    if asc {
+        opts.sim = spice::Sim::LTspice;
+    }
     let d = spice::deck_with(&title, &refs, Some(&names), scope, &analysis, &opts);
-    if out.to_ascii_lowercase().ends_with(".asc") {
+    if asc {
         // An LTspice schematic: the deck built for LTspice, laid out.
         let (asc, _) = trace_core::spice_asc::sheets_to_asc(
             &title,

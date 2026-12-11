@@ -693,8 +693,262 @@ pub fn trace_report(t: &[f64], y: &[f64], from: f64, to: f64) -> Option<String> 
     Some(out)
 }
 
+/// Every combination of the swept values: each sweep is a part's
+/// designator and its values; a corner is a (designator, value) list.
+pub fn corners(sweeps: &[(String, Vec<String>)]) -> Vec<Vec<(String, String)>> {
+    let mut out: Vec<Vec<(String, String)>> = vec![Vec::new()];
+    for (d, vals) in sweeps {
+        let mut next = Vec::new();
+        for c in &out {
+            for v in vals {
+                let mut c = c.clone();
+                c.push((d.clone(), v.clone()));
+                next.push(c);
+            }
+        }
+        out = next;
+    }
+    out
+}
+
+/// The frequency response measured at each corner.
+#[derive(Clone, Debug)]
+pub struct FraSpec {
+    pub freqs: Vec<f64>,
+    pub amp: f64,
+    pub settle: f64,
+    pub cycles: f64,
+    pub max_step: f64,
+}
+
+/// Runs every corner: the deck with the corner's values, then the power
+/// report (with `power`) and the loop's margins (with `fra`) as rows.
+/// `deck` builds the deck for the options and analysis; `progress` gets
+/// (corners done, total) and stops the sweep when it returns false.
+#[allow(clippy::too_many_arguments)]
+pub fn run_corners(
+    sim: crate::spice::Sim,
+    exe: &std::path::Path,
+    dir: &std::path::Path,
+    base: &crate::spice::Options,
+    analysis: &crate::spice::Analysis,
+    corners: &[Vec<(String, String)>],
+    power: Option<&PowerSetup>,
+    fra: Option<&FraSpec>,
+    deck: impl Fn(&crate::spice::Options, &crate::spice::Analysis) -> Deck,
+    mut progress: impl FnMut(usize, usize) -> bool,
+) -> Vec<Result<Vec<Row>, String>> {
+    use crate::spice_loop as sl;
+    let mut out = Vec::new();
+    for (k, c) in corners.iter().enumerate() {
+        if !progress(k, corners.len()) {
+            break;
+        }
+        let o = crate::spice::Options {
+            values: c.clone(),
+            ..base.clone()
+        };
+        let one = || -> Result<Vec<Row>, String> {
+            let mut rows = Vec::new();
+            if let Some(ps) = power {
+                let d = deck(&o, analysis);
+                let (r, _) = crate::spice::run_with(sim, exe, &d.text, dir)?;
+                rows.extend(power_report(&r, &d, ps)?);
+            }
+            if let Some(f) = fra {
+                let t = sl::fra(
+                    sim,
+                    exe,
+                    dir,
+                    &f.freqs,
+                    f.amp,
+                    f.settle,
+                    f.cycles,
+                    f.max_step,
+                    |inj, an| {
+                        let oo = crate::spice::Options {
+                            inject: inj.to_string(),
+                            ..o.clone()
+                        };
+                        deck(&oo, an)
+                    },
+                    |_, _| true,
+                )?;
+                rows.extend(sl::report(&sl::margins(&t)));
+            }
+            Ok(rows)
+        };
+        out.push(one());
+    }
+    progress(out.len(), corners.len());
+    out
+}
+
+/// Sweeps typed one a line as `PART=V1,V2,...` (blank lines skipped).
+pub fn parse_sweeps(text: &str) -> Result<Vec<(String, Vec<String>)>, String> {
+    let mut out = Vec::new();
+    for l in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let (d, vals) = l
+            .split_once('=')
+            .ok_or(format!("{l:?}: write PART=V1,V2,..."))?;
+        let vals: Vec<String> = vals
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if d.trim().is_empty() || vals.is_empty() {
+            return Err(format!("{l:?}: write PART=V1,V2,..."));
+        }
+        out.push((d.trim().to_string(), vals));
+    }
+    Ok(out)
+}
+
+/// The rows a corner table shows, in this order, when a corner has them.
+pub const CORNER_ROWS: &[(&str, &str)] = &[
+    ("Vout average", "Vout"),
+    ("Ripple", "Ripple p-p"),
+    ("Start-up: overshoot", "Start-up overshoot"),
+    ("Efficiency", "Efficiency"),
+    ("Load step: undershoot / overshoot", "Step under / over"),
+    ("Load step: recovery", "Step recovery"),
+    ("Crossover", "Crossover"),
+    ("Phase margin", "Phase margin"),
+    ("Gain margin", "Gain margin"),
+];
+
+/// A report value cut to its first figure ("85.6 mV p-p, 24 mV RMS (2.6%)"
+/// gives "85.6 mV p-p"; "92.1% (loss 280 mW)" gives "92.1%").
+pub fn short(v: &str) -> String {
+    if v.contains("never") {
+        return "outside the sweep".into();
+    }
+    let v = v.split(", ").next().unwrap_or(v);
+    let v = match v.find(" (") {
+        Some(i) => &v[..i],
+        None => v,
+    };
+    v.trim().to_string()
+}
+
+/// One table of the corners: a header (swept parts, then the rows any
+/// corner has) and a line per corner. `results` holds each corner's rows,
+/// or why it failed.
+pub fn corner_table(
+    corners: &[Vec<(String, String)>],
+    results: &[Result<Vec<Row>, String>],
+) -> (Vec<String>, Vec<Vec<String>>) {
+    let mut head: Vec<String> = corners
+        .first()
+        .map(|c| c.iter().map(|(d, _)| d.clone()).collect())
+        .unwrap_or_default();
+    let keys: Vec<(&str, &str)> = CORNER_ROWS
+        .iter()
+        .copied()
+        .filter(|(k, _)| {
+            results
+                .iter()
+                .any(|r| r.as_ref().is_ok_and(|r| r.iter().any(|(a, _)| a == k)))
+        })
+        .collect();
+    head.extend(keys.iter().map(|(_, h)| h.to_string()));
+    let lines = corners
+        .iter()
+        .zip(results)
+        .map(|(c, r)| {
+            let mut l: Vec<String> = c.iter().map(|(_, v)| v.clone()).collect();
+            match r {
+                Ok(rows) => l.extend(keys.iter().map(|(k, _)| {
+                    rows.iter()
+                        .find(|(a, _)| a == k)
+                        .map_or("-".into(), |(_, v)| short(v))
+                })),
+                Err(e) => l.push(format!("failed: {e}")),
+            }
+            l
+        })
+        .collect();
+    (head, lines)
+}
+
+/// The table as text, columns padded.
+pub fn table_text(head: &[String], lines: &[Vec<String>]) -> String {
+    let n = head.len();
+    let mut w: Vec<usize> = head.iter().map(|h| h.chars().count()).collect();
+    for l in lines {
+        for (i, c) in l.iter().enumerate().take(n.saturating_sub(1)) {
+            w[i] = w[i].max(c.chars().count());
+        }
+    }
+    let fmt = |cells: &[String]| {
+        let mut s = String::new();
+        for (i, c) in cells.iter().enumerate() {
+            if i + 1 < cells.len() && i < n {
+                s += &format!("{c:<width$}  ", width = w[i]);
+            } else {
+                s += c;
+            }
+        }
+        s.trim_end().to_string() + "\n"
+    };
+    let mut s = fmt(head);
+    for l in lines {
+        s += &fmt(l);
+    }
+    s
+}
+
+/// The table as CSV (cells with a comma or quote are quoted).
+pub fn table_csv(head: &[String], lines: &[Vec<String>]) -> String {
+    let cell = |c: &String| {
+        if c.contains([',', '"']) {
+            format!("\"{}\"", c.replace('"', "\"\""))
+        } else {
+            c.clone()
+        }
+    };
+    let mut s = String::new();
+    for l in std::iter::once(head).chain(lines.iter().map(|l| l.as_slice())) {
+        s += &l.iter().map(cell).collect::<Vec<_>>().join(",");
+        s.push('\n');
+    }
+    s
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn corners_and_their_table() {
+        let c = corners(&[
+            ("V1".into(), vec!["DC 9".into(), "DC 16".into()]),
+            ("R1".into(), vec!["1".into(), "10".into(), "100".into()]),
+        ]);
+        assert_eq!(c.len(), 6);
+        assert_eq!(
+            c[5],
+            vec![("V1".into(), "DC 16".into()), ("R1".into(), "100".into())]
+        );
+        let ok: Vec<Row> = vec![
+            ("Vout average".into(), "3.300 V".into()),
+            ("Efficiency".into(), "92.10% (loss 282.9 mW)".into()),
+        ];
+        let res: Vec<Result<Vec<Row>, String>> = (0..6)
+            .map(|i| {
+                if i == 2 {
+                    Err("no".into())
+                } else {
+                    Ok(ok.clone())
+                }
+            })
+            .collect();
+        let (h, l) = corner_table(&c, &res);
+        assert_eq!(h, ["V1", "R1", "Vout", "Efficiency"]);
+        assert_eq!(l[0], ["DC 9", "1", "3.300 V", "92.10%"]);
+        assert_eq!(l[2], ["DC 9", "100", "failed: no"]);
+        assert!(table_csv(&h, &l).starts_with("V1,R1,Vout,Efficiency\nDC 9,1,"));
+        assert_eq!(short("85.6 mV p-p, 24 mV RMS (2.6%)"), "85.6 mV p-p");
+    }
+
     use super::*;
 
     #[test]

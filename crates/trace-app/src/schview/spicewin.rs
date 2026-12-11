@@ -43,6 +43,22 @@ impl Default for LoopUi {
 }
 
 type LoopResult = Result<Vec<(f64, C)>, String>;
+type CornerResults = Vec<Result<Vec<spice_meas::Row>, String>>;
+
+/// A sweep over corners: parts and their values typed one a line
+/// (`V1=DC 9,DC 12,DC 16`), run on a thread, shown as one table.
+#[derive(Default)]
+struct CornersUi {
+    text: String,
+    with_loop: bool,
+    running: Option<Receiver<CornerResults>>,
+    done: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    corners: Vec<Vec<(String, String)>>,
+    table: Option<(Vec<String>, Vec<Vec<String>>)>,
+    /// Run the corners on the next frame (TRACE_OPEN).
+    auto: bool,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -110,6 +126,7 @@ pub struct SpiceState {
     extra: String,
     power: PowerUi,
     lp: LoopUi,
+    cn: CornersUi,
     /// The last loop gain (AC or transient), its margins as rows.
     loop_gain: Option<Vec<(f64, C)>>,
     loop_rows: Vec<spice_meas::Row>,
@@ -152,6 +169,7 @@ impl Default for SpiceState {
             extra: String::new(),
             power: PowerUi::default(),
             lp: LoopUi::default(),
+            cn: CornersUi::default(),
             loop_gain: None,
             loop_rows: Vec::new(),
             fra_running: None,
@@ -235,6 +253,7 @@ impl SpiceState {
             raw: None,
             loop_break: None,
             inject: String::new(),
+            values: Vec::new(),
         };
         if self.lp.on && self.kind != Kind::Op {
             if self.lp.part.trim().is_empty() || self.lp.pin.trim().is_empty() {
@@ -361,7 +380,8 @@ impl Schematics {
     }
 
     /// TRACE_OPEN=spice:power: a transient run with the power
-    /// measurements, started at once (`spice:power:STEP:STOP[:lt]`).
+    /// measurements, started at once (`spice:power:STEP:STOP[:lt]`,
+    /// `[:fra=...]` or `[:corners=V1=DC 9,DC 16;R5=1,3]`).
     pub fn open_spice_power(&mut self, arg: &str) {
         let st = &mut self.spice;
         st.open = true;
@@ -377,6 +397,12 @@ impl Schematics {
         }
         if let Some(l) = std::env::var_os("TRACE_SPICE_LIB") {
             st.libs = l.to_string_lossy().into_owned();
+        }
+        // corners=V1=DC 9,DC 16;R5=1,3: the corners (sweeps split by ;).
+        if let Some(c) = w.iter().find_map(|x| x.strip_prefix("corners=")) {
+            st.cn.text = c.replace(';', "\n");
+            st.cn.auto = true;
+            return;
         }
         // fra=PART.PIN.F1.F2.N.SETTLE: the frequency response instead.
         if let Some(f) = w.iter().find_map(|x| x.strip_prefix("fra=")) {
@@ -519,7 +545,22 @@ impl Schematics {
                 Err(_) => self.spice.fra_running = None,
             }
         }
+        if let Some(rx) = &self.spice.cn.running {
+            match rx.try_recv() {
+                Ok(res) => {
+                    let cn = &mut self.spice.cn;
+                    cn.running = None;
+                    let n = res.len();
+                    cn.table = Some(spice_meas::corner_table(&cn.corners[..n], &res));
+                    self.spice.note =
+                        Some((format!("{n} of {} corners run", cn.corners.len()), false));
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(_) => self.spice.cn.running = None,
+            }
+        }
         let mut open = true;
+        let mut corners = std::mem::take(&mut self.spice.cn.auto);
         let mut fra = std::mem::take(&mut self.spice.auto_fra);
         let (mut write, mut run) = (false, std::mem::take(&mut self.spice_start));
         let mut remeasure = false;
@@ -709,6 +750,77 @@ impl Schematics {
                                     {
                                         fra = true;
                                     }
+                                });
+                            }
+                        });
+                }
+                if st.kind == Kind::Tran {
+                    egui::CollapsingHeader::new("Corners (sweep part values)")
+                        .id_salt("spice_corners")
+                        .default_open(!st.cn.text.is_empty())
+                        .show(ui, |ui| {
+                            let cn = &mut st.cn;
+                            ui.label(
+                                egui::RichText::new(
+                                    "One part a line, its values after = separated by commas; every combination is run with the power measurements above (and the frequency response, if ticked) and shown as one table: worst cases at a glance.",
+                                )
+                                .small(),
+                            );
+                            ui.add(
+                                egui::TextEdit::multiline(&mut cn.text)
+                                    .desired_rows(2)
+                                    .desired_width(f32::INFINITY)
+                                    .hint_text("V1=DC 9,DC 12,DC 16\nR5=1.1,3.3,33"),
+                            );
+                            ui.horizontal(|ui| {
+                                ui.add_enabled(
+                                    st.lp.on,
+                                    egui::Checkbox::new(&mut cn.with_loop, "with the frequency response (Loop gain above)"),
+                                );
+                                let busy = cn.running.is_some();
+                                if busy {
+                                    ui.label(format!(
+                                        "Corner {}/{}",
+                                        (cn.done.load(std::sync::atomic::Ordering::Relaxed) + 1).min(cn.corners.len()),
+                                        cn.corners.len()
+                                    ));
+                                    if ui.button("Stop").clicked() {
+                                        cn.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                                    }
+                                } else if ui
+                                    .add_enabled(st.running.is_none() && st.fra_running.is_none(), egui::Button::new("Run corners"))
+                                    .clicked()
+                                {
+                                    corners = true;
+                                }
+                                if let (Some((h, l)), false) = (&cn.table, busy) {
+                                    if ui.button("Save CSV…").clicked() {
+                                        if let Some(p) = rfd::FileDialog::new()
+                                            .add_filter("CSV", &["csv"])
+                                            .set_file_name("corners.csv")
+                                            .save_file()
+                                        {
+                                            if let Err(e) = std::fs::write(&p, spice_meas::table_csv(h, l)) {
+                                                st.note = Some((format!("{}: {e}", p.display()), true));
+                                            }
+                                        }
+                                    }
+                                }
+                            });
+                            if let Some((h, l)) = &cn.table {
+                                egui::ScrollArea::both().max_height(200.0).id_salt("spice_corner_scroll").show(ui, |ui| {
+                                    egui::Grid::new("spice_corner_grid").striped(true).show(ui, |ui| {
+                                        for c in h {
+                                            ui.label(egui::RichText::new(c).strong());
+                                        }
+                                        ui.end_row();
+                                        for row in l {
+                                            for c in row {
+                                                ui.label(c);
+                                            }
+                                            ui.end_row();
+                                        }
+                                    });
                                 });
                             }
                         });
@@ -919,7 +1031,148 @@ impl Schematics {
         if fra {
             self.start_fra(ctx);
         }
+        if corners {
+            self.start_corners(ctx);
+        }
         self.spice.open = open;
+    }
+
+    /// The sheets, their names, the title and scope, owned for a thread.
+    fn owned_sheets(&self) -> (Vec<trace_core::Sheet>, Vec<String>, String) {
+        let sheets: Vec<trace_core::Sheet> =
+            self.slots.iter().filter_map(|s| s.sheet.clone()).collect();
+        let names: Vec<String> = self
+            .slots
+            .iter()
+            .filter(|s| s.sheet.is_some())
+            .map(|s| s.name.clone())
+            .collect();
+        let title = self
+            .project
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Trace".into());
+        (sheets, names, title)
+    }
+
+    /// Runs every corner on a thread: the power report and, if asked,
+    /// the frequency response at each.
+    fn start_corners(&mut self, ctx: &egui::Context) {
+        let parsed = (|| -> Result<_, String> {
+            let sweeps = spice_meas::parse_sweeps(&self.spice.cn.text)?;
+            if sweeps.is_empty() {
+                return Err("type a part and its values: V1=DC 9,DC 12".into());
+            }
+            let a = self.spice.analysis()?;
+            let o = self.spice.options()?;
+            let exe = o.sim.find().ok_or(o.sim.not_found())?;
+            // Blank power fields filled in from the deck first.
+            let d = self.spice_deck(&a, &o);
+            for (p, _) in &sweeps {
+                if !d
+                    .placed
+                    .iter()
+                    .any(|x| x.designator.eq_ignore_ascii_case(p))
+                    && !d.skipped.iter().any(|(x, _)| x.eq_ignore_ascii_case(p))
+                {
+                    return Err(format!("no part {p} on the sheets"));
+                }
+            }
+            self.spice.guess(&d);
+            let o = self.spice.options()?;
+            let power = if self.spice.power.on {
+                let ps = self.spice.power_setup()?;
+                if ps.out.is_empty() {
+                    return Err("give the output node".into());
+                }
+                Some(ps)
+            } else {
+                None
+            };
+            let fra = if self.spice.cn.with_loop && self.spice.lp.on {
+                let lp = &self.spice.lp;
+                let n = |s: &str, what: &str| {
+                    spice::number(s.trim()).ok_or(format!("{what} {s:?} is not a number"))
+                };
+                Some(spice_meas::FraSpec {
+                    freqs: spice_loop::log_freqs(
+                        n(&lp.f1, "From")?,
+                        n(&lp.f2, "To")?,
+                        lp.points
+                            .trim()
+                            .parse()
+                            .map_err(|_| "Points must be a whole number")?,
+                    ),
+                    amp: n(&lp.amp, "Sine")?,
+                    settle: n(&lp.settle, "Settle")?,
+                    cycles: n(&lp.cycles, "Cycles")?,
+                    max_step: match a {
+                        Analysis::Tran { max_step, .. } => max_step,
+                        _ => 0.0,
+                    },
+                })
+            } else {
+                None
+            };
+            if power.is_none() && fra.is_none() {
+                return Err("tick the power measurements or the frequency response".into());
+            }
+            // The loop is broken only for the frequency response.
+            let o = spice::Options {
+                loop_break: if fra.is_some() { o.loop_break } else { None },
+                ..o
+            };
+            Ok((sweeps, a, o, exe, power, fra))
+        })();
+        let (sweeps, a, mut o, exe, power, fra) = match parsed {
+            Ok(x) => x,
+            Err(e) => {
+                self.spice.note = Some((e, true));
+                return;
+            }
+        };
+        let corners = spice_meas::corners(&sweeps);
+        let (sheets, names, title) = self.owned_sheets();
+        let scope = self.scope;
+        let dir = std::env::temp_dir().join(format!("trace_corners_{}", std::process::id()));
+        o.raw = Some(dir.join("out.raw"));
+        let cn = &mut self.spice.cn;
+        cn.corners = corners.clone();
+        cn.table = None;
+        cn.done = Default::default();
+        cn.stop = Default::default();
+        let (done, stop) = (cn.done.clone(), cn.stop.clone());
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let refs: Vec<&trace_core::Sheet> = sheets.iter().collect();
+            let nm: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+            let res = spice_meas::run_corners(
+                o.sim,
+                &exe,
+                &dir,
+                &o,
+                &a,
+                &corners,
+                power.as_ref(),
+                fra.as_ref(),
+                |o, an| spice::deck_with(&title, &refs, Some(&nm), scope, an, o),
+                |k, _| {
+                    done.store(k, std::sync::atomic::Ordering::Relaxed);
+                    ctx.request_repaint();
+                    !stop.load(std::sync::atomic::Ordering::Relaxed)
+                },
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+            let _ = tx.send(res);
+            ctx.request_repaint();
+        });
+        cn.running = Some(rx);
+        self.spice.note = Some((
+            format!("Running {} corners…", self.spice.cn.corners.len()),
+            false,
+        ));
     }
 
     /// Starts the transient frequency response on a thread: one run a

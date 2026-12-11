@@ -306,7 +306,9 @@ STEP writes each model once for all boards (`Ctx.models`).
    (2026-12-11): `Options.loop_break`/`inject`, `spice_loop.rs` (AC
    `from_ac`, transient `fra`, `margins`), window's Loop gain section and
    Bode plot, CLI `--loop`/`--fra`, TRACE_OPEN=spice:power:...:fra=R1.1.
-   F1.F2.N.SETTLE. Test circuits in spice.rs tests (buck, two_pole_loop,
+   F1.F2.N.SETTLE. Corners (2026-12-11): `Options.values` (designator,
+   value) overrides, `spice_meas::corners`/`run_corners`/`corner_table`,
+   CLI `--sweep PART=V1,V2`, window's Corners section. Test circuits in spice.rs tests (buck, two_pole_loop,
    vm_buck; `write_buck_example` writes them as .tracesch). Not yet:
    LTspice .asc export.
 10. Multi-board projects.

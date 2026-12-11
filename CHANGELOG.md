@@ -5,6 +5,14 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **SPICE corners.** List values for any parts (`V1=DC 9,DC 12,DC 16`,
+  `R5=1.1,3.3`) in the SPICE window's Corners section or with
+  `trace spice ... --sweep V1=DC 9,DC 16 --sweep R5=1.1,3.3`: every
+  combination is run and shown as one table of Vout, ripple, start-up
+  overshoot, efficiency, load step and, with the frequency response,
+  crossover and phase margin (CSV too). A closed-loop buck over 9-16 V:
+  phase margin 41-48°, efficiency 88.7-93.0%. A `SPICE:` line's `{V}`
+  is the part's value.
 - **Loop gain from SPICE: Bode plot, crossover, phase and gain margin.**
   Break the loop at a pin (the feedback divider's top) in the SPICE
   window or with `trace spice ... --loop R5:1`: an AC sweep gives the loop

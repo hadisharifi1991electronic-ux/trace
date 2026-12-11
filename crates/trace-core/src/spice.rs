@@ -81,6 +81,9 @@ pub struct Options {
     /// The injection source's value: `AC 1` for an AC sweep, a SINE for a
     /// transient frequency response (empty: `AC 1`).
     pub inject: String,
+    /// Values used in place of the sheets' (designator, value): one run
+    /// of a sweep over corners (Vin, the load, an ESR).
+    pub values: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -446,6 +449,14 @@ pub fn deck_with(
         }
         let skip = |out: &mut Deck, why: &str| out.skipped.push((d.clone(), why.to_string()));
         if let Some(line) = p.description.trim().strip_prefix("SPICE:") {
+            // {V} is the part's value (or the sweep's).
+            let value = opts
+                .values
+                .iter()
+                .find(|(od, _)| od.trim().eq_ignore_ascii_case(d))
+                .map_or(p.value.trim(), |(_, ov)| ov.trim());
+            let line = line.replace("{V}", value);
+            let line = line.as_str();
             let mut l = line.trim().replace("{D}", d);
             for (n, node) in &pins {
                 l = l.replace(&format!("{{{n}}}"), node);
@@ -458,7 +469,11 @@ pub fn deck_with(
             }
             continue;
         }
-        let v = p.value.trim();
+        let v = opts
+            .values
+            .iter()
+            .find(|(od, _)| od.trim().eq_ignore_ascii_case(d))
+            .map_or(p.value.trim(), |(_, ov)| ov.trim());
         if v.eq_ignore_ascii_case("DNI") || v.eq_ignore_ascii_case("DNP") {
             skip(&mut out, "not fitted (DNI)");
             continue;

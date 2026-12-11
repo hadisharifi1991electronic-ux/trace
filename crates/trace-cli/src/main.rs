@@ -386,7 +386,8 @@ USAGE:
     trace spice <sheets|project|tracesch> <out.cir> [op | tran STEP STOP [START [MAXSTEP]] | ac N START STOP]
                 [--sim ngspice|ltspice] [--lib FILE]... [--startup] [--meas LINE]...
                 [--load-step NODE:I1:I2:AT[:RISE[:WIDTH]]] [--power out=N,in=V1,load=R1+R2,sw=N,l=L1,from=,to=,tol=%]
-                [--loop PART:PIN] [--fra PART:PIN:F1:F2:N[:AMP[:SETTLE[:CYCLES]]]] [--run [v(node) ...]]
+                [--loop PART:PIN] [--fra PART:PIN:F1:F2:N[:AMP[:SETTLE[:CYCLES]]]] [--sweep PART=V1,V2,...]...
+                [--run [v(node) ...]]
                                                 The sheets as a SPICE deck: R, C, L (4k7, 1R5, 100nF read right;
                                                 C and L parasitics after the value: 22uF Rser=5m Lser=1n, 4.7uH
                                                 DCR=20m), D (pins A, K), Q (C, B, E), M (D, G, S: LTspice's VDMOS
@@ -404,6 +405,9 @@ USAGE:
                                                 an ac run: loop gain, crossover, phase and gain margin, out_loop.csv;
                                                 --fra does it by sines in transient runs (switching regulators):
                                                 N frequencies F1..F2, AMP volts, SETTLE s first, CYCLES measured
+                                                --sweep runs every combination of the listed values (V1=DC 9,DC 12,
+                                                DC 16 and R9=1,3.3,33: corners) and prints one table of Vout,
+                                                ripple, overshoot, efficiency, load step and margins, out_corners.csv
     trace hierarchy <project.PrjPcb|sch.tracesch> [--scope S]
                                                 Sheet tree, and how the sheets' nets join (the project's
                                                 net identifier scope unless --scope says)
@@ -8665,7 +8669,7 @@ fn netlist_cmd(file: &str, rest: &[&str]) -> Res {
 /// `trace spice <sheets> <out.cir> [op | tran STEP STOP [START [MAXSTEP]] |
 /// ac N START STOP] [--sim ltspice] [--lib FILE]... [--startup]
 /// [--load-step NODE:I1:I2:AT[:RISE[:WIDTH]]] [--power KEY=VAL,...]
-/// [--meas LINE]... [--run [v(node)...]]`: the sheets as a SPICE deck for
+/// [--meas LINE]... [--sweep PART=V1,V2,...]... [--run [v(node)...]]`: the sheets as a SPICE deck for
 /// ngspice or LTspice; with --run, solved there, the vectors written
 /// beside it as CSV and, with --power, the power measurements printed.
 fn spice_cmd(file: &str, out: &str, rest: &[&str]) -> Res {
@@ -8727,6 +8731,7 @@ fn spice_cmd(file: &str, out: &str, rest: &[&str]) -> Res {
     let mut fra: Option<(f64, f64, usize, f64, f64, f64)> = None;
     let mut run = false;
     let mut want: Vec<&str> = Vec::new();
+    let mut sweeps: Vec<(String, Vec<String>)> = Vec::new();
     while let Some(&a) = rest.first() {
         let val = |what: &str| -> Result<&str, String> {
             rest.get(1)
@@ -8791,6 +8796,21 @@ fn spice_cmd(file: &str, out: &str, rest: &[&str]) -> Res {
                     ));
                     run = true;
                 }
+                rest = &rest[2..];
+            }
+            "--sweep" => {
+                let v = val("PART=V1,V2,... (\"V1=DC 9,DC 12,DC 16\")")?;
+                let (d, vals) = v.split_once('=').ok_or("spice: --sweep PART=V1,V2,...")?;
+                let vals: Vec<String> = vals
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if vals.is_empty() {
+                    return Err("spice: --sweep PART=V1,V2,... needs values".into());
+                }
+                sweeps.push((d.trim().to_string(), vals));
+                run = true;
                 rest = &rest[2..];
             }
             "--startup" => {
@@ -8923,6 +8943,69 @@ fn spice_cmd(file: &str, out: &str, rest: &[&str]) -> Res {
     let exe = opts.sim.find().ok_or(opts.sim.not_found())?;
     let dir = std::env::temp_dir().join(format!("trace_spice_{}", std::process::id()));
     opts.raw = Some(dir.join("out.raw"));
+    if !sweeps.is_empty() {
+        if power.is_none() && fra.is_none() {
+            return Err("spice: --sweep needs --power (or --load-step) or --fra".into());
+        }
+        let missing: Vec<&str> = sweeps
+            .iter()
+            .map(|(p, _)| p.as_str())
+            .filter(|p| {
+                !d.placed
+                    .iter()
+                    .any(|x| x.designator.eq_ignore_ascii_case(p))
+                    && !d.skipped.iter().any(|(x, _)| x.eq_ignore_ascii_case(p))
+            })
+            .collect();
+        if !missing.is_empty() {
+            return Err(
+                format!("spice: --sweep: no part {} in the deck", missing.join(", ")).into(),
+            );
+        }
+        let corners = spice_meas::corners(&sweeps);
+        let total = corners.len();
+        let fra = fra.map(|(f1, f2, n, amp, settle, cycles)| spice_meas::FraSpec {
+            freqs: trace_core::spice_loop::log_freqs(f1, f2, n),
+            amp,
+            settle,
+            cycles,
+            max_step: match analysis {
+                Analysis::Tran { max_step, .. } => max_step,
+                _ => 0.0,
+            },
+        });
+        let results = spice_meas::run_corners(
+            opts.sim,
+            &exe,
+            &dir,
+            &opts,
+            &analysis,
+            &corners,
+            power.as_ref(),
+            fra.as_ref(),
+            |o, an| spice::deck_with(&title, &refs, Some(&names), scope, an, o),
+            |k, n| {
+                if let Some(c) = corners.get(k) {
+                    let what: Vec<String> = c.iter().map(|(p, v)| format!("{p}={v}")).collect();
+                    eprintln!("corner {}/{n}: {}", k + 1, what.join(" "));
+                }
+                true
+            },
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let (head, lines) = spice_meas::corner_table(&corners, &results);
+        print!("{}", spice_meas::table_text(&head, &lines));
+        let p = std::path::Path::new(out);
+        let csv = p.with_file_name(format!(
+            "{}_corners.csv",
+            p.file_stem()
+                .map(|s| s.to_string_lossy())
+                .unwrap_or_default()
+        ));
+        std::fs::write(&csv, spice_meas::table_csv(&head, &lines))?;
+        println!("{}: {total} corners", csv.display());
+        return Ok(());
+    }
     if let Some((f1, f2, n, amp, settle, cycles)) = fra {
         use trace_core::spice_loop as sl;
         let max_step = match analysis {

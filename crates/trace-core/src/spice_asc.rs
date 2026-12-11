@@ -58,13 +58,23 @@ pub fn to_asc(deck: &Deck) -> String {
             _ => directives.push(l.to_string()),
         }
     }
+    // Each part is DX wide, or wider for a long value (a PULSE source's
+    // text would run over its neighbour), rows of ROW parts.
+    let mut at = Vec::new();
+    let (mut x, mut wide) = (0, 0);
+    for (k, p) in parts.iter().enumerate() {
+        if k as i32 % ROW == 0 {
+            x = 0;
+        }
+        at.push((x, (k as i32 / ROW) * DY));
+        x += DX.max((112 + 11 * p.4.len() as i32 + 15) / 16 * 16);
+        wide = wide.max(x);
+    }
     let mut s = String::from("Version 4\n");
     let rows = (parts.len() as i32 + ROW - 1) / ROW;
     let h = rows * DY + 64 + 32 * directives.len() as i32;
-    s += &format!("SHEET 1 {} {}\n", ROW * DX + 64, h.max(680));
-    for (k, (name, sym, pins, nodes, value)) in parts.iter().enumerate() {
-        let k = k as i32;
-        let (x, y) = ((k % ROW) * DX, (k / ROW) * DY);
+    s += &format!("SHEET 1 {} {}\n", wide.max(ROW * DX) + 64, h.max(680));
+    for ((name, sym, pins, nodes, value), &(x, y)) in parts.iter().zip(&at) {
         for ((dx, dy), n) in pins.iter().zip(nodes) {
             s += &format!("FLAG {} {} {}\n", x + dx, y + dy, flag(n));
         }

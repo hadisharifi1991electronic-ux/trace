@@ -7,7 +7,8 @@ is moved to the Recycle Bin.
 
 - **PIFA starts 0.057 λ high** (7 mm at 2.45 GHz, was 0.03 λ): at 3.7 mm
   the input read about 12 ohm and the dip stayed near -4 dB wherever the
-  feed sat; at 7 mm the same plate reached -13.8 dB.
+  feed sat. At 7 mm the 2.45 GHz PIFA tunes in 3 solves to 2.450 GHz,
+  S11 -27.6 dB, -10 dB from 2.33 to 2.61 GHz (FEM, 222k unknowns).
 - **Polar cuts from the CLI** (`ff_svg=out.svg` with `farfield=`): the
   phi 0 and 90 planes' gain as two polar plots, with the beamwidths.
 - **3D FEM unknowns from the free memory**: the Antenna and 3D model

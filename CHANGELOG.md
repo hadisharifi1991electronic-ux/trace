@@ -3,6 +3,12 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
+## Unreleased
+
+- LTspice schematic export: a long value (a PULSE source) gets a wider
+  slot instead of running over the next part; `trace spice ... out.asc`
+  reports LTspice, the simulator the file is built for.
+
 ## 0.122.0 (2026-12-11)
 
 - **LTspice schematic export.** `trace spice <sheets> out.asc ...` and the

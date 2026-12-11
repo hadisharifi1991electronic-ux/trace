@@ -1,0 +1,2 @@
+.model SWMOD SW(Ron=10m Roff=1meg Vt=0 Vh=0.01)
+.model DSCH D(Is=1e-5 Rs=20m N=1.1)

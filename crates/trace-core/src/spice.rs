@@ -768,6 +768,8 @@ impl Results {
         let l = name.to_ascii_lowercase();
         [
             format!("i({l})"),
+            // LTspice: a MOSFET's drain current.
+            format!("id({l})"),
             format!("{l}#branch"),
             format!("i(@{l}[i])"),
             format!("i(@{l}[current])"),

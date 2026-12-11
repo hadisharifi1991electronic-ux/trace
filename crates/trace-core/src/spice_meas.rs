@@ -599,10 +599,72 @@ pub fn power_report(r: &Results, d: &Deck, ps: &PowerSetup) -> Result<Vec<Row>, 
             );
         }
     }
+    let lost: Vec<(String, f64)> = losses(r, d, from, to)
+        .into_iter()
+        .filter(|(p, w)| !ps.loads.iter().any(|l| l.eq_ignore_ascii_case(p)) && w.abs() > 1e-6)
+        .collect();
+    if !lost.is_empty() {
+        let total: f64 = lost.iter().map(|x| x.1).sum();
+        let parts: Vec<String> = lost
+            .iter()
+            .take(8)
+            .map(|(p, w)| format!("{p} {}", eng(*w, "W")))
+            .collect();
+        row(
+            "Losses by part",
+            format!("{} (these {})", parts.join(", "), eng(total, "W")),
+        );
+    }
     for (n, v) in &r.measures {
         row(&format!(".meas {n}"), format!("{v:.6e}"));
     }
     Ok(rows)
+}
+
+/// The average power each part takes over [from, to], largest first:
+/// resistors, capacitors and inductors with their parasitics (DCR, ESR),
+/// diodes (V × I) and MOSFETs (drain to source); sources and parts whose
+/// current the results lack are left out.
+pub fn losses(r: &Results, d: &Deck, from: f64, to: f64) -> Vec<(String, f64)> {
+    let t = r.axis();
+    let mut out = Vec::new();
+    for p in &d.placed {
+        let kind = p.name.chars().next().unwrap_or(' ');
+        if !matches!(kind, 'R' | 'C' | 'L' | 'D' | 'M') || p.nodes.len() < 2 {
+            continue;
+        }
+        // Drain and source for a MOSFET, else the two ends.
+        let (na, nb) = if kind == 'M' {
+            (&p.nodes[0], &p.nodes[2.min(p.nodes.len() - 1)])
+        } else {
+            (&p.nodes[0], &p.nodes[1])
+        };
+        let (Some(va), Some(vb)) = (r.voltage(na), r.voltage(nb)) else {
+            continue;
+        };
+        let i = match r.current(&p.name) {
+            Some(i) => i,
+            None if kind == 'R' => match p.value {
+                Some(rv) if rv > 0.0 => va.iter().zip(&vb).map(|(a, b)| (a - b) / rv).collect(),
+                _ => continue,
+            },
+            None => continue,
+        };
+        let pw: Vec<f64> = va
+            .iter()
+            .zip(&vb)
+            .zip(&i)
+            .map(|((a, b), i)| (a - b) * i)
+            .collect();
+        if let Some(s) = stats(&t, &pw, from, to) {
+            out.push((p.designator.clone(), s.avg));
+        }
+    }
+    // Loads are output, not loss: a resistor straight from the output to
+    // ground is likely one, but which is the caller's to say; keep all,
+    // largest first.
+    out.sort_by(|a, b| b.1.total_cmp(&a.1));
+    out
 }
 
 /// Quick measurements of any transient vector over [from, to]: average,

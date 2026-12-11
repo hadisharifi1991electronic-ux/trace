@@ -362,6 +362,10 @@ pub struct PowerSetup {
     pub tol: f64,
     /// A load step at this time: dip and recovery measured.
     pub step_at: Option<f64>,
+    /// Ambient temperature, °C (default 25), and thermal resistances
+    /// given per part (K/W): part temperatures from their losses.
+    pub ambient: Option<f64>,
+    pub rth: Vec<(String, f64)>,
 }
 
 /// The load step's source line for a deck: `I_LSTEP OUT 0 PULSE(i1 i2 at
@@ -614,6 +618,55 @@ pub fn power_report(r: &Results, d: &Deck, ps: &PowerSetup) -> Result<Vec<Row>, 
             "Losses by part",
             format!("{} (these {})", parts.join(", "), eng(total, "W")),
         );
+        let ambient = ps.ambient.unwrap_or(25.0);
+        let (heat, rated) = crate::spice_thermal::assess(
+            &lost,
+            |p| {
+                d.placed
+                    .iter()
+                    .find(|x| x.designator.eq_ignore_ascii_case(p))
+                    .map(|x| x.footprint.clone())
+            },
+            &ps.rth,
+            ambient,
+        );
+        if !heat.is_empty() {
+            let t: Vec<String> = heat
+                .iter()
+                .take(6)
+                .map(|h| {
+                    format!(
+                        "{} {:.0} °C ({} × {:.0} K/W, {})",
+                        h.part,
+                        h.temp,
+                        eng(h.loss, "W"),
+                        h.rth,
+                        h.from
+                    )
+                })
+                .collect();
+            row(
+                &format!("Part temperatures (ambient {ambient:.0} °C)"),
+                t.join("; "),
+            );
+        }
+        let over: Vec<String> = rated
+            .iter()
+            .filter(|r| r.loss > 0.5 * r.rated)
+            .map(|r| {
+                format!(
+                    "{} {} of {} ({}, {:.0}%)",
+                    r.part,
+                    eng(r.loss, "W"),
+                    eng(r.rated, "W"),
+                    r.size,
+                    100.0 * r.loss / r.rated
+                )
+            })
+            .collect();
+        if !over.is_empty() {
+            row("Resistors over half their rating", over.join("; "));
+        }
     }
     for (n, v) in &r.measures {
         row(&format!(".meas {n}"), format!("{v:.6e}"));

@@ -187,6 +187,8 @@ pub struct Placed {
     pub value: Option<f64>,
     /// The value as written on the sheet (or the sweep's).
     pub text: String,
+    /// The part's footprint name, for its thermal resistance or rating.
+    pub footprint: String,
 }
 
 /// The parasitics written after a C or L value (`22uF Rser=5m Lser=1n`),
@@ -390,6 +392,7 @@ pub fn deck_with(
     struct Part {
         value: String,
         description: String,
+        footprint: String,
         pin_names: BTreeMap<String, String>,
     }
     let mut parts: BTreeMap<String, Part> = BTreeMap::new();
@@ -405,6 +408,7 @@ pub fn deck_with(
             let e = parts.entry(d).or_insert_with(|| Part {
                 value: sym.and_then(|s| s.value.clone()).unwrap_or_default(),
                 description: sym.map(|s| s.description.clone()).unwrap_or_default(),
+                footprint: sym.map(|s| s.footprint.clone()).unwrap_or_default(),
                 pin_names: BTreeMap::new(),
             });
             for pin in sheet.drawing.pins.iter().filter(|q| q.part as usize == pi) {
@@ -502,6 +506,7 @@ pub fn deck_with(
                     nodes: vec![a.clone(), b.clone()],
                     value: number(&val),
                     text: v.to_string(),
+                    footprint: p.footprint.clone(),
                 });
                 if lt || extras.is_empty() {
                     let mut l = format!("{name} {a} {b} {val}");
@@ -581,6 +586,7 @@ pub fn deck_with(
                             nodes: vec![a.clone(), b.clone()],
                             value: number(dc).filter(|_| dc.split_whitespace().count() == 1),
                             text: v.to_string(),
+                            footprint: p.footprint.clone(),
                         });
                         out.elements += 1;
                     }
@@ -645,6 +651,7 @@ pub fn deck_with(
                             nodes,
                             value: None,
                             text: v.to_string(),
+                            footprint: p.footprint.clone(),
                         });
                         out.elements += 1;
                     }

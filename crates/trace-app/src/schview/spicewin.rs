@@ -113,6 +113,9 @@ struct PowerUi {
     at: String,
     rise: String,
     width: String,
+    ambient: String,
+    /// Thermal resistances, `D1 Q1=60` a line.
+    rth: String,
 }
 
 impl Default for PowerUi {
@@ -133,6 +136,8 @@ impl Default for PowerUi {
             at: String::new(),
             rise: "1u".into(),
             width: String::new(),
+            ambient: "25".into(),
+            rth: String::new(),
         }
     }
 }
@@ -333,6 +338,8 @@ impl SpiceState {
             to: opt(&p.to, "To")?,
             tol: opt(&p.tol, "Band")?.unwrap_or(1.0) / 100.0,
             step_at,
+            ambient: opt(&p.ambient, "Ambient")?,
+            rth: trace_core::spice_thermal::parse_rth(&p.rth)?,
         })
     }
 
@@ -726,6 +733,9 @@ impl Schematics {
                                     ui.end_row();
                                     f(ui, "From", &mut p.from, "auto", "The steady-state window (blank: the last 20% of the run, before any load step)");
                                     f(ui, "To", &mut p.to, "auto", "");
+                                    f(ui, "Ambient °C", &mut p.ambient, "25", "Part temperatures: ambient plus each part's loss times its thermal resistance");
+                                    ui.end_row();
+                                    f(ui, "Rθ K/W", &mut p.rth, "D1 Q1=60", "Junction-to-ambient thermal resistance by part (several: D1=60; Q1=40). Diodes and transistors without one get a typical figure for their footprint (SMA 100, SOT-23 300, DPAK 50 ...): little copper, so real boards run cooler. Chip resistors are checked against their size's rating.");
                                     ui.end_row();
                                 });
                                 ui.horizontal(|ui| {

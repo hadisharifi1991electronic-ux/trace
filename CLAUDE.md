@@ -312,7 +312,10 @@ STEP writes each model once for all boards (`Ctx.models`).
    (2026-12-11, Hadi: "increase the depth"): `spice_tol.rs` (parse_tols,
    scale_value, factors: uniform/Gauss/worst case, runs, spreads),
    `Placed.text`, CLI `--tol --mc N[:gauss] --wc --seed`, the window's
-   Tolerances tab, TRACE_OPEN=spice:power:...:tol=R1 R2=1%;C1=20%[:wc|:mc=N]. Test circuits in spice.rs tests (buck, two_pole_loop,
+   Tolerances tab, TRACE_OPEN=spice:power:...:tol=R1 R2=1%;C1=20%[:wc|:mc=N]. Part
+   temperatures (2026-12-11): `spice_thermal.rs` (typical_rth by
+   footprint, chip_rating, parse_rth, assess), `Placed.footprint`,
+   `PowerSetup.ambient/rth`, CLI `--rth`, `--power ambient=`. Test circuits in spice.rs tests (buck, two_pole_loop,
    vm_buck; `write_buck_example` writes them as .tracesch). Not yet:
    LTspice .asc export.
 10. Multi-board projects.

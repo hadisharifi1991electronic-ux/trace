@@ -5,6 +5,14 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **Part temperatures and resistor ratings from SPICE losses.** Each
+  part's temperature is ambient plus its loss times its thermal
+  resistance: given per part (`D1 Q1=60` K/W in the window, `--rth`) or,
+  for diodes and transistors, a typical figure for their footprint (SMA
+  100, SMB 75, SOT-23 300, DPAK 50, PowerPAK SO-8 50 K/W; little copper,
+  so real boards run cooler). Chip resistors over half their size's
+  rating (0402 1/16 W ... 2512 1 W) are listed. Ambient in the window or
+  `--power ambient=40`.
 - **SPICE tolerances: Monte Carlo and worst case.** Give parts a
   tolerance (`R1 R2=1%`, `C1 L1=20%`, a source's DC `V2=2%`) in the SPICE
   window's Corners and tolerances section or with `trace spice ... --tol

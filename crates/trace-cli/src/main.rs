@@ -387,7 +387,7 @@ USAGE:
                 [--sim ngspice|ltspice] [--lib FILE]... [--startup] [--meas LINE]...
                 [--load-step NODE:I1:I2:AT[:RISE[:WIDTH]]] [--power out=N,in=V1,load=R1+R2,sw=N,l=L1,from=,to=,tol=%]
                 [--loop PART:PIN] [--fra PART:PIN:F1:F2:N[:AMP[:SETTLE[:CYCLES]]]] [--sweep PART=V1,V2,...]...
-                [--tol PARTS=TOL%]... [--mc RUNS[:gauss] | --wc] [--seed N]
+                [--rth PARTS=K/W]... [--tol PARTS=TOL%]... [--mc RUNS[:gauss] | --wc] [--seed N]
                 [--run [v(node) ...]]
                                                 The sheets as a SPICE deck: R, C, L (4k7, 1R5, 100nF read right;
                                                 C and L parasitics after the value: 22uF Rser=5m Lser=1n, 4.7uH
@@ -409,7 +409,10 @@ USAGE:
                                                 --sweep runs every combination of the listed values (V1=DC 9,DC 12,
                                                 DC 16 and R9=1,3.3,33: corners) and prints one table of Vout,
                                                 ripple, overshoot, efficiency, load step and margins, out_corners.csv;
-                                                --tol gives parts tolerances (R, C, L, sources' DC) for Monte Carlo
+                                                Part temperatures: ambient (--power ambient=25) plus loss times
+                                                --rth (D1=60 K/W) or a typical figure for a diode's or transistor's
+                                                footprint (SMA 100, SOT-23 300, DPAK 50); chip resistors against
+                                                their size's rating (0603 = 0.1 W). --tol gives parts tolerances (R, C, L, sources' DC) for Monte Carlo
                                                 (--mc 100, uniform; 100:gauss, tol at 3 sigma) or worst case (--wc,
                                                 every extreme, up to 8 parts): min, mean, max, sigma of each, out_runs.csv
     trace hierarchy <project.PrjPcb|sch.tracesch> [--scope S]
@@ -8820,6 +8823,20 @@ fn spice_cmd(file: &str, out: &str, rest: &[&str]) -> Res {
                 run = true;
                 rest = &rest[2..];
             }
+            "--rth" => {
+                let v = val("PARTS=K/W (\"D1 Q1=60\")")?;
+                let r = trace_core::spice_thermal::parse_rth(v)
+                    .map_err(|e| format!("spice: --rth: {e}"))?;
+                let ps = power.get_or_insert_with(|| PowerSetup {
+                    tol: 0.01,
+                    ..Default::default()
+                });
+                for (p, x) in r {
+                    ps.rth.retain(|q| !q.0.eq_ignore_ascii_case(&p));
+                    ps.rth.push((p, x));
+                }
+                rest = &rest[2..];
+            }
             "--tol" => {
                 tols += val("PARTS=TOL% (\"R1 R2=1%\")")?;
                 tols.push('\n');
@@ -8918,9 +8935,10 @@ fn spice_cmd(file: &str, out: &str, rest: &[&str]) -> Res {
                         "from" => ps.from = Some(n()?),
                         "to" => ps.to = Some(n()?),
                         "tol" => ps.tol = n()? / 100.0,
+                        "ambient" => ps.ambient = Some(n()?),
                         _ => {
                             return Err(format!(
-                            "spice: --power: unknown key {k} (out, in, load, sw, l, from, to, tol)"
+                            "spice: --power: unknown key {k} (out, in, load, sw, l, from, to, tol, ambient)"
                         )
                             .into())
                         }

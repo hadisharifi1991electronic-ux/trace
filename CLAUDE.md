@@ -493,5 +493,12 @@ unknowns peak 3.2 GB (dip 2.475 GHz -18.3 dB), patch5 609k 3.9 GB (5.000
 GHz -25.8 dB). Old paths: TRACE_FEM_PRE=full, TRACE_FEM_ORDER=amd;
 TRACE_FEM_GS, TRACE_FEM_RESTART tune it.
 
+Dip depth is not a mesh question (2026-12-11, cloud, 15 GB): patch245
+with radiation walls at maxdof=1.15M converged to dS 0.020 in 6 passes
+(1.03M unknowns, 7.6 GB peak; 1.45M runs out of 15 GB) and its dip is
+2.4816 GHz -20.1 dB, as at 606k (-20.5 between the samples): the gap to
+HFSS (-27.5) is in the model (boundary, copper, port), not the unknowns.
+`Solution::dip` now reads the dip off the sweep's interpolant.
+
 Hadi's PC (3-4 GB free) limits solves to about 250k unknowns: small or
 high-frequency antennas here, large ones through the HFSS export.

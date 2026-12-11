@@ -1033,14 +1033,16 @@ keyed!(Pifa {
 });
 
 impl Pifa {
-    /// l + w + hp - ws = 0.28 λ (in the FEM a 2.45 GHz design read
+    /// l + w + hp - ws = 0.34 λ (in the FEM a 3.7 mm high 2.45 GHz design read
     /// 2.95 GHz with the textbook λ/4 and 2.275 GHz with 0.3 λ), the
-    /// plate 2.5:1, 0.03 λ high, on a 0.4 x 0.8 λ ground (a phone board).
+    /// plate 2.5:1, 0.057 λ high (7 mm at 2.45 GHz: 0.03 λ, 3.7 mm, gave a
+    /// 12 ohm input and a -4 dB dip wherever the feed sat; 7 mm -13.8 dB),
+    /// on a 0.4 x 0.8 λ ground (a phone board).
     pub fn for_freq(f_ghz: f64) -> Pifa {
         let lam = C0 / (f_ghz * 1e9) * 1e3;
-        let hp = r1(0.03 * lam);
+        let hp = r1(0.057 * lam);
         let ws = 2.0;
-        let lw = 0.28 * lam - hp + ws;
+        let lw = 0.34 * lam - hp + ws;
         Pifa {
             l: r1(lw / 1.4),
             w: r1(lw * 0.4 / 1.4),

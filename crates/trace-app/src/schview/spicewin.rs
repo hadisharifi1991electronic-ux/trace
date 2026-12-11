@@ -1096,10 +1096,21 @@ impl Schematics {
                     let ext = if o.sim == Sim::LTspice { "net" } else { "cir" };
                     if let Some(p) = rfd::FileDialog::new()
                         .add_filter("SPICE deck", &["cir", "net", "sp"])
+                        .add_filter("LTspice schematic", &["asc"])
                         .set_file_name(format!("deck.{ext}"))
                         .save_file()
                     {
-                        self.spice.note = Some(match std::fs::write(&p, &d.text) {
+                        let asc = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("asc"));
+                        let text = if asc {
+                            let o = spice::Options {
+                                sim: Sim::LTspice,
+                                ..o.clone()
+                            };
+                            trace_core::spice_asc::to_asc(&self.spice_deck(&a, &o))
+                        } else {
+                            d.text.clone()
+                        };
+                        self.spice.note = Some(match std::fs::write(&p, text) {
                             Ok(()) => (format!("Wrote {}", p.display()), false),
                             Err(e) => (format!("{}: {e}", p.display()), true),
                         });

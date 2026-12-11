@@ -316,8 +316,11 @@ STEP writes each model once for all boards (`Ctx.models`).
    temperatures (2026-12-11): `spice_thermal.rs` (typical_rth by
    footprint, chip_rating, parse_rth, assess), `Placed.footprint`,
    `PowerSetup.ambient/rth`, CLI `--rth`, `--power ambient=`. Test circuits in spice.rs tests (buck, two_pole_loop,
-   vm_buck; `write_buck_example` writes them as .tracesch). Not yet:
-   LTspice .asc export.
+   vm_buck; `write_buck_example` writes them as .tracesch). LTspice
+   .asc export (2026-12-11, `spice_asc.rs`: symbols res/cap/ind/diode/
+   voltage/current/npn/nmos with pin offsets from memory of LTspice's
+   .asy files, FLAGs per pin, other lines as `!` directives); not yet
+   opened in LTspice itself.
 10. Multi-board projects.
 11. (Done 2026-12-04.) Netlist export: `trace netlist` (text, `--net`,
    `--part`; `.NET` = Protel/Altium) and the schematic Navigator's

@@ -389,7 +389,8 @@ USAGE:
                 [--loop PART:PIN] [--fra PART:PIN:F1:F2:N[:AMP[:SETTLE[:CYCLES]]]] [--sweep PART=V1,V2,...]...
                 [--rth PARTS=K/W]... [--tol PARTS=TOL%]... [--mc RUNS[:gauss] | --wc] [--seed N]
                 [--run [v(node) ...]]
-                                                The sheets as a SPICE deck: R, C, L (4k7, 1R5, 100nF read right;
+                                                The sheets as a SPICE deck (out.asc: an LTspice schematic, its
+                                                own symbols joined by net labels): R, C, L (4k7, 1R5, 100nF read right;
                                                 C and L parasitics after the value: 22uF Rser=5m Lser=1n, 4.7uH
                                                 DCR=20m), D (pins A, K), Q (C, B, E), M (D, G, S: LTspice's VDMOS
                                                 parts such as Si4410DY), V and I sources (DC 5, AC 1, PULSE(...),
@@ -8977,7 +8978,20 @@ fn spice_cmd(file: &str, out: &str, rest: &[&str]) -> Res {
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_default();
     let d = spice::deck_with(&title, &refs, Some(&names), scope, &analysis, &opts);
-    std::fs::write(out, &d.text)?;
+    if out.to_ascii_lowercase().ends_with(".asc") {
+        // An LTspice schematic: the deck built for LTspice, laid out.
+        let (asc, _) = trace_core::spice_asc::sheets_to_asc(
+            &title,
+            &refs,
+            Some(&names),
+            scope,
+            &analysis,
+            &opts,
+        );
+        std::fs::write(out, asc)?;
+    } else {
+        std::fs::write(out, &d.text)?;
+    }
     println!(
         "{out}: for {}, {} elements, {} nodes; {} parts left out",
         opts.sim.name(),

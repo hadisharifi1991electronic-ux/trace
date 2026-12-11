@@ -5,6 +5,12 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **LTspice schematic export.** `trace spice <sheets> out.asc ...` and the
+  SPICE window's Write deck… (LTspice schematic type) write an `.asc`
+  that opens in LTspice: R, C, L, D, Q, M and sources as LTspice's own
+  symbols joined by net labels, everything else (regulator subcircuits,
+  switches, controlled sources) and the analysis and model lines as
+  SPICE directives on the sheet.
 - **Part temperatures and resistor ratings from SPICE losses.** Each
   part's temperature is ambient plus its loss times its thermal
   resistance: given per part (`D1 Q1=60` K/W in the window, `--rth`) or,

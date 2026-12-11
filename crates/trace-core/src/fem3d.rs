@@ -895,6 +895,35 @@ impl Model {
     /// theirs, and adaptive refinement then finds the details again.
     pub fn mesh(&self, f_ghz: f64, per_lambda: f64, per_axis: f64, max_tets: usize) -> Mesh {
         let mut m = self.mesh_grid(f_ghz, per_lambda, per_axis, max_tets);
+        // Debug: TRACE_FEM_REFINE="x0,y0,z0,x1,y1,z1,h;..." (mm) refines
+        // the start mesh in each box to h across the xy plane.
+        if let Ok(spec) = std::env::var("TRACE_FEM_REFINE") {
+            let feats: Vec<Feature> = spec
+                .split(';')
+                .filter_map(|b| {
+                    let v: Vec<f64> = b
+                        .split(',')
+                        .map(|x| x.trim().parse::<f64>().ok().map(|x| x * 1e-3))
+                        .collect::<Option<_>>()?;
+                    (v.len() == 7).then(|| Feature {
+                        axis: 2,
+                        lo: [v[0], v[1], v[2]],
+                        hi: [v[3], v[4], v[5]],
+                        h: v[6],
+                        poly: None,
+                        pri: 0,
+                    })
+                })
+                .collect();
+            let fs: Vec<&Feature> = feats.iter().collect();
+            let before = m.tets.len();
+            m.refine_rounds(&fs, usize::MAX / 2, false);
+            eprintln!(
+                "  TRACE_FEM_REFINE: {} boxes, {before} -> {} tetrahedra",
+                fs.len(),
+                m.tets.len()
+            );
+        }
         if fringe_mode() == Fringe::Local {
             let feats = self.fringe_features();
             let fs: Vec<&Feature> = feats.iter().collect();

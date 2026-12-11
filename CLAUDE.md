@@ -55,7 +55,7 @@ first, desktop first. Planning notes from earlier work are in PR #1
 
 ## State (2026-12-01)
 
-- `master` is **0.121.0** (released and installed by Hadi 2026-12-10: Altium PCB items 1-8, multi-board, Output Job, STEP models, antenna tune fixes); 0.120.10 before it. Earlier: **0.117.0** (installed by Hadi 2026-12-04; Altium PCB tools, Allegro-style PCB view, photo-real 3D, edge plating band); before it **0.116.1** (one exe; 0.116.0: edge plating, coins, enclosure; class/room
+- `master` is **0.122.0** (released 2026-12-11 at Hadi's word: SPICE power design with LTspice, loop gain, corners, tolerances, part temperatures, .asc export; PIFA height; FEM dip between samples); before it **0.121.0** (released and installed by Hadi 2026-12-10: Altium PCB items 1-8, multi-board, Output Job, STEP models, antenna tune fixes); 0.120.10 before it. Earlier: **0.117.0** (installed by Hadi 2026-12-04; Altium PCB tools, Allegro-style PCB view, photo-real 3D, edge plating band); before it **0.116.1** (one exe; 0.116.0: edge plating, coins, enclosure; class/room
   routing clearances; wideband dielectrics, etched copper), released
   and installed by Hadi 2026-12-03 (a cloud session cannot reach the PC:
   Hadi runs a PowerShell install script; SmartScreen warns on the

@@ -3,7 +3,7 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
-## Unreleased
+## 0.122.0 (2026-12-11)
 
 - **LTspice schematic export.** `trace spice <sheets> out.asc ...` and the
   SPICE window's Write deck… (LTspice schematic type) write an `.asc`

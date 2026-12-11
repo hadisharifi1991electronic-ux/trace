@@ -501,8 +501,13 @@ HFSS (-27.5) is in the model (boundary, copper, port), not the unknowns.
 `Solution::dip` now reads the dip off the sweep's interpolant.
 The boundary is ruled out too (2026-12-11): the same model with 15 mm PML
 (pml=15, maxdof=1.15M, 5 passes to 1.05M unknowns, dS 0.019, 8.5 GB,
-101 min) dips at 2.4777 GHz -19.5 dB. Left: copper thickness and loss,
-the port.
+101 min) dips at 2.4777 GHz -19.5 dB. Copper is ruled out without a run:
+the showcase's own script (github kaanevranportfolio/pyaedt-patch-antenna-
+showcase) makes ground and patch Perfect E sheets, as Trace. The port too:
+`trace fem patch245 ext=15` (board and feed 15 mm longer, port de-embedded
+back) at 661k unknowns dips at 2.4722 GHz -18.5 dB, Zin about 46 - j11
+(HFSS 48.4 - j3.9). The capacitive offset is in the patch itself (the
+inset's 1 mm slots, the open edges' fringing), not in the port.
 
 Hadi's PC (3-4 GB free) limits solves to about 250k unknowns: small or
 high-frequency antennas here, large ones through the HFSS export.

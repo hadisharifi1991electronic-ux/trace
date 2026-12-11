@@ -1,15 +1,26 @@
 //! SPICE from the sheets: the project's nets and parts written as a SPICE
-//! deck (resistors, capacitors, inductors, diodes, sources), run in
-//! ngspice when it is installed, and its results read back.
+//! deck (resistors, capacitors, inductors, diodes, transistors, sources),
+//! run in ngspice or LTspice when installed, and the results read back
+//! (ngspice's ASCII raw files, LTspice's binary or ASCII ones).
 //!
 //! A part's element comes from its designator and value: R, C, L with
-//! their value (4k7, 1R5, 100nF, 1M read as SPICE wants them), D (pins
-//! named A and K, model from the value), V and I sources (the value is
-//! the source: `DC 5`, `AC 1`, `PULSE(0 3.3 0 1n 1n 5n 10n)`). Any part
-//! whose description starts with `SPICE:` gives its own line, with `{N}`
-//! for the node on pin N (`SPICE: X{D} {1} {2} {3} LM358` with `{D}` its
-//! designator). Everything else is left out and listed. Nets named GND,
-//! AGND, DGND, PGND, VSS (or starting GND) are node 0.
+//! their value (4k7, 1R5, 100nF, 1M read as SPICE wants them) and, for C
+//! and L, parasitics after it (`22uF Rser=5m Lser=1n`, `4.7uH Rser=20m`;
+//! ESR, ESL and DCR are read as Rser, Lser and Rser; Rpar and Cpar too):
+//! LTspice takes them on the element, ngspice gets them as their own
+//! elements. D (pins named A and K, model from the value), Q (pins C, B,
+//! E) and M (pins D, G, S and maybe B: three pins make LTspice's VDMOS
+//! power MOSFET line, `M1 d g s Si4410DY`) take their model from the
+//! value: LTspice knows its own library's parts (standard.dio, .bjt,
+//! .mos), ngspice needs a library (`Options::libs`). V and I sources: the
+//! value is the source (`DC 5`, `AC 1`, `PULSE(0 3.3 0 1n 1n 5n 10n)`,
+//! `PWL(...)`). Any part whose description starts with `SPICE:` gives its
+//! own line, with `{N}` for the node on pin N (`SPICE: X{D} {1} {2} {3}
+//! LT8610` with `{D}` its designator): regulator ICs and vendor MOSFET
+//! subcircuits this way, their files as libraries (`LT8610.sub` is
+//! found in LTspice's own lib folder). Everything else is left out and
+//! listed. Nets named GND, AGND, DGND, PGND, VSS (or starting GND) are
+//! node 0.
 
 use crate::eco::netlist_in;
 use crate::hier::{self, Scope};
@@ -18,12 +29,67 @@ use crate::Sheet;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+/// The simulator a deck is written for and run in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sim {
+    #[default]
+    Ngspice,
+    LTspice,
+}
+
+impl Sim {
+    pub fn name(self) -> &'static str {
+        match self {
+            Sim::Ngspice => "ngspice",
+            Sim::LTspice => "LTspice",
+        }
+    }
+
+    /// The simulator's program: `find_ngspice` or `find_ltspice`.
+    pub fn find(self) -> Option<std::path::PathBuf> {
+        match self {
+            Sim::Ngspice => find_ngspice(),
+            Sim::LTspice => find_ltspice(),
+        }
+    }
+
+    pub fn not_found(self) -> &'static str {
+        match self {
+            Sim::Ngspice => "ngspice not found: install it from ngspice.sourceforge.io (C:\\Spice64) or set TRACE_NGSPICE",
+            Sim::LTspice => "LTspice not found: install it from analog.com/ltspice or set TRACE_LTSPICE to LTspice.exe",
+        }
+    }
+}
+
+/// What goes round the parts in a deck.
+#[derive(Clone, Debug, Default)]
+pub struct Options {
+    pub sim: Sim,
+    /// ngspice: a control block writes every result here as an ASCII raw
+    /// file and quits (LTspice writes `<deck>.raw` itself).
+    pub raw: Option<std::path::PathBuf>,
+    /// Model files, each a `.lib` line (a vendor's MOSFETs, an LT
+    /// regulator's `.sub`).
+    pub libs: Vec<String>,
+    /// Lines written before the analysis: a load step, `.meas`, `.save`.
+    pub extra: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Analysis {
     /// The DC operating point.
     Op,
-    /// Transient: step and stop time, seconds.
-    Tran { step: f64, stop: f64 },
+    /// Transient: step and stop time, the time results start being kept
+    /// and the largest step (0: the simulator's own), seconds. `startup`
+    /// ramps the supplies up from zero (LTspice's `startup`; ngspice has
+    /// none, give the source a PULSE or PWL there).
+    Tran {
+        step: f64,
+        stop: f64,
+        start: f64,
+        max_step: f64,
+        startup: bool,
+    },
     /// AC sweep: points a decade, start and stop hertz.
     Ac {
         per_decade: u32,
@@ -33,10 +99,43 @@ pub enum Analysis {
 }
 
 impl Analysis {
+    /// A transient run from 0 with no start or step limit.
+    pub fn tran(step: f64, stop: f64) -> Analysis {
+        Analysis::Tran {
+            step,
+            stop,
+            start: 0.0,
+            max_step: 0.0,
+            startup: false,
+        }
+    }
+
     pub fn card(&self) -> String {
+        self.card_for(Sim::Ngspice)
+    }
+
+    pub fn card_for(&self, sim: Sim) -> String {
         match self {
             Analysis::Op => ".op".into(),
-            Analysis::Tran { step, stop } => format!(".tran {} {}", g(*step), g(*stop)),
+            Analysis::Tran {
+                step,
+                stop,
+                start,
+                max_step,
+                startup,
+            } => {
+                let mut c = format!(".tran {} {}", g(*step), g(*stop));
+                if *start > 0.0 || *max_step > 0.0 {
+                    c += &format!(" {}", g(*start));
+                }
+                if *max_step > 0.0 {
+                    c += &format!(" {}", g(*max_step));
+                }
+                if *startup && sim == Sim::LTspice {
+                    c += " startup";
+                }
+                c
+            }
             Analysis::Ac {
                 per_decade,
                 start,
@@ -60,6 +159,43 @@ pub struct Deck {
     pub skipped: Vec<(String, String)>,
     /// Node names written (not ground), for picking what to plot.
     pub nodes: Vec<String>,
+    /// Each element written from a part: its designator, SPICE name, nodes
+    /// in pin order and value as a number (R, C, L).
+    pub placed: Vec<Placed>,
+    /// Models the parts name (D, Q, M): ngspice needs them in a library.
+    pub models: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placed {
+    pub designator: String,
+    pub name: String,
+    pub nodes: Vec<String>,
+    pub value: Option<f64>,
+}
+
+/// The parasitics written after a C or L value (`22uF Rser=5m Lser=1n`),
+/// as LTspice names them: Rser, Lser, Rpar, Cpar (ESR, DCR as Rser, ESL as
+/// Lser), each a SPICE value.
+pub fn parasitics(s: &str) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    for w in s.split_whitespace().skip(1) {
+        let Some((k, v)) = w.split_once('=') else {
+            continue;
+        };
+        let key = match k.trim().to_ascii_lowercase().as_str() {
+            "rser" | "esr" | "dcr" => "Rser",
+            "lser" | "esl" => "Lser",
+            "rpar" => "Rpar",
+            "cpar" => "Cpar",
+            _ => continue,
+        };
+        if let Some(v) = value(v) {
+            out.retain(|(k, _)| *k != key);
+            out.push((key, v));
+        }
+    }
+    out
 }
 
 /// A value as SPICE reads it: the first word, 4k7 as 4.7k, 1R5 as 1.5,
@@ -171,8 +307,9 @@ fn node_name(name: &str) -> String {
 }
 
 /// The deck for `sheets` (named `names` for the hierarchy, joined as
-/// `scope` says), running `analysis`. With `raw`, a control block makes
-/// ngspice write every result there as an ASCII raw file and quit.
+/// `scope` says), running `analysis` in ngspice. With `raw`, a control
+/// block makes ngspice write every result there as an ASCII raw file and
+/// quit.
 pub fn deck(
     title: &str,
     sheets: &[&Sheet],
@@ -181,6 +318,24 @@ pub fn deck(
     analysis: &Analysis,
     raw: Option<&std::path::Path>,
 ) -> Deck {
+    let o = Options {
+        raw: raw.map(|p| p.to_path_buf()),
+        ..Default::default()
+    };
+    deck_with(title, sheets, names, scope, analysis, &o)
+}
+
+/// The deck for `sheets` as `opts` say: for ngspice or LTspice, with
+/// libraries and extra lines.
+pub fn deck_with(
+    title: &str,
+    sheets: &[&Sheet],
+    names: Option<&[&str]>,
+    scope: Scope,
+    analysis: &Analysis,
+    opts: &Options,
+) -> Deck {
+    let lt = opts.sim == Sim::LTspice;
     let drawings: Vec<&Drawing> = sheets.iter().map(|s| &s.drawing).collect();
     let nets = netlist_in(&drawings, names, scope);
     // Each pin's node.
@@ -288,12 +443,53 @@ pub fn deck(
             .chars()
             .next();
         let prefix: String = d.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+        let extras = if matches!(prefix.as_str(), "C" | "L") {
+            parasitics(v)
+        } else {
+            Vec::new()
+        };
         let two = |out: &mut Deck, t: &mut String, letter: char, val: Option<String>| match (
             pins.as_slice(),
             val,
         ) {
             ([(_, a), (_, b)], Some(val)) => {
-                let _ = writeln!(t, "{letter}{} {a} {b} {val}", name_of(d, letter));
+                let name = format!("{letter}{}", name_of(d, letter));
+                out.placed.push(Placed {
+                    designator: d.clone(),
+                    name: name.clone(),
+                    nodes: vec![a.clone(), b.clone()],
+                    value: number(&val),
+                });
+                if lt || extras.is_empty() {
+                    let mut l = format!("{name} {a} {b} {val}");
+                    for (k, x) in &extras {
+                        l += &format!(" {k}={x}");
+                    }
+                    let _ = writeln!(t, "{l}");
+                } else {
+                    // ngspice: the series parts in a chain from a, the
+                    // element last; the parallel ones across a and b.
+                    let mut from = a.clone();
+                    for (k, x) in &extras {
+                        let (el, id) = match *k {
+                            "Rser" => ('R', "rs"),
+                            "Lser" => ('L', "ls"),
+                            _ => continue,
+                        };
+                        let to = format!("{name}_{id}");
+                        let _ = writeln!(t, "{el}{name}_{id} {from} {to} {x}");
+                        from = to;
+                    }
+                    let _ = writeln!(t, "{name} {from} {b} {val}");
+                    for (k, x) in &extras {
+                        let (el, id) = match *k {
+                            "Rpar" => ('R', "rp"),
+                            "Cpar" => ('C', "cp"),
+                            _ => continue,
+                        };
+                        let _ = writeln!(t, "{el}{name}_{id} {a} {b} {x}");
+                    }
+                }
                 out.elements += 1;
             }
             (_, None) => out
@@ -327,7 +523,21 @@ pub fn deck(
                         } else {
                             v.to_string()
                         };
-                        let _ = writeln!(t, "{letter}{} {a} {b} {src}", name_of(d, letter));
+                        let name = format!("{letter}{}", name_of(d, letter));
+                        let _ = writeln!(t, "{name} {a} {b} {src}");
+                        // A DC source's level (DC 12, 12); None for the
+                        // other kinds.
+                        let dc = v
+                            .strip_prefix("DC")
+                            .or_else(|| v.strip_prefix("dc"))
+                            .unwrap_or(v)
+                            .trim();
+                        out.placed.push(Placed {
+                            designator: d.clone(),
+                            name,
+                            nodes: vec![a.clone(), b.clone()],
+                            value: number(dc).filter(|_| dc.split_whitespace().count() == 1),
+                        });
                         out.elements += 1;
                     }
                     _ => skip(
@@ -336,21 +546,72 @@ pub fn deck(
                     ),
                 }
             }
-            ("D", _) => {
+            ("D" | "Q" | "M", _) => {
                 let node = |want: &[&str]| {
                     pins.iter().find_map(|(n, node)| {
                         let name = p.pin_names.get(n).map(|s| s.as_str()).unwrap_or("");
                         want.contains(&name).then(|| node.clone())
                     })
                 };
-                match (node(&["A", "ANODE"]), node(&["K", "C", "CATHODE"])) {
-                    (Some(a), Some(k)) => {
-                        let m = node_name(if v.is_empty() { "DDEFAULT" } else { v });
-                        let _ = writeln!(t, "D{} {a} {k} {m}", name_of(d, 'D'));
-                        models.insert(m);
+                let letter = prefix.chars().next().unwrap_or('D');
+                let found: Option<Vec<String>> = match letter {
+                    'D' => [node(&["A", "ANODE"]), node(&["K", "C", "CATHODE"])]
+                        .into_iter()
+                        .collect(),
+                    'Q' => [
+                        node(&["C", "COLLECTOR"]),
+                        node(&["B", "BASE"]),
+                        node(&["E", "EMITTER"]),
+                    ]
+                    .into_iter()
+                    .collect(),
+                    _ => [
+                        node(&["D", "DRAIN"]),
+                        node(&["G", "GATE"]),
+                        node(&["S", "SOURCE"]),
+                    ]
+                    .into_iter()
+                    .collect::<Option<Vec<_>>>()
+                    .map(|mut n| {
+                        if let Some(b) = node(&["B", "BULK", "SUB", "BODY"]) {
+                            n.push(b);
+                        }
+                        n
+                    }),
+                };
+                let model_word = v.split_whitespace().next().unwrap_or("");
+                match found {
+                    Some(nodes) if letter == 'D' || !model_word.is_empty() => {
+                        let m = node_name(if model_word.is_empty() {
+                            "DDEFAULT"
+                        } else {
+                            model_word
+                        });
+                        let name = format!("{letter}{}", name_of(d, letter));
+                        let _ = writeln!(t, "{name} {} {m}", nodes.join(" "));
+                        if letter == 'D' && (m == "DDEFAULT" || (!lt && opts.libs.is_empty())) {
+                            models.insert(m.clone());
+                        }
+                        if m != "DDEFAULT" && !out.models.contains(&m) {
+                            out.models.push(m);
+                        }
+                        out.placed.push(Placed {
+                            designator: d.clone(),
+                            name,
+                            nodes,
+                            value: None,
+                        });
                         out.elements += 1;
                     }
-                    _ => skip(&mut out, "diode pins must be named A and K"),
+                    Some(_) => skip(&mut out, "give the transistor its model as the value"),
+                    None => skip(
+                        &mut out,
+                        match letter {
+                            'D' => "diode pins must be named A and K",
+                            'Q' => "transistor pins must be named C, B and E",
+                            _ => "MOSFET pins must be named D, G and S (and B)",
+                        },
+                    ),
                 }
             }
             _ => skip(
@@ -362,8 +623,44 @@ pub fn deck(
     for m in &models {
         let _ = writeln!(t, ".model {m} D");
     }
-    let _ = writeln!(t, "{}", analysis.card());
-    if let Some(raw) = raw {
+    for l in &opts.libs {
+        // A file, or a file and a section ("models.lib nom"): ngspice
+        // reads a plain file with .include, a section with .lib; LTspice
+        // takes .lib for both (and finds its own lib/sub files by name).
+        let l = l.trim();
+        if l.is_empty() {
+            continue;
+        }
+        let (file, section) = match l.rsplit_once(char::is_whitespace) {
+            Some((f, s)) if !std::path::Path::new(l).exists() => (f.trim(), Some(s)),
+            _ => (l, None),
+        };
+        match (lt, section) {
+            (_, Some(s)) => {
+                let _ = writeln!(t, ".lib \"{file}\" {s}");
+            }
+            (true, None) => {
+                let _ = writeln!(t, ".lib \"{file}\"");
+            }
+            (false, None) => {
+                let _ = writeln!(t, ".include \"{file}\"");
+            }
+        }
+    }
+    for l in &opts.extra {
+        let _ = writeln!(t, "{l}");
+    }
+    if !lt && matches!(analysis, Analysis::Tran { .. }) {
+        // Every element's current (@r1[i]), for power and efficiency.
+        let _ = writeln!(t, ".options savecurrents");
+    }
+    if lt {
+        // Every point kept (no waveform compression) in double precision:
+        // ripple and jitter are read from them.
+        let _ = writeln!(t, ".options plotwinsize=0 numdgt=15");
+    }
+    let _ = writeln!(t, "{}", analysis.card_for(opts.sim));
+    if let (Some(raw), false) = (&opts.raw, lt) {
         let _ = writeln!(
             t,
             ".control\nset filetype=ascii\nrun\nwrite {}\nquit\n.endc",
@@ -390,6 +687,8 @@ pub struct Results {
     pub complex: bool,
     pub names: Vec<String>,
     pub values: Vec<Vec<[f64; 2]>>,
+    /// `.meas` results from the simulator's output (name, value).
+    pub measures: Vec<(String, f64)>,
 }
 
 impl Results {
@@ -399,24 +698,76 @@ impl Results {
             .position(|n| n.eq_ignore_ascii_case(name))
             .map(|i| self.values[i].as_slice())
     }
+
+    /// A vector's real parts.
+    pub fn real(&self, name: &str) -> Option<Vec<f64>> {
+        self.get(name).map(|v| v.iter().map(|c| c[0]).collect())
+    }
+
+    /// The first vector (time, frequency) as numbers.
+    pub fn axis(&self) -> Vec<f64> {
+        self.values
+            .first()
+            .map(|v| v.iter().map(|c| c[0]).collect())
+            .unwrap_or_default()
+    }
+
+    /// A node's voltage (`v(node)`; node 0 and ground nets read 0).
+    pub fn voltage(&self, node: &str) -> Option<Vec<f64>> {
+        if node == "0" || is_ground(node) {
+            return Some(vec![0.0; self.axis().len()]);
+        }
+        self.real(&format!("v({node})"))
+    }
+
+    /// An element's current (`name` as SPICE has it: V1, L1, R3), from
+    /// its first node through it to the second: LTspice's I(R3),
+    /// ngspice's i(v1) or v1#branch and, with `.options savecurrents`,
+    /// i(@r3[i]).
+    pub fn current(&self, name: &str) -> Option<Vec<f64>> {
+        let l = name.to_ascii_lowercase();
+        [
+            format!("i({l})"),
+            format!("{l}#branch"),
+            format!("i(@{l}[i])"),
+            format!("i(@{l}[current])"),
+            format!("i(@{l}[id])"),
+            format!("@{l}[i]"),
+            format!("@{l}[current]"),
+            format!("@{l}[id]"),
+        ]
+        .iter()
+        .find_map(|n| self.real(n))
+    }
 }
 
-/// Reads an ngspice ASCII raw file (its first plot).
-pub fn read_raw(s: &str) -> Result<Results, String> {
-    let mut r = Results::default();
-    let mut lines = s.lines();
+/// The header of a raw file: plot name, flags, variables and points.
+struct Header {
+    plot: String,
+    flags: String,
+    names: Vec<String>,
+    points: usize,
+}
+
+fn header(s: &str) -> Result<Header, String> {
+    let mut h = Header {
+        plot: String::new(),
+        flags: String::new(),
+        names: Vec::new(),
+        points: 0,
+    };
     let mut nvars = 0;
-    let mut npts = 0;
+    let mut lines = s.lines();
     for l in lines.by_ref() {
         let l = l.trim_end();
         if let Some(x) = l.strip_prefix("Plotname:") {
-            r.plot = x.trim().to_string();
+            h.plot = x.trim().to_string();
         } else if let Some(x) = l.strip_prefix("Flags:") {
-            r.complex = x.contains("complex");
+            h.flags = x.trim().to_ascii_lowercase();
         } else if let Some(x) = l.strip_prefix("No. Variables:") {
             nvars = x.trim().parse().map_err(|_| "raw: bad variable count")?;
         } else if let Some(x) = l.strip_prefix("No. Points:") {
-            npts = x.trim().parse().map_err(|_| "raw: bad point count")?;
+            h.points = x.trim().parse().map_err(|_| "raw: bad point count")?;
         } else if l.starts_with("Variables:") {
             break;
         }
@@ -424,12 +775,146 @@ pub fn read_raw(s: &str) -> Result<Results, String> {
     for _ in 0..nvars {
         let l = lines.next().ok_or("raw: variables cut short")?;
         let w: Vec<&str> = l.split_whitespace().collect();
-        r.names
+        h.names
             .push(w.get(1).ok_or("raw: bad variable line")?.to_string());
     }
-    if !lines.next().is_some_and(|l| l.starts_with("Values:")) {
-        return Err("raw: no values".into());
+    Ok(h)
+}
+
+/// Reads a raw file as either simulator writes it: ngspice's ASCII,
+/// LTspice's UTF-16 header with binary values (the axis in doubles, the
+/// rest in floats unless the flags say double; complex in doubles) or
+/// ASCII values.
+pub fn read_raw_bytes(b: &[u8]) -> Result<Results, String> {
+    let utf16 = b.len() > 1 && b[1] == 0 && b[0] != 0;
+    let find = |marker: &str| -> Option<usize> {
+        let m: Vec<u8> = if utf16 {
+            marker
+                .encode_utf16()
+                .flat_map(|u| u.to_le_bytes())
+                .collect()
+        } else {
+            marker.as_bytes().to_vec()
+        };
+        b.windows(m.len())
+            .position(|w| w == m.as_slice())
+            .map(|i| i + m.len())
+    };
+    let text = |bytes: &[u8]| -> String {
+        if utf16 {
+            let u: Vec<u16> = bytes
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            String::from_utf16_lossy(&u)
+        } else {
+            String::from_utf8_lossy(bytes).into_owned()
+        }
+    };
+    let Some(at) = find("Binary:\n") else {
+        return read_raw(&text(b));
+    };
+    let h = header(&text(&b[..at]))?;
+    let data = &b[at..];
+    let n = h.names.len();
+    if n == 0 || h.points == 0 {
+        return Err("raw: no data".into());
     }
+    let complex = h.flags.contains("complex");
+    let per = data.len() / h.points;
+    // Bytes of each variable at a point.
+    let widths: Vec<usize> = if complex {
+        vec![16; n]
+    } else if h.flags.contains("double") || per == 8 * n {
+        vec![8; n]
+    } else if per == 4 * n {
+        vec![4; n]
+    } else {
+        std::iter::once(8)
+            .chain(std::iter::repeat_n(4, n - 1))
+            .collect()
+    };
+    let need: usize = widths.iter().sum();
+    if need * h.points > data.len() {
+        return Err(format!(
+            "raw: {} bytes of values, {} wanted",
+            data.len(),
+            need * h.points
+        ));
+    }
+    let transient = h.plot.to_ascii_lowercase().contains("transient");
+    let mut values = vec![Vec::with_capacity(h.points); n];
+    let mut k = 0;
+    let f8 = |s: &[u8]| f64::from_le_bytes(s.try_into().unwrap_or([0; 8]));
+    for _ in 0..h.points {
+        for (v, &w) in widths.iter().enumerate() {
+            let s = &data[k..k + w];
+            k += w;
+            let mut c = match w {
+                16 => [f8(&s[..8]), f8(&s[8..])],
+                8 => [f8(s), 0.0],
+                _ => [
+                    f32::from_le_bytes(s.try_into().unwrap_or([0; 4])) as f64,
+                    0.0,
+                ],
+            };
+            // LTspice marks some time points by their sign.
+            if v == 0 && transient {
+                c[0] = c[0].abs();
+            }
+            values[v].push(c);
+        }
+    }
+    Ok(Results {
+        plot: h.plot,
+        complex,
+        names: h.names,
+        values,
+        measures: Vec::new(),
+    })
+}
+
+/// `.meas` results in a simulator's output: LTspice's log
+/// (`vavg: AVG(v(out))=3.30012 FROM 0.001 TO 0.002`) and ngspice's
+/// (`vavg = 3.300120e+00 from= ...`).
+pub fn measures(log: &str) -> Vec<(String, f64)> {
+    let mut out = Vec::new();
+    for l in log.lines() {
+        // The name ends at ':' (LTspice) or '=' (ngspice); the value
+        // follows the first '='.
+        let Some(eq) = l.find('=') else {
+            continue;
+        };
+        let head = &l[..eq];
+        let name = head.split(':').next().unwrap_or("").trim();
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            continue;
+        }
+        let w = l[eq + 1..].split_whitespace().next().unwrap_or("");
+        let w = w.trim_start_matches('(').split(',').next().unwrap_or(w);
+        if let Ok(x) = w.parse::<f64>() {
+            out.push((name.to_string(), x));
+        }
+    }
+    out
+}
+
+/// Reads an ASCII raw file (ngspice's, or LTspice's with ASCII values):
+/// its first plot.
+pub fn read_raw(s: &str) -> Result<Results, String> {
+    let h = header(s)?;
+    let mut r = Results {
+        plot: h.plot,
+        complex: h.flags.contains("complex"),
+        names: h.names,
+        ..Default::default()
+    };
+    let (nvars, npts) = (r.names.len(), h.points);
+    let Some(at) = s.find("\nValues:") else {
+        return Err("raw: no values".into());
+    };
+    let mut lines = s[at + 1..].lines();
+    lines.next();
     r.values = vec![Vec::with_capacity(npts); nvars];
     let num = |w: &str| -> Result<[f64; 2], String> {
         let mut it = w.split(',');
@@ -493,6 +978,106 @@ pub fn find_ngspice() -> Option<std::path::PathBuf> {
         }
     }
     None
+}
+
+/// Finds LTspice: TRACE_LTSPICE, then the PATH, then its usual Windows
+/// install folders (LTspice 24 per user or for all, LTspice XVII).
+pub fn find_ltspice() -> Option<std::path::PathBuf> {
+    if let Some(p) = std::env::var_os("TRACE_LTSPICE").filter(|p| !p.is_empty()) {
+        return Some(p.into());
+    }
+    let names = ["LTspice.exe", "XVIIx64.exe", "LTspice"];
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            for e in names {
+                let p = dir.join(e);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(l) = std::env::var_os("LOCALAPPDATA") {
+        dirs.push(std::path::Path::new(&l).join(r"Programs\ADI\LTspice"));
+    }
+    for d in [
+        r"C:\Program Files\ADI\LTspice",
+        r"C:\Program Files\LTC\LTspiceXVII",
+        r"C:\Program Files (x86)\LTC\LTspiceXVII",
+    ] {
+        dirs.push(d.into());
+    }
+    dirs.iter()
+        .flat_map(|d| names.iter().map(move |e| d.join(e)))
+        .find(|p| p.is_file())
+}
+
+/// Writes the deck (made with `opts.raw` = `dir/out.raw` for ngspice) to
+/// `dir`, runs `sim` (`exe`) in batch on it and reads its results, with
+/// the deck's `.meas` results. Gives the results and the simulator's own
+/// output (LTspice's log).
+pub fn run_with(
+    sim: Sim,
+    exe: &std::path::Path,
+    deck: &str,
+    dir: &std::path::Path,
+) -> Result<(Results, String), String> {
+    let (mut r, log) = match sim {
+        Sim::Ngspice => run(exe, deck, dir)?,
+        Sim::LTspice => {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            let net = dir.join("deck.net");
+            let raw = dir.join("deck.raw");
+            let _ = std::fs::remove_file(&raw);
+            std::fs::write(&net, deck).map_err(|e| e.to_string())?;
+            let o = std::process::Command::new(exe)
+                .arg("-b")
+                .arg(&net)
+                .current_dir(dir)
+                .output()
+                .map_err(|e| format!("{}: {e}", exe.display()))?;
+            let log = std::fs::read(dir.join("deck.log"))
+                .ok()
+                .map(|b| {
+                    if b.len() > 1 && b[1] == 0 {
+                        let u: Vec<u16> = b
+                            .chunks_exact(2)
+                            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                            .collect();
+                        String::from_utf16_lossy(&u)
+                    } else {
+                        String::from_utf8_lossy(&b).into_owned()
+                    }
+                })
+                .unwrap_or_else(|| {
+                    format!(
+                        "{}{}",
+                        String::from_utf8_lossy(&o.stdout),
+                        String::from_utf8_lossy(&o.stderr)
+                    )
+                });
+            let b = std::fs::read(&raw)
+                .map_err(|_| format!("LTspice wrote no results:\n{}", log.trim()))?;
+            (read_raw_bytes(&b)?, log)
+        }
+    };
+    // Only the deck's own .meas names (logs hold other name = value lines).
+    let names: Vec<String> = deck
+        .lines()
+        .filter_map(|l| {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            (w.first().is_some_and(|x| {
+                x.eq_ignore_ascii_case(".meas") || x.eq_ignore_ascii_case(".measure")
+            }) && w.len() > 2)
+                .then(|| w[2].to_ascii_lowercase())
+        })
+        .collect();
+    r.measures = measures(&log)
+        .into_iter()
+        .filter(|(n, _)| names.contains(&n.to_ascii_lowercase()))
+        .collect();
+    Ok((r, log))
 }
 
 /// Writes the deck to a folder, runs ngspice (`exe`) in batch on it and
@@ -633,6 +1218,304 @@ mod tests {
         assert!(at(10.0).abs() < 0.01);
         assert!((at(1000.0) + 3.0).abs() < 0.1, "{}", at(1000.0));
         assert!((at(1e5) + 40.0).abs() < 0.2, "{}", at(1e5));
+    }
+
+    /// A sheet of parts: (designator, value, description, pins as
+    /// (number, name, net)).
+    /// A test part: designator, value, description, pins.
+    type TestPart<'a> = (&'a str, &'a str, &'a str, &'a [(&'a str, &'a str, &'a str)]);
+
+    fn sheet_of(parts: &[TestPart]) -> Sheet {
+        use crate::schematic::{NetTag, SchPart, SchPin, Symbol, TagKind};
+        let mut sh = Sheet::default();
+        for (k, (d, v, desc, pins)) in parts.iter().enumerate() {
+            sh.symbols.push(Symbol {
+                designator: d.to_string(),
+                value: Some(v.to_string()),
+                description: desc.to_string(),
+                ..Default::default()
+            });
+            sh.drawing.parts.push(SchPart {
+                designator: d.to_string(),
+                symbol: k,
+                ..Default::default()
+            });
+            for (j, (num, name, net)) in pins.iter().enumerate() {
+                let at = [1000.0 * k as f64, 1000.0 * j as f64];
+                sh.drawing.pins.push(SchPin {
+                    at,
+                    base: at,
+                    part: k as u32,
+                    name: name.to_string(),
+                    number: num.to_string(),
+                    kind: Default::default(),
+                });
+                sh.drawing.tags.push(NetTag {
+                    at: vec![at],
+                    text: net.to_string(),
+                    kind: TagKind::Label,
+                    graphic: None,
+                    params: Vec::new(),
+                });
+            }
+        }
+        sh.drawing.connect();
+        sh
+    }
+
+    /// A 12 V to 3.3 V buck at 500 kHz: a switch driven by a PWM source,
+    /// a catch diode, 22 µH with 50 mΩ, 47 µF with 10 mΩ ESR, 3.3 Ω.
+    fn buck() -> Sheet {
+        sheet_of(&[
+            ("V1", "DC 12", "", &[("1", "1", "VIN"), ("2", "2", "GND")]),
+            (
+                "V2",
+                "PULSE(0 5 0 10n 10n 0.57u 2u)",
+                "",
+                &[("1", "1", "PWM"), ("2", "2", "GND")],
+            ),
+            (
+                "S1",
+                "",
+                "SPICE: S{D} {1} {2} {3} 0 SWMOD",
+                &[("1", "1", "VIN"), ("2", "2", "SW"), ("3", "3", "PWM")],
+            ),
+            ("D1", "DSCH", "", &[("1", "A", "GND"), ("2", "K", "SW")]),
+            (
+                "L1",
+                "22uH Rser=50m",
+                "",
+                &[("1", "1", "SW"), ("2", "2", "OUT")],
+            ),
+            (
+                "C1",
+                "47uF ESR=10m",
+                "",
+                &[("1", "1", "OUT"), ("2", "2", "GND")],
+            ),
+            ("R1", "3.3", "", &[("1", "1", "OUT"), ("2", "2", "GND")]),
+            (
+                "M1",
+                "Si4410DY",
+                "",
+                &[("1", "D", "OUT"), ("2", "G", "GND"), ("3", "S", "GND")],
+            ),
+        ])
+    }
+
+    #[test]
+    fn a_buck_for_both_simulators() {
+        let sh = buck();
+        let a = Analysis::Tran {
+            step: 10e-9,
+            stop: 1e-3,
+            start: 0.0,
+            max_step: 10e-9,
+            startup: true,
+        };
+        let lt = Options {
+            sim: Sim::LTspice,
+            ..Default::default()
+        };
+        let d = deck_with("buck", &[&sh], None, Scope::Automatic, &a, &lt);
+        assert!(d.text.contains("L1 SW OUT 22u Rser=50m"), "{}", d.text);
+        assert!(d.text.contains("C1 OUT 0 47u Rser=10m"), "{}", d.text);
+        assert!(d.text.contains("M1 OUT 0 0 Si4410DY"), "{}", d.text);
+        assert!(d.text.contains("D1 0 SW DSCH"), "{}", d.text);
+        // LTspice knows DSCH-like names from its own library: no .model.
+        assert!(!d.text.contains(".model DSCH"), "{}", d.text);
+        assert!(d.text.contains(".options plotwinsize=0"), "{}", d.text);
+        assert!(
+            d.text.contains(".tran 1e-8 1e-3 0e0 1e-8 startup"),
+            "{}",
+            d.text
+        );
+        assert!(!d.text.contains(".control"), "{}", d.text);
+        assert_eq!(d.models, ["DSCH", "Si4410DY"]);
+        // ngspice: the parasitics as their own elements.
+        let ng = Options {
+            extra: vec![".model SWMOD SW(Ron=10m Roff=1meg Vt=2.5 Vh=0.1)".into()],
+            ..Default::default()
+        };
+        let d = deck_with("buck", &[&sh], None, Scope::Automatic, &a, &ng);
+        assert!(d.text.contains("RL1_rs SW L1_rs 50m"), "{}", d.text);
+        assert!(d.text.contains("L1 L1_rs OUT 22u"), "{}", d.text);
+        assert!(d.text.contains("RC1_rs OUT C1_rs 10m"), "{}", d.text);
+        assert!(d.text.contains("C1 C1_rs 0 47u"), "{}", d.text);
+        assert!(d.text.contains(".model DSCH D"), "{}", d.text);
+        assert!(d.text.contains(".tran 1e-8 1e-3 0e0 1e-8\n"), "{}", d.text);
+    }
+
+    /// Writes the buck as a Trace schematic to $TRACE_BUCK_OUT (for
+    /// trying the CLI and the window on it).
+    #[test]
+    #[ignore]
+    fn write_buck_example() {
+        let Some(p) = std::env::var_os("TRACE_BUCK_OUT") else {
+            return;
+        };
+        let f = crate::schematic::SchFile {
+            version: env!("CARGO_PKG_VERSION").into(),
+            sheets: vec![crate::schematic::SavedSheet {
+                file: "buck.SchDoc".into(),
+                sheet: buck(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        f.save(std::path::Path::new(&p)).unwrap();
+    }
+
+    #[test]
+    fn buck_measured_in_ngspice() {
+        use crate::spice_meas::{power_report, PowerSetup};
+        let Some(exe) = find_ngspice() else {
+            return;
+        };
+        // Without the MOSFET (no model for it in ngspice).
+        let mut sh = buck();
+        sh.drawing.parts.pop();
+        sh.drawing.pins.retain(|p| p.part != 7);
+        sh.drawing.tags.truncate(sh.drawing.tags.len() - 3);
+        sh.drawing.connect();
+        let dir = std::env::temp_dir().join(format!("trace_buck_{}", std::process::id()));
+        let a = Analysis::Tran {
+            step: 10e-9,
+            stop: 1.2e-3,
+            start: 0.0,
+            max_step: 10e-9,
+            startup: false,
+        };
+        let o = Options {
+            raw: Some(dir.join("out.raw")),
+            extra: vec![
+                ".model SWMOD SW(Ron=10m Roff=1meg Vt=2.5 Vh=0.1)".into(),
+                crate::spice_meas::load_step_line("OUT", 0.0, 0.5, 0.9e-3, 1e-6, 0.0),
+                ".meas tran vend AVG v(out) FROM=0.7m TO=0.9m".into(),
+            ],
+            ..Default::default()
+        };
+        let d = deck_with("buck", &[&sh], None, Scope::Automatic, &a, &o);
+        let (r, log) = run_with(Sim::Ngspice, &exe, &d.text, &dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let ps = PowerSetup {
+            out: "OUT".into(),
+            input: Some("V1".into()),
+            loads: vec!["R1".into(), "I_LSTEP".into()],
+            sw: Some("SW".into()),
+            inductor: Some("L1".into()),
+            tol: 0.01,
+            step_at: Some(0.9e-3),
+            ..Default::default()
+        };
+        let rows = power_report(&r, &d, &ps).unwrap();
+        let get = |k: &str| {
+            rows.iter()
+                .find(|r| r.0 == k)
+                .map(|r| r.1.clone())
+                .unwrap_or_else(|| panic!("{k} missing: {rows:?}\n{log}"))
+        };
+        eprintln!("{rows:#?}");
+        // 12 V at 28.5% duty, less the diode and the copper: about 3.1 V.
+        let vout: f64 = get("Vout average")
+            .split(' ')
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(vout > 2.7 && vout < 3.5, "{vout}");
+        assert!(get("Switching").starts_with("500"), "{rows:?}");
+        let eff = get("Efficiency");
+        let e: f64 = eff.split('%').next().unwrap().parse().unwrap();
+        assert!(e > 70.0 && e < 98.0, "{eff}");
+        assert!(
+            rows.iter().any(|r| r.0 == "Load step: recovery"),
+            "{rows:?}"
+        );
+        let m = r.measures.iter().find(|m| m.0 == "vend").expect(&log);
+        assert!((m.1 - vout).abs() < 0.2, "{m:?} {vout}");
+    }
+
+    /// An LTspice raw file: UTF-16 header, binary values.
+    fn ltspice_raw(plot: &str, flags: &str, names: &[&str], data: &[u8], points: usize) -> Vec<u8> {
+        let mut h = format!(
+            "Title: * deck.net\nDate: Thu Dec 11 2026\nPlotname: {plot}\nFlags: {flags}\nNo. Variables: {}\nNo. Points: {points}\nOffset:   0.0000000000000000e+000\nCommand: Linear Technology Corporation LTspice\nVariables:\n",
+            names.len()
+        );
+        for (i, n) in names.iter().enumerate() {
+            let kind = if i == 0 { "time" } else { "voltage" };
+            h += &format!("\t{i}\t{n}\t{kind}\n");
+        }
+        h += "Binary:\n";
+        let mut b: Vec<u8> = h.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
+        b.extend_from_slice(data);
+        b
+    }
+
+    #[test]
+    fn reads_ltspice_binary_raw_and_log() {
+        // Transient, compressed: time in doubles (one negative), the
+        // rest in floats.
+        let mut data = Vec::new();
+        for (t, v, i) in [
+            (0.0f64, 0.0f32, 0.0f32),
+            (-1e-6, 1.5, 0.25),
+            (2e-6, 3.3, 0.5),
+        ] {
+            data.extend_from_slice(&t.to_le_bytes());
+            data.extend_from_slice(&v.to_le_bytes());
+            data.extend_from_slice(&i.to_le_bytes());
+        }
+        let b = ltspice_raw(
+            "Transient Analysis",
+            "real forward",
+            &["time", "V(out)", "I(L1)"],
+            &data,
+            3,
+        );
+        let r = read_raw_bytes(&b).unwrap();
+        assert_eq!(r.names, ["time", "V(out)", "I(L1)"]);
+        assert_eq!(r.axis(), [0.0, 1e-6, 2e-6]);
+        assert_eq!(r.voltage("OUT").unwrap()[2] as f32, 3.3);
+        assert_eq!(r.current("L1").unwrap()[1], 0.25);
+        // numdgt over 6: all doubles.
+        let mut data = Vec::new();
+        for x in [0.0f64, 1.0, 1e-6, 2.0] {
+            data.extend_from_slice(&x.to_le_bytes());
+        }
+        let b = ltspice_raw(
+            "Transient Analysis",
+            "real forward double",
+            &["time", "V(a)"],
+            &data,
+            2,
+        );
+        let r = read_raw_bytes(&b).unwrap();
+        assert_eq!(r.real("v(a)").unwrap(), [1.0, 2.0]);
+        // AC: complex doubles throughout.
+        let mut data = Vec::new();
+        for x in [10.0f64, 0.0, 1.0, -0.5, 100.0, 0.0, 0.5, -0.25] {
+            data.extend_from_slice(&x.to_le_bytes());
+        }
+        let b = ltspice_raw(
+            "AC Analysis",
+            "complex forward log",
+            &["frequency", "V(out)"],
+            &data,
+            2,
+        );
+        let r = read_raw_bytes(&b).unwrap();
+        assert!(r.complex);
+        assert_eq!(r.get("V(OUT)").unwrap()[1], [0.5, -0.25]);
+        assert_eq!(r.axis(), [10.0, 100.0]);
+        // The log's measures, and ngspice's.
+        let log = "Circuit: * deck.net\n\nvavg: AVG(v(out))=3.30012 FROM 0.0007 TO 0.0009\nvpp: PP(v(out))=0.0481 FROM 0.0007 TO 0.0009\ntnom = 27\nTotal elapsed time: 1.2 seconds.\n";
+        let m = measures(log);
+        assert!(m.contains(&("vavg".into(), 3.30012)), "{m:?}");
+        assert!(m.contains(&("vpp".into(), 0.0481)), "{m:?}");
+        let m =
+            measures("vend                =  2.848121e+00 from=  7.000000e-04 to=  9.000000e-04\n");
+        assert_eq!(m, [("vend".to_string(), 2.848121)]);
     }
 
     #[test]

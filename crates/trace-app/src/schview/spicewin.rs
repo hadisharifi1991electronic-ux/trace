@@ -1,11 +1,15 @@
-//! The SPICE window: the open sheets as a SPICE deck, written to a file
-//! or run in ngspice, and the chosen node voltages plotted (AC sweeps in
-//! dB against a log frequency axis).
+//! The SPICE window: the open sheets as a SPICE deck for ngspice or
+//! LTspice, written to a file or run there, the chosen vectors plotted
+//! (AC sweeps in dB against a log frequency axis) and, for a transient
+//! run of a power circuit, its measurements: output ripple, start-up
+//! rise, overshoot and settling, switching frequency, duty and jitter,
+//! efficiency, the inductor's current and a load step's dip and recovery.
 
 use super::Schematics;
 use eframe::egui::{self, Color32, Pos2, Stroke};
 use std::sync::mpsc::{channel, Receiver};
-use trace_core::spice::{self, Analysis, Results};
+use trace_core::spice::{self, Analysis, Results, Sim};
+use trace_core::spice_meas::{self, PowerSetup};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -14,18 +18,72 @@ enum Kind {
     Ac,
 }
 
+/// The power measurement settings as typed.
+struct PowerUi {
+    on: bool,
+    out: String,
+    input: String,
+    loads: String,
+    sw: String,
+    inductor: String,
+    from: String,
+    to: String,
+    tol: String,
+    step_on: bool,
+    i1: String,
+    i2: String,
+    at: String,
+    rise: String,
+    width: String,
+}
+
+impl Default for PowerUi {
+    fn default() -> Self {
+        PowerUi {
+            on: true,
+            out: String::new(),
+            input: String::new(),
+            loads: String::new(),
+            sw: String::new(),
+            inductor: String::new(),
+            from: String::new(),
+            to: String::new(),
+            tol: "1".into(),
+            step_on: false,
+            i1: "0.1".into(),
+            i2: "1".into(),
+            at: String::new(),
+            rise: "1u".into(),
+            width: String::new(),
+        }
+    }
+}
+
 pub struct SpiceState {
     pub open: bool,
     kind: Kind,
+    sim: Sim,
     step: String,
     stop: String,
+    t_start: String,
+    max_step: String,
+    startup: bool,
     per_decade: String,
     start: String,
     end: String,
+    /// Model files, one a line.
+    libs: String,
+    /// Lines added to the deck (.meas, .param, .model).
+    extra: String,
+    power: PowerUi,
     skipped: Vec<(String, String)>,
+    models: Vec<String>,
     elements: usize,
     running: Option<Receiver<Result<Results, String>>>,
+    /// The deck the results came from (its parts and nodes).
+    deck: Option<spice::Deck>,
     results: Option<Results>,
+    report: Result<Vec<spice_meas::Row>, String>,
     shown: Vec<bool>,
     note: Option<(String, bool)>,
 }
@@ -35,15 +93,29 @@ impl Default for SpiceState {
         SpiceState {
             open: false,
             kind: Kind::Ac,
+            sim: if spice::find_ngspice().is_none() && spice::find_ltspice().is_some() {
+                Sim::LTspice
+            } else {
+                Sim::Ngspice
+            },
             step: "1u".into(),
             stop: "1m".into(),
+            t_start: "0".into(),
+            max_step: String::new(),
+            startup: false,
             per_decade: "20".into(),
             start: "10".into(),
             end: "100meg".into(),
+            libs: String::new(),
+            extra: String::new(),
+            power: PowerUi::default(),
             skipped: Vec::new(),
+            models: Vec::new(),
             elements: 0,
             running: None,
+            deck: None,
             results: None,
+            report: Ok(Vec::new()),
             shown: Vec::new(),
             note: None,
         }
@@ -59,6 +131,16 @@ const COLORS: [Color32; 6] = [
     Color32::from_rgb(220, 200, 70),
 ];
 
+/// An optional number: blank is None.
+fn opt(s: &str, what: &str) -> Result<Option<f64>, String> {
+    if s.trim().is_empty() {
+        return Ok(None);
+    }
+    spice::number(s.trim())
+        .map(Some)
+        .ok_or(format!("{what} {s:?} is not a number"))
+}
+
 impl SpiceState {
     fn analysis(&self) -> Result<Analysis, String> {
         let n =
@@ -68,6 +150,9 @@ impl SpiceState {
             Kind::Tran => Analysis::Tran {
                 step: n(&self.step, "Step")?,
                 stop: n(&self.stop, "Stop")?,
+                start: opt(&self.t_start, "Start")?.unwrap_or(0.0),
+                max_step: opt(&self.max_step, "Max step")?.unwrap_or(0.0),
+                startup: self.startup,
             },
             Kind::Ac => Analysis::Ac {
                 per_decade: self
@@ -80,6 +165,137 @@ impl SpiceState {
             },
         })
     }
+
+    /// The deck's options: simulator, libraries, extra lines, the load
+    /// step.
+    fn options(&self) -> Result<spice::Options, String> {
+        let mut o = spice::Options {
+            sim: self.sim,
+            libs: self
+                .libs
+                .lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect(),
+            extra: self
+                .extra
+                .lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect(),
+            raw: None,
+        };
+        let p = &self.power;
+        if self.kind == Kind::Tran && p.on && p.step_on {
+            if p.out.trim().is_empty() {
+                return Err("the load step needs the output node".into());
+            }
+            let at = opt(&p.at, "Step at")?.ok_or("give the load step's time")?;
+            o.extra.push(spice_meas::load_step_line(
+                p.out.trim(),
+                opt(&p.i1, "From")?.unwrap_or(0.0),
+                opt(&p.i2, "To")?.unwrap_or(0.0),
+                at,
+                opt(&p.rise, "Rise")?.unwrap_or(1e-6),
+                opt(&p.width, "Width")?.unwrap_or(0.0),
+            ));
+        }
+        Ok(o)
+    }
+
+    fn power_setup(&self) -> Result<PowerSetup, String> {
+        let p = &self.power;
+        let s = |x: &str| Some(x.trim().to_string()).filter(|x| !x.is_empty());
+        let mut loads: Vec<String> = p
+            .loads
+            .split([',', '+', ' '])
+            .map(|x| x.trim().to_string())
+            .filter(|x| !x.is_empty())
+            .collect();
+        let step_at = if p.step_on {
+            loads.push("I_LSTEP".into());
+            opt(&p.at, "Step at")?
+        } else {
+            None
+        };
+        Ok(PowerSetup {
+            out: p.out.trim().to_string(),
+            input: s(&p.input),
+            loads,
+            sw: s(&p.sw),
+            inductor: s(&p.inductor),
+            from: opt(&p.from, "From")?,
+            to: opt(&p.to, "To")?,
+            tol: opt(&p.tol, "Band")?.unwrap_or(1.0) / 100.0,
+            step_at,
+        })
+    }
+
+    /// Fills the power fields left blank from the deck: the output (a node
+    /// named OUT or VOUT), the switch node (SW), the input (the first V
+    /// source with a DC value), the loads (resistors from the output to
+    /// ground), the inductor (the first L).
+    fn guess(&mut self, d: &spice::Deck) {
+        let p = &mut self.power;
+        let up = |s: &str| s.to_ascii_uppercase();
+        if p.out.is_empty() {
+            if let Some(n) = d
+                .nodes
+                .iter()
+                .find(|n| matches!(up(n).as_str(), "OUT" | "VOUT"))
+                .or_else(|| d.nodes.iter().find(|n| up(n).contains("OUT")))
+            {
+                p.out = n.clone();
+            }
+        }
+        if p.sw.is_empty() {
+            if let Some(n) = d.nodes.iter().find(|n| up(n).contains("SW")) {
+                p.sw = n.clone();
+            }
+        }
+        if p.input.is_empty() {
+            if let Some(v) = d
+                .placed
+                .iter()
+                .find(|x| x.name.starts_with('V') && x.value.is_some())
+            {
+                p.input = v.designator.clone();
+            }
+        }
+        if p.loads.is_empty() && !p.out.is_empty() {
+            let l: Vec<String> = d
+                .placed
+                .iter()
+                .filter(|x| {
+                    x.name.starts_with('R')
+                        && x.nodes.contains(&p.out)
+                        && x.nodes.iter().any(|n| n == "0")
+                })
+                .map(|x| x.designator.clone())
+                .collect();
+            p.loads = l.join(", ");
+        }
+        if p.inductor.is_empty() {
+            if let Some(l) = d.placed.iter().find(|x| x.name.starts_with('L')) {
+                p.inductor = l.designator.clone();
+            }
+        }
+    }
+
+    fn measure(&mut self) {
+        self.report = match (&self.results, &self.deck) {
+            (Some(r), Some(d)) if self.kind == Kind::Tran && self.power.on && !r.complex => {
+                self.power_setup().and_then(|ps| {
+                    if ps.out.is_empty() {
+                        Err("give the output node".into())
+                    } else {
+                        spice_meas::power_report(r, d, &ps)
+                    }
+                })
+            }
+            _ => Ok(Vec::new()),
+        };
+    }
 }
 
 impl Schematics {
@@ -87,7 +303,28 @@ impl Schematics {
         self.spice.open = true;
     }
 
-    fn spice_deck(&self, a: &Analysis, raw: Option<&std::path::Path>) -> spice::Deck {
+    /// TRACE_OPEN=spice:power: a transient run with the power
+    /// measurements, started at once (`spice:power:STEP:STOP[:lt]`).
+    pub fn open_spice_power(&mut self, arg: &str) {
+        let st = &mut self.spice;
+        st.open = true;
+        st.kind = Kind::Tran;
+        let w: Vec<&str> = arg.split(':').filter(|s| !s.is_empty()).collect();
+        if let (Some(a), Some(b)) = (w.first(), w.get(1)) {
+            st.step = a.to_string();
+            st.stop = b.to_string();
+            st.max_step = a.to_string();
+        }
+        if w.contains(&"lt") {
+            st.sim = Sim::LTspice;
+        }
+        if let Some(l) = std::env::var_os("TRACE_SPICE_LIB") {
+            st.libs = l.to_string_lossy().into_owned();
+        }
+        self.spice_start = true;
+    }
+
+    fn spice_deck(&self, a: &Analysis, o: &spice::Options) -> spice::Deck {
         let sheets: Vec<&trace_core::Sheet> =
             self.slots.iter().filter_map(|s| s.sheet.as_ref()).collect();
         let names: Vec<&str> = self
@@ -102,7 +339,7 @@ impl Schematics {
             .and_then(|p| p.file_stem())
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "Trace".into());
-        spice::deck(&title, &sheets, Some(&names), self.scope, a, raw)
+        spice::deck_with(&title, &sheets, Some(&names), self.scope, a, o)
     }
 
     pub(super) fn spice_window(&mut self, ctx: &egui::Context) {
@@ -115,13 +352,32 @@ impl Schematics {
                     self.spice.running = None;
                     match r {
                         Ok(r) => {
-                            // Node voltages shown first, a few of them.
+                            // Node voltages shown first, a few of them;
+                            // the output first when it is known.
+                            let out = format!("v({})", self.spice.power.out).to_ascii_lowercase();
+                            let has_out = r.names.iter().any(|n| n.to_ascii_lowercase() == out);
                             self.spice.shown = (0..r.names.len())
-                                .map(|i| i > 0 && i <= 3 && r.names[i].starts_with("v("))
+                                .map(|i| {
+                                    let n = r.names[i].to_ascii_lowercase();
+                                    if has_out && self.spice.kind == Kind::Tran {
+                                        n == out
+                                    } else {
+                                        i > 0 && i <= 3 && n.starts_with("v(")
+                                    }
+                                })
                                 .collect();
-                            self.spice.note =
-                                Some((format!("{}: {} vectors", r.plot, r.names.len()), false));
+                            self.spice.note = Some((
+                                format!(
+                                    "{} ({}): {} vectors, {} points",
+                                    r.plot,
+                                    self.spice.sim.name(),
+                                    r.names.len(),
+                                    r.values.first().map_or(0, |v| v.len())
+                                ),
+                                false,
+                            ));
                             self.spice.results = Some(r);
+                            self.spice.measure();
                         }
                         Err(e) => self.spice.note = Some((e, true)),
                     }
@@ -133,28 +389,41 @@ impl Schematics {
             }
         }
         let mut open = true;
-        let (mut write, mut run) = (false, false);
+        let (mut write, mut run) = (false, std::mem::take(&mut self.spice_start));
+        let mut remeasure = false;
         let st = &mut self.spice;
         egui::Window::new("SPICE Simulation")
             .open(&mut open)
-            .default_size([760.0, 560.0])
+            .default_size([820.0, 680.0])
             .resizable(true)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut st.kind, Kind::Op, "Operating point");
                     ui.selectable_value(&mut st.kind, Kind::Tran, "Transient");
                     ui.selectable_value(&mut st.kind, Kind::Ac, "AC sweep");
+                    ui.separator();
+                    ui.label("Simulator");
+                    ui.selectable_value(&mut st.sim, Sim::Ngspice, "ngspice");
+                    ui.selectable_value(&mut st.sim, Sim::LTspice, "LTspice");
                 });
                 ui.horizontal(|ui| match st.kind {
                     Kind::Op => {
                         ui.label("DC voltages and currents at rest.");
                     }
                     Kind::Tran => {
-                        ui.label("Step");
-                        ui.add(egui::TextEdit::singleline(&mut st.step).desired_width(70.0));
-                        ui.label("Stop");
-                        ui.add(egui::TextEdit::singleline(&mut st.stop).desired_width(70.0));
-                        ui.label("s (1u, 10n, 1m)");
+                        let field = |ui: &mut egui::Ui, label: &str, s: &mut String, hint: &str| {
+                            ui.label(label);
+                            ui.add(egui::TextEdit::singleline(s).desired_width(64.0).hint_text(hint));
+                        };
+                        field(ui, "Step", &mut st.step, "1u");
+                        field(ui, "Stop", &mut st.stop, "1m");
+                        field(ui, "Save from", &mut st.t_start, "0");
+                        field(ui, "Max step", &mut st.max_step, "auto");
+                        ui.add_enabled(
+                            st.sim == Sim::LTspice,
+                            egui::Checkbox::new(&mut st.startup, "Start-up"),
+                        )
+                        .on_hover_text("LTspice's startup: the supplies ramp up from zero (ngspice: give the source a PULSE or PWL)");
                     }
                     Kind::Ac => {
                         ui.label("Points a decade");
@@ -166,30 +435,123 @@ impl Schematics {
                         ui.label("Hz (10k, 2.4g)");
                     }
                 });
-                ui.label(
-                    egui::RichText::new(
-                        "Parts: R, C, L by value (4k7, 100nF); D with pins A and K; V and I sources with value DC 5, AC 1 or PULSE(...); any part whose description starts SPICE: gives its own line ({1} = pin 1's node, {D} = designator). GND nets are node 0.",
-                    )
-                    .small(),
-                );
+                if st.kind == Kind::Tran {
+                    ui.label(
+                        egui::RichText::new(
+                            "For switchers set Max step to 1/100 of the switching period or less: ripple, edges and jitter are read from the points.",
+                        )
+                        .small()
+                        .weak(),
+                    );
+                }
+                egui::CollapsingHeader::new("Models and extra lines")
+                    .id_salt("spice_models")
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Model files (one a line)");
+                            if ui.button("Add…").clicked() {
+                                if let Some(p) = rfd::FileDialog::new()
+                                    .add_filter("SPICE models", &["lib", "sub", "mod", "cir", "txt", "inc", "sp"])
+                                    .pick_file()
+                                {
+                                    if !st.libs.is_empty() && !st.libs.ends_with('\n') {
+                                        st.libs.push('\n');
+                                    }
+                                    st.libs += &p.display().to_string();
+                                }
+                            }
+                        });
+                        ui.add(
+                            egui::TextEdit::multiline(&mut st.libs)
+                                .desired_rows(2)
+                                .desired_width(f32::INFINITY)
+                                .hint_text("C:\\models\\infineon_mosfets.lib, or LT8610.sub (LTspice finds its own)"),
+                        );
+                        ui.label("Extra lines (.meas, .param, .model, .ic)");
+                        ui.add(
+                            egui::TextEdit::multiline(&mut st.extra)
+                                .desired_rows(2)
+                                .desired_width(f32::INFINITY)
+                                .code_editor()
+                                .hint_text(".meas tran vavg AVG v(out) FROM=1m TO=2m"),
+                        );
+                        ui.label(
+                            egui::RichText::new(
+                                "Parts: R, C, L by value (C and L parasitics after it: 22uF Rser=5m Lser=1n, 4.7uH DCR=20m); D (pins A, K), Q (C, B, E), M (D, G, S: LTspice's own Si4410DY and the like) with the model as the value; V and I sources: DC 5, AC 1, PULSE(...), PWL(...); any part whose description starts SPICE: gives its own line ({1} = pin 1's node, {D} = designator): LT regulators (SPICE: X{D} {1} {2} … LT8610 with LT8610.sub above), vendor MOSFET subcircuits. GND nets are node 0.",
+                            )
+                            .small(),
+                        );
+                    });
+                if st.kind == Kind::Tran {
+                    egui::CollapsingHeader::new("Power measurements")
+                        .id_salt("spice_power")
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            let p = &mut st.power;
+                            ui.checkbox(&mut p.on, "Measure ripple, start-up, switching, jitter, efficiency");
+                            ui.add_enabled_ui(p.on, |ui| {
+                                egui::Grid::new("spice_power_grid").num_columns(6).show(ui, |ui| {
+                                    let f = |ui: &mut egui::Ui, label: &str, s: &mut String, hint: &str, tip: &str| {
+                                        ui.label(label).on_hover_text(tip);
+                                        ui.add(egui::TextEdit::singleline(s).desired_width(90.0).hint_text(hint))
+                                            .on_hover_text(tip);
+                                    };
+                                    f(ui, "Output node", &mut p.out, "OUT", "The net whose ripple, start-up and load step are measured");
+                                    f(ui, "Input source", &mut p.input, "V1", "The supply's V part: input power");
+                                    f(ui, "Loads", &mut p.loads, "R5, R6", "R or I parts on the output: output power");
+                                    ui.end_row();
+                                    f(ui, "Switch node", &mut p.sw, "SW", "Frequency, duty, edges and jitter");
+                                    f(ui, "Inductor", &mut p.inductor, "L1", "Average, ripple and peak current");
+                                    f(ui, "Band ±%", &mut p.tol, "1", "Settling band: this share of Vout plus half the ripple");
+                                    ui.end_row();
+                                    f(ui, "From", &mut p.from, "auto", "The steady-state window (blank: the last 20% of the run, before any load step)");
+                                    f(ui, "To", &mut p.to, "auto", "");
+                                    ui.end_row();
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(&mut p.step_on, "Load step")
+                                        .on_hover_text("A current source on the output node: its dip, overshoot and recovery");
+                                    ui.add_enabled_ui(p.step_on, |ui| {
+                                        let f = |ui: &mut egui::Ui, label: &str, s: &mut String, hint: &str| {
+                                            ui.label(label);
+                                            ui.add(egui::TextEdit::singleline(s).desired_width(56.0).hint_text(hint));
+                                        };
+                                        f(ui, "from", &mut p.i1, "0.1");
+                                        f(ui, "to", &mut p.i2, "1");
+                                        f(ui, "A at", &mut p.at, "0.8m");
+                                        f(ui, "s, rise", &mut p.rise, "1u");
+                                        f(ui, "width", &mut p.width, "stays");
+                                    });
+                                });
+                            });
+                        });
+                }
                 ui.horizontal(|ui| {
                     if ui.button("Write deck…").clicked() {
                         write = true;
                     }
                     let can = st.running.is_none();
-                    if ui
-                        .add_enabled(can, egui::Button::new(if can { "Run in ngspice" } else { "Running…" }))
-                        .on_hover_text("ngspice from the PATH, C:\\Spice64\\bin, or TRACE_NGSPICE")
-                        .clicked()
-                    {
+                    let label = if can {
+                        format!("Run in {}", st.sim.name())
+                    } else {
+                        "Running…".into()
+                    };
+                    let tip = match st.sim {
+                        Sim::Ngspice => "ngspice from the PATH, C:\\Spice64\\bin, or TRACE_NGSPICE",
+                        Sim::LTspice => "LTspice from its install folder (ADI\\LTspice), the PATH, or TRACE_LTSPICE",
+                    };
+                    if ui.add_enabled(can, egui::Button::new(label)).on_hover_text(tip).clicked() {
                         run = true;
+                    }
+                    if st.results.is_some() && st.kind == Kind::Tran && st.power.on && ui.button("Measure again").clicked() {
+                        remeasure = true;
                     }
                     if let Some((t, err)) = &st.note {
                         let c = if *err { Color32::from_rgb(230, 90, 80) } else { ui.visuals().text_color() };
                         ui.colored_label(c, t);
                     }
                 });
-                if !st.skipped.is_empty() {
+                if !st.skipped.is_empty() || (!st.models.is_empty() && st.sim == Sim::Ngspice) {
                     egui::CollapsingHeader::new(format!(
                         "{} elements written, {} parts left out",
                         st.elements,
@@ -198,6 +560,12 @@ impl Schematics {
                     .id_salt("spice_skipped")
                     .show(ui, |ui| {
                         egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
+                            if !st.models.is_empty() && st.sim == Sim::Ngspice {
+                                ui.label(format!(
+                                    "Models {}: ngspice needs them from a model file; LTspice knows its own parts",
+                                    st.models.join(", ")
+                                ));
+                            }
                             for (p, why) in &st.skipped {
                                 ui.label(format!("{p}: {why}"));
                             }
@@ -220,6 +588,31 @@ impl Schematics {
                     });
                     return;
                 }
+                match &st.report {
+                    Ok(rows) if !rows.is_empty() => {
+                        egui::CollapsingHeader::new("Measurements")
+                            .id_salt("spice_report")
+                            .default_open(true)
+                            .show(ui, |ui| {
+                                egui::ScrollArea::vertical().max_height(230.0).show(ui, |ui| {
+                                egui::Grid::new("spice_report_grid")
+                                    .striped(true)
+                                    .num_columns(2)
+                                    .show(ui, |ui| {
+                                        for (k, v) in rows {
+                                            ui.label(egui::RichText::new(k).strong());
+                                            ui.label(v);
+                                            ui.end_row();
+                                        }
+                                    });
+                                });
+                            });
+                    }
+                    Err(e) => {
+                        ui.colored_label(Color32::from_rgb(230, 90, 80), format!("Measurements: {e}"));
+                    }
+                    _ => {}
+                }
                 ui.horizontal_wrapped(|ui| {
                     let mut k = 0;
                     for (i, n) in r.names.iter().enumerate().skip(1) {
@@ -232,18 +625,49 @@ impl Schematics {
                         ui.checkbox(&mut st.shown[i], egui::RichText::new(n).color(c));
                     }
                 });
+                if !r.complex {
+                    // The shown traces measured over the window.
+                    let t = r.axis();
+                    let (t0, t1) = (t[0], t[t.len() - 1]);
+                    let from = opt(&st.power.from, "").ok().flatten().unwrap_or(t0);
+                    let to = opt(&st.power.to, "").ok().flatten().unwrap_or(t1);
+                    let mut k = 0;
+                    for (i, n) in r.names.iter().enumerate().skip(1) {
+                        if !st.shown[i] {
+                            continue;
+                        }
+                        k += 1;
+                        let y: Vec<f64> = r.values[i].iter().map(|c| c[0]).collect();
+                        if let Some(s) = spice_meas::trace_report(&t, &y, from, to) {
+                            ui.label(
+                                egui::RichText::new(format!("{n}: {s}"))
+                                    .small()
+                                    .color(COLORS[(k - 1) % COLORS.len()]),
+                            );
+                        }
+                    }
+                }
                 plot(ui, r, &st.shown);
             });
+        if remeasure {
+            self.spice.measure();
+        }
         if write || run {
-            match self.spice.analysis() {
+            let ready = self
+                .spice
+                .analysis()
+                .and_then(|a| Ok((a, self.spice.options()?)));
+            match ready {
                 Err(e) => self.spice.note = Some((e, true)),
-                Ok(a) if write => {
-                    let d = self.spice_deck(&a, None);
+                Ok((a, o)) if write => {
+                    let d = self.spice_deck(&a, &o);
                     self.spice.skipped = d.skipped.clone();
+                    self.spice.models = d.models.clone();
                     self.spice.elements = d.elements;
+                    let ext = if o.sim == Sim::LTspice { "net" } else { "cir" };
                     if let Some(p) = rfd::FileDialog::new()
-                        .add_filter("SPICE deck", &["cir", "sp"])
-                        .set_file_name("deck.cir")
+                        .add_filter("SPICE deck", &["cir", "net", "sp"])
+                        .set_file_name(format!("deck.{ext}"))
                         .save_file()
                     {
                         self.spice.note = Some(match std::fs::write(&p, &d.text) {
@@ -252,28 +676,42 @@ impl Schematics {
                         });
                     }
                 }
-                Ok(a) => match spice::find_ngspice() {
-                    None => {
-                        self.spice.note = Some((
-                            "ngspice not found: install it from ngspice.sourceforge.io (C:\\Spice64) or set TRACE_NGSPICE".into(),
-                            true,
-                        ))
-                    }
+                Ok((a, mut o)) => match o.sim.find() {
+                    None => self.spice.note = Some((o.sim.not_found().into(), true)),
                     Some(exe) => {
-                        let dir = std::env::temp_dir().join(format!("trace_spice_{}", std::process::id()));
-                        let d = self.spice_deck(&a, Some(&dir.join("out.raw")));
+                        let dir = std::env::temp_dir()
+                            .join(format!("trace_spice_{}", std::process::id()));
+                        o.raw = Some(dir.join("out.raw"));
+                        let d = self.spice_deck(&a, &o);
+                        if self.spice.kind == Kind::Tran {
+                            self.spice.guess(&d);
+                            // The load step needs the output, which may
+                            // only now be guessed.
+                            if self.spice.power.step_on
+                                && !o.extra.iter().any(|l| l.starts_with("I_LSTEP"))
+                            {
+                                if let Ok(o2) = self.spice.options() {
+                                    o.extra = o2.extra;
+                                }
+                            }
+                        }
+                        let d = self.spice_deck(&a, &o);
                         self.spice.skipped = d.skipped.clone();
+                        self.spice.models = d.models.clone();
                         self.spice.elements = d.elements;
+                        let text = d.text.clone();
+                        self.spice.deck = Some(d);
+                        let sim = o.sim;
                         let (tx, rx) = channel();
                         let ctx = ctx.clone();
                         std::thread::spawn(move || {
-                            let r = spice::run(&exe, &d.text, &dir).map(|x| x.0);
+                            let r = spice::run_with(sim, &exe, &text, &dir).map(|x| x.0);
                             let _ = std::fs::remove_dir_all(&dir);
                             let _ = tx.send(r);
                             ctx.request_repaint();
                         });
                         self.spice.running = Some(rx);
-                        self.spice.note = Some(("Running ngspice…".into(), false));
+                        self.spice.note = Some((format!("Running {}…", sim.name()), false));
                     }
                 },
             }
@@ -365,12 +803,34 @@ fn plot(ui: &mut egui::Ui, r: &Results, shown: &[bool]) {
     }
     let unit = if ac { "dB vs Hz" } else { &r.names[0] };
     p.text(inner.right_top(), egui::Align2::RIGHT_TOP, unit, font, tc);
+    // Long transients: at most a few points a pixel column.
+    let stride = (xs.len() / (4 * inner.width().max(1.0) as usize)).max(1);
     for (k, &i) in pick.iter().enumerate() {
-        let pts: Vec<Pos2> = xs
-            .iter()
-            .zip(&r.values[i])
-            .map(|(&x, &c)| to(x, y_of(c)))
-            .collect();
+        let mut pts: Vec<Pos2> = Vec::new();
+        if stride == 1 {
+            pts = xs
+                .iter()
+                .zip(&r.values[i])
+                .map(|(&x, &c)| to(x, y_of(c)))
+                .collect();
+        } else {
+            // Each run of `stride` points as its min and max, so ripple
+            // still shows.
+            for (cx, cv) in xs.chunks(stride).zip(r.values[i].chunks(stride)) {
+                let (mut a, mut b) = (0, 0);
+                for j in 0..cv.len() {
+                    if y_of(cv[j]) < y_of(cv[a]) {
+                        a = j;
+                    }
+                    if y_of(cv[j]) > y_of(cv[b]) {
+                        b = j;
+                    }
+                }
+                let (a, b) = if a <= b { (a, b) } else { (b, a) };
+                pts.push(to(cx[a], y_of(cv[a])));
+                pts.push(to(cx[b], y_of(cv[b])));
+            }
+        }
         p.add(egui::Shape::line(
             pts,
             Stroke::new(1.6_f32, COLORS[k % COLORS.len()]),

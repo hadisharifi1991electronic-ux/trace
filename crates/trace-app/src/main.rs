@@ -546,6 +546,10 @@ impl App {
             } else if w == "spice" {
                 // The schematic's SPICE window.
                 app.schem.open_spice();
+            } else if let Some(rest) = w.strip_prefix("spice:power") {
+                // spice:power[:STEP:STOP][:lt]: a transient run of the
+                // open sheets with the power measurements.
+                app.schem.open_spice_power(rest);
             } else if w == "template" {
                 // The schematic's Sheet Template window.
                 app.schem.open_template();

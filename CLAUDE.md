@@ -293,6 +293,17 @@ STEP writes each model once for all boards (`Ctx.models`).
    TRACE_OPEN=template), SPICE simulation from the sheet (done 2026-12-10: `spice.rs`
    deck/ngspice run/raw reader, `schview/spicewin.rs`, `trace spice`,
    TRACE_OPEN=spice; R/C/L/D/V/I and `SPICE:` descriptions only).
+   LTspice and power design (Hadi, 2026-12-11: "add LTspice details,
+   especially for power design ... ripple, jitter, start up,
+   overshoot"): `spice::Sim`, `Options` (libs, extra lines), `deck_with`,
+   `read_raw_bytes` (LTspice UTF-16/binary), `run_with`, `find_ltspice`;
+   C/L parasitics, Q and M; `spice_meas.rs` (ripple, start-up, switching
+   and jitter, efficiency, inductor, load step; `power_report`). The
+   window's Power measurements; `trace spice ... --power ... --load-step`;
+   TRACE_OPEN=spice:power:STEP:STOP[:lt] (TRACE_SPICE_LIB). Checked on a
+   ngspice buck (500 kHz, 92% efficiency); LTspice itself untested
+   (Windows only): reader tested on made-up raw files. Not yet: loop
+   gain (Bode), LTspice .asc export.
 10. Multi-board projects.
 11. (Done 2026-12-04.) Netlist export: `trace netlist` (text, `--net`,
    `--part`; `.NET` = Protel/Altium) and the schematic Navigator's

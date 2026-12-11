@@ -383,12 +383,23 @@ USAGE:
                                                 The sheets' nets: one line per net, its name and its pins
                                                 (part.pin); --net or --part keep the nets with that name or part;
                                                 a .NET file (or --protel) is Protel/Altium: parts, then nets
-    trace spice <sheets|project|tracesch> <out.cir> [op | tran STEP STOP | ac N START STOP] [--run [v(node) ...]]
-                                                The sheets as a SPICE deck: R, C, L (4k7, 1R5, 100nF read right),
-                                                D (pins A, K), V and I sources (value DC 5, AC 1, PULSE(...)), any
-                                                part whose description starts SPICE: (its own line, {1} for pin 1's
-                                                node, {D} its designator); GND nets are node 0. --run solves it in
-                                                ngspice (PATH or TRACE_NGSPICE) and writes out.csv (AC in dB, deg)
+    trace spice <sheets|project|tracesch> <out.cir> [op | tran STEP STOP [START [MAXSTEP]] | ac N START STOP]
+                [--sim ngspice|ltspice] [--lib FILE]... [--startup] [--meas LINE]...
+                [--load-step NODE:I1:I2:AT[:RISE[:WIDTH]]] [--power out=N,in=V1,load=R1+R2,sw=N,l=L1,from=,to=,tol=%]
+                [--run [v(node) ...]]
+                                                The sheets as a SPICE deck: R, C, L (4k7, 1R5, 100nF read right;
+                                                C and L parasitics after the value: 22uF Rser=5m Lser=1n, 4.7uH
+                                                DCR=20m), D (pins A, K), Q (C, B, E), M (D, G, S: LTspice's VDMOS
+                                                parts such as Si4410DY), V and I sources (DC 5, AC 1, PULSE(...),
+                                                PWL(...)), any part whose description starts SPICE: (its own line,
+                                                {1} for pin 1's node, {D} its designator: LT regulators, vendor
+                                                MOSFETs, with --lib LT8610.sub); GND nets are node 0. --run solves
+                                                it in ngspice (PATH, TRACE_NGSPICE) or LTspice (TRACE_LTSPICE, its
+                                                install folder) and writes out.csv (AC in dB, deg). --power prints
+                                                Vout and ripple, start-up (rise, overshoot, settling), switching
+                                                frequency, duty and jitter on sw=, efficiency (in= source, load=
+                                                parts), the inductor l=, over the last 20% (from=, to=); --load-step
+                                                adds a current step and measures its dip and recovery (tol=1%)
     trace hierarchy <project.PrjPcb|sch.tracesch> [--scope S]
                                                 Sheet tree, and how the sheets' nets join (the project's
                                                 net identifier scope unless --scope says)
@@ -8647,26 +8658,51 @@ fn netlist_cmd(file: &str, rest: &[&str]) -> Res {
     Ok(())
 }
 
-/// `trace spice <sheets> <out.cir> [op | tran STEP STOP | ac N START STOP]
-/// [--run [v(node)...]]`: the sheets as a SPICE deck; with --run, solved
-/// in ngspice and the vectors written beside it as CSV.
+/// `trace spice <sheets> <out.cir> [op | tran STEP STOP [START [MAXSTEP]] |
+/// ac N START STOP] [--sim ltspice] [--lib FILE]... [--startup]
+/// [--load-step NODE:I1:I2:AT[:RISE[:WIDTH]]] [--power KEY=VAL,...]
+/// [--meas LINE]... [--run [v(node)...]]`: the sheets as a SPICE deck for
+/// ngspice or LTspice; with --run, solved there, the vectors written
+/// beside it as CSV and, with --power, the power measurements printed.
 fn spice_cmd(file: &str, out: &str, rest: &[&str]) -> Res {
-    use trace_core::spice::{self, Analysis};
+    use trace_core::spice::{self, Analysis, Options, Sim};
+    use trace_core::spice_meas::{self, PowerSetup};
     let (given, rest) = take_scope(rest)?;
     let num = |s: Option<&&str>, what: &str| -> Result<f64, String> {
         let s = s.ok_or(format!("spice: give {what}"))?;
         spice::number(s).ok_or(format!("spice: {what} {s:?} is not a number"))
     };
-    let (analysis, used) = match rest.first().copied() {
-        None | Some("--run") => (Analysis::Op, 0),
+    let is_num =
+        |s: Option<&&str>| s.is_some_and(|s| !s.starts_with("--") && spice::number(s).is_some());
+    let (mut analysis, used) = match rest.first().copied() {
+        None => (Analysis::Op, 0),
+        Some(x) if x.starts_with("--") => (Analysis::Op, 0),
         Some("op") => (Analysis::Op, 1),
-        Some("tran") => (
-            Analysis::Tran {
-                step: num(rest.get(1), "the time step")?,
-                stop: num(rest.get(2), "the stop time")?,
-            },
-            3,
-        ),
+        Some("tran") => {
+            let step = num(rest.get(1), "the time step")?;
+            let stop = num(rest.get(2), "the stop time")?;
+            let mut used = 3;
+            let mut start = 0.0;
+            let mut max_step = 0.0;
+            if is_num(rest.get(3)) {
+                start = num(rest.get(3), "the start time")?;
+                used = 4;
+                if is_num(rest.get(4)) {
+                    max_step = num(rest.get(4), "the largest step")?;
+                    used = 5;
+                }
+            }
+            (
+                Analysis::Tran {
+                    step,
+                    stop,
+                    start,
+                    max_step,
+                    startup: false,
+                },
+                used,
+            )
+        }
         Some("ac") => (
             Analysis::Ac {
                 per_decade: rest
@@ -8680,9 +8716,138 @@ fn spice_cmd(file: &str, out: &str, rest: &[&str]) -> Res {
         ),
         Some(o) => return Err(format!("spice: unknown analysis {o} (op, tran, ac)").into()),
     };
-    let rest = &rest[used..];
-    let run = rest.first() == Some(&"--run");
-    let want: Vec<&str> = if run { rest[1..].to_vec() } else { Vec::new() };
+    let mut rest = &rest[used..];
+    let mut opts = Options::default();
+    let mut power: Option<PowerSetup> = None;
+    let mut run = false;
+    let mut want: Vec<&str> = Vec::new();
+    while let Some(&a) = rest.first() {
+        let val = |what: &str| -> Result<&str, String> {
+            rest.get(1)
+                .copied()
+                .ok_or(format!("spice: {a} needs {what}"))
+        };
+        match a {
+            "--sim" => {
+                opts.sim = match val("ngspice or ltspice")?.to_ascii_lowercase().as_str() {
+                    "ngspice" => Sim::Ngspice,
+                    "ltspice" | "lt" => Sim::LTspice,
+                    o => {
+                        return Err(
+                            format!("spice: unknown simulator {o} (ngspice, ltspice)").into()
+                        )
+                    }
+                };
+                rest = &rest[2..];
+            }
+            "--ltspice" => {
+                opts.sim = Sim::LTspice;
+                rest = &rest[1..];
+            }
+            "--lib" => {
+                opts.libs.push(val("a model file")?.to_string());
+                rest = &rest[2..];
+            }
+            "--meas" => {
+                let l = val("a line (\".meas tran vavg AVG v(out) FROM=1m TO=2m\")")?;
+                opts.extra.push(l.to_string());
+                rest = &rest[2..];
+            }
+            "--startup" => {
+                if let Analysis::Tran { startup, .. } = &mut analysis {
+                    *startup = true;
+                }
+                rest = &rest[1..];
+            }
+            "--load-step" => {
+                let v = val("NODE:I1:I2:AT[:RISE[:WIDTH]]")?;
+                let p: Vec<&str> = v.split(':').collect();
+                if p.len() < 4 {
+                    return Err("spice: --load-step NODE:I1:I2:AT[:RISE[:WIDTH]]".into());
+                }
+                let n = |i: usize, d: f64| -> Result<f64, String> {
+                    match p.get(i) {
+                        Some(s) => spice::number(s)
+                            .ok_or(format!("spice: --load-step: {s:?} is not a number")),
+                        None => Ok(d),
+                    }
+                };
+                let at = n(3, 0.0)?;
+                opts.extra.push(spice_meas::load_step_line(
+                    p[0],
+                    n(1, 0.0)?,
+                    n(2, 0.0)?,
+                    at,
+                    n(4, 1e-6)?,
+                    n(5, 0.0)?,
+                ));
+                let ps = power.get_or_insert_with(Default::default);
+                ps.step_at = Some(at);
+                if !ps.loads.iter().any(|l| l == "I_LSTEP") {
+                    ps.loads.push("I_LSTEP".into());
+                }
+                if ps.out.is_empty() {
+                    ps.out = p[0].to_string();
+                }
+                rest = &rest[2..];
+            }
+            "--power" => {
+                let ps = power.get_or_insert_with(|| PowerSetup {
+                    tol: 0.01,
+                    ..Default::default()
+                });
+                if ps.tol == 0.0 {
+                    ps.tol = 0.01;
+                }
+                for kv in val("out=NODE,in=V1,load=R1+R2,sw=NODE,l=L1,from=,to=,tol=%")?.split(',')
+                {
+                    let (k, v) = kv
+                        .split_once('=')
+                        .ok_or(format!("spice: --power: {kv} is not KEY=VALUE"))?;
+                    let n = || {
+                        spice::number(v).ok_or(format!("spice: --power {k}: {v:?} is not a number"))
+                    };
+                    match k {
+                        "out" => ps.out = v.to_string(),
+                        "in" => ps.input = Some(v.to_string()),
+                        "load" => ps.loads.extend(v.split('+').map(|s| s.to_string())),
+                        "sw" => ps.sw = Some(v.to_string()),
+                        "l" => ps.inductor = Some(v.to_string()),
+                        "from" => ps.from = Some(n()?),
+                        "to" => ps.to = Some(n()?),
+                        "tol" => ps.tol = n()? / 100.0,
+                        _ => {
+                            return Err(format!(
+                            "spice: --power: unknown key {k} (out, in, load, sw, l, from, to, tol)"
+                        )
+                            .into())
+                        }
+                    }
+                }
+                rest = &rest[2..];
+            }
+            "--run" => {
+                run = true;
+                rest = &rest[1..];
+                while let Some(&w) = rest.first() {
+                    if w.starts_with("--") {
+                        break;
+                    }
+                    want.push(w);
+                    rest = &rest[1..];
+                }
+            }
+            o => return Err(format!("spice: unknown option {o}").into()),
+        }
+    }
+    if let Some(ps) = &power {
+        if ps.out.is_empty() {
+            return Err("spice: --power needs out=NODE".into());
+        }
+        if !matches!(analysis, Analysis::Tran { .. }) {
+            return Err("spice: --power and --load-step need a tran analysis".into());
+        }
+    }
     let (sheets, saved) = sheets_of(file)?;
     let scope = scope_of(file, &saved, given)?;
     let refs: Vec<&trace_core::Sheet> = sheets.iter().map(|s| &s.1).collect();
@@ -8691,10 +8856,11 @@ fn spice_cmd(file: &str, out: &str, rest: &[&str]) -> Res {
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_default();
-    let d = spice::deck(&title, &refs, Some(&names), scope, &analysis, None);
+    let d = spice::deck_with(&title, &refs, Some(&names), scope, &analysis, &opts);
     std::fs::write(out, &d.text)?;
     println!(
-        "{out}: {} elements, {} nodes; {} parts left out",
+        "{out}: for {}, {} elements, {} nodes; {} parts left out",
+        opts.sim.name(),
         d.elements,
         d.nodes.len(),
         d.skipped.len()
@@ -8705,17 +8871,32 @@ fn spice_cmd(file: &str, out: &str, rest: &[&str]) -> Res {
     if d.skipped.len() > 20 {
         println!("  … and {} more", d.skipped.len() - 20);
     }
+    if !d.models.is_empty() && opts.sim == Sim::Ngspice && opts.libs.is_empty() {
+        println!(
+            "  models {}: ngspice needs them from a library (--lib FILE); LTspice knows its own",
+            d.models.join(", ")
+        );
+    }
     if !run {
         return Ok(());
     }
-    let exe = spice::find_ngspice().ok_or(
-        "ngspice not found: install it (ngspice.sourceforge.io) or set TRACE_NGSPICE to its path",
-    )?;
+    let exe = opts.sim.find().ok_or(opts.sim.not_found())?;
     let dir = std::env::temp_dir().join(format!("trace_spice_{}", std::process::id()));
-    let raw = dir.join("out.raw");
-    let d = spice::deck(&title, &refs, Some(&names), scope, &analysis, Some(&raw));
-    let (r, _log) = spice::run(&exe, &d.text, &dir)?;
+    opts.raw = Some(dir.join("out.raw"));
+    let d = spice::deck_with(&title, &refs, Some(&names), scope, &analysis, &opts);
+    let res = spice::run_with(opts.sim, &exe, &d.text, &dir);
     let _ = std::fs::remove_dir_all(&dir);
+    let (r, _log) = res?;
+    if let Some(ps) = &power {
+        println!("power ({}):", ps.out);
+        for (k, v) in spice_meas::power_report(&r, &d, ps)? {
+            println!("  {k:<34} {v}");
+        }
+    } else {
+        for (n, v) in &r.measures {
+            println!("  .meas {n} = {v:e}");
+        }
+    }
     let pick: Vec<usize> = if want.is_empty() {
         (0..r.names.len()).collect()
     } else {

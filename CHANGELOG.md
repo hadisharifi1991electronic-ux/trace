@@ -5,6 +5,25 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **LTspice, and power measurements from SPICE runs.** The SPICE window
+  (and `trace spice`) runs the sheets in ngspice or LTspice (found in its
+  install folder, the PATH or TRACE_LTSPICE; its binary raw files and
+  `.meas` results read back). Power parts: C and L parasitics after the
+  value (`22uF Rser=5m Lser=1n`, `4.7uH DCR=20m`), Q (pins C, B, E) and M
+  (D, G, S: LTspice's own Si4410DY and the like) with the model as the
+  value, model files (`.lib`, an LT regulator's `.sub`) and extra lines
+  (`.meas`, `.param`). Transient runs take a save-from time, a largest
+  step and LTspice's start-up. A transient run's measurements: Vout and
+  its ripple (p-p, RMS), start-up (10-90% rise, time to 90%, overshoot,
+  settling), switching frequency, duty, edges and period jitter (RMS,
+  p-p, cycle to cycle) on the switch node, input and output power and
+  efficiency, the inductor's average, ripple and peak current, and a
+  load step (a current source the window adds) with its undershoot,
+  overshoot and recovery; each shown trace's average, p-p, RMS,
+  frequency and jitter too. CLI: `--sim ltspice --lib FILE --startup
+  --load-step OUT:I1:I2:AT --power out=OUT,in=V1,load=R1,sw=SW,l=L1`.
+- Sheets of parts joined by net labels alone (no wires) are kept when
+  saved as a Trace schematic (they were saved empty).
 - **PIFA starts 0.057 λ high** (7 mm at 2.45 GHz, was 0.03 λ): at 3.7 mm
   the input read about 12 ohm and the dip stayed near -4 dB wherever the
   feed sat. At 7 mm the 2.45 GHz PIFA tunes in 3 solves to 2.450 GHz,

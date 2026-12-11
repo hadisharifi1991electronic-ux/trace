@@ -362,6 +362,8 @@ pub struct Schematics {
     tpl: template::TplState,
     /// The SPICE window.
     spice: spicewin::SpiceState,
+    /// Start a SPICE run on the next frame (TRACE_OPEN=spice:power).
+    spice_start: bool,
     /// How the sheets' nets join (the project's net identifier scope).
     pub scope: Scope,
     /// Designators renamed on the sheets: now -> as on the board.
@@ -2178,7 +2180,7 @@ impl Schematics {
             }
             if ui
                 .button("SPICE…")
-                .on_hover_text("Simulate the open sheets in ngspice: operating point, transient or AC sweep; or write the SPICE deck")
+                .on_hover_text("Simulate the open sheets in ngspice or LTspice: operating point, transient (with power measurements: ripple, start-up, jitter, efficiency) or AC sweep; or write the SPICE deck")
                 .clicked()
             {
                 self.open_spice();

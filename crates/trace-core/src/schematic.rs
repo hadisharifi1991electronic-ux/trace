@@ -320,8 +320,15 @@ mod b64 {
 }
 
 impl Drawing {
+    /// Nothing drawn: no shapes, texts, wires, parts, pins or net tags
+    /// (a sheet of parts joined by labels alone is not empty).
     pub fn is_empty(&self) -> bool {
-        self.shapes.is_empty() && self.texts.is_empty() && self.wires.is_empty()
+        self.shapes.is_empty()
+            && self.texts.is_empty()
+            && self.wires.is_empty()
+            && self.parts.is_empty()
+            && self.pins.is_empty()
+            && self.tags.is_empty()
     }
 }
 

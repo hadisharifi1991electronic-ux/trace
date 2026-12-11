@@ -1693,6 +1693,8 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
         // wire dipole (dipole=LEN mm overall, 56.825 tuned).
         "patch_fr4" => trace_core::bench::patch_fr4(),
         "dipole" => trace_core::bench::dipole(num("len", 56.825)?),
+        // patch245 seen through a feed ext mm longer, de-embedded back.
+        "patch245" if kv.contains_key("ext") => trace_core::bench::patch245_ext(num("ext", 0.0)?),
         "stub" | "iris" | "via" | "yagi" | "msline" | "patch28" | "rhcp" | "patch5"
         | "patch245" => {
             trace_core::bench::cases()

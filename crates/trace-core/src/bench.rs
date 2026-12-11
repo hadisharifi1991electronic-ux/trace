@@ -643,6 +643,33 @@ pub fn patch245() -> Model {
     }
 }
 
+/// `patch245` with the board, its ground and the feed run `ext` mm further
+/// out on the port's side, the port on that new edge and de-embedded back
+/// to the old one: the same antenna seen through a longer feed, so a
+/// result that moves with `ext` is the port's doing, not the patch's.
+pub fn patch245_ext(ext: f64) -> Model {
+    let mut m = patch245();
+    let e = ext * MM;
+    m.lo[1] -= e;
+    for s in &mut m.solids {
+        if let Shape::Box { lo, .. } = &mut s.shape {
+            if lo[1] == 0.0 {
+                lo[1] = -e;
+            }
+        }
+    }
+    // The ground (0) and the feed (2) start at the board's edge.
+    for i in [0, 2] {
+        for v in &mut m.sheets[i].poly {
+            if v[1] == 0.0 {
+                v[1] = -e;
+            }
+        }
+    }
+    m.ports[0].deembed = e;
+    m
+}
+
 /// A 2.45 GHz inset-fed patch on FR4, built as the public HFSS project
 /// fernandodeory/microstrip_patch_antenna_design_hfss builds it (no licence:
 /// its files stay local): 55.89 x 47.8 mm of 1.57 mm FR4 (Er 4.4, tan d

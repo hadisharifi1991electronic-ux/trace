@@ -9,7 +9,40 @@ use super::Schematics;
 use eframe::egui::{self, Color32, Pos2, Stroke};
 use std::sync::mpsc::{channel, Receiver};
 use trace_core::spice::{self, Analysis, Results, Sim};
+use trace_core::spice_loop::{self, C};
 use trace_core::spice_meas::{self, PowerSetup};
+
+/// Loop gain settings as typed: where the loop is broken and, for the
+/// transient frequency response, the sweep.
+struct LoopUi {
+    on: bool,
+    part: String,
+    pin: String,
+    f1: String,
+    f2: String,
+    points: String,
+    amp: String,
+    settle: String,
+    cycles: String,
+}
+
+impl Default for LoopUi {
+    fn default() -> Self {
+        LoopUi {
+            on: false,
+            part: String::new(),
+            pin: "1".into(),
+            f1: "1k".into(),
+            f2: "100k".into(),
+            points: "10".into(),
+            amp: "20m".into(),
+            settle: "1m".into(),
+            cycles: "10".into(),
+        }
+    }
+}
+
+type LoopResult = Result<Vec<(f64, C)>, String>;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -76,6 +109,15 @@ pub struct SpiceState {
     /// Lines added to the deck (.meas, .param, .model).
     extra: String,
     power: PowerUi,
+    lp: LoopUi,
+    /// The last loop gain (AC or transient), its margins as rows.
+    loop_gain: Option<Vec<(f64, C)>>,
+    loop_rows: Vec<spice_meas::Row>,
+    fra_running: Option<Receiver<LoopResult>>,
+    fra_done: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    fra_total: usize,
+    /// Start the frequency response on the next frame (TRACE_OPEN).
+    auto_fra: bool,
     skipped: Vec<(String, String)>,
     models: Vec<String>,
     elements: usize,
@@ -109,6 +151,13 @@ impl Default for SpiceState {
             libs: String::new(),
             extra: String::new(),
             power: PowerUi::default(),
+            lp: LoopUi::default(),
+            loop_gain: None,
+            loop_rows: Vec::new(),
+            fra_running: None,
+            fra_done: Default::default(),
+            fra_total: 0,
+            auto_fra: false,
             skipped: Vec::new(),
             models: Vec::new(),
             elements: 0,
@@ -184,7 +233,15 @@ impl SpiceState {
                 .filter(|l| !l.is_empty())
                 .collect(),
             raw: None,
+            loop_break: None,
+            inject: String::new(),
         };
+        if self.lp.on && self.kind != Kind::Op {
+            if self.lp.part.trim().is_empty() || self.lp.pin.trim().is_empty() {
+                return Err("give the part and pin to break the loop at".into());
+            }
+            o.loop_break = Some((self.lp.part.trim().into(), self.lp.pin.trim().into()));
+        }
         let p = &self.power;
         if self.kind == Kind::Tran && p.on && p.step_on {
             if p.out.trim().is_empty() {
@@ -321,6 +378,28 @@ impl Schematics {
         if let Some(l) = std::env::var_os("TRACE_SPICE_LIB") {
             st.libs = l.to_string_lossy().into_owned();
         }
+        // fra=PART.PIN.F1.F2.N.SETTLE: the frequency response instead.
+        if let Some(f) = w.iter().find_map(|x| x.strip_prefix("fra=")) {
+            let p: Vec<&str> = f.split('.').collect();
+            st.lp.on = true;
+            st.lp.part = p.first().unwrap_or(&"").to_string();
+            st.lp.pin = p.get(1).unwrap_or(&"1").to_string();
+            for (i, field) in [
+                &mut st.lp.f1,
+                &mut st.lp.f2,
+                &mut st.lp.points,
+                &mut st.lp.settle,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if let Some(v) = p.get(i + 2) {
+                    *field = v.to_string();
+                }
+            }
+            st.auto_fra = true;
+            return;
+        }
         self.spice_start = true;
     }
 
@@ -376,6 +455,36 @@ impl Schematics {
                                 ),
                                 false,
                             ));
+                            // The loop gain from an AC run with a break.
+                            self.spice.loop_gain = None;
+                            self.spice.loop_rows.clear();
+                            if let (Some((a, b)), true) = (
+                                self.spice.deck.as_ref().and_then(|d| d.loop_nodes.clone()),
+                                r.complex,
+                            ) {
+                                if let Some(t) = spice_loop::from_ac(&r, &a, &b) {
+                                    self.spice.loop_rows =
+                                        spice_loop::report(&spice_loop::margins(&t));
+                                    self.spice.loop_gain = Some(t);
+                                }
+                            }
+                            // A run the simulator gave up on part way.
+                            if let (Analysis::Tran { stop, .. }, Some(&last)) = (
+                                self.spice.analysis().unwrap_or(Analysis::Op),
+                                r.axis().last(),
+                            ) {
+                                if last < 0.999 * stop {
+                                    self.spice.note = Some((
+                                        format!(
+                                            "{} stopped at {} of {}: it could not converge (time step too small); see the model's switches and sources",
+                                            self.spice.sim.name(),
+                                            spice_meas::eng(last, "s"),
+                                            spice_meas::eng(stop, "s")
+                                        ),
+                                        true,
+                                    ));
+                                }
+                            }
                             self.spice.results = Some(r);
                             self.spice.measure();
                         }
@@ -388,7 +497,30 @@ impl Schematics {
                 Err(_) => self.spice.running = None,
             }
         }
+        if let Some(rx) = &self.spice.fra_running {
+            match rx.try_recv() {
+                Ok(r) => {
+                    self.spice.fra_running = None;
+                    match r {
+                        Ok(t) => {
+                            self.spice.loop_rows = spice_loop::report(&spice_loop::margins(&t));
+                            self.spice.note = Some((
+                                format!("Frequency response: {} frequencies", t.len()),
+                                false,
+                            ));
+                            self.spice.loop_gain = Some(t);
+                        }
+                        Err(e) => self.spice.note = Some((e, true)),
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(300))
+                }
+                Err(_) => self.spice.fra_running = None,
+            }
+        }
         let mut open = true;
+        let mut fra = std::mem::take(&mut self.spice.auto_fra);
         let (mut write, mut run) = (false, std::mem::take(&mut self.spice_start));
         let mut remeasure = false;
         let st = &mut self.spice;
@@ -526,6 +658,61 @@ impl Schematics {
                             });
                         });
                 }
+                if st.kind != Kind::Op {
+                    egui::CollapsingHeader::new("Loop gain (Bode, phase and gain margin)")
+                        .id_salt("spice_loop")
+                        .default_open(st.lp.on)
+                        .show(ui, |ui| {
+                            let lp = &mut st.lp;
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut lp.on, "Break the loop at part")
+                                    .on_hover_text("A source in series with this pin (Middlebrook's injection): usually the top of the feedback divider, pin on the output side");
+                                ui.add(egui::TextEdit::singleline(&mut lp.part).desired_width(56.0).hint_text("R5"));
+                                ui.label("pin");
+                                ui.add(egui::TextEdit::singleline(&mut lp.pin).desired_width(36.0).hint_text("1"));
+                            });
+                            if st.kind == Kind::Ac {
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Run the AC sweep: the loop gain T = -v(out side)/v(pin side) is plotted with its crossover and margins. For linear circuits and averaged models (LDOs, op-amp loops); a switching regulator needs the frequency response from the Transient tab.",
+                                    )
+                                    .small(),
+                                );
+                            } else {
+                                ui.horizontal(|ui| {
+                                    let f = |ui: &mut egui::Ui, label: &str, s: &mut String, hint: &str| {
+                                        ui.label(label);
+                                        ui.add(egui::TextEdit::singleline(s).desired_width(52.0).hint_text(hint));
+                                    };
+                                    f(ui, "From", &mut lp.f1, "1k");
+                                    f(ui, "to", &mut lp.f2, "100k");
+                                    f(ui, "Hz,", &mut lp.points, "10");
+                                    f(ui, "points; sine", &mut lp.amp, "20m");
+                                    f(ui, "V, settle", &mut lp.settle, "1m");
+                                    f(ui, "s, cycles", &mut lp.cycles, "10");
+                                });
+                                ui.horizontal(|ui| {
+                                    let busy = st.fra_running.is_some();
+                                    let label = if busy {
+                                        format!(
+                                            "Measuring… {}/{}",
+                                            st.fra_done.load(std::sync::atomic::Ordering::Relaxed),
+                                            st.fra_total
+                                        )
+                                    } else {
+                                        "Measure the frequency response".into()
+                                    };
+                                    if ui
+                                        .add_enabled(lp.on && !busy && st.running.is_none(), egui::Button::new(label))
+                                        .on_hover_text("One transient run a frequency with a small sine in the loop, read over whole cycles once settled: works on switching models (LT8610, a PWM circuit). Keep the sine small (10-50 mV) so the loop stays linear.")
+                                        .clicked()
+                                    {
+                                        fra = true;
+                                    }
+                                });
+                            }
+                        });
+                }
                 ui.horizontal(|ui| {
                     if ui.button("Write deck…").clicked() {
                         write = true;
@@ -573,6 +760,19 @@ impl Schematics {
                     });
                 }
                 ui.separator();
+                if let Some(t) = &st.loop_gain {
+                    ui.horizontal_wrapped(|ui| {
+                        for (k, v) in &st.loop_rows {
+                            ui.label(egui::RichText::new(format!("{k}:")).strong());
+                            ui.label(v);
+                            ui.add_space(8.0);
+                        }
+                    });
+                    bode(ui, t);
+                    if st.kind != Kind::Ac {
+                        return;
+                    }
+                }
                 let Some(r) = &st.results else {
                     return;
                 };
@@ -716,7 +916,227 @@ impl Schematics {
                 },
             }
         }
+        if fra {
+            self.start_fra(ctx);
+        }
         self.spice.open = open;
+    }
+
+    /// Starts the transient frequency response on a thread: one run a
+    /// frequency with the sine injected at the loop break.
+    fn start_fra(&mut self, ctx: &egui::Context) {
+        let st = &self.spice;
+        let parsed = (|| -> Result<_, String> {
+            let n = |s: &str, what: &str| {
+                spice::number(s.trim()).ok_or(format!("{what} {s:?} is not a number"))
+            };
+            let a = st.analysis()?;
+            let o = st.options()?;
+            let max_step = match a {
+                Analysis::Tran { max_step, .. } => max_step,
+                _ => 0.0,
+            };
+            Ok((
+                o,
+                spice_loop::log_freqs(
+                    n(&st.lp.f1, "From")?,
+                    n(&st.lp.f2, "To")?,
+                    st.lp
+                        .points
+                        .trim()
+                        .parse()
+                        .map_err(|_| "Points must be a whole number")?,
+                ),
+                n(&st.lp.amp, "Sine")?,
+                n(&st.lp.settle, "Settle")?,
+                n(&st.lp.cycles, "Cycles")?,
+                max_step,
+            ))
+        })();
+        let (o, freqs, amp, settle, cycles, max_step) = match parsed {
+            Ok(x) => x,
+            Err(e) => {
+                self.spice.note = Some((e, true));
+                return;
+            }
+        };
+        let Some(exe) = o.sim.find() else {
+            self.spice.note = Some((o.sim.not_found().into(), true));
+            return;
+        };
+        let sheets: Vec<trace_core::Sheet> =
+            self.slots.iter().filter_map(|s| s.sheet.clone()).collect();
+        let names: Vec<String> = self
+            .slots
+            .iter()
+            .filter(|s| s.sheet.is_some())
+            .map(|s| s.name.clone())
+            .collect();
+        let title = self
+            .project
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Trace".into());
+        let scope = self.scope;
+        let dir = std::env::temp_dir().join(format!("trace_fra_{}", std::process::id()));
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        self.spice.fra_done = done.clone();
+        self.spice.fra_total = freqs.len();
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let refs: Vec<&trace_core::Sheet> = sheets.iter().collect();
+            let nm: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+            let mut o = o;
+            o.raw = Some(dir.join("out.raw"));
+            let sim = o.sim;
+            let r = spice_loop::fra(
+                sim,
+                &exe,
+                &dir,
+                &freqs,
+                amp,
+                settle,
+                cycles,
+                max_step,
+                |inj, an| {
+                    let o = spice::Options {
+                        inject: inj.to_string(),
+                        ..o.clone()
+                    };
+                    spice::deck_with(&title, &refs, Some(&nm), scope, an, &o)
+                },
+                |k, _| {
+                    done.store(k, std::sync::atomic::Ordering::Relaxed);
+                    ctx.request_repaint();
+                    true
+                },
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+            let _ = tx.send(r);
+            ctx.request_repaint();
+        });
+        self.spice.fra_running = Some(rx);
+        self.spice.note = Some((
+            format!("Frequency response in {}…", self.spice.sim.name()),
+            false,
+        ));
+    }
+}
+
+/// A loop gain's Bode plot: magnitude (dB, left) above phase (degrees,
+/// unwrapped) against a log frequency axis; 0 dB and -180° marked.
+fn bode(ui: &mut egui::Ui, t: &[(f64, C)]) {
+    if t.len() < 2 {
+        return;
+    }
+    let size = egui::vec2(
+        ui.available_width(),
+        300.0_f32.min(ui.available_height().max(220.0)),
+    );
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 2.0, ui.visuals().extreme_bg_color);
+    let xs: Vec<f64> = t.iter().map(|x| x.0.max(1e-30).log10()).collect();
+    let mag: Vec<f64> = t.iter().map(|x| spice_loop::db(x.1)).collect();
+    let ph = spice_loop::phases(t);
+    let (x0, x1) = (xs[0], xs[xs.len() - 1]);
+    let font = egui::FontId::proportional(11.0);
+    let tc = ui.visuals().weak_text_color();
+    let grid = Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color);
+    let half = rect.height() / 2.0;
+    let panels = [
+        (
+            egui::Rect::from_min_size(
+                rect.min + egui::vec2(48.0, 6.0),
+                egui::vec2(rect.width() - 56.0, half - 14.0),
+            ),
+            &mag,
+            "dB",
+            0.0,
+            COLORS[0],
+        ),
+        (
+            egui::Rect::from_min_size(
+                rect.min + egui::vec2(48.0, half + 4.0),
+                egui::vec2(rect.width() - 56.0, half - 24.0),
+            ),
+            &ph,
+            "deg",
+            -180.0,
+            COLORS[1],
+        ),
+    ];
+    for (inner, ys, unit, mark, color) in panels {
+        let (mut lo, mut hi) = ys
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(a, b), &y| (a.min(y), b.max(y)));
+        lo = lo.min(mark);
+        hi = hi.max(mark);
+        if hi - lo < 1e-6 {
+            hi += 1.0;
+            lo -= 1.0;
+        }
+        let pad = 0.05 * (hi - lo);
+        let (lo, hi) = (lo - pad, hi + pad);
+        let to = |x: f64, y: f64| {
+            Pos2::new(
+                inner.left() + ((x - x0) / (x1 - x0).max(1e-30)) as f32 * inner.width(),
+                inner.bottom() - ((y - lo) / (hi - lo)) as f32 * inner.height(),
+            )
+        };
+        for k in 0..=3 {
+            let y = lo + (hi - lo) * k as f64 / 3.0;
+            let a = to(x0, y);
+            p.line_segment([a, Pos2::new(inner.right(), a.y)], grid);
+            p.text(
+                Pos2::new(rect.left() + 4.0, a.y),
+                egui::Align2::LEFT_CENTER,
+                format!("{y:.0}"),
+                font.clone(),
+                tc,
+            );
+        }
+        // Decades.
+        let mut d = x0.ceil();
+        while d <= x1 {
+            let a = to(d, lo);
+            p.line_segment([Pos2::new(a.x, inner.top()), a], grid);
+            d += 1.0;
+        }
+        let m = to(x0, mark);
+        p.line_segment(
+            [m, Pos2::new(inner.right(), m.y)],
+            Stroke::new(1.0_f32, Color32::from_rgb(200, 90, 90)),
+        );
+        p.text(
+            inner.right_top(),
+            egui::Align2::RIGHT_TOP,
+            unit,
+            font.clone(),
+            tc,
+        );
+        let pts: Vec<Pos2> = xs.iter().zip(ys.iter()).map(|(&x, &y)| to(x, y)).collect();
+        p.add(egui::Shape::line(pts.clone(), Stroke::new(1.8_f32, color)));
+        if t.len() < 40 {
+            for q in pts {
+                p.circle_filled(q, 2.5, color);
+            }
+        }
+    }
+    let mut d = x0.ceil();
+    while d <= x1 {
+        let x =
+            rect.left() + 48.0 + ((d - x0) / (x1 - x0).max(1e-30)) as f32 * (rect.width() - 56.0);
+        p.text(
+            Pos2::new(x, rect.bottom() - 4.0),
+            egui::Align2::CENTER_BOTTOM,
+            spice_meas::eng(10f64.powf(d), "Hz"),
+            font.clone(),
+            tc,
+        );
+        d += 1.0;
     }
 }
 

@@ -386,7 +386,7 @@ USAGE:
     trace spice <sheets|project|tracesch> <out.cir> [op | tran STEP STOP [START [MAXSTEP]] | ac N START STOP]
                 [--sim ngspice|ltspice] [--lib FILE]... [--startup] [--meas LINE]...
                 [--load-step NODE:I1:I2:AT[:RISE[:WIDTH]]] [--power out=N,in=V1,load=R1+R2,sw=N,l=L1,from=,to=,tol=%]
-                [--run [v(node) ...]]
+                [--loop PART:PIN] [--fra PART:PIN:F1:F2:N[:AMP[:SETTLE[:CYCLES]]]] [--run [v(node) ...]]
                                                 The sheets as a SPICE deck: R, C, L (4k7, 1R5, 100nF read right;
                                                 C and L parasitics after the value: 22uF Rser=5m Lser=1n, 4.7uH
                                                 DCR=20m), D (pins A, K), Q (C, B, E), M (D, G, S: LTspice's VDMOS
@@ -399,7 +399,11 @@ USAGE:
                                                 Vout and ripple, start-up (rise, overshoot, settling), switching
                                                 frequency, duty and jitter on sw=, efficiency (in= source, load=
                                                 parts), the inductor l=, over the last 20% (from=, to=); --load-step
-                                                adds a current step and measures its dip and recovery (tol=1%)
+                                                adds a current step and measures its dip and recovery (tol=1%).
+                                                --loop breaks the loop at a pin (e.g. R5:1, the divider's top) for
+                                                an ac run: loop gain, crossover, phase and gain margin, out_loop.csv;
+                                                --fra does it by sines in transient runs (switching regulators):
+                                                N frequencies F1..F2, AMP volts, SETTLE s first, CYCLES measured
     trace hierarchy <project.PrjPcb|sch.tracesch> [--scope S]
                                                 Sheet tree, and how the sheets' nets join (the project's
                                                 net identifier scope unless --scope says)
@@ -8719,6 +8723,8 @@ fn spice_cmd(file: &str, out: &str, rest: &[&str]) -> Res {
     let mut rest = &rest[used..];
     let mut opts = Options::default();
     let mut power: Option<PowerSetup> = None;
+    // --fra: (f1, f2, points, amplitude, settle, cycles).
+    let mut fra: Option<(f64, f64, usize, f64, f64, f64)> = None;
     let mut run = false;
     let mut want: Vec<&str> = Vec::new();
     while let Some(&a) = rest.first() {
@@ -8751,6 +8757,40 @@ fn spice_cmd(file: &str, out: &str, rest: &[&str]) -> Res {
             "--meas" => {
                 let l = val("a line (\".meas tran vavg AVG v(out) FROM=1m TO=2m\")")?;
                 opts.extra.push(l.to_string());
+                rest = &rest[2..];
+            }
+            "--loop" | "--fra" => {
+                let v = val(if a == "--loop" {
+                    "PART:PIN"
+                } else {
+                    "PART:PIN:F1:F2:N[:AMP[:SETTLE[:CYCLES]]]"
+                })?;
+                let p: Vec<&str> = v.split(':').collect();
+                if p.len() < 2 {
+                    return Err(format!("spice: {a} PART:PIN...").into());
+                }
+                opts.loop_break = Some((p[0].to_string(), p[1].to_string()));
+                if a == "--fra" {
+                    let n = |i: usize, d: f64| -> Result<f64, String> {
+                        match p.get(i) {
+                            Some(s) => spice::number(s)
+                                .ok_or(format!("spice: --fra: {s:?} is not a number")),
+                            None => Ok(d),
+                        }
+                    };
+                    if p.len() < 5 {
+                        return Err("spice: --fra PART:PIN:F1:F2:N[:AMP[:SETTLE[:CYCLES]]]".into());
+                    }
+                    fra = Some((
+                        n(2, 0.0)?,
+                        n(3, 0.0)?,
+                        n(4, 10.0)? as usize,
+                        n(5, 0.01)?,
+                        n(6, 1e-3)?,
+                        n(7, 10.0)?,
+                    ));
+                    run = true;
+                }
                 rest = &rest[2..];
             }
             "--startup" => {
@@ -8883,10 +8923,54 @@ fn spice_cmd(file: &str, out: &str, rest: &[&str]) -> Res {
     let exe = opts.sim.find().ok_or(opts.sim.not_found())?;
     let dir = std::env::temp_dir().join(format!("trace_spice_{}", std::process::id()));
     opts.raw = Some(dir.join("out.raw"));
+    if let Some((f1, f2, n, amp, settle, cycles)) = fra {
+        use trace_core::spice_loop as sl;
+        let max_step = match analysis {
+            Analysis::Tran { max_step, .. } => max_step,
+            _ => 0.0,
+        };
+        let freqs = sl::log_freqs(f1, f2, n);
+        let res = sl::fra(
+            opts.sim,
+            &exe,
+            &dir,
+            &freqs,
+            amp,
+            settle,
+            cycles,
+            max_step,
+            |inj, an| {
+                let o = Options {
+                    inject: inj.to_string(),
+                    ..opts.clone()
+                };
+                spice::deck_with(&title, &refs, Some(&names), scope, an, &o)
+            },
+            |k, total| {
+                eprintln!("fra: {k}/{total}");
+                true
+            },
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        return loop_out(out, &res?);
+    }
     let d = spice::deck_with(&title, &refs, Some(&names), scope, &analysis, &opts);
     let res = spice::run_with(opts.sim, &exe, &d.text, &dir);
     let _ = std::fs::remove_dir_all(&dir);
     let (r, _log) = res?;
+    if let (Analysis::Tran { stop, .. }, Some(&last)) = (&analysis, r.axis().last()) {
+        if last < 0.999 * stop {
+            eprintln!(
+                "warning: {} stopped at {last:e} s of {stop:e} s: it could not converge (time step too small)",
+                opts.sim.name()
+            );
+        }
+    }
+    if let (Some((a, b)), true) = (&d.loop_nodes, r.complex) {
+        let t = trace_core::spice_loop::from_ac(&r, a, b)
+            .ok_or(format!("spice: no v({a}) or v({b}) in the results"))?;
+        loop_out(out, &t)?;
+    }
     if let Some(ps) = &power {
         println!("power ({}):", ps.out);
         for (k, v) in spice_meas::power_report(&r, &d, ps)? {
@@ -8961,6 +9045,32 @@ fn spice_cmd(file: &str, out: &str, rest: &[&str]) -> Res {
             println!("  {} = {:e}", r.names[i], r.values[i][0][0]);
         }
     }
+    Ok(())
+}
+
+/// Prints a loop gain's margins and writes it beside `out` as
+/// `<out>_loop.csv` (Hz, dB, degrees).
+fn loop_out(out: &str, t: &[(f64, trace_core::spice_loop::C)]) -> Res {
+    use trace_core::spice_loop as sl;
+    let m = sl::margins(t);
+    println!("loop gain:");
+    for (k, v) in sl::report(&m) {
+        println!("  {k:<20} {v}");
+    }
+    let ph = sl::phases(t);
+    let mut s = String::from("Hz,dB,deg\n");
+    for ((f, c), p) in t.iter().zip(&ph) {
+        s += &format!("{f:e},{:.4},{p:.3}\n", sl::db(*c));
+    }
+    let p = std::path::Path::new(out);
+    let csv = p.with_file_name(format!(
+        "{}_loop.csv",
+        p.file_stem()
+            .map(|s| s.to_string_lossy())
+            .unwrap_or_default()
+    ));
+    std::fs::write(&csv, s)?;
+    println!("{}: {} points", csv.display(), t.len());
     Ok(())
 }
 

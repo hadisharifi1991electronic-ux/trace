@@ -302,8 +302,13 @@ STEP writes each model once for all boards (`Ctx.models`).
    window's Power measurements; `trace spice ... --power ... --load-step`;
    TRACE_OPEN=spice:power:STEP:STOP[:lt] (TRACE_SPICE_LIB). Checked on a
    ngspice buck (500 kHz, 92% efficiency); LTspice itself untested
-   (Windows only): reader tested on made-up raw files. Not yet: loop
-   gain (Bode), LTspice .asc export.
+   (Windows only): reader tested on made-up raw files. Loop gain
+   (2026-12-11): `Options.loop_break`/`inject`, `spice_loop.rs` (AC
+   `from_ac`, transient `fra`, `margins`), window's Loop gain section and
+   Bode plot, CLI `--loop`/`--fra`, TRACE_OPEN=spice:power:...:fra=R1.1.
+   F1.F2.N.SETTLE. Test circuits in spice.rs tests (buck, two_pole_loop,
+   vm_buck; `write_buck_example` writes them as .tracesch). Not yet:
+   LTspice .asc export.
 10. Multi-board projects.
 11. (Done 2026-12-04.) Netlist export: `trace netlist` (text, `--net`,
    `--part`; `.NET` = Protel/Altium) and the schematic Navigator's

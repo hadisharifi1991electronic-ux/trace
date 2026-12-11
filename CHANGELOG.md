@@ -5,6 +5,14 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **Loop gain from SPICE: Bode plot, crossover, phase and gain margin.**
+  Break the loop at a pin (the feedback divider's top) in the SPICE
+  window or with `trace spice ... --loop R5:1`: an AC sweep gives the loop
+  gain (Middlebrook injection) for linear circuits and averaged models;
+  for switching regulators, the frequency response measures it with small
+  sines injected in transient runs (`--fra R5:1:1k:100k:10`). A
+  closed-loop 200 kHz buck in ngspice: crossover 18.9 kHz, phase margin
+  45°. Runs that stop early (no convergence) are now reported.
 - **LTspice, and power measurements from SPICE runs.** The SPICE window
   (and `trace spice`) runs the sheets in ngspice or LTspice (found in its
   install folder, the PATH or TRACE_LTSPICE; its binary raw files and

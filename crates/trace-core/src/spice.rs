@@ -73,6 +73,14 @@ pub struct Options {
     pub libs: Vec<String>,
     /// Lines written before the analysis: a load step, `.meas`, `.save`.
     pub extra: Vec<String>,
+    /// Breaks a loop at one pin (designator, pin number or name): that
+    /// pin gets its own node `<net>_LB`, joined to the net by `V_INJ
+    /// <net>_LB <net> <inject>`, for loop gain (Middlebrook's voltage
+    /// injection: T = -v(net) / v(net_LB)).
+    pub loop_break: Option<(String, String)>,
+    /// The injection source's value: `AC 1` for an AC sweep, a SINE for a
+    /// transient frequency response (empty: `AC 1`).
+    pub inject: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -164,6 +172,8 @@ pub struct Deck {
     pub placed: Vec<Placed>,
     /// Models the parts name (D, Q, M): ngspice needs them in a library.
     pub models: Vec<String>,
+    /// The loop break's nodes: (the pin's side, the net's side).
+    pub loop_nodes: Option<(String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -419,6 +429,21 @@ pub fn deck_with(
             .map(|((_, n), node)| (n.clone(), node.clone()))
             .collect();
         pins.sort_by(|a, b| crate::variant::natural(&a.0, &b.0));
+        if let Some((bd, bp)) = &opts.loop_break {
+            if bd.trim().eq_ignore_ascii_case(d) && out.loop_nodes.is_none() {
+                let bp = bp.trim();
+                for (n, node) in pins.iter_mut() {
+                    let name = p.pin_names.get(n).map(|s| s.as_str()).unwrap_or("");
+                    if (n.eq_ignore_ascii_case(bp) || name.eq_ignore_ascii_case(bp)) && node != "0"
+                    {
+                        let lb = format!("{node}_LB");
+                        out.loop_nodes = Some((lb.clone(), node.clone()));
+                        *node = lb;
+                        break;
+                    }
+                }
+            }
+        }
         let skip = |out: &mut Deck, why: &str| out.skipped.push((d.clone(), why.to_string()));
         if let Some(line) = p.description.trim().strip_prefix("SPICE:") {
             let mut l = line.trim().replace("{D}", d);
@@ -622,6 +647,21 @@ pub fn deck_with(
     }
     for m in &models {
         let _ = writeln!(t, ".model {m} D");
+    }
+    match (&out.loop_nodes, &opts.loop_break) {
+        (Some((a, b)), _) => {
+            let src = if opts.inject.trim().is_empty() {
+                "AC 1"
+            } else {
+                opts.inject.trim()
+            };
+            let _ = writeln!(t, "V_INJ {a} {b} {src}");
+        }
+        (None, Some((d, p))) => out.skipped.push((
+            d.clone(),
+            format!("loop break: no pin {p} on a net (not ground) on {d}"),
+        )),
+        _ => {}
     }
     for l in &opts.libs {
         // A file, or a file and a section ("models.lib nom"): ngspice
@@ -1346,24 +1386,31 @@ mod tests {
         assert!(d.text.contains(".tran 1e-8 1e-3 0e0 1e-8\n"), "{}", d.text);
     }
 
-    /// Writes the buck as a Trace schematic to $TRACE_BUCK_OUT (for
-    /// trying the CLI and the window on it).
+    /// Writes the buck and the two-pole loop as Trace schematics to
+    /// $TRACE_BUCK_OUT and $TRACE_LOOP_OUT (for trying the CLI and the
+    /// window on them).
     #[test]
     #[ignore]
     fn write_buck_example() {
-        let Some(p) = std::env::var_os("TRACE_BUCK_OUT") else {
-            return;
-        };
-        let f = crate::schematic::SchFile {
-            version: env!("CARGO_PKG_VERSION").into(),
-            sheets: vec![crate::schematic::SavedSheet {
-                file: "buck.SchDoc".into(),
-                sheet: buck(),
+        for (var, sheet) in [
+            ("TRACE_BUCK_OUT", buck()),
+            ("TRACE_LOOP_OUT", two_pole_loop()),
+            ("TRACE_VMBUCK_OUT", vm_buck()),
+        ] {
+            let Some(p) = std::env::var_os(var) else {
+                continue;
+            };
+            let f = crate::schematic::SchFile {
+                version: env!("CARGO_PKG_VERSION").into(),
+                sheets: vec![crate::schematic::SavedSheet {
+                    file: "sheet.SchDoc".into(),
+                    sheet,
+                    ..Default::default()
+                }],
                 ..Default::default()
-            }],
-            ..Default::default()
-        };
-        f.save(std::path::Path::new(&p)).unwrap();
+            };
+            f.save(std::path::Path::new(&p)).unwrap();
+        }
     }
 
     #[test]
@@ -1516,6 +1563,168 @@ mod tests {
         let m =
             measures("vend                =  2.848121e+00 from=  7.000000e-04 to=  9.000000e-04\n");
         assert_eq!(m, [("vend".to_string(), 2.848121)]);
+    }
+
+    /// A two-pole feedback loop: an amplifier of gain 100 (E1) driving
+    /// RC poles at 159 Hz and 15.9 kHz (E2 buffers between), the output
+    /// halved back to its inverting input.
+    fn two_pole_loop() -> Sheet {
+        sheet_of(&[
+            ("V1", "DC 1", "", &[("1", "1", "VREF"), ("2", "2", "GND")]),
+            (
+                "E1",
+                "",
+                "SPICE: E{D} {1} 0 {2} {3} 100",
+                &[("1", "1", "A"), ("2", "2", "VREF"), ("3", "3", "FB")],
+            ),
+            ("R3", "1k", "", &[("1", "1", "A"), ("2", "2", "P1")]),
+            ("C3", "1u", "", &[("1", "1", "P1"), ("2", "2", "GND")]),
+            (
+                "E2",
+                "",
+                "SPICE: E{D} {1} 0 {2} 0 1",
+                &[("1", "1", "B"), ("2", "2", "P1")],
+            ),
+            ("R4", "1k", "", &[("1", "1", "B"), ("2", "2", "OUT")]),
+            ("C4", "10n", "", &[("1", "1", "OUT"), ("2", "2", "GND")]),
+            ("R1", "10k", "", &[("1", "1", "OUT"), ("2", "2", "FB")]),
+            ("R2", "10k", "", &[("1", "1", "FB"), ("2", "2", "GND")]),
+        ])
+    }
+
+    /// A closed-loop voltage-mode buck, 12 V to 3.3 V at 200 kHz: a
+    /// transconductance error amplifier (G1, 1 mS, 10 MΩ) with type II
+    /// compensation to ground (9.1k + 5.1n, 180p) and clamps (0 to
+    /// 2.3 V), a 23k/10k divider to 1 V, a switch closed while the error
+    /// voltage is above a 0-2 V ramp, a catch diode, 22 µH and 100 µF
+    /// with 150 mΩ (its zero near the crossover), 3.3 Ω.
+    fn vm_buck() -> Sheet {
+        sheet_of(&[
+            ("V1", "DC 12", "", &[("1", "1", "VIN"), ("2", "2", "GND")]),
+            ("V2", "DC 1", "", &[("1", "1", "VREF"), ("2", "2", "GND")]),
+            (
+                "V3",
+                "PULSE(0 2 0 4.8u 100n 50n 5u)",
+                "",
+                &[("1", "1", "RAMP"), ("2", "2", "GND")],
+            ),
+            ("V4", "DC 2.3", "", &[("1", "1", "VCL"), ("2", "2", "GND")]),
+            (
+                "G1",
+                "",
+                "SPICE: G{D} 0 {1} {2} {3} 1m",
+                &[("1", "1", "EA"), ("2", "2", "VREF"), ("3", "3", "FB")],
+            ),
+            ("R6", "10meg", "", &[("1", "1", "EA"), ("2", "2", "GND")]),
+            ("R3", "9.1k", "", &[("1", "1", "EA"), ("2", "2", "CMP")]),
+            ("C3", "5.1n", "", &[("1", "1", "CMP"), ("2", "2", "GND")]),
+            ("C4", "180p", "", &[("1", "1", "EA"), ("2", "2", "GND")]),
+            ("D2", "DSCH", "", &[("1", "A", "EA"), ("2", "K", "VCL")]),
+            ("D3", "DSCH", "", &[("1", "A", "GND"), ("2", "K", "EA")]),
+            (
+                "S1",
+                "",
+                "SPICE: S{D} {1} {2} {3} {4} SWMOD",
+                &[
+                    ("1", "1", "VIN"),
+                    ("2", "2", "SW"),
+                    ("3", "3", "EA"),
+                    ("4", "4", "RAMP"),
+                ],
+            ),
+            ("D1", "DSCH", "", &[("1", "A", "GND"), ("2", "K", "SW")]),
+            (
+                "L1",
+                "22uH Rser=30m",
+                "",
+                &[("1", "1", "SW"), ("2", "2", "OUT")],
+            ),
+            (
+                "C1",
+                "100uF ESR=150m",
+                "",
+                &[("1", "1", "OUT"), ("2", "2", "GND")],
+            ),
+            ("R5", "3.3", "", &[("1", "1", "OUT"), ("2", "2", "GND")]),
+            ("R1", "23k", "", &[("1", "1", "OUT"), ("2", "2", "FB")]),
+            ("R2", "10k", "", &[("1", "1", "FB"), ("2", "2", "GND")]),
+        ])
+    }
+
+    #[test]
+    fn loop_gain_by_ac_and_by_transient() {
+        use crate::spice_loop::{db, fra, from_ac, log_freqs, margins};
+        let sh = two_pole_loop();
+        let mut o = Options {
+            loop_break: Some(("R1".into(), "1".into())),
+            ..Default::default()
+        };
+        let a = Analysis::Ac {
+            per_decade: 50,
+            start: 10.0,
+            stop: 1e6,
+        };
+        let d = deck_with("loop", &[&sh], None, Scope::Automatic, &a, &o);
+        assert_eq!(d.loop_nodes, Some(("OUT_LB".into(), "OUT".into())));
+        assert!(d.text.contains("R1 OUT_LB FB 10k"), "{}", d.text);
+        assert!(d.text.contains("V_INJ OUT_LB OUT AC 1"), "{}", d.text);
+        let Some(exe) = find_ngspice() else {
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("trace_loop_{}", std::process::id()));
+        o.raw = Some(dir.join("out.raw"));
+        let d = deck_with("loop", &[&sh], None, Scope::Automatic, &a, &o);
+        let (r, log) = run_with(Sim::Ngspice, &exe, &d.text, &dir).unwrap();
+        let t = from_ac(&r, "OUT_LB", "OUT").unwrap_or_else(|| panic!("{}\n{log}", d.text));
+        let m = margins(&t);
+        // By hand (the divider loads the second pole a little): 50 at DC,
+        // crossover near 7 kHz, phase margin near 68°.
+        assert!((m.dc_gain - 20.0 * 50f64.log10()).abs() < 0.5, "{m:?}");
+        let fc = m.crossover.unwrap();
+        assert!(fc > 6e3 && fc < 8e3, "{m:?}");
+        assert!((m.phase_margin.unwrap() - 68.0).abs() < 4.0, "{m:?}");
+        // The same loop by injecting sines in transient runs.
+        let freqs = log_freqs(1e3, 3e4, 3);
+        let ft = fra(
+            Sim::Ngspice,
+            &exe,
+            &dir,
+            &freqs,
+            0.01,
+            0.02,
+            10.0,
+            0.0,
+            |inj, an| {
+                let o = Options {
+                    loop_break: Some(("R1".into(), "1".into())),
+                    inject: inj.into(),
+                    raw: Some(dir.join("out.raw")),
+                    ..Default::default()
+                };
+                deck_with("loop", &[&sh], None, Scope::Automatic, an, &o)
+            },
+            |_, _| true,
+        )
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        for (f, tt) in &ft {
+            // The AC value at the nearest point (50 a decade).
+            let (_, ta) = t
+                .iter()
+                .min_by(|x, y| (x.0 / f).ln().abs().total_cmp(&(y.0 / f).ln().abs()))
+                .unwrap();
+            let fa = t.iter().find(|x| x.1 == *ta).unwrap().0;
+            // Close in frequency only to 2.3%: compare loosely.
+            assert!(
+                (db(*tt) - db(*ta)).abs() < 0.5 + 40.0 * (fa / f).ln().abs(),
+                "{f}: {tt:?} vs {ta:?}"
+            );
+            let dp = crate::spice_loop::deg(*tt) - crate::spice_loop::deg(*ta);
+            assert!(
+                dp.abs() < 3.0 + 200.0 * (fa / f).ln().abs(),
+                "{f}: {tt:?} vs {ta:?}"
+            );
+        }
     }
 
     #[test]

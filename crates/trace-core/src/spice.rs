@@ -1481,6 +1481,10 @@ mod tests {
             rows.iter().any(|r| r.0 == "Load step: recovery"),
             "{rows:?}"
         );
+        // The catch diode loses most, then L1's 50 mΩ.
+        let lost = get("Losses by part");
+        assert!(lost.starts_with("D1 "), "{lost}");
+        assert!(lost.contains("L1 "), "{lost}");
         let m = r.measures.iter().find(|m| m.0 == "vend").expect(&log);
         assert!((m.1 - vout).abs() < 0.2, "{m:?} {vout}");
     }

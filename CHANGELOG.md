@@ -13,6 +13,8 @@ is moved to the Recycle Bin.
   sines injected in transient runs (`--fra R5:1:1k:100k:10`). A
   closed-loop 200 kHz buck in ngspice: crossover 18.9 kHz, phase margin
   45°. Runs that stop early (no convergence) are now reported.
+- Power measurements list the losses by part (diodes, MOSFETs, inductor
+  DCR, capacitor ESR, resistors; the loads left out).
 - **LTspice, and power measurements from SPICE runs.** The SPICE window
   (and `trace spice`) runs the sheets in ngspice or LTspice (found in its
   install folder, the PATH or TRACE_LTSPICE; its binary raw files and

@@ -185,6 +185,8 @@ pub struct Placed {
     pub name: String,
     pub nodes: Vec<String>,
     pub value: Option<f64>,
+    /// The value as written on the sheet (or the sweep's).
+    pub text: String,
 }
 
 /// The parasitics written after a C or L value (`22uF Rser=5m Lser=1n`),
@@ -499,6 +501,7 @@ pub fn deck_with(
                     name: name.clone(),
                     nodes: vec![a.clone(), b.clone()],
                     value: number(&val),
+                    text: v.to_string(),
                 });
                 if lt || extras.is_empty() {
                     let mut l = format!("{name} {a} {b} {val}");
@@ -577,6 +580,7 @@ pub fn deck_with(
                             name,
                             nodes: vec![a.clone(), b.clone()],
                             value: number(dc).filter(|_| dc.split_whitespace().count() == 1),
+                            text: v.to_string(),
                         });
                         out.elements += 1;
                     }
@@ -640,6 +644,7 @@ pub fn deck_with(
                             name,
                             nodes,
                             value: None,
+                            text: v.to_string(),
                         });
                         out.elements += 1;
                     }

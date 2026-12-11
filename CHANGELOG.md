@@ -5,6 +5,14 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **SPICE tolerances: Monte Carlo and worst case.** Give parts a
+  tolerance (`R1 R2=1%`, `C1 L1=20%`, a source's DC `V2=2%`) in the SPICE
+  window's Corners and tolerances section or with `trace spice ... --tol
+  "R1 R2=1%" --mc 100` (uniform; `100:gauss` puts the tolerance at 3σ) or
+  `--wc` (every extreme, up to 8 parts): each measurement's min, mean,
+  max and σ, and the values where its extremes fell. Closed-loop buck,
+  divider 1%, reference 2%, C and L 20%: Vout 3.189-3.413 V worst case,
+  ripple 69-109 mV.
 - **SPICE corners.** List values for any parts (`V1=DC 9,DC 12,DC 16`,
   `R5=1.1,3.3`) in the SPICE window's Corners section or with
   `trace spice ... --sweep V1=DC 9,DC 16 --sweep R5=1.1,3.3`: every

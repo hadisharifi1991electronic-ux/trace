@@ -43,11 +43,31 @@ impl Default for LoopUi {
 }
 
 type LoopResult = Result<Vec<(f64, C)>, String>;
+impl Default for CornersUi {
+    fn default() -> Self {
+        CornersUi {
+            text: String::new(),
+            with_loop: false,
+            running: None,
+            done: Default::default(),
+            stop: Default::default(),
+            corners: Vec::new(),
+            table: None,
+            auto: false,
+            tol: false,
+            tol_text: String::new(),
+            method: 0,
+            runs: "50".into(),
+            seed: "1".into(),
+            spread: None,
+        }
+    }
+}
+
 type CornerResults = Vec<Result<Vec<spice_meas::Row>, String>>;
 
 /// A sweep over corners: parts and their values typed one a line
 /// (`V1=DC 9,DC 12,DC 16`), run on a thread, shown as one table.
-#[derive(Default)]
 struct CornersUi {
     text: String,
     with_loop: bool,
@@ -58,6 +78,15 @@ struct CornersUi {
     table: Option<(Vec<String>, Vec<Vec<String>>)>,
     /// Run the corners on the next frame (TRACE_OPEN).
     auto: bool,
+    /// Tolerances instead of a sweep: Monte Carlo or worst case.
+    tol: bool,
+    tol_text: String,
+    /// 0 Monte Carlo uniform, 1 Monte Carlo Gaussian, 2 worst case.
+    method: u8,
+    runs: String,
+    seed: String,
+    /// The last run was a tolerance run: its spread table.
+    spread: Option<(Vec<String>, Vec<Vec<String>>)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -404,6 +433,19 @@ impl Schematics {
             st.cn.auto = true;
             return;
         }
+        // tol=R1 R2=1%;C1=20%[:wc|:mc=N]: tolerances.
+        if let Some(c) = w.iter().find_map(|x| x.strip_prefix("tol=")) {
+            st.cn.tol = true;
+            st.cn.tol_text = c.replace(';', "\n");
+            if w.contains(&"wc") {
+                st.cn.method = 2;
+            }
+            if let Some(n) = w.iter().find_map(|x| x.strip_prefix("mc=")) {
+                st.cn.runs = n.to_string();
+            }
+            st.cn.auto = true;
+            return;
+        }
         // fra=PART.PIN.F1.F2.N.SETTLE: the frequency response instead.
         if let Some(f) = w.iter().find_map(|x| x.strip_prefix("fra=")) {
             let p: Vec<&str> = f.split('.').collect();
@@ -552,8 +594,13 @@ impl Schematics {
                     cn.running = None;
                     let n = res.len();
                     cn.table = Some(spice_meas::corner_table(&cn.corners[..n], &res));
+                    if cn.tol {
+                        cn.spread = Some(trace_core::spice_tol::spread_table(
+                            &trace_core::spice_tol::spreads(&res),
+                        ));
+                    }
                     self.spice.note =
-                        Some((format!("{n} of {} corners run", cn.corners.len()), false));
+                        Some((format!("{n} of {} runs done", cn.corners.len()), false));
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(_) => self.spice.cn.running = None,
@@ -755,32 +802,64 @@ impl Schematics {
                         });
                 }
                 if st.kind == Kind::Tran {
-                    egui::CollapsingHeader::new("Corners (sweep part values)")
+                    egui::CollapsingHeader::new("Corners and tolerances")
                         .id_salt("spice_corners")
-                        .default_open(!st.cn.text.is_empty())
+                        .default_open(!st.cn.text.is_empty() || !st.cn.tol_text.is_empty())
                         .show(ui, |ui| {
                             let cn = &mut st.cn;
-                            ui.label(
-                                egui::RichText::new(
-                                    "One part a line, its values after = separated by commas; every combination is run with the power measurements above (and the frequency response, if ticked) and shown as one table: worst cases at a glance.",
-                                )
-                                .small(),
-                            );
-                            ui.add(
-                                egui::TextEdit::multiline(&mut cn.text)
-                                    .desired_rows(2)
-                                    .desired_width(f32::INFINITY)
-                                    .hint_text("V1=DC 9,DC 12,DC 16\nR5=1.1,3.3,33"),
-                            );
+                            let busy = cn.running.is_some();
+                            ui.add_enabled_ui(!busy, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.selectable_value(&mut cn.tol, false, "Sweep values");
+                                    ui.selectable_value(&mut cn.tol, true, "Tolerances");
+                                });
+                            });
+                            if cn.tol {
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Parts and their tolerance, a group a line (R, C, L values and sources' DC level): run at random values within them (Monte Carlo: uniform, or Gaussian with the tolerance at 3σ) or at every combination of their extremes (worst case, up to 8 parts); each measurement's min, mean, max and σ, and where its extremes fell.",
+                                    )
+                                    .small(),
+                                );
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut cn.tol_text)
+                                        .desired_rows(2)
+                                        .desired_width(f32::INFINITY)
+                                        .hint_text("R1 R2=1%\nC1=20%\nV2=2%"),
+                                );
+                                ui.horizontal(|ui| {
+                                    ui.selectable_value(&mut cn.method, 0, "Monte Carlo");
+                                    ui.selectable_value(&mut cn.method, 1, "Gaussian");
+                                    ui.selectable_value(&mut cn.method, 2, "Worst case");
+                                    if cn.method < 2 {
+                                        ui.label("runs");
+                                        ui.add(egui::TextEdit::singleline(&mut cn.runs).desired_width(44.0));
+                                        ui.label("seed");
+                                        ui.add(egui::TextEdit::singleline(&mut cn.seed).desired_width(36.0));
+                                    }
+                                });
+                            } else {
+                                ui.label(
+                                    egui::RichText::new(
+                                        "One part a line, its values after = separated by commas; every combination is run with the power measurements above (and the frequency response, if ticked) and shown as one table: worst cases at a glance.",
+                                    )
+                                    .small(),
+                                );
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut cn.text)
+                                        .desired_rows(2)
+                                        .desired_width(f32::INFINITY)
+                                        .hint_text("V1=DC 9,DC 12,DC 16\nR5=1.1,3.3,33"),
+                                );
+                            }
                             ui.horizontal(|ui| {
                                 ui.add_enabled(
                                     st.lp.on,
                                     egui::Checkbox::new(&mut cn.with_loop, "with the frequency response (Loop gain above)"),
                                 );
-                                let busy = cn.running.is_some();
                                 if busy {
                                     ui.label(format!(
-                                        "Corner {}/{}",
+                                        "Run {}/{}",
                                         (cn.done.load(std::sync::atomic::Ordering::Relaxed) + 1).min(cn.corners.len()),
                                         cn.corners.len()
                                     ));
@@ -788,7 +867,10 @@ impl Schematics {
                                         cn.stop.store(true, std::sync::atomic::Ordering::Relaxed);
                                     }
                                 } else if ui
-                                    .add_enabled(st.running.is_none() && st.fra_running.is_none(), egui::Button::new("Run corners"))
+                                    .add_enabled(
+                                        st.running.is_none() && st.fra_running.is_none(),
+                                        egui::Button::new(if cn.tol { "Run tolerances" } else { "Run corners" }),
+                                    )
                                     .clicked()
                                 {
                                     corners = true;
@@ -807,7 +889,32 @@ impl Schematics {
                                     }
                                 }
                             });
-                            if let Some((h, l)) = &cn.table {
+                            let grid = |ui: &mut egui::Ui, id: &str, h: &[String], l: &[Vec<String>]| {
+                                egui::Grid::new(id).striped(true).show(ui, |ui| {
+                                    for c in h {
+                                        ui.label(egui::RichText::new(c).strong());
+                                    }
+                                    ui.end_row();
+                                    for row in l {
+                                        for c in row {
+                                            ui.label(c);
+                                        }
+                                        ui.end_row();
+                                    }
+                                });
+                            };
+                            if let (Some((h, l)), true) = (&cn.spread, cn.tol) {
+                                grid(ui, "spice_spread_grid", h, l);
+                            }
+                            if let (Some((h, l)), true) = (&cn.table, cn.tol) {
+                                egui::CollapsingHeader::new(format!("Each run ({})", l.len()))
+                                    .id_salt("spice_tol_runs")
+                                    .show(ui, |ui| {
+                                        egui::ScrollArea::both().max_height(200.0).id_salt("spice_tol_scroll").show(ui, |ui| {
+                                            grid(ui, "spice_tol_grid", h, l);
+                                        });
+                                    });
+                            } else if let Some((h, l)) = &cn.table {
                                 egui::ScrollArea::both().max_height(200.0).id_salt("spice_corner_scroll").show(ui, |ui| {
                                     egui::Grid::new("spice_corner_grid").striped(true).show(ui, |ui| {
                                         for c in h {
@@ -1060,8 +1167,13 @@ impl Schematics {
     /// the frequency response at each.
     fn start_corners(&mut self, ctx: &egui::Context) {
         let parsed = (|| -> Result<_, String> {
-            let sweeps = spice_meas::parse_sweeps(&self.spice.cn.text)?;
-            if sweeps.is_empty() {
+            let tol = self.spice.cn.tol;
+            let sweeps = if tol {
+                Vec::new()
+            } else {
+                spice_meas::parse_sweeps(&self.spice.cn.text)?
+            };
+            if sweeps.is_empty() && !tol {
                 return Err("type a part and its values: V1=DC 9,DC 12".into());
             }
             let a = self.spice.analysis()?;
@@ -1069,6 +1181,35 @@ impl Schematics {
             let exe = o.sim.find().ok_or(o.sim.not_found())?;
             // Blank power fields filled in from the deck first.
             let d = self.spice_deck(&a, &o);
+            let corners = if tol {
+                use trace_core::spice_tol as stl;
+                let cn = &self.spice.cn;
+                let tols = stl::parse_tols(&cn.tol_text)?;
+                if tols.is_empty() {
+                    return Err("type parts and a tolerance: R1 R2=1%".into());
+                }
+                let n = || {
+                    cn.runs
+                        .trim()
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .ok_or("Runs must be a whole number")
+                };
+                let m = match cn.method {
+                    0 => stl::Method::Uniform(n()?),
+                    1 => stl::Method::Gauss(n()?),
+                    _ => stl::Method::WorstCase,
+                };
+                let seed = cn
+                    .seed
+                    .trim()
+                    .parse()
+                    .map_err(|_| "Seed must be a whole number")?;
+                stl::runs(&d, &tols, &stl::factors(&tols, m, seed)?)?
+            } else {
+                spice_meas::corners(&sweeps)
+            };
             for (p, _) in &sweeps {
                 if !d
                     .placed
@@ -1123,16 +1264,15 @@ impl Schematics {
                 loop_break: if fra.is_some() { o.loop_break } else { None },
                 ..o
             };
-            Ok((sweeps, a, o, exe, power, fra))
+            Ok((corners, a, o, exe, power, fra))
         })();
-        let (sweeps, a, mut o, exe, power, fra) = match parsed {
+        let (corners, a, mut o, exe, power, fra) = match parsed {
             Ok(x) => x,
             Err(e) => {
                 self.spice.note = Some((e, true));
                 return;
             }
         };
-        let corners = spice_meas::corners(&sweeps);
         let (sheets, names, title) = self.owned_sheets();
         let scope = self.scope;
         let dir = std::env::temp_dir().join(format!("trace_corners_{}", std::process::id()));
@@ -1140,6 +1280,7 @@ impl Schematics {
         let cn = &mut self.spice.cn;
         cn.corners = corners.clone();
         cn.table = None;
+        cn.spread = None;
         cn.done = Default::default();
         cn.stop = Default::default();
         let (done, stop) = (cn.done.clone(), cn.stop.clone());
@@ -1169,10 +1310,7 @@ impl Schematics {
             ctx.request_repaint();
         });
         cn.running = Some(rx);
-        self.spice.note = Some((
-            format!("Running {} corners…", self.spice.cn.corners.len()),
-            false,
-        ));
+        self.spice.note = Some((format!("{} runs…", self.spice.cn.corners.len()), false));
     }
 
     /// Starts the transient frequency response on a thread: one run a

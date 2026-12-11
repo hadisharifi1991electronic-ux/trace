@@ -387,6 +387,7 @@ USAGE:
                 [--sim ngspice|ltspice] [--lib FILE]... [--startup] [--meas LINE]...
                 [--load-step NODE:I1:I2:AT[:RISE[:WIDTH]]] [--power out=N,in=V1,load=R1+R2,sw=N,l=L1,from=,to=,tol=%]
                 [--loop PART:PIN] [--fra PART:PIN:F1:F2:N[:AMP[:SETTLE[:CYCLES]]]] [--sweep PART=V1,V2,...]...
+                [--tol PARTS=TOL%]... [--mc RUNS[:gauss] | --wc] [--seed N]
                 [--run [v(node) ...]]
                                                 The sheets as a SPICE deck: R, C, L (4k7, 1R5, 100nF read right;
                                                 C and L parasitics after the value: 22uF Rser=5m Lser=1n, 4.7uH
@@ -407,7 +408,10 @@ USAGE:
                                                 N frequencies F1..F2, AMP volts, SETTLE s first, CYCLES measured
                                                 --sweep runs every combination of the listed values (V1=DC 9,DC 12,
                                                 DC 16 and R9=1,3.3,33: corners) and prints one table of Vout,
-                                                ripple, overshoot, efficiency, load step and margins, out_corners.csv
+                                                ripple, overshoot, efficiency, load step and margins, out_corners.csv;
+                                                --tol gives parts tolerances (R, C, L, sources' DC) for Monte Carlo
+                                                (--mc 100, uniform; 100:gauss, tol at 3 sigma) or worst case (--wc,
+                                                every extreme, up to 8 parts): min, mean, max, sigma of each, out_runs.csv
     trace hierarchy <project.PrjPcb|sch.tracesch> [--scope S]
                                                 Sheet tree, and how the sheets' nets join (the project's
                                                 net identifier scope unless --scope says)
@@ -8732,6 +8736,9 @@ fn spice_cmd(file: &str, out: &str, rest: &[&str]) -> Res {
     let mut run = false;
     let mut want: Vec<&str> = Vec::new();
     let mut sweeps: Vec<(String, Vec<String>)> = Vec::new();
+    let mut tols = String::new();
+    let mut tol_method: Option<trace_core::spice_tol::Method> = None;
+    let mut seed = 1u64;
     while let Some(&a) = rest.first() {
         let val = |what: &str| -> Result<&str, String> {
             rest.get(1)
@@ -8811,6 +8818,41 @@ fn spice_cmd(file: &str, out: &str, rest: &[&str]) -> Res {
                 }
                 sweeps.push((d.trim().to_string(), vals));
                 run = true;
+                rest = &rest[2..];
+            }
+            "--tol" => {
+                tols += val("PARTS=TOL% (\"R1 R2=1%\")")?;
+                tols.push('\n');
+                rest = &rest[2..];
+            }
+            "--mc" => {
+                use trace_core::spice_tol::Method;
+                let v = val("RUNS[:gauss]")?;
+                let (n, g) = match v.split_once(':') {
+                    Some((n, "gauss")) => (n, true),
+                    Some(_) => return Err("spice: --mc RUNS[:gauss]".into()),
+                    None => (v, false),
+                };
+                let n: usize = n
+                    .parse()
+                    .map_err(|_| format!("spice: --mc: {n:?} is not a number of runs"))?;
+                tol_method = Some(if g {
+                    Method::Gauss(n)
+                } else {
+                    Method::Uniform(n)
+                });
+                run = true;
+                rest = &rest[2..];
+            }
+            "--wc" => {
+                tol_method = Some(trace_core::spice_tol::Method::WorstCase);
+                run = true;
+                rest = &rest[1..];
+            }
+            "--seed" => {
+                seed = val("a number")?
+                    .parse()
+                    .map_err(|_| "spice: --seed takes a whole number")?;
                 rest = &rest[2..];
             }
             "--startup" => {
@@ -8943,9 +8985,19 @@ fn spice_cmd(file: &str, out: &str, rest: &[&str]) -> Res {
     let exe = opts.sim.find().ok_or(opts.sim.not_found())?;
     let dir = std::env::temp_dir().join(format!("trace_spice_{}", std::process::id()));
     opts.raw = Some(dir.join("out.raw"));
-    if !sweeps.is_empty() {
+    let tols =
+        trace_core::spice_tol::parse_tols(&tols).map_err(|e| format!("spice: --tol: {e}"))?;
+    if tol_method.is_some() != !tols.is_empty() {
+        return Err("spice: --tol goes with --mc RUNS or --wc".into());
+    }
+    if tol_method.is_some() && !sweeps.is_empty() {
+        return Err("spice: --sweep and --mc/--wc run one at a time".into());
+    }
+    if !sweeps.is_empty() || tol_method.is_some() {
         if power.is_none() && fra.is_none() {
-            return Err("spice: --sweep needs --power (or --load-step) or --fra".into());
+            return Err(
+                "spice: --sweep, --mc and --wc need --power (or --load-step) or --fra".into(),
+            );
         }
         let missing: Vec<&str> = sweeps
             .iter()
@@ -8962,7 +9014,13 @@ fn spice_cmd(file: &str, out: &str, rest: &[&str]) -> Res {
                 format!("spice: --sweep: no part {} in the deck", missing.join(", ")).into(),
             );
         }
-        let corners = spice_meas::corners(&sweeps);
+        let corners = match tol_method {
+            Some(m) => {
+                let f = trace_core::spice_tol::factors(&tols, m, seed)?;
+                trace_core::spice_tol::runs(&d, &tols, &f)?
+            }
+            None => spice_meas::corners(&sweeps),
+        };
         let total = corners.len();
         let fra = fra.map(|(f1, f2, n, amp, settle, cycles)| spice_meas::FraSpec {
             freqs: trace_core::spice_loop::log_freqs(f1, f2, n),
@@ -8994,16 +9052,47 @@ fn spice_cmd(file: &str, out: &str, rest: &[&str]) -> Res {
         );
         let _ = std::fs::remove_dir_all(&dir);
         let (head, lines) = spice_meas::corner_table(&corners, &results);
-        print!("{}", spice_meas::table_text(&head, &lines));
+        if tol_method.is_some() {
+            use trace_core::spice_tol as st;
+            let sp = st::spreads(&results);
+            let (h, l) = st::spread_table(&sp);
+            print!("{}", spice_meas::table_text(&h, &l));
+            let failed = results.iter().filter(|r| r.is_err()).count();
+            if failed > 0 {
+                println!("{failed} of {total} runs failed");
+            }
+            for s in &sp {
+                let at = |i: usize| {
+                    corners[i]
+                        .iter()
+                        .map(|(p, v)| format!("{p}={v}"))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                println!(
+                    "  {} lowest at {}; highest at {}",
+                    s.name,
+                    at(s.at_min),
+                    at(s.at_max)
+                );
+            }
+        } else {
+            print!("{}", spice_meas::table_text(&head, &lines));
+        }
         let p = std::path::Path::new(out);
         let csv = p.with_file_name(format!(
-            "{}_corners.csv",
+            "{}_{}.csv",
             p.file_stem()
                 .map(|s| s.to_string_lossy())
-                .unwrap_or_default()
+                .unwrap_or_default(),
+            if tol_method.is_some() {
+                "runs"
+            } else {
+                "corners"
+            }
         ));
         std::fs::write(&csv, spice_meas::table_csv(&head, &lines))?;
-        println!("{}: {total} corners", csv.display());
+        println!("{}: {total} runs", csv.display());
         return Ok(());
     }
     if let Some((f1, f2, n, amp, settle, cycles)) = fra {

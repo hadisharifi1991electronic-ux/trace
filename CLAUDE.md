@@ -308,7 +308,11 @@ STEP writes each model once for all boards (`Ctx.models`).
    Bode plot, CLI `--loop`/`--fra`, TRACE_OPEN=spice:power:...:fra=R1.1.
    F1.F2.N.SETTLE. Corners (2026-12-11): `Options.values` (designator,
    value) overrides, `spice_meas::corners`/`run_corners`/`corner_table`,
-   CLI `--sweep PART=V1,V2`, window's Corners section. Test circuits in spice.rs tests (buck, two_pole_loop,
+   CLI `--sweep PART=V1,V2`, window's Corners section. Tolerances
+   (2026-12-11, Hadi: "increase the depth"): `spice_tol.rs` (parse_tols,
+   scale_value, factors: uniform/Gauss/worst case, runs, spreads),
+   `Placed.text`, CLI `--tol --mc N[:gauss] --wc --seed`, the window's
+   Tolerances tab, TRACE_OPEN=spice:power:...:tol=R1 R2=1%;C1=20%[:wc|:mc=N]. Test circuits in spice.rs tests (buck, two_pole_loop,
    vm_buck; `write_buck_example` writes them as .tracesch). Not yet:
    LTspice .asc export.
 10. Multi-board projects.

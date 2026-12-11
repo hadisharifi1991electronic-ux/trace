@@ -88,6 +88,7 @@ pub mod snippet;
 pub mod spice;
 pub mod spice_loop;
 pub mod spice_meas;
+pub mod spice_tol;
 pub mod stackfile;
 pub mod stitch;
 pub mod swap;

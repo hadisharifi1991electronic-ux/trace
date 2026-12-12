@@ -517,11 +517,12 @@ inset's 1 mm slots, the open edges' fringing), not in the port.
 
 SDR card step 8 (2026-12-12, new board and first placement, no routing):
 `trace newboard`, `trace fpwizard`, `trace arrange` (`arrange.rs`, plan
-commands outline/from/put/pack/unclash) and schedit `footprint`. The
+commands outline/from/put/pack/chain/unclash; TRACE_ARRANGE_DEBUG=1 prints chain rows) and schedit `footprint`. The
 Altium SDR board's RF area was never laid out (C311/L311 and others
 stacked on one spot, 45 deg), so the plan copies everything else from it,
 turns U101 to 0 deg (RF up, JESD toward the FPGA), puts the 12 RF SMAs on
-the top edge and packs each channel's chain under its SMA. Result in
+the top edge and lays each channel out under its SMA in signal-path
+order (`chain`). Result in
 sdr-card-final trace/placement.plan, pictures/placement-v2.png,
 trace-notes/05-placement.md. Missing land patterns: 4400BL15A0100E
 baluns, MABA-007159, CVHD-950 (vendor sites blocked here).

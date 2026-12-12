@@ -15,7 +15,10 @@ is moved to the Recycle Bin.
   sheets or designators into a rectangle with each IC beside its small
   parts (`pack`, both sides kept clear for through-hole parts, `down`
   fills from the top), and move parts whose pads touch a neighbour's to
-  the nearest free spot (`unclash`).
+  the nearest free spot (`unclash`). `chain` lays a signal path out in
+  order from a connector: one row per step along small nets (not ground
+  or rails), series parts turned along the flow and shunts across, parts
+  past a gap (a part not yet on the board) in rows from the far end.
 - `trace schedit`: `footprint REF... | NAME` sets parts' footprints.
 
 - DRC: stacked copies of a track or via no longer list the same violation

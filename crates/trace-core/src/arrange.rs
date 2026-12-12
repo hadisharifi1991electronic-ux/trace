@@ -11,6 +11,11 @@
 //!   ones the patterns pick) the reference board has inside its outline
 //!   goes where it is there.
 //! - `put REF X Y ROT [bottom]`: one part's origin, angle and side.
+//! - `chain X0 Y0 X1 Y1 [gap=MM] [fan=N] | START PATTERN...`: the parts
+//!   in signal-path order from part START (an SMA), one row per step
+//!   along nets of at most N pads (8), series parts along the flow, shunt
+//!   parts across; parts the path misses go in rows from the far side
+//!   (from placed parts outside the group, such as the IC).
 //! - `unclash [gap=MM] [| PATTERN...]`: placed parts whose pads touch
 //!   another part's (the one with fewer pads) move to the nearest free
 //!   spot on their side, up to 15 mm away (footprints bigger than the
@@ -301,6 +306,190 @@ pub fn unclash(board: &mut Board, placed: &mut [bool], pats: &[&str], gap: f64) 
     (moved, off.len() - moved)
 }
 
+/// Parts' nets and each net's pad count.
+fn net_map(board: &Board) -> (Vec<Vec<u32>>, HashMap<u32, usize>) {
+    let mut nets: Vec<Vec<u32>> = vec![Vec::new(); board.components.len()];
+    let mut pads: HashMap<u32, usize> = HashMap::new();
+    for p in &board.geometry.pads {
+        if let (Some(c), Some(n)) = (p.component, p.net) {
+            *pads.entry(n).or_default() += 1;
+            let v = &mut nets[c as usize];
+            if !v.contains(&n) {
+                v.push(n);
+            }
+        }
+    }
+    (nets, pads)
+}
+
+/// Places `parts` in signal-path order in rectangle `r`: rows stepping
+/// away from part `start` (an SMA) along nets with at most `fan` pads
+/// (so not ground or rails), each row's parts under the ones they join;
+/// parts that path doesn't reach (a missing balun) in rows from the far
+/// side, stepping from placed parts outside the group (the IC). Two-pad
+/// parts in series (no pin on a big net) turn along the flow, shunt parts
+/// across it. Returns the parts that did not fit.
+pub fn chain(
+    board: &mut Board,
+    start: usize,
+    parts: &[usize],
+    r: [f64; 4],
+    gap: f64,
+    fan: usize,
+    placed: &mut [bool],
+) -> Vec<usize> {
+    let (nets, pads_on) = net_map(board);
+    let small = |n: &u32| pads_on.get(n).is_some_and(|&k| k <= fan);
+    let joined = |a: usize, b: usize| nets[a].iter().any(|n| small(n) && nets[b].contains(n));
+    let group: Vec<usize> = parts.iter().copied().filter(|&i| i != start).collect();
+    let mut seen: Vec<bool> = vec![false; board.components.len()];
+    // Rows of (part, parent).
+    let walk = |seeds: Vec<usize>, seen: &mut Vec<bool>| {
+        let mut rows: Vec<Vec<(usize, usize)>> = Vec::new();
+        let mut front = seeds;
+        loop {
+            let mut row = Vec::new();
+            for &g in &group {
+                if seen[g] {
+                    continue;
+                }
+                if let Some(&p) = front.iter().find(|&&f| joined(f, g)) {
+                    seen[g] = true;
+                    row.push((g, p));
+                }
+            }
+            if row.is_empty() {
+                break;
+            }
+            front = row.iter().map(|e| e.0).collect();
+            rows.push(row);
+        }
+        rows
+    };
+    let from_start = walk(vec![start], &mut seen);
+    let outside: Vec<usize> = (0..board.components.len())
+        .filter(|&i| placed[i] && i != start && !group.contains(&i))
+        .filter(|&i| group.iter().any(|&g| !seen[g] && joined(i, g)))
+        .collect();
+    let mut from_end = walk(outside, &mut seen);
+    let rest: Vec<(usize, usize)> = group
+        .iter()
+        .filter(|&&g| !seen[g])
+        .map(|&g| (g, g))
+        .collect();
+    if !rest.is_empty() {
+        from_end.push(rest);
+    }
+    let side = board.components[start].side;
+    let thru = through(board);
+    let cell = 0.05;
+    let mut grid = Grid::new(r, cell);
+    for i in 0..board.components.len() {
+        if placed[i] && !group.contains(&i) && (board.components[i].side == side || thru[i]) {
+            if let Some(e) = extent(board, i) {
+                grid.mark([e[0] - gap, e[1] - gap, e[2] + gap, e[3] + gap]);
+            }
+        }
+    }
+    let centre =
+        |b: &Board, i: usize| extent(b, i).map(|e| ((e[0] + e[2]) / 2.0, (e[1] + e[3]) / 2.0));
+    let sy = centre(board, start).map_or(r[3], |c| c.1);
+    let down = sy > (r[1] + r[3]) / 2.0;
+    let mut left = Vec::new();
+    for (rows, toward) in [(from_start, down), (from_end, !down)] {
+        // `toward`: rows step down (from the top edge) when true.
+        let mut cursor = if toward { r[3] } else { r[1] };
+        for row in rows {
+            // Turn each part: series along the flow (vertical), shunt across.
+            for &(i, _) in &row {
+                let series = nets[i].len() == 2 && nets[i].iter().all(small);
+                if let Some(from) = Placement::of(board, i) {
+                    let to = Placement {
+                        rotation_deg: if series { 90.0 } else { 0.0 },
+                        side,
+                        ..from
+                    };
+                    place::place(board, i, from, to);
+                }
+            }
+            let mut row: Vec<(usize, f64)> = row
+                .iter()
+                .map(|&(i, p)| (i, centre(board, p).map_or(0.0, |c| c.0)))
+                .collect();
+            row.sort_by(|a, b| a.1.total_cmp(&b.1));
+            let size = |b: &Board, i: usize| {
+                extent(b, i).map_or((0.5, 0.5), |e| (e[2] - e[0] + gap, e[3] - e[1] + gap))
+            };
+            // Split into lines that fit the width.
+            let mut lines: Vec<Vec<(usize, f64)>> = vec![Vec::new()];
+            let mut wsum = 0.0;
+            for &(i, px) in &row {
+                let w = size(board, i).0;
+                if wsum + w > r[2] - r[0] && !lines.last().unwrap().is_empty() {
+                    lines.push(Vec::new());
+                    wsum = 0.0;
+                }
+                wsum += w;
+                lines.last_mut().unwrap().push((i, px));
+            }
+            for line in lines {
+                let w: f64 = line.iter().map(|&(i, _)| size(board, i).0).sum();
+                let h = line
+                    .iter()
+                    .map(|&(i, _)| size(board, i).1)
+                    .fold(0.0, f64::max);
+                let want = line.iter().map(|e| e.1).sum::<f64>() / line.len() as f64;
+                let x0 = (want - w / 2.0).clamp(r[0], (r[2] - w).max(r[0]));
+                let (cw, ch) = ((w / cell).ceil() as usize, (h / cell).ceil() as usize);
+                let cx = ((x0 - r[0]) / cell).round() as i64;
+                let mut y0 = None;
+                let top = grid.ny as i64 - ch as i64;
+                let mut c = (((if toward { cursor - h } else { cursor } - r[1]) / cell).floor()
+                    as i64)
+                    .min(top);
+                while c >= 0 && (c as usize + ch) <= grid.ny {
+                    // Try the wanted x, then a little either way.
+                    if let Some(dx) = (0..=40)
+                        .flat_map(|d| [d, -d])
+                        .find(|&d| grid.free(cx + d, c, cw, ch))
+                    {
+                        y0 = Some((cx + dx, c));
+                        break;
+                    }
+                    c += if toward { -1 } else { 1 };
+                }
+                if std::env::var_os("TRACE_ARRANGE_DEBUG").is_some() {
+                    eprintln!(
+                        "line {:?} w {w:.2} h {h:.2} x0 {x0:.2} cursor {cursor:.2} toward {toward} -> {y0:?}",
+                        line.iter().map(|e| board.components[e.0].designator.as_str()).collect::<Vec<_>>()
+                    );
+                }
+                let Some((gx, gy)) = y0 else {
+                    left.extend(line.iter().map(|e| e.0));
+                    continue;
+                };
+                let (bx, by) = (r[0] + gx as f64 * cell, r[1] + gy as f64 * cell);
+                let mut x = bx;
+                for &(i, _) in &line {
+                    let (pw, ph) = size(board, i);
+                    put(
+                        board,
+                        i,
+                        x + gap / 2.0,
+                        by + (h - ph) / 2.0 + gap / 2.0,
+                        side,
+                    );
+                    placed[i] = true;
+                    x += pw;
+                }
+                grid.mark([bx, by, bx + w, by + h]);
+                cursor = if toward { by } else { by + h };
+            }
+        }
+    }
+    left
+}
+
 /// Free space on one side of a rectangle, in cells.
 struct Grid {
     x0: f64,
@@ -337,6 +526,19 @@ impl Grid {
                 self.used[y * self.nx + x] = true;
             }
         }
+    }
+
+    /// Whether the w x h cell block with corner (x, y) is inside and free.
+    fn free(&self, x: i64, y: i64, w: usize, h: usize) -> bool {
+        if x < 0 || y < 0 || x as usize + w > self.nx || y as usize + h > self.ny {
+            return false;
+        }
+        let (x, y) = (x as usize, y as usize);
+        (y..y + h).all(|r| {
+            self.used[r * self.nx + x..r * self.nx + x + w]
+                .iter()
+                .all(|u| !u)
+        })
     }
 
     /// The free w x h cell block nearest `want` (its corner), within
@@ -623,6 +825,50 @@ pub fn run(
                 }
                 let n = copy_from(board, src, &mut placed, &pats);
                 log.push(format!("{n} parts where the reference has them"));
+            }
+            "chain" => {
+                if args.len() < 4 || pats.is_empty() {
+                    return Err(at("chain X0 Y0 X1 Y1 [gap=MM] [fan=N] | START PATTERN..."));
+                }
+                let r = [num(args[0])?, num(args[1])?, num(args[2])?, num(args[3])?];
+                let (mut gap, mut fan) = (0.25, 8usize);
+                for a in &args[4..] {
+                    if let Some(v) = a.strip_prefix("gap=") {
+                        gap = num(v)?;
+                    } else if let Some(v) = a.strip_prefix("fan=") {
+                        fan = num(v)? as usize;
+                    } else {
+                        return Err(at(&format!("unknown option {a}")));
+                    }
+                }
+                let start = board
+                    .components
+                    .iter()
+                    .position(|c| c.designator.eq_ignore_ascii_case(pats[0]))
+                    .ok_or_else(|| at(&format!("no part {}", pats[0])))?;
+                let parts: Vec<usize> = (0..board.components.len())
+                    .filter(|&i| !placed[i] && i != start)
+                    .filter(|&i| picked(&pats[1..], &board.components[i]))
+                    .collect();
+                let left = chain(board, start, &parts, r, gap, fan, &mut placed);
+                log.push(format!(
+                    "chain from {}: {} parts, {} did not fit{}",
+                    pats[0],
+                    parts.len(),
+                    left.len(),
+                    if left.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            " ({})",
+                            left.iter()
+                                .take(12)
+                                .map(|&i| board.components[i].designator.as_str())
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        )
+                    }
+                ));
             }
             "unclash" => {
                 let gap = args

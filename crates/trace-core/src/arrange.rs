@@ -890,6 +890,7 @@ pub fn run(
                 };
                 let (dx, dy) = (num(dx)?, num(dy)?);
                 let mut n = 0;
+                #[allow(clippy::needless_range_loop)] // board is changed in the loop
                 for i in 0..board.components.len() {
                     if !placed[i] || !picked(&pats, &board.components[i]) {
                         continue;

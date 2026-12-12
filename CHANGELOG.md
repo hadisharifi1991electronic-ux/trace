@@ -22,6 +22,8 @@ is moved to the Recycle Bin.
   past a break (a balun) walked back from the IC and placed next in the
   same column, the row next to the IC last.
   `clear` frees a rectangle of the reference's parts for a later `pack`.
+  `hug REF` puts each part by the pad of REF it shares its own net with
+  (decoupling caps by their balls, under the BGA on the other side).
 - `trace schedit`: `footprint REF... | NAME` sets parts' footprints.
 
 - DRC: stacked copies of a track or via no longer list the same violation

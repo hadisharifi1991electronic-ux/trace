@@ -517,7 +517,7 @@ inset's 1 mm slots, the open edges' fringing), not in the port.
 
 SDR card step 8 (2026-12-12, new board and first placement, no routing):
 `trace newboard`, `trace fpwizard`, `trace arrange` (`arrange.rs`, plan
-commands outline/from/put/move/pack/chain/unclash; TRACE_ARRANGE_DEBUG=1 prints chain rows) and schedit `footprint`. The
+commands outline/from/put/move/clear/pack/chain/hug/unclash; TRACE_ARRANGE_DEBUG=1 prints chain rows) and schedit `footprint`. The
 Altium SDR board's RF area was never laid out (C311/L311 and others
 stacked on one spot, 45 deg), so the plan copies everything else from it,
 turns U101 to 0 deg (RF up, JESD toward the FPGA), puts the 12 RF SMAs on

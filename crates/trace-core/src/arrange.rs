@@ -19,6 +19,9 @@
 //!   parts across; parts the path misses (past a balun) are walked back
 //!   from placed parts outside the group (the IC) and follow in the same
 //!   column, the row next to the IC last.
+//! - `hug REF [top|bottom] [gap=MM] | PATTERN...`: each part at the
+//!   nearest free spot to the pad of REF it shares its most specific net
+//!   with (decoupling by its ball; on the other side, under it).
 //! - `clear X0 Y0 X1 Y1 [bottom] | PATTERN...`: placed parts with their
 //!   centre in the rectangle (top side, or bottom) count as not placed, so
 //!   a later `pack` puts them elsewhere and `chain` can use the space.
@@ -310,6 +313,80 @@ pub fn unclash(board: &mut Board, placed: &mut [bool], pats: &[&str], gap: f64) 
         }
     }
     (moved, off.len() - moved)
+}
+
+/// Puts each part `pats` pick (not yet placed) next to the pad of part `to` it shares its
+/// most specific net with (the one with fewest pads, so not ground), at
+/// the nearest free spot on `side`, `gap` mm clear; returns (placed, left).
+/// Parts sharing the smallest nets go first: a rail's own cap before the
+/// bulk ones. On the side opposite `to` a part may sit under it.
+pub fn hug(
+    board: &mut Board,
+    placed: &mut [bool],
+    to: usize,
+    pats: &[&str],
+    side: Side,
+    gap: f64,
+) -> (usize, usize) {
+    let (nets, pads_on) = net_map(board);
+    let me = Some(to as u32);
+    let target: HashMap<u32, (f64, f64)> = board
+        .geometry
+        .pads
+        .iter()
+        .filter(|p| p.component == me)
+        .filter_map(|p| p.net.map(|n| (n, (p.at.x.mm(), p.at.y.mm()))))
+        .collect();
+    let mut todo: Vec<(usize, usize, (f64, f64))> = (0..board.components.len())
+        .filter(|&i| i != to && !placed[i] && picked(pats, &board.components[i]))
+        .filter_map(|i| {
+            nets[i]
+                .iter()
+                .filter_map(|n| target.get(n).map(|&at| (pads_on[n], at)))
+                .min_by_key(|e| e.0)
+                .map(|(k, at)| (i, k, at))
+        })
+        .collect();
+    todo.sort_by_key(|e| e.1);
+    let Some(ob) = outline_box(board) else {
+        return (0, todo.len());
+    };
+    let cell = 0.05;
+    let thru = through(board);
+    let mut grid = Grid::new(ob, cell);
+    let mine: Vec<usize> = todo.iter().map(|e| e.0).collect();
+    for i in 0..board.components.len() {
+        if placed[i] && !mine.contains(&i) && (board.components[i].side == side || thru[i]) {
+            if let Some(e) = extent(board, i) {
+                grid.mark([e[0] - gap, e[1] - gap, e[2] + gap, e[3] + gap]);
+            }
+        }
+    }
+    let mut n = 0;
+    for &(i, _, (tx, ty)) in &todo {
+        // Turn to the side first so the extent is the one it will have.
+        if let Some(from) = Placement::of(board, i) {
+            if from.side != side {
+                place::place(board, i, from, Placement { side, ..from });
+            }
+        }
+        let Some(e) = extent(board, i) else { continue };
+        let (w, h) = (e[2] - e[0] + gap, e[3] - e[1] + gap);
+        let want = (
+            ((tx - w / 2.0 - ob[0]) / cell).round() as i64,
+            ((ty - h / 2.0 - ob[1]) / cell).round() as i64,
+        );
+        let (cw, ch) = ((w / cell).ceil() as usize, (h / cell).ceil() as usize);
+        let Some((cx, cy)) = grid.nearest(cw, ch, want, 300) else {
+            continue;
+        };
+        let (x, y) = (ob[0] + cx as f64 * cell, ob[1] + cy as f64 * cell);
+        put(board, i, x + gap / 2.0, y + gap / 2.0, side);
+        grid.mark([x, y, x + w, y + h]);
+        placed[i] = true;
+        n += 1;
+    }
+    (n, todo.len() - n)
 }
 
 /// Parts' nets and each net's pad count.
@@ -879,6 +956,33 @@ pub fn run(
                                 .join(" ")
                         )
                     }
+                ));
+            }
+            "hug" => {
+                let [r, more @ ..] = args else {
+                    return Err(at("hug REF [top|bottom] [gap=MM] | PATTERN..."));
+                };
+                let to = board
+                    .components
+                    .iter()
+                    .position(|c| c.designator.eq_ignore_ascii_case(r))
+                    .ok_or_else(|| at(&format!("no part {r}")))?;
+                let side = if more.iter().any(|m| m.eq_ignore_ascii_case("bottom")) {
+                    Side::Bottom
+                } else if more.iter().any(|m| m.eq_ignore_ascii_case("top")) {
+                    Side::Top
+                } else {
+                    board.components[to].side
+                };
+                let gap = more
+                    .iter()
+                    .find_map(|a| a.strip_prefix("gap="))
+                    .map(num)
+                    .transpose()?
+                    .unwrap_or(0.15);
+                let (n, left) = hug(board, &mut placed, to, &pats, side, gap);
+                log.push(format!(
+                    "hug {r}: {n} parts by their pads, {left} found no spot"
                 ));
             }
             "unclash" => {

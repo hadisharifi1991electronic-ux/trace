@@ -24,6 +24,8 @@ is moved to the Recycle Bin.
   `clear` frees a rectangle of the reference's parts for a later `pack`.
   `hug REF` puts each part by the pad of REF it shares its own net with
   (decoupling caps by their balls, under the BGA on the other side).
+  `chain` keeps lines holding a through-hole part (plated holes in a
+  land pattern) clear of the other side's parts too.
 - `trace schedit`: `footprint REF... | NAME` sets parts' footprints.
 
 - DRC: stacked copies of a track or via no longer list the same violation

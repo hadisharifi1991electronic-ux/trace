@@ -471,10 +471,17 @@ pub fn chain(
     let thru = through(board);
     let cell = 0.05;
     let mut grid = Grid::new(r, cell);
+    // Lines holding a through-hole part (plated holes in a land pattern)
+    // also keep clear of the other side's parts.
+    let mut both = Grid::new(r, cell);
     for i in 0..board.components.len() {
-        if placed[i] && !group.contains(&i) && (board.components[i].side == side || thru[i]) {
+        if placed[i] && !group.contains(&i) {
             if let Some(e) = extent(board, i) {
-                grid.mark([e[0] - gap, e[1] - gap, e[2] + gap, e[3] + gap]);
+                let e = [e[0] - gap, e[1] - gap, e[2] + gap, e[3] + gap];
+                both.mark(e);
+                if board.components[i].side == side || thru[i] {
+                    grid.mark(e);
+                }
             }
         }
     }
@@ -531,16 +538,16 @@ pub fn chain(
                 let (cw, ch) = ((w / cell).ceil() as usize, (h / cell).ceil() as usize);
                 let cx = ((x0 - r[0]) / cell).round() as i64;
                 let mut y0 = None;
+                let holes = line.iter().any(|&(i, _)| thru[i]);
                 let top = grid.ny as i64 - ch as i64;
                 let mut c = (((if toward { cursor - h } else { cursor } - r[1]) / cell).floor()
                     as i64)
                     .min(top);
                 while c >= 0 && (c as usize + ch) <= grid.ny {
                     // Try the wanted x, then a little either way.
-                    if let Some(dx) = (0..=40)
-                        .flat_map(|d| [d, -d])
-                        .find(|&d| grid.free(cx + d, c, cw, ch))
-                    {
+                    if let Some(dx) = (0..=40).flat_map(|d| [d, -d]).find(|&d| {
+                        grid.free(cx + d, c, cw, ch) && (!holes || both.free(cx + d, c, cw, ch))
+                    }) {
                         y0 = Some((cx + dx, c));
                         break;
                     }
@@ -571,6 +578,7 @@ pub fn chain(
                     x += pw;
                 }
                 grid.mark([bx, by, bx + w, by + h]);
+                both.mark([bx, by, bx + w, by + h]);
                 cursor = if toward { by } else { by + h };
             }
         }

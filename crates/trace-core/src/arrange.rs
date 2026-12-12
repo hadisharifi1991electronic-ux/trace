@@ -16,8 +16,12 @@
 //! - `chain X0 Y0 X1 Y1 [gap=MM] [fan=N] | START PATTERN...`: the parts
 //!   in signal-path order from part START (an SMA), one row per step
 //!   along nets of at most N pads (8), series parts along the flow, shunt
-//!   parts across; parts the path misses go in rows from the far side
-//!   (from placed parts outside the group, such as the IC).
+//!   parts across; parts the path misses (past a balun) are walked back
+//!   from placed parts outside the group (the IC) and follow in the same
+//!   column, the row next to the IC last.
+//! - `clear X0 Y0 X1 Y1 [bottom] | PATTERN...`: placed parts with their
+//!   centre in the rectangle (top side, or bottom) count as not placed, so
+//!   a later `pack` puts them elsewhere and `chain` can use the space.
 //! - `unclash [gap=MM] [| PATTERN...]`: placed parts whose pads touch
 //!   another part's (the one with fewer pads) move to the nearest free
 //!   spot on their side, up to 15 mm away (footprints bigger than the
@@ -373,14 +377,18 @@ pub fn chain(
         .filter(|&i| placed[i] && i != start && !group.contains(&i))
         .filter(|&i| group.iter().any(|&g| !seen[g] && joined(i, g)))
         .collect();
-    let mut from_end = walk(outside, &mut seen);
+    // Parts past a break (reached only from the parts outside, e.g. the
+    // IC's side of a balun) carry on in the same direction, the row next
+    // to the outside part last, so the column stays one block.
+    let mut rows = from_start;
+    rows.extend(walk(outside, &mut seen).into_iter().rev());
     let rest: Vec<(usize, usize)> = group
         .iter()
         .filter(|&&g| !seen[g])
         .map(|&g| (g, g))
         .collect();
     if !rest.is_empty() {
-        from_end.push(rest);
+        rows.push(rest);
     }
     let side = board.components[start].side;
     let thru = through(board);
@@ -398,7 +406,8 @@ pub fn chain(
     let sy = centre(board, start).map_or(r[3], |c| c.1);
     let down = sy > (r[1] + r[3]) / 2.0;
     let mut left = Vec::new();
-    for (rows, toward) in [(from_start, down), (from_end, !down)] {
+    {
+        let toward = down;
         // `toward`: rows step down (from the top edge) when true.
         let mut cursor = if toward { r[3] } else { r[1] };
         for row in rows {
@@ -883,6 +892,33 @@ pub fn run(
                 log.push(format!(
                     "unclash: {n} parts moved to the nearest free spot, {left} left touching"
                 ));
+            }
+            "clear" => {
+                let [x0, y0, x1, y1, more @ ..] = args else {
+                    return Err(at("clear X0 Y0 X1 Y1 [bottom] | PATTERN..."));
+                };
+                let r = [num(x0)?, num(y0)?, num(x1)?, num(y1)?];
+                let side = if more.iter().any(|m| m.eq_ignore_ascii_case("bottom")) {
+                    Side::Bottom
+                } else {
+                    Side::Top
+                };
+                let mut n = 0;
+                for (i, p) in placed.iter_mut().enumerate() {
+                    if !*p
+                        || board.components[i].side != side
+                        || !picked(&pats, &board.components[i])
+                    {
+                        continue;
+                    }
+                    let Some(e) = extent(board, i) else { continue };
+                    let (cx, cy) = ((e[0] + e[2]) / 2.0, (e[1] + e[3]) / 2.0);
+                    if cx >= r[0] && cx <= r[2] && cy >= r[1] && cy <= r[3] {
+                        *p = false;
+                        n += 1;
+                    }
+                }
+                log.push(format!("cleared {n} parts for a later pack"));
             }
             "move" => {
                 let [dx, dy] = args else {

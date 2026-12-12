@@ -19,7 +19,9 @@ is moved to the Recycle Bin.
   the nearest free spot (`unclash`). `chain` lays a signal path out in
   order from a connector: one row per step along small nets (not ground
   or rails), series parts turned along the flow and shunts across, parts
-  past a gap (a part not yet on the board) in rows from the far end.
+  past a break (a balun) walked back from the IC and placed next in the
+  same column, the row next to the IC last.
+  `clear` frees a rectangle of the reference's parts for a later `pack`.
 - `trace schedit`: `footprint REF... | NAME` sets parts' footprints.
 
 - DRC: stacked copies of a track or via no longer list the same violation

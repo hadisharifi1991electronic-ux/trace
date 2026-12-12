@@ -527,6 +527,7 @@ USAGE:
     trace arrange <board> <plan.txt> <out.tracepcb> [--from BOARD]
                                                 First placement: outline W H, from (BOARD's places), pack X0 Y0
                                                 X1 Y1 [bottom] [gap=MM] | sheets/designators (IC + its parts)
+                                                put, move, chain, clear, unclash (see arrange.rs)
     trace footprints <lib|board> [out]          List the footprints of a .PcbLib, .IntLib, .tracelib or board;
                                                 with out, save them as a Trace library (.tracelib)
                                                 or an Altium one (.PcbLib)

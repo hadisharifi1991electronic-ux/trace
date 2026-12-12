@@ -1,0 +1,483 @@
+//! First placement: parts copied from a reference board, the rest packed
+//! into free space (Altium's Arrange Within Rectangle and placement from a
+//! previous layout). Each IC is packed with the two- and three-pin parts
+//! it shares nets with (weighted by 1/fanout, so a decoupling capacitor
+//! goes to the IC its rail is shared with least widely), clusters biggest
+//! first, at the first free spot scanning the rectangle row by row.
+//!
+//! A plan, one command a line (`#` starts a comment; mm, board frame):
+//! - `outline W H`: a W x H rectangle from the origin.
+//! - `from` (the CLI passes the board): every part the reference board has
+//!   inside its outline goes where it is there.
+//! - `pack X0 Y0 X1 Y1 [bottom] [gap=MM] | PATTERN...`: the parts not yet
+//!   placed whose sheet or designator matches a pattern (`*` at the end
+//!   for a prefix; `*` alone for all) packed in that rectangle.
+
+use crate::place::{self, Placement};
+use crate::{Board, LayerRef, Length, Point, Side};
+use std::collections::HashMap;
+
+/// A part's extent on the board, mm: [x0, y0, x1, y1] round its pads and
+/// silk.
+pub fn extent(board: &Board, i: usize) -> Option<[f64; 4]> {
+    let me = Some(i as u32);
+    let g = &board.geometry;
+    let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    let mut add = |x: f64, y: f64| {
+        b[0] = b[0].min(x);
+        b[1] = b[1].min(y);
+        b[2] = b[2].max(x);
+        b[3] = b[3].max(y);
+    };
+    for p in g.pads.iter().filter(|p| p.component == me) {
+        let (sx, sy) = (p.size_x.mm() / 2.0, p.size_y.mm() / 2.0);
+        let r = p.rotation_deg.rem_euclid(180.0);
+        let (hx, hy) = if (r - 90.0).abs() < 1.0 {
+            (sy, sx)
+        } else if r < 1.0 || r > 179.0 {
+            (sx, sy)
+        } else {
+            let h = sx.hypot(sy);
+            (h, h)
+        };
+        let h = p.hole.mm() / 2.0;
+        let (hx, hy) = (hx.max(h), hy.max(h));
+        add(p.at.x.mm() - hx, p.at.y.mm() - hy);
+        add(p.at.x.mm() + hx, p.at.y.mm() + hy);
+    }
+    for t in g.tracks.iter().filter(|t| t.component == me) {
+        if matches!(t.layer, LayerRef::TopSilk | LayerRef::BottomSilk) {
+            add(t.start.x.mm(), t.start.y.mm());
+            add(t.end.x.mm(), t.end.y.mm());
+        }
+    }
+    (b[0] <= b[2]).then_some(b)
+}
+
+fn pads_of(board: &Board) -> Vec<usize> {
+    let mut n = vec![0; board.components.len()];
+    for p in &board.geometry.pads {
+        if let Some(c) = p.component {
+            n[c as usize] += 1;
+        }
+    }
+    n
+}
+
+/// Through-hole parts take both sides.
+fn through(board: &Board) -> Vec<bool> {
+    let mut t = vec![false; board.components.len()];
+    for p in &board.geometry.pads {
+        if let Some(c) = p.component {
+            if p.hole.0 > 0 || matches!(p.layer, LayerRef::AllCopper) {
+                t[c as usize] = true;
+            }
+        }
+    }
+    t
+}
+
+fn outline_box(board: &Board) -> Option<[f64; 4]> {
+    let o = &board.geometry.outline;
+    if o.is_empty() {
+        return None;
+    }
+    let xs = o.iter().map(|p| p.x.mm());
+    let ys = o.iter().map(|p| p.y.mm());
+    Some([
+        xs.clone().fold(f64::MAX, f64::min),
+        ys.clone().fold(f64::MAX, f64::min),
+        xs.fold(f64::MIN, f64::max),
+        ys.fold(f64::MIN, f64::max),
+    ])
+}
+
+/// Moves part `i` so its extent's corner is at (x, y), on `side`.
+fn put(board: &mut Board, i: usize, x: f64, y: f64, side: Side) {
+    let Some(from) = Placement::of(board, i) else {
+        return;
+    };
+    if from.side != side {
+        let to = Placement { side, ..from };
+        place::place(board, i, from, to);
+    }
+    let Some(e) = extent(board, i) else {
+        return;
+    };
+    let Some(now) = Placement::of(board, i) else {
+        return;
+    };
+    let to = Placement {
+        x: Length::from_mm(now.x.mm() + x - e[0]),
+        y: Length::from_mm(now.y.mm() + y - e[1]),
+        ..now
+    };
+    place::place(board, i, now, to);
+}
+
+/// Copies the placement of every part `src` has inside its outline (same
+/// designator); returns how many moved.
+pub fn copy_from(board: &mut Board, src: &Board, placed: &mut [bool]) -> usize {
+    let Some(ob) = outline_box(src) else {
+        return 0;
+    };
+    let by: HashMap<&str, usize> = src
+        .components
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.designator.as_str(), i))
+        .collect();
+    let mut n = 0;
+    for i in 0..board.components.len() {
+        let Some(&j) = by.get(board.components[i].designator.as_str()) else {
+            continue;
+        };
+        let s = &src.components[j];
+        let (x, y) = (s.x.mm(), s.y.mm());
+        if x < ob[0] || x > ob[2] || y < ob[1] || y > ob[3] {
+            continue;
+        }
+        let Some(from) = Placement::of(board, i) else {
+            continue;
+        };
+        let to = Placement {
+            x: s.x,
+            y: s.y,
+            rotation_deg: s.rotation_deg,
+            side: s.side,
+        };
+        place::place(board, i, from, to);
+        placed[i] = true;
+        n += 1;
+    }
+    n
+}
+
+/// Free space on one side of a rectangle, in cells.
+struct Grid {
+    x0: f64,
+    y0: f64,
+    cell: f64,
+    nx: usize,
+    ny: usize,
+    used: Vec<bool>,
+}
+
+impl Grid {
+    fn new(r: [f64; 4], cell: f64) -> Grid {
+        let nx = ((r[2] - r[0]) / cell).floor().max(0.0) as usize;
+        let ny = ((r[3] - r[1]) / cell).floor().max(0.0) as usize;
+        Grid {
+            x0: r[0],
+            y0: r[1],
+            cell,
+            nx,
+            ny,
+            used: vec![false; nx * ny],
+        }
+    }
+
+    fn mark(&mut self, e: [f64; 4]) {
+        let c = |v: f64, o: f64, n: usize| (((v - o) / self.cell).floor().max(0.0) as usize).min(n);
+        let (a, b) = (c(e[0], self.x0, self.nx), c(e[2], self.x0, self.nx - 1) + 1);
+        let (p, q) = (c(e[1], self.y0, self.ny), c(e[3], self.y0, self.ny - 1) + 1);
+        if e[2] < self.x0 || e[3] < self.y0 {
+            return;
+        }
+        for y in p..q.min(self.ny) {
+            for x in a..b.min(self.nx) {
+                self.used[y * self.nx + x] = true;
+            }
+        }
+    }
+
+    /// The first free w x h cell block, row by row.
+    fn find(&self, w: usize, h: usize) -> Option<(usize, usize)> {
+        if w > self.nx || h > self.ny || w == 0 || h == 0 {
+            return None;
+        }
+        // Summed-area table of used cells.
+        let (nx, ny) = (self.nx, self.ny);
+        let mut s = vec![0u32; (nx + 1) * (ny + 1)];
+        for y in 0..ny {
+            let mut row = 0;
+            for x in 0..nx {
+                row += self.used[y * nx + x] as u32;
+                s[(y + 1) * (nx + 1) + x + 1] = s[y * (nx + 1) + x + 1] + row;
+            }
+        }
+        let at = |x: usize, y: usize| s[y * (nx + 1) + x];
+        for y in 0..=ny - h {
+            for x in 0..=nx - w {
+                let n = at(x + w, y + h) + at(x, y) - at(x + w, y) - at(x, y + h);
+                if n == 0 {
+                    return Some((x, y));
+                }
+            }
+        }
+        None
+    }
+}
+
+/// Parts packed into clusters: an IC with its small parts.
+fn clusters(board: &Board, parts: &[usize]) -> Vec<Vec<usize>> {
+    let npads = pads_of(board);
+    let mut nets: Vec<Vec<u32>> = vec![Vec::new(); board.components.len()];
+    for p in &board.geometry.pads {
+        if let (Some(c), Some(n)) = (p.component, p.net) {
+            let v = &mut nets[c as usize];
+            if !v.contains(&n) {
+                v.push(n);
+            }
+        }
+    }
+    let mut fan: HashMap<u32, usize> = HashMap::new();
+    for v in &nets {
+        for &n in v {
+            *fan.entry(n).or_default() += 1;
+        }
+    }
+    let small = |i: usize| npads[i] <= 3;
+    let anchors: Vec<usize> = parts.iter().copied().filter(|&i| !small(i)).collect();
+    let mut groups: Vec<Vec<usize>> = anchors.iter().map(|&a| vec![a]).collect();
+    let mut loose = Vec::new();
+    for &p in parts.iter().filter(|&&i| small(i)) {
+        let best = anchors
+            .iter()
+            .enumerate()
+            .map(|(k, &a)| {
+                let w: f64 = nets[p]
+                    .iter()
+                    .filter(|n| nets[a].contains(n))
+                    .map(|n| 1.0 / fan[n] as f64)
+                    .sum();
+                (k, w)
+            })
+            .filter(|&(_, w)| w > 0.0)
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        match best {
+            Some((k, _)) => groups[k].push(p),
+            None => loose.push(p),
+        }
+    }
+    if !loose.is_empty() {
+        groups.push(loose);
+    }
+    groups
+}
+
+/// Packs `parts` into rectangle `r` (mm) on `side`, clear of every other
+/// part there; returns the parts that did not fit.
+pub fn pack(
+    board: &mut Board,
+    parts: &[usize],
+    r: [f64; 4],
+    side: Side,
+    gap: f64,
+    placed: &mut [bool],
+) -> Vec<usize> {
+    let cell = 0.25;
+    let mut grid = Grid::new(r, cell);
+    let thru = through(board);
+    for i in 0..board.components.len() {
+        if !placed[i] || parts.contains(&i) {
+            continue;
+        }
+        if board.components[i].side == side || thru[i] {
+            if let Some(e) = extent(board, i) {
+                grid.mark([e[0] - gap, e[1] - gap, e[2] + gap, e[3] + gap]);
+            }
+        }
+    }
+    let mut left = Vec::new();
+    let mut groups = clusters(board, parts);
+    // Each cluster laid out on its own: the IC, then its parts in rows
+    // under it.
+    let mut laid: Vec<(f64, f64, Vec<(usize, f64, f64)>)> = Vec::new();
+    for g in groups.drain(..) {
+        let size = |i: usize| {
+            extent(board, i)
+                .map(|e| (e[2] - e[0] + gap, e[3] - e[1] + gap))
+                .unwrap_or((gap, gap))
+        };
+        let (aw, ah) = size(g[0]);
+        let area: f64 = g.iter().map(|&i| size(i).0 * size(i).1).sum();
+        let width = aw.max(area.sqrt() * 1.1).max(6.0);
+        let mut at = Vec::new();
+        let (mut x, mut y, mut row) = (0.0, 0.0, 0.0f64);
+        let mut wmax: f64 = 0.0;
+        let start = if g.len() > 1 && !small_part(board, g[0]) {
+            at.push((g[0], 0.0, 0.0));
+            y = ah;
+            wmax = aw;
+            1
+        } else {
+            0
+        };
+        let mut rest: Vec<usize> = g[start..].to_vec();
+        rest.sort_by(|a, b| size(*b).1.total_cmp(&size(*a).1));
+        for i in rest {
+            let (w, h) = size(i);
+            if x > 0.0 && x + w > width {
+                x = 0.0;
+                y += row;
+                row = 0.0;
+            }
+            at.push((i, x, y));
+            x += w;
+            row = row.max(h);
+            wmax = wmax.max(x);
+        }
+        laid.push((wmax, y + row, at));
+    }
+    laid.sort_by(|a, b| (b.0 * b.1).total_cmp(&(a.0 * a.1)));
+    for (w, h, at) in laid {
+        let (cw, ch) = ((w / cell).ceil() as usize, (h / cell).ceil() as usize);
+        let Some((cx, cy)) = grid.find(cw.max(1), ch.max(1)) else {
+            left.extend(at.iter().map(|a| a.0));
+            continue;
+        };
+        let (ox, oy) = (r[0] + cx as f64 * cell, r[1] + cy as f64 * cell);
+        for &(i, x, y) in &at {
+            put(board, i, ox + x + gap / 2.0, oy + y + gap / 2.0, side);
+            placed[i] = true;
+        }
+        grid.mark([ox, oy, ox + w, oy + h]);
+    }
+    left
+}
+
+fn small_part(board: &Board, i: usize) -> bool {
+    board
+        .geometry
+        .pads
+        .iter()
+        .filter(|p| p.component == Some(i as u32))
+        .count()
+        <= 3
+}
+
+fn matches(pat: &str, s: &str) -> bool {
+    match pat.strip_suffix('*') {
+        Some(p) => s.to_ascii_lowercase().starts_with(&p.to_ascii_lowercase()),
+        None => s.eq_ignore_ascii_case(pat),
+    }
+}
+
+/// Runs a plan (see the module notes); `reference` is the board `from`
+/// copies. Returns a report, one line per step.
+pub fn run(
+    board: &mut Board,
+    plan: &str,
+    reference: Option<&Board>,
+) -> Result<Vec<String>, String> {
+    let mut log = Vec::new();
+    let mut placed = vec![false; board.components.len()];
+    for (ln, raw) in plan.lines().enumerate() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        let (head, pats) = match line.split_once('|') {
+            Some((h, p)) => (h, p.split_whitespace().collect::<Vec<_>>()),
+            None => (line, Vec::new()),
+        };
+        let w: Vec<&str> = head.split_whitespace().collect();
+        let Some((&cmd, args)) = w.split_first() else {
+            continue;
+        };
+        let at = |e: &str| format!("line {}: {e}", ln + 1);
+        let num = |s: &str| {
+            s.parse::<f64>()
+                .map_err(|_| at(&format!("not a number: {s}")))
+        };
+        match cmd {
+            "outline" => {
+                let [wd, ht] = args else {
+                    return Err(at("outline W H"));
+                };
+                let (wd, ht) = (num(wd)?, num(ht)?);
+                let p = |x: f64, y: f64| Point {
+                    x: Length::from_mm(x),
+                    y: Length::from_mm(y),
+                };
+                board.geometry.outline =
+                    vec![p(0.0, 0.0), p(0.0, ht), p(wd, ht), p(wd, 0.0), p(0.0, 0.0)];
+                log.push(format!("outline {wd} x {ht} mm"));
+            }
+            "from" => {
+                let src = reference.ok_or_else(|| at("from needs a reference board"))?;
+                if board.geometry.outline.is_empty() {
+                    board.geometry.outline = src.geometry.outline.clone();
+                }
+                let n = copy_from(board, src, &mut placed);
+                log.push(format!("{n} parts where the reference has them"));
+            }
+            "pack" => {
+                if args.len() < 4 {
+                    return Err(at("pack X0 Y0 X1 Y1 [bottom] [gap=MM] | PATTERN..."));
+                }
+                let r = [num(args[0])?, num(args[1])?, num(args[2])?, num(args[3])?];
+                let mut side = Side::Top;
+                let mut gap = 0.3;
+                for a in &args[4..] {
+                    if a.eq_ignore_ascii_case("bottom") {
+                        side = Side::Bottom;
+                    } else if let Some(v) = a.strip_prefix("gap=") {
+                        gap = num(v)?;
+                    } else if !a.eq_ignore_ascii_case("top") {
+                        return Err(at(&format!("unknown option {a}")));
+                    }
+                }
+                let parts: Vec<usize> = (0..board.components.len())
+                    .filter(|&i| !placed[i])
+                    .filter(|&i| {
+                        let c = &board.components[i];
+                        pats.iter().any(|p| {
+                            *p == "*"
+                                || matches(p, &c.designator)
+                                || c.sheet.as_deref().is_some_and(|s| {
+                                    matches(p, s) || matches(p, s.trim_end_matches(".SchDoc"))
+                                })
+                        })
+                    })
+                    .collect();
+                let left = pack(board, &parts, r, side, gap, &mut placed);
+                log.push(format!(
+                    "pack {}: {} parts, {} did not fit{}",
+                    pats.join(" "),
+                    parts.len(),
+                    left.len(),
+                    if left.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            " ({})",
+                            left.iter()
+                                .take(12)
+                                .map(|&i| board.components[i].designator.as_str())
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        )
+                    }
+                ));
+            }
+            _ => return Err(at(&format!("unknown command {cmd}"))),
+        }
+    }
+    let n = placed.iter().filter(|p| !**p).count();
+    if n > 0 {
+        log.push(format!("{n} parts left beside the board"));
+    }
+    Ok(log)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_finds_free_block() {
+        let mut g = Grid::new([0.0, 0.0, 10.0, 10.0], 1.0);
+        g.mark([0.0, 0.0, 4.5, 9.5]);
+        assert_eq!(g.find(3, 3), Some((5, 0)));
+        assert_eq!(g.find(6, 1), None);
+    }
+}

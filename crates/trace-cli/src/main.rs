@@ -518,6 +518,15 @@ USAGE:
     trace update-symbols <sheet.SchDoc> <lib.SchLib> <out.SchDoc>
                                                 Redraw the sheet's placed parts from the library's
                                                 components, wires following moved pins
+    trace newboard <sheets> <out.tracepcb> --lib <lib|board>... [--flat|--hier]
+                                                A new board from the sheets (Update PCB on an empty board):
+                                                each part whose footprint a library holds, with its nets
+    trace fpwizard <spec.txt> <out.tracelib|.PcbLib>
+                                                IPC-7351B footprints from a spec, one per line: NAME chip R|C|L
+                                                l= w= t= h=, gull, nolead or bga (sizes nom, nom:tol or min..max)
+    trace arrange <board> <plan.txt> <out.tracepcb> [--from BOARD]
+                                                First placement: outline W H, from (BOARD's places), pack X0 Y0
+                                                X1 Y1 [bottom] [gap=MM] | sheets/designators (IC + its parts)
     trace footprints <lib|board> [out]          List the footprints of a .PcbLib, .IntLib, .tracelib or board;
                                                 with out, save them as a Trace library (.tracelib)
                                                 or an Altium one (.PcbLib)
@@ -949,6 +958,9 @@ pub fn main() -> ExitCode {
         ["symwizard", pins, name, lib] => symwizard(pins, name, lib, false),
         ["symwizard", pins, name, lib, "--split-power"] => symwizard(pins, name, lib, true),
         ["update-symbols", sheet, lib, out] => update_symbols(sheet, lib, out),
+        ["newboard", file, out, rest @ ..] => newboard_cmd(file, out, rest),
+        ["fpwizard", spec, out] => fpwizard_cmd(spec, out),
+        ["arrange", file, plan, out, rest @ ..] => arrange_cmd(file, plan, out, rest),
         ["footprints", file] => footprints(file, None),
         ["footprints", file, out] => footprints(file, Some(out)),
         ["view", file] => view_board(file, None),
@@ -1103,13 +1115,133 @@ fn symbols(file: &str, out: Option<&str>) -> Res {
     Ok(())
 }
 
-fn footprints(file: &str, out: Option<&str>) -> Res {
+/// Footprints from a spec file through the IPC-7351B wizard, one per line:
+/// `NAME chip R|C|L l= w= t= h=`, `NAME gull pins= pitch= span= b= t= d= e= h=
+/// [four=1 span2=]`, `NAME nolead nx= ny= pitch= d= e= b= t= h= [ep=WxH]`,
+/// `NAME bga rows= cols= pitch= ball= d= e= h=`. Sizes in mm as `nom` or
+/// `nom:tol` (plus or minus) or `min..max`; `density=M|N|L` (default N).
+fn fpwizard_cmd(spec: &str, out: &str) -> Res {
+    use trace_core::fpwizard::{make, ChipKind, Density, Package, Tol};
+    let mut lib = trace_core::footprint::Library::default();
+    for (n, line) in std::fs::read_to_string(spec)?.lines().enumerate() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let w: Vec<&str> = line.split_whitespace().collect();
+        let at = |m: String| format!("{spec}:{}: {m}", n + 1);
+        if w.len() < 2 {
+            return Err(at("NAME KIND key=value...".into()).into());
+        }
+        let kv: std::collections::HashMap<&str, &str> =
+            w[2..].iter().filter_map(|x| x.split_once('=')).collect();
+        let tol = |k: &str| -> Result<Tol, String> {
+            let v = kv.get(k).ok_or_else(|| at(format!("{k}= missing")))?;
+            let num = |x: &str| x.parse::<f64>().map_err(|_| at(format!("{k}: {x}")));
+            Ok(if let Some((a, b)) = v.split_once("..") {
+                Tol::new(num(a)?, num(b)?)
+            } else if let Some((a, b)) = v.split_once(':') {
+                Tol::pm(num(a)?, num(b)?)
+            } else {
+                Tol::pm(num(v)?, 0.0)
+            })
+        };
+        let f = |k: &str| tol(k).map(|t| t.nom());
+        let u = |k: &str| -> Result<u32, String> {
+            kv.get(k)
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(|| at(format!("{k}= missing or not a count")))
+        };
+        let pkg = match w[1] {
+            "chip" => Package::Chip {
+                kind: match kv.get("kind").copied().or(w.get(2).copied()) {
+                    Some("R") => ChipKind::Resistor,
+                    Some("L") => ChipKind::Inductor,
+                    _ => ChipKind::Capacitor,
+                },
+                l: tol("l")?,
+                w: tol("w")?,
+                t: tol("t")?,
+                h: f("h")?,
+            },
+            "gull" => {
+                let four = kv.get("four").is_some_and(|v| *v == "1");
+                Package::GullWing {
+                    pins: u("pins")?,
+                    four_sides: four,
+                    pitch: f("pitch")?,
+                    span: tol("span")?,
+                    span2: if four { tol("span2")? } else { tol("span")? },
+                    b: tol("b")?,
+                    t: tol("t")?,
+                    d: f("d")?,
+                    e: f("e")?,
+                    h: f("h")?,
+                }
+            }
+            "nolead" => Package::NoLead {
+                nx: u("nx")?,
+                ny: u("ny")?,
+                pitch: f("pitch")?,
+                d: tol("d")?,
+                e: tol("e")?,
+                b: tol("b")?,
+                t: tol("t")?,
+                exposed: match kv.get("ep") {
+                    Some(v) => {
+                        let (a, b) = v.split_once('x').ok_or_else(|| at("ep=WxH".into()))?;
+                        Some([
+                            a.parse().map_err(|_| at("ep".into()))?,
+                            b.parse().map_err(|_| at("ep".into()))?,
+                        ])
+                    }
+                    None => None,
+                },
+                h: f("h")?,
+            },
+            "bga" => Package::Bga {
+                rows: u("rows")?,
+                cols: u("cols")?,
+                pitch: f("pitch")?,
+                ball: f("ball")?,
+                d: f("d")?,
+                e: f("e")?,
+                h: f("h")?,
+            },
+            k => return Err(at(format!("unknown kind {k}")).into()),
+        };
+        let den = match kv.get("density").copied() {
+            Some("M") => Density::Most,
+            Some("L") => Density::Least,
+            _ => Density::Nominal,
+        };
+        let mut fp = make(&pkg, den).map_err(at)?;
+        fp.name = w[0].to_string();
+        println!("{:45} {:4} pads", fp.name, fp.pads.len());
+        lib.footprints.push(fp);
+    }
+    if out.to_ascii_lowercase().ends_with(".pcblib") {
+        let name = Path::new(out)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        std::fs::write(out, trace_export::to_pcblib(&lib, &name)?)?;
+    } else {
+        lib.save(Path::new(out))?;
+    }
+    println!("{out}: {} footprints", lib.footprints.len());
+    Ok(())
+}
+
+/// The footprints of a .PcbLib, .IntLib, .tracelib, or a board's parts
+/// (each footprint name once).
+fn footprint_lib(file: &str) -> Result<trace_core::footprint::Library, Box<dyn std::error::Error>> {
     use trace_core::footprint::{Footprint, Library};
     let ext = Path::new(file)
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
-    let lib = match ext.as_str() {
+    Ok(match ext.as_str() {
         "pcblib" => trace_altium::read_pcblib(file)?,
         "intlib" => trace_altium::read_intlib(file)?.footprints,
         "tracelib" => Library::load(Path::new(file))?,
@@ -1126,7 +1258,149 @@ fn footprints(file: &str, out: Option<&str>) -> Res {
             }
             lib
         }
+    })
+}
+
+/// A new board from the sheets: every part whose footprint the libraries
+/// hold, with its nets, as Update PCB would put it on an empty board
+/// (beside the origin, in rows); the rest listed.
+/// First placement from a plan (`trace_core::arrange`): `--from BOARD` is
+/// the reference board the plan's `from` copies.
+fn arrange_cmd(file: &str, plan: &str, out: &str, rest: &[&str]) -> Res {
+    let reference = match rest {
+        [] => None,
+        ["--from", f] => match load(f)? {
+            Design::Board(b) => Some(b),
+            _ => return Err("--from: not a board".into()),
+        },
+        _ => return Err("trace arrange <board> <plan> <out> [--from BOARD]".into()),
     };
+    let Design::Board(mut b) = load(file)? else {
+        return Err("not a board".into());
+    };
+    let text = std::fs::read_to_string(plan)?;
+    for l in trace_core::arrange::run(&mut b, &text, reference.as_ref())? {
+        println!("{l}");
+    }
+    trace_core::file::save(&b, Path::new(out))?;
+    println!("saved {out}");
+    Ok(())
+}
+
+fn newboard_cmd(file: &str, out: &str, rest: &[&str]) -> Res {
+    use std::collections::HashMap;
+    use trace_core::eco::{Hier, PartInfo, Sources};
+    let (given, rest) = take_scope(rest)?;
+    let mut library = Vec::new();
+    let mut i = 0;
+    while i < rest.len() {
+        match rest[i] {
+            "--lib" => {
+                let f = rest.get(i + 1).ok_or("--lib needs a file")?;
+                library.extend(footprint_lib(f)?.footprints);
+                i += 1;
+            }
+            o => return Err(format!("unknown option {o}").into()),
+        }
+        i += 1;
+    }
+    let (sheets, saved) = sheets_of(file)?;
+    let scope = scope_of(file, &saved, given)?;
+    let names: Vec<&str> = sheets.iter().map(|s| s.0.as_str()).collect();
+    let drawings: Vec<&trace_core::schematic::Drawing> =
+        sheets.iter().map(|s| &s.1.drawing).collect();
+    let mut parts: HashMap<String, PartInfo> = HashMap::new();
+    for (name, sheet) in &sheets {
+        for p in &sheet.drawing.parts {
+            let Some(sym) = sheet.symbols.get(p.symbol) else {
+                continue;
+            };
+            parts
+                .entry(p.designator.to_ascii_uppercase())
+                .or_insert_with(|| PartInfo {
+                    footprint: sym.footprint.clone(),
+                    value: sym.value.clone(),
+                    library_ref: sym.library_ref.clone(),
+                    sheet: name.clone(),
+                });
+        }
+    }
+    let mut b = Board::default();
+    if let Some(st) = STACKUP.get() {
+        trace_core::stackfile::apply(&mut b, st)?;
+    }
+    let sources = Sources {
+        parts: Some(&parts),
+        library: &library,
+        hier: Some(Hier {
+            before: &[],
+            after: &names,
+            scope,
+        }),
+        keep_removed: false,
+    };
+    let plan = trace_core::eco::plan_with(
+        &[],
+        &drawings,
+        &std::collections::HashMap::new(),
+        &b,
+        sources,
+    );
+    for e in &plan.edits {
+        e.apply(&mut b);
+    }
+    trace_core::connectivity::analyse(&mut b);
+    let left: Vec<String> = plan
+        .changes
+        .iter()
+        .map(|c| c.describe())
+        .filter(|d| !d.starts_with("Add ") || !d.contains("beside the board"))
+        .collect();
+    trace_core::file::save(&b, Path::new(out))?;
+    println!(
+        "{out}: {} parts, {} nets, {} pads from {} sheets; {} footprints in the libraries",
+        b.components.len(),
+        b.nets.len(),
+        b.geometry.pads.len(),
+        sheets.len(),
+        library.len()
+    );
+    // Parts left off for want of a footprint, by footprint.
+    let mut missing: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    let mut other = Vec::new();
+    for d in &left {
+        match d.split_once(" is not on the board: footprint ") {
+            Some((part, rest)) => missing
+                .entry(rest.split(" is not").next().unwrap_or(rest).to_string())
+                .or_default()
+                .push(part.to_string()),
+            None if d.ends_with("has no footprint") && d.starts_with('#') => {}
+            None => other.push(d.clone()),
+        }
+    }
+    if !missing.is_empty() {
+        let n: usize = missing.values().map(Vec::len).sum();
+        println!("{n} parts left off, no footprint in the libraries:");
+        for (f, ps) in &missing {
+            let shown: Vec<&str> = ps.iter().take(8).map(String::as_str).collect();
+            let more = if ps.len() > 8 { " ..." } else { "" };
+            println!("  {:4} x {f}: {}{more}", ps.len(), shown.join(" "));
+        }
+    }
+    if !other.is_empty() {
+        println!("{} other changes not made or only noted:", other.len());
+        for d in other.iter().take(60) {
+            println!("  {d}");
+        }
+        if other.len() > 60 {
+            println!("  ... and {} more", other.len() - 60);
+        }
+    }
+    Ok(())
+}
+
+fn footprints(file: &str, out: Option<&str>) -> Res {
+    let lib = footprint_lib(file)?;
     for f in &lib.footprints {
         let b = f.bounds();
         println!(

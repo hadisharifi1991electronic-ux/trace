@@ -4,6 +4,7 @@
 //! - `dni REF...`: mark parts not fitted (value "DNI", as Altium sheets
 //!   often show it).
 //! - `value REF TEXT`: set a part's value.
+//! - `footprint REF... | NAME`: set parts' footprints (their PCB model).
 //! - `delete REF...`: take parts off their sheets, with the wires, labels
 //!   and power ports that only they used.
 //! - `copy SHEET DX DY OLD=NEW... [nets OLD=NEW...]`: copy parts (with
@@ -153,6 +154,30 @@ pub fn run(file: &mut SchFile, script: &str) -> Result<Vec<String>, String> {
                         return Err(at(format!("no part {r}")));
                     }
                     log.push(format!("{r}: value {val}"));
+                }
+            }
+            "footprint" => {
+                let (refs, name) = line[cmd.len()..]
+                    .split_once('|')
+                    .map(|(r, n)| (r.split_whitespace().collect::<Vec<_>>(), n.trim()))
+                    .filter(|(r, n)| !r.is_empty() && !n.is_empty())
+                    .ok_or_else(|| at("footprint REF... | NAME".into()))?;
+                for r in refs {
+                    let mut hit = false;
+                    for sv in file.sheets.iter_mut() {
+                        let sh = &mut sv.sheet;
+                        for i in find(sh, r) {
+                            let k = sh.drawing.parts[i].symbol;
+                            if let Some(sym) = sh.symbols.get_mut(k) {
+                                sym.footprint = name.to_string();
+                                hit = true;
+                            }
+                        }
+                    }
+                    if !hit {
+                        return Err(at(format!("no part {r}")));
+                    }
+                    log.push(format!("{r}: footprint {name}"));
                 }
             }
             "delete" => {

@@ -11,7 +11,8 @@ is moved to the Recycle Bin.
   library has. `trace fpwizard <spec> <out>` writes IPC-7351B footprints
   (chips, gull wing, no-lead, BGA) from a text spec. `trace arrange
   <board> <plan> <out> [--from BOARD]` places parts from a plan: copy the
-  reference board's places (`from`), one part exactly (`put`), pack
+  reference board's places (`from`), one part exactly (`put`), shift a
+  placed block (`move`), pack
   sheets or designators into a rectangle with each IC beside its small
   parts (`pack`, both sides kept clear for through-hole parts, `down`
   fills from the top), and move parts whose pads touch a neighbour's to

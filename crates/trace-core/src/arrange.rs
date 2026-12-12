@@ -11,6 +11,8 @@
 //!   ones the patterns pick) the reference board has inside its outline
 //!   goes where it is there.
 //! - `put REF X Y ROT [bottom]`: one part's origin, angle and side.
+//! - `move DX DY | PATTERN...`: shift placed parts together (a block kept
+//!   as the reference laid it out).
 //! - `chain X0 Y0 X1 Y1 [gap=MM] [fan=N] | START PATTERN...`: the parts
 //!   in signal-path order from part START (an SMA), one row per step
 //!   along nets of at most N pads (8), series parts along the flow, shunt
@@ -881,6 +883,28 @@ pub fn run(
                 log.push(format!(
                     "unclash: {n} parts moved to the nearest free spot, {left} left touching"
                 ));
+            }
+            "move" => {
+                let [dx, dy] = args else {
+                    return Err(at("move DX DY | PATTERN..."));
+                };
+                let (dx, dy) = (num(dx)?, num(dy)?);
+                let mut n = 0;
+                for i in 0..board.components.len() {
+                    if !placed[i] || !picked(&pats, &board.components[i]) {
+                        continue;
+                    }
+                    if let Some(from) = Placement::of(board, i) {
+                        let to = Placement {
+                            x: Length::from_mm(from.x.mm() + dx),
+                            y: Length::from_mm(from.y.mm() + dy),
+                            ..from
+                        };
+                        place::place(board, i, from, to);
+                        n += 1;
+                    }
+                }
+                log.push(format!("moved {n} parts by {dx}, {dy} mm"));
             }
             "put" => {
                 let [r, x, y, rot, more @ ..] = args else {

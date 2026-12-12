@@ -515,5 +515,16 @@ back) at 661k unknowns dips at 2.4722 GHz -18.5 dB, Zin about 46 - j11
 (HFSS 48.4 - j3.9). The capacitive offset is in the patch itself (the
 inset's 1 mm slots, the open edges' fringing), not in the port.
 
+SDR card step 8 (2026-12-12, new board and first placement, no routing):
+`trace newboard`, `trace fpwizard`, `trace arrange` (`arrange.rs`, plan
+commands outline/from/put/pack/unclash) and schedit `footprint`. The
+Altium SDR board's RF area was never laid out (C311/L311 and others
+stacked on one spot, 45 deg), so the plan copies everything else from it,
+turns U101 to 0 deg (RF up, JESD toward the FPGA), puts the 12 RF SMAs on
+the top edge and packs each channel's chain under its SMA. Result in
+sdr-card-final trace/placement.plan, pictures/placement-v2.png,
+trace-notes/05-placement.md. Missing land patterns: 4400BL15A0100E
+baluns, MABA-007159, CVHD-950 (vendor sites blocked here).
+
 Hadi's PC (3-4 GB free) limits solves to about 250k unknowns: small or
 high-frequency antennas here, large ones through the HFSS export.

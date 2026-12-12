@@ -7,18 +7,26 @@
 //!
 //! A plan, one command a line (`#` starts a comment; mm, board frame):
 //! - `outline W H`: a W x H rectangle from the origin.
-//! - `from` (the CLI passes the board): every part the reference board has
-//!   inside its outline goes where it is there.
-//! - `pack X0 Y0 X1 Y1 [bottom] [gap=MM] | PATTERN...`: the parts not yet
-//!   placed whose sheet or designator matches a pattern (`*` at the end
-//!   for a prefix; `*` alone for all) packed in that rectangle.
+//! - `from [| PATTERN...]` (the CLI passes the board): every part (or the
+//!   ones the patterns pick) the reference board has inside its outline
+//!   goes where it is there.
+//! - `put REF X Y ROT [bottom]`: one part's origin, angle and side.
+//! - `unclash [gap=MM] [| PATTERN...]`: placed parts whose pads touch
+//!   another part's (the one with fewer pads) move to the nearest free
+//!   spot on their side, up to 15 mm away (footprints bigger than the
+//!   reference's).
+//! - `pack X0 Y0 X1 Y1 [bottom] [down] [gap=MM] | PATTERN...`: the parts not yet
+//!   placed whose sheet or designator matches a pattern (`*` and `?`
+//!   wildcards; `-PATTERN` leaves parts out) packed in that rectangle,
+//!   from its low-y row up, or from its top row with `down`.
 
 use crate::place::{self, Placement};
 use crate::{Board, LayerRef, Length, Point, Side};
 use std::collections::HashMap;
 
 /// A part's extent on the board, mm: [x0, y0, x1, y1] round its pads and
-/// silk.
+/// its courtyard (the IPC wizard's mechanical layer 15), not its silk,
+/// whose designator text would space small parts far apart.
 pub fn extent(board: &Board, i: usize) -> Option<[f64; 4]> {
     let me = Some(i as u32);
     let g = &board.geometry;
@@ -34,7 +42,7 @@ pub fn extent(board: &Board, i: usize) -> Option<[f64; 4]> {
         let r = p.rotation_deg.rem_euclid(180.0);
         let (hx, hy) = if (r - 90.0).abs() < 1.0 {
             (sy, sx)
-        } else if r < 1.0 || r > 179.0 {
+        } else if !(1.0..=179.0).contains(&r) {
             (sx, sy)
         } else {
             let h = sx.hypot(sy);
@@ -46,7 +54,7 @@ pub fn extent(board: &Board, i: usize) -> Option<[f64; 4]> {
         add(p.at.x.mm() + hx, p.at.y.mm() + hy);
     }
     for t in g.tracks.iter().filter(|t| t.component == me) {
-        if matches!(t.layer, LayerRef::TopSilk | LayerRef::BottomSilk) {
+        if matches!(t.layer, LayerRef::Mechanical(15)) {
             add(t.start.x.mm(), t.start.y.mm());
             add(t.end.x.mm(), t.end.y.mm());
         }
@@ -117,7 +125,7 @@ fn put(board: &mut Board, i: usize, x: f64, y: f64, side: Side) {
 
 /// Copies the placement of every part `src` has inside its outline (same
 /// designator); returns how many moved.
-pub fn copy_from(board: &mut Board, src: &Board, placed: &mut [bool]) -> usize {
+pub fn copy_from(board: &mut Board, src: &Board, placed: &mut [bool], pats: &[&str]) -> usize {
     let Some(ob) = outline_box(src) else {
         return 0;
     };
@@ -128,13 +136,17 @@ pub fn copy_from(board: &mut Board, src: &Board, placed: &mut [bool]) -> usize {
         .map(|(i, c)| (c.designator.as_str(), i))
         .collect();
     let mut n = 0;
+    #[allow(clippy::needless_range_loop)] // `board` is changed in the loop
     for i in 0..board.components.len() {
+        if !picked(pats, &board.components[i]) {
+            continue;
+        }
         let Some(&j) = by.get(board.components[i].designator.as_str()) else {
             continue;
         };
         let s = &src.components[j];
         let (x, y) = (s.x.mm(), s.y.mm());
-        if x < ob[0] || x > ob[2] || y < ob[1] || y > ob[3] {
+        if !(ob[0]..=ob[2]).contains(&x) || !(ob[1]..=ob[3]).contains(&y) {
             continue;
         }
         let Some(from) = Placement::of(board, i) else {
@@ -151,6 +163,142 @@ pub fn copy_from(board: &mut Board, src: &Board, placed: &mut [bool]) -> usize {
         n += 1;
     }
     n
+}
+
+/// Pad rectangles per part, mm, with each part's copper layers.
+fn pad_boxes(board: &Board) -> Vec<Vec<([f64; 4], Option<u8>)>> {
+    let mut v = vec![Vec::new(); board.components.len()];
+    for p in &board.geometry.pads {
+        let Some(c) = p.component else { continue };
+        let (mut hx, mut hy) = (p.size_x.mm() / 2.0, p.size_y.mm() / 2.0);
+        let r = p.rotation_deg.rem_euclid(180.0);
+        if (r - 90.0).abs() < 1.0 {
+            (hx, hy) = (hy, hx);
+        } else if r > 1.0 && r < 179.0 {
+            let h = hx.hypot(hy);
+            (hx, hy) = (h, h);
+        }
+        let (x, y) = (p.at.x.mm(), p.at.y.mm());
+        let layer = match p.layer {
+            LayerRef::Copper(n) if p.hole.0 == 0 => Some(n),
+            _ => None,
+        };
+        v[c as usize].push(([x - hx, y - hy, x + hx, y + hy], layer));
+    }
+    v
+}
+
+/// Moves the placed parts `pats` pick whose pads touch another placed
+/// part's pads (the one with fewer pads) to the nearest free spot on
+/// their side, `gap` mm clear; returns (moved, left where they were).
+pub fn unclash(board: &mut Board, placed: &mut [bool], pats: &[&str], gap: f64) -> (usize, usize) {
+    let boxes = pad_boxes(board);
+    let ext: Vec<Option<[f64; 4]>> = (0..boxes.len())
+        .map(|i| {
+            boxes[i].iter().map(|b| b.0).reduce(|a, b| {
+                [
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    a[2].max(b[2]),
+                    a[3].max(b[3]),
+                ]
+            })
+        })
+        .collect();
+    let hit = |a: [f64; 4], b: [f64; 4]| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+    let mut order: Vec<usize> = (0..boxes.len())
+        .filter(|&i| placed[i] && ext[i].is_some())
+        .collect();
+    order.sort_by(|a, b| ext[*a].unwrap()[0].total_cmp(&ext[*b].unwrap()[0]));
+    let mut off = Vec::new();
+    for (k, &i) in order.iter().enumerate() {
+        let ei = ext[i].unwrap();
+        for &j in &order[k + 1..] {
+            let ej = ext[j].unwrap();
+            if ej[0] >= ei[2] {
+                break;
+            }
+            if !hit(ei, ej) {
+                continue;
+            }
+            let touch = boxes[i].iter().any(|(a, la)| {
+                boxes[j]
+                    .iter()
+                    .any(|(b, lb)| (la.is_none() || lb.is_none() || la == lb) && hit(*a, *b))
+            });
+            if touch {
+                let (small, big) = if boxes[i].len() <= boxes[j].len() {
+                    (i, j)
+                } else {
+                    (j, i)
+                };
+                let take = if picked(pats, &board.components[small]) {
+                    small
+                } else {
+                    big
+                };
+                if picked(pats, &board.components[take]) {
+                    off.push(take);
+                }
+            }
+        }
+    }
+    off.sort_unstable();
+    off.dedup();
+    let Some(ob) = outline_box(board) else {
+        return (0, off.len());
+    };
+    let cell = 0.1;
+    let thru = through(board);
+    let mut moved = 0;
+    for side in [Side::Top, Side::Bottom] {
+        let mine: Vec<usize> = off
+            .iter()
+            .copied()
+            .filter(|&i| board.components[i].side == side)
+            .collect();
+        if mine.is_empty() {
+            continue;
+        }
+        let mut grid = Grid::new(ob, cell);
+        let both = mine.iter().any(|&i| thru[i]);
+        for i in 0..board.components.len() {
+            if placed[i]
+                && !mine.contains(&i)
+                && (board.components[i].side == side || thru[i] || both)
+            {
+                if let Some(e) = extent(board, i) {
+                    grid.mark([e[0] - gap, e[1] - gap, e[2] + gap, e[3] + gap]);
+                }
+            }
+        }
+        for i in mine {
+            let Some(e) = extent(board, i) else { continue };
+            let (w, h) = (
+                ((e[2] - e[0] + gap) / cell).ceil() as usize,
+                ((e[3] - e[1] + gap) / cell).ceil() as usize,
+            );
+            let want = (
+                ((e[0] - ob[0]) / cell) as i64,
+                ((e[1] - ob[1]) / cell) as i64,
+            );
+            match grid.nearest(w, h, want, 150) {
+                Some((cx, cy)) => {
+                    let (x, y) = (
+                        ob[0] + cx as f64 * cell + gap / 2.0,
+                        ob[1] + cy as f64 * cell + gap / 2.0,
+                    );
+                    put(board, i, x, y, side);
+                    moved += 1;
+                }
+                None => continue,
+            }
+            if let Some(e) = extent(board, i) {
+                grid.mark([e[0] - gap, e[1] - gap, e[2] + gap, e[3] + gap]);
+            }
+        }
+    }
+    (moved, off.len() - moved)
 }
 
 /// Free space on one side of a rectangle, in cells.
@@ -191,8 +339,44 @@ impl Grid {
         }
     }
 
-    /// The first free w x h cell block, row by row.
-    fn find(&self, w: usize, h: usize) -> Option<(usize, usize)> {
+    /// The free w x h cell block nearest `want` (its corner), within
+    /// `reach` cells; rings outward.
+    fn nearest(&self, w: usize, h: usize, want: (i64, i64), reach: i64) -> Option<(usize, usize)> {
+        let free = |x: i64, y: i64| {
+            if x < 0 || y < 0 || x as usize + w > self.nx || y as usize + h > self.ny {
+                return false;
+            }
+            let (x, y) = (x as usize, y as usize);
+            (y..y + h).all(|r| {
+                self.used[r * self.nx + x..r * self.nx + x + w]
+                    .iter()
+                    .all(|u| !u)
+            })
+        };
+        for d in 0..=reach {
+            let mut best: Option<(i64, (i64, i64))> = None;
+            for dy in -d..=d {
+                for dx in [-d, d] {
+                    for (x, y) in [(want.0 + dx, want.1 + dy), (want.0 + dy, want.1 + dx)] {
+                        if free(x, y) {
+                            let r = (x - want.0).pow(2) + (y - want.1).pow(2);
+                            if best.is_none_or(|b| r < b.0) {
+                                best = Some((r, (x, y)));
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some((_, (x, y))) = best {
+                return Some((x as usize, y as usize));
+            }
+        }
+        None
+    }
+
+    /// The first free w x h cell block, row by row (from the top row when
+    /// `down`).
+    fn find(&self, w: usize, h: usize, down: bool) -> Option<(usize, usize)> {
         if w > self.nx || h > self.ny || w == 0 || h == 0 {
             return None;
         }
@@ -207,7 +391,12 @@ impl Grid {
             }
         }
         let at = |x: usize, y: usize| s[y * (nx + 1) + x];
-        for y in 0..=ny - h {
+        let rows: Box<dyn Iterator<Item = usize>> = if down {
+            Box::new((0..=ny - h).rev())
+        } else {
+            Box::new(0..=ny - h)
+        };
+        for y in rows {
             for x in 0..=nx - w {
                 let n = at(x + w, y + h) + at(x, y) - at(x + w, y) - at(x, y + h);
                 if n == 0 {
@@ -274,16 +463,19 @@ pub fn pack(
     r: [f64; 4],
     side: Side,
     gap: f64,
+    down: bool,
     placed: &mut [bool],
 ) -> Vec<usize> {
     let cell = 0.25;
     let mut grid = Grid::new(r, cell);
     let thru = through(board);
+    // Through-hole parts to pack need both sides free.
+    let both = parts.iter().any(|&i| thru[i]);
     for i in 0..board.components.len() {
         if !placed[i] || parts.contains(&i) {
             continue;
         }
-        if board.components[i].side == side || thru[i] {
+        if board.components[i].side == side || thru[i] || both {
             if let Some(e) = extent(board, i) {
                 grid.mark([e[0] - gap, e[1] - gap, e[2] + gap, e[3] + gap]);
             }
@@ -293,7 +485,9 @@ pub fn pack(
     let mut groups = clusters(board, parts);
     // Each cluster laid out on its own: the IC, then its parts in rows
     // under it.
-    let mut laid: Vec<(f64, f64, Vec<(usize, f64, f64)>)> = Vec::new();
+    // Each cluster: width, height and its parts' offsets.
+    type Laid = (f64, f64, Vec<(usize, f64, f64)>);
+    let mut laid: Vec<Laid> = Vec::new();
     for g in groups.drain(..) {
         let size = |i: usize| {
             extent(board, i)
@@ -302,7 +496,7 @@ pub fn pack(
         };
         let (aw, ah) = size(g[0]);
         let area: f64 = g.iter().map(|&i| size(i).0 * size(i).1).sum();
-        let width = aw.max(area.sqrt() * 1.1).max(6.0);
+        let width = aw.max((area.sqrt() * 1.1).max(6.0).min(r[2] - r[0] - gap));
         let mut at = Vec::new();
         let (mut x, mut y, mut row) = (0.0, 0.0, 0.0f64);
         let mut wmax: f64 = 0.0;
@@ -333,7 +527,7 @@ pub fn pack(
     laid.sort_by(|a, b| (b.0 * b.1).total_cmp(&(a.0 * a.1)));
     for (w, h, at) in laid {
         let (cw, ch) = ((w / cell).ceil() as usize, (h / cell).ceil() as usize);
-        let Some((cx, cy)) = grid.find(cw.max(1), ch.max(1)) else {
+        let Some((cx, cy)) = grid.find(cw.max(1), ch.max(1), down) else {
             left.extend(at.iter().map(|a| a.0));
             continue;
         };
@@ -357,11 +551,31 @@ fn small_part(board: &Board, i: usize) -> bool {
         <= 3
 }
 
+/// Glob match, case-insensitive: `*` any run, `?` one character.
 fn matches(pat: &str, s: &str) -> bool {
-    match pat.strip_suffix('*') {
-        Some(p) => s.to_ascii_lowercase().starts_with(&p.to_ascii_lowercase()),
-        None => s.eq_ignore_ascii_case(pat),
+    fn go(p: &[u8], s: &[u8]) -> bool {
+        match p.split_first() {
+            None => s.is_empty(),
+            Some((b'*', rest)) => (0..=s.len()).any(|k| go(rest, &s[k..])),
+            Some((&c, rest)) => s.split_first().is_some_and(|(&d, tail)| {
+                (c == b'?' || c.eq_ignore_ascii_case(&d)) && go(rest, tail)
+            }),
+        }
     }
+    go(pat.as_bytes(), s.as_bytes())
+}
+
+/// Whether part `c` is picked by `pats`: any pattern naming its designator
+/// or sheet (with or without `.SchDoc`), and no `-PATTERN` doing so.
+fn picked(pats: &[&str], c: &crate::Component) -> bool {
+    let hit = |p: &str| {
+        matches(p, &c.designator)
+            || c.sheet
+                .as_deref()
+                .is_some_and(|s| matches(p, s) || matches(p, s.trim_end_matches(".SchDoc")))
+    };
+    let (out, inn): (Vec<&str>, Vec<&str>) = pats.iter().partition(|p| p.starts_with('-'));
+    !out.iter().any(|p| hit(&p[1..])) && (inn.is_empty() || inn.iter().any(|p| hit(p)))
 }
 
 /// Runs a plan (see the module notes); `reference` is the board `from`
@@ -407,18 +621,57 @@ pub fn run(
                 if board.geometry.outline.is_empty() {
                     board.geometry.outline = src.geometry.outline.clone();
                 }
-                let n = copy_from(board, src, &mut placed);
+                let n = copy_from(board, src, &mut placed, &pats);
                 log.push(format!("{n} parts where the reference has them"));
+            }
+            "unclash" => {
+                let gap = args
+                    .iter()
+                    .find_map(|a| a.strip_prefix("gap="))
+                    .map(num)
+                    .transpose()?
+                    .unwrap_or(0.15);
+                let (n, left) = unclash(board, &mut placed, &pats, gap);
+                log.push(format!(
+                    "unclash: {n} parts moved to the nearest free spot, {left} left touching"
+                ));
+            }
+            "put" => {
+                let [r, x, y, rot, more @ ..] = args else {
+                    return Err(at("put REF X Y ROT [bottom]"));
+                };
+                let i = board
+                    .components
+                    .iter()
+                    .position(|c| c.designator.eq_ignore_ascii_case(r))
+                    .ok_or_else(|| at(&format!("no part {r}")))?;
+                let side = if more.iter().any(|m| m.eq_ignore_ascii_case("bottom")) {
+                    Side::Bottom
+                } else {
+                    Side::Top
+                };
+                let from = Placement::of(board, i).ok_or_else(|| at("no placement"))?;
+                let to = Placement {
+                    x: Length::from_mm(num(x)?),
+                    y: Length::from_mm(num(y)?),
+                    rotation_deg: num(rot)?,
+                    side,
+                };
+                place::place(board, i, from, to);
+                placed[i] = true;
             }
             "pack" => {
                 if args.len() < 4 {
-                    return Err(at("pack X0 Y0 X1 Y1 [bottom] [gap=MM] | PATTERN..."));
+                    return Err(at("pack X0 Y0 X1 Y1 [bottom] [down] [gap=MM] | PATTERN..."));
                 }
                 let r = [num(args[0])?, num(args[1])?, num(args[2])?, num(args[3])?];
                 let mut side = Side::Top;
                 let mut gap = 0.3;
+                let mut down = false;
                 for a in &args[4..] {
-                    if a.eq_ignore_ascii_case("bottom") {
+                    if a.eq_ignore_ascii_case("down") {
+                        down = true;
+                    } else if a.eq_ignore_ascii_case("bottom") {
                         side = Side::Bottom;
                     } else if let Some(v) = a.strip_prefix("gap=") {
                         gap = num(v)?;
@@ -428,18 +681,9 @@ pub fn run(
                 }
                 let parts: Vec<usize> = (0..board.components.len())
                     .filter(|&i| !placed[i])
-                    .filter(|&i| {
-                        let c = &board.components[i];
-                        pats.iter().any(|p| {
-                            *p == "*"
-                                || matches(p, &c.designator)
-                                || c.sheet.as_deref().is_some_and(|s| {
-                                    matches(p, s) || matches(p, s.trim_end_matches(".SchDoc"))
-                                })
-                        })
-                    })
+                    .filter(|&i| picked(&pats, &board.components[i]))
                     .collect();
-                let left = pack(board, &parts, r, side, gap, &mut placed);
+                let left = pack(board, &parts, r, side, gap, down, &mut placed);
                 log.push(format!(
                     "pack {}: {} parts, {} did not fit{}",
                     pats.join(" "),
@@ -477,7 +721,16 @@ mod tests {
     fn grid_finds_free_block() {
         let mut g = Grid::new([0.0, 0.0, 10.0, 10.0], 1.0);
         g.mark([0.0, 0.0, 4.5, 9.5]);
-        assert_eq!(g.find(3, 3), Some((5, 0)));
-        assert_eq!(g.find(6, 1), None);
+        assert_eq!(g.find(3, 3, false), Some((5, 0)));
+        assert_eq!(g.find(3, 3, true), Some((5, 7)));
+        assert_eq!(g.find(6, 1, false), None);
+    }
+
+    #[test]
+    fn globs() {
+        assert!(matches("C30?", "c301"));
+        assert!(!matches("C30?", "C3001"));
+        assert!(matches("rx_rf*", "rx_rf.SchDoc"));
+        assert!(matches("*", "anything"));
     }
 }

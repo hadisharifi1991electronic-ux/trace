@@ -5,6 +5,19 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **New board from the sheets and a first placement** (CLI).
+  `trace newboard <sheets> <out> --lib ...` builds a board from the sheets
+  (Update PCB on an empty board, with `--stackup`), listing the parts no
+  library has. `trace fpwizard <spec> <out>` writes IPC-7351B footprints
+  (chips, gull wing, no-lead, BGA) from a text spec. `trace arrange
+  <board> <plan> <out> [--from BOARD]` places parts from a plan: copy the
+  reference board's places (`from`), one part exactly (`put`), pack
+  sheets or designators into a rectangle with each IC beside its small
+  parts (`pack`, both sides kept clear for through-hole parts, `down`
+  fills from the top), and move parts whose pads touch a neighbour's to
+  the nearest free spot (`unclash`).
+- `trace schedit`: `footprint REF... | NAME` sets parts' footprints.
+
 - DRC: stacked copies of a track or via no longer list the same violation
   again (an imported board listed one short up to eight times).
 

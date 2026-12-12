@@ -34,7 +34,7 @@ USAGE:
                                                 (farfield=, pml=, hfss=, openems=...); with farfield=, array=NXxNY
                                                 [dx= dy= mm] [steer=THETA:PHI] [taper=uniform|cos|cos2] gives the
                                                 pattern of a planar array of the element
-    trace fem <waveguide|microstrip|stripline|cpw|cpwg|crossover> [key=value ...] [-o out.s2p]
+    trace fem <waveguide|microstrip|stripline|cpw|cpwg|crossover|sma_top> [key=value ...] [-o out.s2p]
                                                 3D FEM (HFSS-style): adaptive tetrahedral mesh to dS, wave ports,
                                                 S-parameter sweep. Keys: w h len (mil), er tand, a b (mm, waveguide;
                                                 len in mm too), g (cpw/cpwg gap, mil), s (pair spacing, mil: odd mode,
@@ -1996,6 +1996,30 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
                     return Err(format!(
                         "crossover: unknown key {k} (keys: {})",
                         trace_core::crossover::Crossover::KEYS.join(", ")
+                    ));
+                }
+            }
+            c.model()?
+        }
+        "sma_top" => {
+            // A top-mount edge SMA launch onto CPWG (SV 2921-61493 by
+            // default); keys trace_core::launch::SmaTop::KEYS (w g h in
+            // mil, the rest mm).
+            const GENERIC: [&str; 26] = [
+                "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
+                "refine", "openems", "farfield", "ff_step", "ff_ref", "ff_kind", "ff_f", "ff_html",
+                "ff_svg", "pml", "shrink", "array", "dx", "dy", "steer", "taper",
+            ];
+            let mut c = trace_core::launch::SmaTop::default();
+            for (k, v) in &kv {
+                if GENERIC.contains(k) {
+                    continue;
+                }
+                let x: f64 = v.parse().map_err(|_| format!("{k}: not a number"))?;
+                if !c.set(k, x) {
+                    return Err(format!(
+                        "sma_top: unknown key {k} (keys: {})",
+                        trace_core::launch::SmaTop::KEYS.join(", ")
                     ));
                 }
             }

@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- `trace fem sma_top`: a top-mount edge SMA launch onto CPWG (body on the top, flange at the board edge, arms, posts, thin pin on the line; SV Microwave 2921-61493 dimensions by default, keys to change them).
+
 - **New board from the sheets and a first placement** (CLI).
   `trace newboard <sheets> <out> --lib ...` builds a board from the sheets
   (Update PCB on an empty board, with `--stackup`), listing the parts no

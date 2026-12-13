@@ -5,6 +5,9 @@
 //!   often show it).
 //! - `value REF TEXT`: set a part's value.
 //! - `footprint REF... | NAME`: set parts' footprints (their PCB model).
+//! - `symbol REF... | LIKE`: draw parts with part LIKE's symbol (a
+//!   capacitor drawn as an inductor redrawn as a capacitor), turned and
+//!   moved so each pin keeps its place: wires and nets stay.
 //! - `delete REF...`: take parts off their sheets, with the wires, labels
 //!   and power ports that only they used.
 //! - `copy SHEET DX DY OLD=NEW... [nets OLD=NEW...]`: copy parts (with
@@ -112,6 +115,135 @@ fn with_own_nets(s: &Sheet, parts: &HashSet<usize>) -> SchSel {
     sel
 }
 
+/// A part's drawing to copy onto others (`symbol REF... | LIKE`).
+struct Template {
+    shapes: Vec<crate::schematic::SchShape>,
+    /// (number, connection end, body end).
+    pins: Vec<(String, crate::schematic::Pt, crate::schematic::Pt)>,
+    min: crate::schematic::Pt,
+    max: crate::schematic::Pt,
+    library_ref: String,
+}
+
+fn template(file: &SchFile, des: &str) -> Option<Template> {
+    for sv in &file.sheets {
+        let s = &sv.sheet;
+        if let Some(&i) = find(s, des).first() {
+            let d = &s.drawing;
+            let part = &d.parts[i];
+            return Some(Template {
+                shapes: d
+                    .shapes
+                    .iter()
+                    .filter(|sh| sh.part == Some(i as u32))
+                    .cloned()
+                    .collect(),
+                pins: d
+                    .pins
+                    .iter()
+                    .filter(|p| p.part == i as u32)
+                    .map(|p| (p.number.clone(), p.at, p.base))
+                    .collect(),
+                min: part.min,
+                max: part.max,
+                library_ref: s
+                    .symbols
+                    .get(part.symbol)
+                    .map(|y| y.library_ref.clone())
+                    .unwrap_or_default(),
+            });
+        }
+    }
+    None
+}
+
+/// Redraws part `i` with the template's body and pins, turned and moved
+/// so each pin's connection end lands on the part's own pin of the same
+/// number: wires and nets stay as they are. Its texts stay.
+fn restyle(s: &mut Sheet, i: usize, t: &Template) -> Result<(), String> {
+    use crate::schematic::{Pt, SchGeom};
+    let d = &mut s.drawing;
+    let own: Vec<(String, Pt)> = d
+        .pins
+        .iter()
+        .filter(|p| p.part == i as u32)
+        .map(|p| (p.number.clone(), p.at))
+        .collect();
+    let mut nums: Vec<&str> = own.iter().map(|p| p.0.as_str()).collect();
+    let mut tnums: Vec<&str> = t.pins.iter().map(|p| p.0.as_str()).collect();
+    nums.sort_unstable();
+    tnums.sort_unstable();
+    if nums != tnums || own.len() < 2 {
+        return Err(format!(
+            "pins {nums:?} differ from the template's {tnums:?}"
+        ));
+    }
+    let tat = |n: &str| t.pins.iter().find(|p| p.0 == n).map(|p| p.1).unwrap();
+    let (a0, b0) = (tat(&own[0].0), own[0].1);
+    let (a1, b1) = (tat(&own[1].0), own[1].1);
+    let ang = |v: Pt| v[1].atan2(v[0]);
+    let turn = ang([b1[0] - b0[0], b1[1] - b0[1]]) - ang([a1[0] - a0[0], a1[1] - a0[1]]);
+    let q = ((turn / std::f64::consts::FRAC_PI_2).round() as i64).rem_euclid(4);
+    let (c, sn) = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)][q as usize];
+    let map = |p: Pt| -> Pt {
+        let (x, y) = (p[0] - a0[0], p[1] - a0[1]);
+        [b0[0] + c * x - sn * y, b0[1] + sn * x + c * y]
+    };
+    // Every pin must land on its own place (same spacing, no mirror).
+    for (n, at) in &own {
+        let m = map(tat(n));
+        if (m[0] - at[0]).hypot(m[1] - at[1]) > 0.5 {
+            return Err(format!(
+                "pin {n} would move: the template's pins are spaced or turned differently"
+            ));
+        }
+    }
+    d.shapes.retain(|sh| sh.part != Some(i as u32));
+    for sh in &t.shapes {
+        let mut sh = sh.clone();
+        sh.part = Some(i as u32);
+        sh.geom = match sh.geom {
+            SchGeom::Line(v) => SchGeom::Line(v.into_iter().map(map).collect()),
+            SchGeom::Poly(v) => SchGeom::Poly(v.into_iter().map(map).collect()),
+            SchGeom::Rect { min, max, r } => {
+                let (lo, hi) = (map(min), map(max));
+                SchGeom::Rect {
+                    min: [lo[0].min(hi[0]), lo[1].min(hi[1])],
+                    max: [lo[0].max(hi[0]), lo[1].max(hi[1])],
+                    r: if q % 2 == 1 { [r[1], r[0]] } else { r },
+                }
+            }
+            SchGeom::Arc {
+                c: ac,
+                r,
+                start,
+                end,
+            } => {
+                let deg = 90.0 * q as f64;
+                SchGeom::Arc {
+                    c: map(ac),
+                    r: if q % 2 == 1 { [r[1], r[0]] } else { r },
+                    start: start + deg,
+                    end: end + deg,
+                }
+            }
+        };
+        d.shapes.push(sh);
+    }
+    let tbase = |n: &str| t.pins.iter().find(|p| p.0 == n).map(|p| p.2).unwrap();
+    for p in d.pins.iter_mut().filter(|p| p.part == i as u32) {
+        p.base = map(tbase(&p.number));
+    }
+    let (p, q2) = (map(t.min), map(t.max));
+    let part = &mut d.parts[i];
+    part.min = [p[0].min(q2[0]), p[1].min(q2[1])];
+    part.max = [p[0].max(q2[0]), p[1].max(q2[1])];
+    if let Some(y) = s.symbols.get_mut(s.drawing.parts[i].symbol) {
+        y.library_ref = t.library_ref.clone();
+    }
+    Ok(())
+}
+
 /// `name` renamed by the first rule that fits (`A*=B*` for a prefix).
 fn renamed(rules: &[(String, String)], name: &str) -> Option<String> {
     rules
@@ -178,6 +310,27 @@ pub fn run(file: &mut SchFile, script: &str) -> Result<Vec<String>, String> {
                         return Err(at(format!("no part {r}")));
                     }
                     log.push(format!("{r}: footprint {name}"));
+                }
+            }
+            "symbol" => {
+                let (refs, like) = line[cmd.len()..]
+                    .split_once('|')
+                    .map(|(r, n)| (r.split_whitespace().collect::<Vec<_>>(), n.trim()))
+                    .filter(|(r, n)| !r.is_empty() && !n.is_empty())
+                    .ok_or_else(|| at("symbol REF... | LIKE".into()))?;
+                let tpl = template(file, like).ok_or_else(|| at(format!("no part {like}")))?;
+                for r in refs {
+                    let mut hit = false;
+                    for sv in file.sheets.iter_mut() {
+                        for i in find(&sv.sheet, r) {
+                            restyle(&mut sv.sheet, i, &tpl).map_err(|e| at(format!("{r}: {e}")))?;
+                            hit = true;
+                        }
+                    }
+                    if !hit {
+                        return Err(at(format!("no part {r}")));
+                    }
+                    log.push(format!("{r}: drawn as {like}"));
                 }
             }
             "delete" => {

@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- `trace schedit` `symbol REF... | LIKE`: draws parts with another part's symbol (a capacitor drawn as an inductor), turned and moved so every pin keeps its place; wires and nets stay.
+- 3D FEM: coax (TEM) ports take their metal from the faceted mesh. The port's 2D mode had field along the tube's faceted wall, where the 3D field is zero, and lost about 9% of the power at the port (a uniform coax read |S11|²+|S21|² 0.87-0.91; now 1.000).
 - `trace fem sma_top`: a top-mount edge SMA launch onto CPWG (body on the top, flange at the board edge, arms, posts, thin pin on the line; SV Microwave 2921-61493 dimensions by default, keys to change them).
 
 - **New board from the sheets and a first placement** (CLI).

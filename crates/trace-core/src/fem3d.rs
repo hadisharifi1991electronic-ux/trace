@@ -3055,6 +3055,7 @@ fn assemble_mesh(
             pt,
             &port_tris[pi],
             &eps,
+            &is_pec_tet,
             k0,
             tol,
             order,
@@ -3381,6 +3382,7 @@ fn port_2d(
     pt: &Port,
     tris: &[BFace],
     tri_eps: &[f64],
+    tri_pec: &[Option<u32>],
     signal: (u32, Option<u32>),
     tol: f64,
     sub_n: usize,
@@ -3446,6 +3448,29 @@ fn port_2d(
             // The rim follows the wall beside it: grounded on a PEC wall
             // (conductor_at above), free beside a radiation wall.
             None => {}
+        }
+    }
+    // Metal as the 3D mesh holds it: a face of a PEC tetrahedron is metal
+    // through and through (its sides and, at second order, their
+    // midpoints), as the 3D field is zero there. The shapes above are the
+    // true round ones; a round tube's faceted wall has its sides' midpoints
+    // inside the dielectric, so the 2D mode had field along sides the 3D
+    // field cannot have and the port took that part of the power as a
+    // loss (a uniform coax read |S21|² 0.87-0.91).
+    for (k, (_, par)) in ftris.iter().enumerate() {
+        if let Some(n) = tri_pec[*par] {
+            let v = if n == signal.0 {
+                vp
+            } else if Some(n) == signal.1 {
+                -vp
+            } else {
+                0.0
+            };
+            for &i in &elems[k] {
+                if fixed[i].is_none() {
+                    fixed[i] = Some(v);
+                }
+            }
         }
     }
     if std::env::var_os("TRACE_FEM_PORTDBG").is_some() {
@@ -3628,12 +3653,14 @@ fn port_mode(
     pt: &Port,
     tris: &[BFace],
     eps: &[c64],
+    tet_pec: &[Option<u32>],
     k0: f64,
     tol: f64,
     order: usize,
 ) -> Result<PortMesh, String> {
     let (u, w) = others(pt.axis);
     let tri_eps: Vec<f64> = tris.iter().map(|t| eps[t.tet].re).collect();
+    let tri_pec: Vec<Option<u32>> = tris.iter().map(|t| tet_pec[t.tet]).collect();
     // How far the mesh's own port Z0 is from the fine 2D solve's.
     let mut gap = 0.0;
     let (e, e0, info, norm) = match pt.mode {
@@ -3693,13 +3720,16 @@ fn port_mode(
             } else {
                 2
             };
-            let f = port_2d(model, mesh, pt, tris, &tri_eps, signal, tol, fine, 2)?;
+            let f = port_2d(
+                model, mesh, pt, tris, &tri_eps, &tri_pec, signal, tol, fine, 2,
+            )?;
             let shape = port_2d(
                 model,
                 mesh,
                 pt,
                 tris,
                 &tri_eps,
+                &tri_pec,
                 signal,
                 tol,
                 1,
@@ -3712,6 +3742,25 @@ fn port_mode(
             gap = (zs - zf).abs() / zf;
             let eeff = f.c / f.c0;
             if std::env::var_os("TRACE_FEM_PORTDBG").is_some() {
+                let mut hist: Vec<(i64, usize, f64)> = Vec::new();
+                for (ti, t) in tris.iter().enumerate() {
+                    let k = (tri_eps[ti] * 1000.0).round() as i64;
+                    let (_, a, _) = tri_geo(face_nodes(mesh, &t.f));
+                    match hist.iter_mut().find(|h| h.0 == k) {
+                        Some(h) => {
+                            h.1 += 1;
+                            h.2 += a;
+                        }
+                        None => hist.push((k, 1, a)),
+                    }
+                }
+                for h in &mut hist {
+                    h.2 *= 1e6;
+                }
+                eprintln!(
+                    "  port {} faces by er (x1000, faces, mm2): {hist:?}",
+                    pt.name
+                );
                 eprintln!(
                     "  port {}: fine Z0 {zf:.2} (eeff {eeff:.3}), on the mesh {zs:.2} (eeff {:.3})",
                     pt.name,
@@ -8030,6 +8079,177 @@ mod tests {
                 r.s[0][0].norm()
             );
         }
+    }
+
+    /// Debug: a small 50 ohm PTFE coax (the SMA pin, 0.305 mm) through a
+    /// metal block whose port faces are much larger than the coax. A
+    /// uniform lossless line: |S11|² + |S21|² should be 1 at any length.
+    #[test]
+    #[ignore]
+    fn debug_small_coax_big_face() {
+        let ri = std::env::var("RI")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(0.1525)
+            * 1e-3;
+        let er = 2.05;
+        let ro = std::env::var("RO")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .map(|v| v * 1e-3)
+            .unwrap_or(ri * (50.0 * f64::sqrt(er) / 59.96).exp());
+        let big = std::env::var("BIG").map(|v| v == "1").unwrap_or(true);
+        let (hx, hz) = if big {
+            (5.7e-3, 3.9e-3)
+        } else {
+            (ro + 0.3e-3, ro + 0.3e-3)
+        };
+        let dof: usize = std::env::var("DOF")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(150_000);
+        let ax: usize = std::env::var("AXIS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1);
+        // Box corner for the axis: across (u, v) are the other two axes in
+        // order.
+        let corner = |u: f64, v: f64, w: f64| -> [f64; 3] {
+            match ax {
+                0 => [w, u, v],
+                1 => [u, w, v],
+                _ => [u, v, w],
+            }
+        };
+        for len in [2.5e-3, 5.0e-3, 10.0e-3] {
+            let cyl = |r: f64, fill: Fill| Solid {
+                shape: Shape::Cyl {
+                    axis: ax,
+                    c: [0.0, 0.0],
+                    r,
+                    lo: 0.0,
+                    hi: len,
+                },
+                fill,
+            };
+            let port = |high: bool| Port {
+                name: if high { "P2" } else { "P1" }.into(),
+                axis: ax,
+                high,
+                lo: [-hx, -hz],
+                hi: [hx, hz],
+                mode: Mode::Tem { signal: 1 },
+                deembed: 0.0,
+                passive: false,
+            };
+            let m = Model {
+                lo: corner(-hx, -hz, 0.0),
+                hi: corner(hx, hz, len),
+                walls: [Wall::Pec; 6],
+                er: 1.0,
+                solids: vec![
+                    Solid {
+                        shape: Shape::Box {
+                            lo: corner(-hx, -hz, 0.0),
+                            hi: corner(hx, hz, len),
+                        },
+                        fill: Fill::Pec { net: 0 },
+                    },
+                    cyl(ro, Fill::Dielectric { er, tand: 0.0 }),
+                    cyl(ri, Fill::Pec { net: 1 }),
+                ],
+                sheets: Vec::new(),
+                ports: vec![port(false), port(true)],
+                copper: None,
+                lumped: Vec::new(),
+            };
+            let setup = Setup {
+                f_adapt: 2.0,
+                max_passes: 4,
+                max_unknowns: dof,
+                z_ref: None,
+                delta_s: 0.001,
+                ..Setup::default()
+            };
+            let r = solve(&m, &setup, |_| true).unwrap();
+            let p = r.passes.last().unwrap();
+            let s11 = r.s[0][0].norm_sqr();
+            let s21 = r.s[0][2].norm_sqr();
+            eprintln!(
+                "big {big} len {:.1} mm: {} passes, {} unknowns, Z0 {:.2}, eeff {:.3}, |S11|² {s11:.4}, |S21|² {s21:.4}, sum {:.4}",
+                len * 1e3,
+                r.passes.len(),
+                p.unknowns,
+                r.info[0][0].z0,
+                r.info[0][0].eeff,
+                s11 + s21
+            );
+        }
+    }
+
+    #[test]
+    fn faceted_coax_port_is_lossless() {
+        // The SMA pin's 50 ohm PTFE coax (0.305 mm pin) through a metal
+        // block: a uniform lossless line, so |S11|² + |S21|² = 1. The port's
+        // 2D mode once took its metal from the round shapes, not the faceted
+        // mesh, and lost 9% of the power at the port.
+        let (ri, er, len) = (0.1525e-3, 2.05, 3e-3);
+        let ro = ri * (50.0 * f64::sqrt(er) / 59.96).exp();
+        let h = ro + 0.3e-3;
+        let cyl = |r: f64, fill: Fill| Solid {
+            shape: Shape::Cyl {
+                axis: 1,
+                c: [0.0, 0.0],
+                r,
+                lo: 0.0,
+                hi: len,
+            },
+            fill,
+        };
+        let port = |high: bool| Port {
+            name: if high { "P2" } else { "P1" }.into(),
+            axis: 1,
+            high,
+            lo: [-h, -h],
+            hi: [h, h],
+            mode: Mode::Tem { signal: 1 },
+            deembed: 0.0,
+            passive: false,
+        };
+        let m = Model {
+            lo: [-h, 0.0, -h],
+            hi: [h, len, h],
+            walls: [Wall::Pec; 6],
+            er: 1.0,
+            solids: vec![
+                Solid {
+                    shape: Shape::Box {
+                        lo: [-h, 0.0, -h],
+                        hi: [h, len, h],
+                    },
+                    fill: Fill::Pec { net: 0 },
+                },
+                cyl(ro, Fill::Dielectric { er, tand: 0.0 }),
+                cyl(ri, Fill::Pec { net: 1 }),
+            ],
+            sheets: Vec::new(),
+            ports: vec![port(false), port(true)],
+            copper: None,
+            lumped: Vec::new(),
+        };
+        let setup = Setup {
+            f_adapt: 2.0,
+            max_passes: 2,
+            max_unknowns: 40_000,
+            z_ref: None,
+            ..Setup::default()
+        };
+        let r = solve(&m, &setup, |_| true).unwrap();
+        let sum = r.s[0][0].norm_sqr() + r.s[0][2].norm_sqr();
+        assert!((sum - 1.0).abs() < 0.01, "|S11|² + |S21|² = {sum:.4}");
+        assert!((r.info[0][0].eeff - er).abs() < 0.01);
+        let z = r.info[0][0].z0;
+        assert!((z - 50.0).abs() < 2.0, "Z0 {z:.2}");
     }
 
     #[test]

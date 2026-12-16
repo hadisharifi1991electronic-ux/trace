@@ -3,6 +3,10 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
+## Unreleased
+
+- `trace schedit` `unpin REF... | N,N...`: takes unused pins off parts (a 6-pin symbol for a 4-pin part) with their stubs, names, numbers and the lone wires, labels and No-ERC crosses on them; refuses a pin wired to another pin. `delete` now also takes the No-ERC crosses on a deleted part's pins.
+
 ## 0.123.0 (2026-12-16)
 
 - `trace schedit` `symbol REF... | LIKE`: draws parts with another part's symbol (a capacitor drawn as an inductor), turned and moved so every pin keeps its place; wires and nets stay.

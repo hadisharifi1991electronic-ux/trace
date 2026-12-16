@@ -8,6 +8,9 @@
 //! - `symbol REF... | LIKE`: draw parts with part LIKE's symbol (a
 //!   capacitor drawn as an inductor redrawn as a capacitor), turned and
 //!   moved so each pin keeps its place: wires and nets stay.
+//! - `unpin REF... | N,N...`: take unused pins off parts (a 6-pin
+//!   symbol for a 4-pin part), with the wires, labels and No-ERC crosses
+//!   on them; an error if one is wired to another pin.
 //! - `delete REF...`: take parts off their sheets, with the wires, labels
 //!   and power ports that only they used.
 //! - `copy SHEET DX DY OLD=NEW... [nets OLD=NEW...]`: copy parts (with
@@ -68,15 +71,21 @@ fn on_seg(p: crate::schematic::Pt, a: crate::schematic::Pt, b: crate::schematic:
 /// The parts, and the wires and tags drawn on their pins that reach no
 /// other part's pin (followed along the wires, not joined by name).
 fn with_own_nets(s: &Sheet, parts: &HashSet<usize>) -> SchSel {
+    let mut sel = islands(s, |q| parts.contains(&(q.part as usize))).0;
+    sel.parts = parts.iter().copied().collect();
+    finish(sel)
+}
+
+/// The wires, tags and No-ERC crosses on the pins `own` picks that reach
+/// no other pin, and the numbers of the picked pins that do reach one.
+fn islands(s: &Sheet, own: impl Fn(&crate::schematic::SchPin) -> bool) -> (SchSel, Vec<String>) {
     let d = &s.drawing;
     let touches = |w: &[crate::schematic::Pt], p: crate::schematic::Pt| {
         w.windows(2).any(|ab| on_seg(p, ab[0], ab[1])) || w.first() == Some(&p)
     };
-    let mut sel = SchSel {
-        parts: parts.iter().copied().collect(),
-        ..Default::default()
-    };
-    for pin in d.pins.iter().filter(|q| parts.contains(&(q.part as usize))) {
+    let mut sel = SchSel::default();
+    let mut reached = Vec::new();
+    for pin in d.pins.iter().filter(|q| own(q)) {
         // The island of wires from this pin.
         let mut pts = vec![pin.at];
         let mut wires: Vec<usize> = Vec::new();
@@ -93,11 +102,9 @@ fn with_own_nets(s: &Sheet, parts: &HashSet<usize>) -> SchSel {
         }
         let on =
             |p: crate::schematic::Pt| p == pin.at || wires.iter().any(|&i| touches(&d.wires[i], p));
-        let foreign = d
-            .pins
-            .iter()
-            .any(|q| !parts.contains(&(q.part as usize)) && on(q.at));
+        let foreign = d.pins.iter().any(|q| !own(q) && on(q.at));
         if foreign {
+            reached.push(pin.number.clone());
             continue;
         }
         for (t, tag) in d.tags.iter().enumerate() {
@@ -105,8 +112,17 @@ fn with_own_nets(s: &Sheet, parts: &HashSet<usize>) -> SchSel {
                 sel.tags.push(t);
             }
         }
+        for (k, &p) in d.no_erc.iter().enumerate() {
+            if on(p) {
+                sel.no_erc.push(k);
+            }
+        }
         sel.wires.extend(wires);
     }
+    (finish(sel), reached)
+}
+
+fn finish(mut sel: SchSel) -> SchSel {
     sel.parts.sort_unstable();
     sel.wires.sort_unstable();
     sel.wires.dedup();
@@ -244,6 +260,37 @@ fn restyle(s: &mut Sheet, i: usize, t: &Template) -> Result<(), String> {
     Ok(())
 }
 
+/// Takes part `i`'s drawn stubs, names and numbers of the pins numbered
+/// `nums` off the sheet: lines along a pin, and texts reading its number
+/// or name within 150 mil of it.
+fn unpin_graphics(d: &mut crate::schematic::Drawing, i: usize, nums: &[&str]) {
+    use crate::schematic::SchGeom;
+    let gone: Vec<_> = d
+        .pins
+        .iter()
+        .filter(|q| q.part == i as u32 && nums.contains(&q.number.as_str()))
+        .cloned()
+        .collect();
+    let along = |p: crate::schematic::Pt, q: &crate::schematic::SchPin| on_seg(p, q.at, q.base);
+    let near = |p: crate::schematic::Pt, q: &crate::schematic::SchPin| {
+        let (dx, dy) = (q.base[0] - q.at[0], q.base[1] - q.at[1]);
+        let l2 = (dx * dx + dy * dy).max(1e-9);
+        let t = (((p[0] - q.at[0]) * dx + (p[1] - q.at[1]) * dy) / l2).clamp(0.0, 1.0);
+        (q.at[0] + t * dx - p[0]).hypot(q.at[1] + t * dy - p[1]) < 150.0
+    };
+    d.shapes.retain(|sh| {
+        sh.part != Some(i as u32)
+            || !matches!(&sh.geom, SchGeom::Line(v)
+                if v.len() == 2 && gone.iter().any(|q| v.iter().all(|&p| along(p, q))))
+    });
+    d.texts.retain(|t| {
+        t.part != Some(i as u32)
+            || !gone
+                .iter()
+                .any(|q| (t.text == q.number || t.text == q.name) && near(t.at, q))
+    });
+}
+
 /// `name` renamed by the first rule that fits (`A*=B*` for a prefix).
 fn renamed(rules: &[(String, String)], name: &str) -> Option<String> {
     rules
@@ -331,6 +378,52 @@ pub fn run(file: &mut SchFile, script: &str) -> Result<Vec<String>, String> {
                         return Err(at(format!("no part {r}")));
                     }
                     log.push(format!("{r}: drawn as {like}"));
+                }
+            }
+            "unpin" => {
+                let (refs, nums) = line[cmd.len()..]
+                    .split_once('|')
+                    .map(|(r, n)| {
+                        (
+                            r.split_whitespace().collect::<Vec<_>>(),
+                            n.split([',', ' '])
+                                .filter(|t| !t.is_empty())
+                                .collect::<Vec<_>>(),
+                        )
+                    })
+                    .filter(|(r, n)| !r.is_empty() && !n.is_empty())
+                    .ok_or_else(|| at("unpin REF... | N,N...".into()))?;
+                for r in refs {
+                    let mut hit = false;
+                    for sv in file.sheets.iter_mut() {
+                        for i in find(&sv.sheet, r) {
+                            let pick = |q: &crate::schematic::SchPin| {
+                                q.part == i as u32 && nums.contains(&q.number.as_str())
+                            };
+                            let found = sv.sheet.drawing.pins.iter().filter(|q| pick(q)).count();
+                            if found == 0 {
+                                continue;
+                            }
+                            hit = true;
+                            let (sel, reached) = islands(&sv.sheet, pick);
+                            if !reached.is_empty() {
+                                return Err(at(format!(
+                                    "{r}: pin {} is wired to another pin",
+                                    reached.join(",")
+                                )));
+                            }
+                            let (w, t) = (sel.wires.len(), sel.tags.len() + sel.no_erc.len());
+                            sv.sheet.drawing.delete_sel(&sel);
+                            unpin_graphics(&mut sv.sheet.drawing, i, &nums);
+                            sv.sheet.drawing.pins.retain(|q| !pick(q));
+                            log.push(format!(
+                                "{r}: {found} pins off ({w} wires, {t} labels and crosses)"
+                            ));
+                        }
+                    }
+                    if !hit {
+                        return Err(at(format!("{r}: no such part or pins")));
+                    }
                 }
             }
             "delete" => {
@@ -716,5 +809,98 @@ mod tests {
         assert_eq!(renamed(&r, "1P0V_IN").as_deref(), Some("1P0V_JESD_IN"));
         assert_eq!(renamed(&r, "1P0V_EN").as_deref(), Some("1P0VJ_EN"));
         assert_eq!(renamed(&r, "GND"), None);
+    }
+
+    #[test]
+    fn unpin_takes_lone_pins_and_their_labels() {
+        use crate::schematic::*;
+        let pin = |part: u32, n: &str, at: Pt, base: Pt| SchPin {
+            at,
+            base,
+            part,
+            name: format!("P{n}"),
+            number: n.into(),
+            ..Default::default()
+        };
+        let text = |s: &str, at: Pt| SchText {
+            at,
+            text: s.into(),
+            size: 50.0,
+            color: [0; 3],
+            rot: 0,
+            just: 0,
+            bold: false,
+            italic: false,
+            wrap: None,
+            part: Some(0),
+        };
+        let mut d = Drawing {
+            parts: vec![
+                SchPart {
+                    designator: "T1".into(),
+                    ..Default::default()
+                },
+                SchPart {
+                    designator: "R1".into(),
+                    ..Default::default()
+                },
+            ],
+            // T1: pin 1 wired to R1, pin 2 to a lone label, pin 3 bare.
+            pins: vec![
+                pin(0, "1", [0.0, 0.0], [100.0, 0.0]),
+                pin(0, "2", [0.0, -100.0], [100.0, -100.0]),
+                pin(0, "3", [0.0, -200.0], [100.0, -200.0]),
+                pin(1, "1", [-300.0, 0.0], [-200.0, 0.0]),
+            ],
+            wires: vec![
+                vec![[0.0, 0.0], [-300.0, 0.0]],
+                vec![[0.0, -100.0], [-150.0, -100.0]],
+            ],
+            tags: vec![NetTag {
+                at: vec![[-150.0, -100.0]],
+                text: "RFGND".into(),
+                kind: TagKind::Label,
+                graphic: None,
+                params: Vec::new(),
+            }],
+            shapes: vec![SchShape {
+                geom: SchGeom::Line(vec![[0.0, -100.0], [100.0, -100.0]]),
+                width: 0.0,
+                stroke: None,
+                fill: None,
+                dashed: false,
+                part: Some(0),
+                wire: None,
+                tag: None,
+            }],
+            texts: vec![
+                text("2", [40.0, -90.0]),
+                text("P2", [120.0, -120.0]),
+                text("1", [40.0, 10.0]),
+            ],
+            ..Default::default()
+        };
+        d.no_erc.push([0.0, -200.0]);
+        let mut f = SchFile::default();
+        f.sheets.push(crate::schematic::SavedSheet {
+            file: "a.SchDoc".into(),
+            sheet: Sheet {
+                drawing: d,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        assert!(
+            run(&mut f.clone(), "unpin T1 | 1").is_err(),
+            "pin 1 is wired to R1"
+        );
+        run(&mut f, "unpin T1 | 2,3").unwrap();
+        let d = &f.sheets[0].sheet.drawing;
+        let nums: Vec<_> = d.pins.iter().map(|p| (p.part, p.number.as_str())).collect();
+        assert_eq!(nums, [(0, "1"), (1, "1")]);
+        assert_eq!(d.wires.len(), 1);
+        assert!(d.tags.is_empty() && d.no_erc.is_empty() && d.shapes.is_empty());
+        let texts: Vec<_> = d.texts.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(texts, ["1"]);
     }
 }

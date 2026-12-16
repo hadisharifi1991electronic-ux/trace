@@ -296,6 +296,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             let ctrl = ui.input(|i| i.modifiers.command);
             if let Some(m) = app.moving.as_mut() {
                 m.follow([x as f64, y as f64]);
+                m.snap_to(app.grid_snap as f64);
                 // Ctrl drags the tracks along (Altium's Drag).
                 m.stretch = ctrl;
             }
@@ -483,7 +484,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         scene
             .snap(x, y, 8.0 / view.scale, None)
             .map(|(p, _)| p)
-            .unwrap_or([x, y])
+            .unwrap_or_else(|| {
+                let g = crate::placing::on_grid([x as f64, y as f64], app.grid_snap as f64);
+                [g[0] as f32, g[1] as f32]
+            })
     });
     // Routing follows the cursor, landing on copper of its own net.
     let route_snap = |x: f32, y: f32, layer: u8| -> Option<([f64; 2], Option<u32>)> {
@@ -506,10 +510,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         } else {
             400.0
         };
-        app.router
-            .update(board, [x as f64, y as f64], snap, |p, net| {
-                partner_pad(board, p, net, layer, reach)
-            });
+        // Free points (no pad or track under the cursor) on the snap grid.
+        let at = crate::placing::on_grid([x as f64, y as f64], app.grid_snap as f64);
+        app.router.update(board, at, snap, |p, net| {
+            partner_pad(board, p, net, layer, reach)
+        });
     }
     let mut pending: Option<Vec<trace_core::edit::Edit>> = None;
     // A shape drawn to its end, to put on the board.
@@ -787,7 +792,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // The Allegro look: no laminate, the outline alone, grid dots.
     let base = if allegro { [0, 0, 0] } else { LAMINATE };
     if allegro && app.grid_dots {
-        crate::allegro::draw_grid(&mut shapes, &view, rect, 25.0);
+        let step = if app.grid_snap > 0.0 {
+            app.grid_snap
+        } else {
+            25.0
+        };
+        crate::allegro::draw_grid(&mut shapes, &view, rect, step);
     }
     // Off the board: white, so the board's edge and cutouts stand out.
     if allegro && app.off_board && !scene.off_tris.is_empty() {

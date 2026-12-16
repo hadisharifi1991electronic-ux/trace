@@ -29,6 +29,18 @@ pub struct Cmd {
 /// The background of the Allegro look.
 pub const BLACK: Color32 = Color32::from_rgb(0, 0, 0);
 
+/// A snap grid step from the command line: "5" or "5mil" (mil), "0.1mm",
+/// "0" (off). None for anything else.
+pub fn grid_step(w: &str) -> Option<f32> {
+    let (num, scale) = if let Some(n) = w.strip_suffix("mm") {
+        (n, 1000.0 / 25.4)
+    } else {
+        (w.strip_suffix("mil").unwrap_or(w), 1.0)
+    };
+    let v: f32 = num.parse().ok()?;
+    (v >= 0.0 && v.is_finite()).then_some(v * scale)
+}
+
 /// Grid dots over `rect`: every `step` mil, coarsened until they are at
 /// least 8 px apart, with a brighter dot every fifth line.
 pub fn draw_grid(shapes: &mut Vec<Shape>, view: &View, rect: egui::Rect, step: f32) {
@@ -164,7 +176,22 @@ impl App {
                 Some(w) => Err(format!("zoom {w}: not known (fit, in, out, center X Y)")),
             },
             "grid" => {
-                self.grid_dots = match words.get(1).map(|w| w.to_ascii_lowercase()).as_deref() {
+                let w = words.get(1).map(|w| w.to_ascii_lowercase());
+                // "grid 5" (mil) or "grid 0.1mm": the snap grid; "grid snap off".
+                if let Some(step) = w.as_deref().and_then(grid_step) {
+                    self.grid_snap = step;
+                    self.grid_dots = true;
+                    return Ok(if step > 0.0 {
+                        format!("Snap grid {step} mil")
+                    } else {
+                        "Snap grid off".into()
+                    });
+                }
+                if w.as_deref() == Some("snap") {
+                    self.grid_snap = 0.0;
+                    return Ok("Snap grid off".into());
+                }
+                self.grid_dots = match w.as_deref() {
                     Some("on") => true,
                     Some("off") => false,
                     _ => !self.grid_dots,
@@ -199,7 +226,7 @@ impl App {
                 self.undo();
                 Ok("Undo".into())
             }
-            "help" | "?" => Ok("x X Y · ix D · iy D · ixy DX DY · zoom fit|in|out|center X Y · grid [on|off] · add connect · done · oops · cancel · measure · select · undo".into()),
+            "help" | "?" => Ok("x X Y · ix D · iy D · ixy DX DY · zoom fit|in|out|center X Y · grid [on|off|MIL|0.1mm] · add connect · done · oops · cancel · measure · select · undo".into()),
             w => Err(format!("{w}: not a command (help lists them)")),
         }
     }
@@ -387,6 +414,15 @@ impl App {
             ui.label("Grid dots");
             ui.checkbox(&mut self.grid_dots, "F10");
             ui.end_row();
+            ui.label("Snap grid");
+            ui.add(
+                egui::DragValue::new(&mut self.grid_snap)
+                    .range(0.0..=1000.0)
+                    .speed(0.5)
+                    .suffix(" mil"),
+            )
+            .on_hover_text("Moved parts, free route points and measuring snap to it; 0 is off");
+            ui.end_row();
             ui.label("Off board");
             ui.checkbox(&mut self.off_board, "white")
                 .on_hover_text("Shade everything outside the board's edge, and its cutouts, white");
@@ -478,6 +514,16 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn grid_steps_from_the_command_line() {
+        assert_eq!(super::grid_step("5"), Some(5.0));
+        assert_eq!(super::grid_step("2.5mil"), Some(2.5));
+        assert!((super::grid_step("0.1mm").unwrap() - 3.937).abs() < 1e-3);
+        assert_eq!(super::grid_step("0"), Some(0.0));
+        assert_eq!(super::grid_step("on"), None);
+        assert_eq!(super::grid_step("-1"), None);
+    }
+
     use super::*;
 
     #[test]

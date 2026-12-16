@@ -5,6 +5,7 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- PCB snap grid: Options pane "Snap grid" (mil, 0 off) or the command line `grid 5` / `grid 0.1mm` / `grid snap` (off). Moved parts' origins, free route points and measuring land on it; the Allegro grid dots follow its step.
 - Bond wires join their pads in the net connectivity (ratsnest, unrouted nets, DRC), move with their pads' net in Update PCB, and go into the 3D FEM cutout as a lumped port across the gap between their pads loaded with the wire's own R + L (DC resistance, Grover inductance). Part values may be a series `R+L` (`12mR+0.8nH`).
 - `trace schedit` `unpin REF... | N,N...`: takes unused pins off parts (a 6-pin symbol for a 4-pin part) with their stubs, names, numbers and the lone wires, labels and No-ERC crosses on them; refuses a pin wired to another pin. `delete` now also takes the No-ERC crosses on a deleted part's pins.
 

@@ -349,8 +349,9 @@ STEP writes each model once for all boards (`Ctx.models`).
    Allegro look is the default (`Studio.allegro` true), the schematic
    stays Altium's, all Altium tools and keys stay; Options and
    Visibility panes (`scene::Vis`: etch/pins off per copper layer, in
-   `Scene::shows`), docked right once a session. Not yet: Allegro's
-   colour dialog, strokes, a snap grid.
+   `Scene::shows`), docked right once a session. Snap grid (2026-12-16): `App.grid_snap` (mil, 0 off; Options pane,
+   `grid N|Nmm|snap`), `placing::on_grid`, `Moving::snap_to`; free route
+   points and measuring too. Not yet: Allegro's colour dialog, strokes.
 
 15. (Done 2026-12-04, Hadi: "make the DRC like Altium".) `drc.rs`:
    Design Rule Checker dialog (Online/Batch per `drc::Kind`, stop at N =

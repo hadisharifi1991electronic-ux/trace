@@ -41,6 +41,14 @@ pub struct Moving {
     pub pad_gap: HashMap<usize, f64>,
 }
 
+/// The nearest point of a `step` mil grid (the board origin on it).
+pub fn on_grid(p: P, step: f64) -> P {
+    if step <= 0.0 {
+        return p;
+    }
+    [(p[0] / step).round() * step, (p[1] / step).round() * step]
+}
+
 /// Whether pad `p` has copper on copper layer `l`.
 fn on_layer(p: &trace_core::Pad, l: u8) -> bool {
     match p.layer {
@@ -152,6 +160,15 @@ impl Moving {
         let d = frame.to_board(self.grab);
         self.to.x = Length::from_mil(cursor[0] - d[0]);
         self.to.y = Length::from_mil(cursor[1] - d[1]);
+    }
+
+    /// Puts the part's origin on the snap grid (`step` mil; 0 leaves it).
+    pub fn snap_to(&mut self, step: f64) {
+        if step > 0.0 {
+            let [x, y] = on_grid([self.to.x.mil(), self.to.y.mil()], step);
+            self.to.x = Length::from_mil(x);
+            self.to.y = Length::from_mil(y);
+        }
     }
 
     /// Turns the part 90° counter-clockwise about the cursor.
@@ -353,5 +370,14 @@ mod tests {
         h.undo(&mut b);
         assert_eq!(b.geometry.tracks[0].start, pt(10.0, 0.0));
         assert_eq!(b.geometry.pads[0].at, pt(10.0, 0.0));
+        // On a 5 mil snap grid the part's origin lands on the grid.
+        let mut m = Moving::start(&b, 0, [0.0, 0.0]).unwrap();
+        m.follow([52.6, 18.1]);
+        m.snap_to(5.0);
+        assert_eq!((m.to.x.mil(), m.to.y.mil()), (55.0, 20.0));
+        m.snap_to(0.0);
+        assert_eq!((m.to.x.mil(), m.to.y.mil()), (55.0, 20.0));
+        assert_eq!(on_grid([-7.4, 2.4], 5.0), [-5.0, 0.0]);
+        assert_eq!(on_grid([-7.4, 2.4], 0.0), [-7.4, 2.4]);
     }
 }

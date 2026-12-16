@@ -1735,6 +1735,27 @@ impl Model {
         (eps, pec)
     }
 
+    /// The sheet or PEC wall (ground) a point lies on, for port modes:
+    /// `conductor_at` without the solids.
+    fn surface_conductor_at(&self, p: [f64; 3], tol: f64, port_face: usize) -> Option<u32> {
+        for s in &self.sheets {
+            if on_sheet(s, p, tol) {
+                return Some(s.net);
+            }
+        }
+        for a in 0..3 {
+            for (side, b) in [(0, self.lo[a]), (1, self.hi[a])] {
+                if 2 * a + side != port_face
+                    && (p[a] - b).abs() < tol
+                    && self.walls[2 * a + side].is_conductor()
+                {
+                    return Some(0);
+                }
+            }
+        }
+        None
+    }
+
     /// The conductor a point lies on (for port modes): sheets, solids
     /// (touching counts), and PEC walls (ground).
     fn conductor_at(&self, p: [f64; 3], tol: f64, port_face: usize) -> Option<u32> {
@@ -2876,9 +2897,25 @@ fn assemble_mesh(
         .map(|&p| {
             let mut net = None;
             for s in &model.solids {
-                if let Fill::Pec { net: n } = s.fill {
-                    if inside(&s.shape, p, tol) {
-                        net = Some(n);
+                match s.fill {
+                    Fill::Pec { net: n } => {
+                        if inside(&s.shape, p, tol) {
+                            net = Some(n);
+                        }
+                    }
+                    // A dielectric cut out of the metal after it (a coax's
+                    // PTFE in its tube) clears what lies strictly inside it
+                    // across its axis; its wall and its ends stay metal.
+                    // Taken as metal, a coarse tetrahedron of the tube with
+                    // one corner inside the PTFE shorted it across.
+                    Fill::Dielectric { .. } => {
+                        let along = match s.shape {
+                            Shape::Cyl { axis, .. } => axis,
+                            Shape::Box { .. } => usize::MAX,
+                        };
+                        if net.is_some() && within_across(&s.shape, p, tol, along) {
+                            net = None;
+                        }
                     }
                 }
             }
@@ -3056,6 +3093,7 @@ fn assemble_mesh(
             &port_tris[pi],
             &eps,
             &is_pec_tet,
+            &node_pec,
             k0,
             tol,
             order,
@@ -3383,6 +3421,7 @@ fn port_2d(
     tris: &[BFace],
     tri_eps: &[f64],
     tri_pec: &[Option<u32>],
+    node_metal: &[Option<u32>],
     signal: (u32, Option<u32>),
     tol: f64,
     sub_n: usize,
@@ -3439,36 +3478,69 @@ fn port_2d(
     let nn = fnodes.len();
     let mut fixed: Vec<Option<f64>> = vec![None; nn];
     let vp = if signal.1.is_some() { 0.5 } else { 1.0 };
+    let pot = |n: u32| {
+        if n == signal.0 {
+            vp
+        } else if Some(n) == signal.1 {
+            -vp
+        } else {
+            0.0
+        }
+    };
+    let face = 2 * pt.axis + pt.high as usize;
+    // Sheets and PEC walls: on the true shapes (they are flat).
     for (i, p) in fnodes.iter().enumerate() {
-        let p = *p;
-        match model.conductor_at(p, tol, 2 * pt.axis + pt.high as usize) {
-            Some(n) if n == signal.0 => fixed[i] = Some(vp),
-            Some(n) if Some(n) == signal.1 => fixed[i] = Some(-vp),
-            Some(_) => fixed[i] = Some(0.0),
-            // The rim follows the wall beside it: grounded on a PEC wall
-            // (conductor_at above), free beside a radiation wall.
-            None => {}
+        if let Some(n) = model.surface_conductor_at(*p, tol, face) {
+            fixed[i] = Some(pot(n));
         }
     }
-    // Metal as the 3D mesh holds it: a face of a PEC tetrahedron is metal
-    // through and through (its sides and, at second order, their
-    // midpoints), as the 3D field is zero there. The shapes above are the
-    // true round ones; a round tube's faceted wall has its sides' midpoints
-    // inside the dielectric, so the 2D mode had field along sides the 3D
-    // field cannot have and the port took that part of the power as a
-    // loss (a uniform coax read |S21|² 0.87-0.91).
+    // Metal solids as the 3D mesh holds them, not as the round shapes: a
+    // point of a PEC tetrahedron's face is metal when every corner it
+    // leans on is a metal node of that net, the rule the 3D keys follow
+    // (`node_pec`). A faceted tube's sides have their midpoints inside the
+    // dielectric (true metal there left the 2D mode with field along sides
+    // the 3D field cannot have: a coax read |S21|² 0.87-0.91), and a
+    // coarse tetrahedron reaching past a thin pin is metal only at its
+    // metal corners (taking it whole fattened a 0.3 mm pin to 0.65 mm).
+    let (u, w) = others(pt.axis);
     for (k, (_, par)) in ftris.iter().enumerate() {
-        if let Some(n) = tri_pec[*par] {
-            let v = if n == signal.0 {
-                vp
-            } else if Some(n) == signal.1 {
-                -vp
-            } else {
-                0.0
-            };
-            for &i in &elems[k] {
-                if fixed[i].is_none() {
-                    fixed[i] = Some(v);
+        let Some(n) = tri_pec[*par] else { continue };
+        let f = tris[*par].f;
+        let mask: Vec<bool> = f
+            .iter()
+            .map(|&c| node_metal[c as usize] == Some(n))
+            .collect();
+        if !mask.iter().any(|&m| m) {
+            continue;
+        }
+        let c = face_nodes(mesh, &f);
+        let (x0, y0) = (c[0][u], c[0][w]);
+        let (ax, ay) = (c[1][u] - x0, c[1][w] - y0);
+        let (bx, by) = (c[2][u] - x0, c[2][w] - y0);
+        let det = ax * by - ay * bx;
+        if det.abs() < 1e-30 {
+            continue;
+        }
+        for &i in &elems[k] {
+            if fixed[i].is_some() {
+                continue;
+            }
+            let (px, py) = (fnodes[i][u] - x0, fnodes[i][w] - y0);
+            let l1 = (px * by - py * bx) / det;
+            let l2 = (ax * py - ay * px) / det;
+            let l = [1.0 - l1 - l2, l1, l2];
+            if (0..3).all(|j| mask[j] || l[j].abs() < 1e-6) {
+                fixed[i] = Some(pot(n));
+            }
+        }
+    }
+    // A pin thinner than the mesh has no metal tetrahedra yet: take the
+    // true shapes so the first pass can start (the port refines it).
+    if !fixed.contains(&Some(vp)) || (signal.1.is_some() && !fixed.contains(&Some(-vp))) {
+        for (i, p) in fnodes.iter().enumerate() {
+            if fixed[i].is_none() {
+                if let Some(n) = model.conductor_at(*p, tol, face) {
+                    fixed[i] = Some(pot(n));
                 }
             }
         }
@@ -3654,6 +3726,7 @@ fn port_mode(
     tris: &[BFace],
     eps: &[c64],
     tet_pec: &[Option<u32>],
+    node_metal: &[Option<u32>],
     k0: f64,
     tol: f64,
     order: usize,
@@ -3721,7 +3794,7 @@ fn port_mode(
                 2
             };
             let f = port_2d(
-                model, mesh, pt, tris, &tri_eps, &tri_pec, signal, tol, fine, 2,
+                model, mesh, pt, tris, &tri_eps, &tri_pec, node_metal, signal, tol, fine, 2,
             )?;
             let shape = port_2d(
                 model,
@@ -3730,6 +3803,7 @@ fn port_mode(
                 tris,
                 &tri_eps,
                 &tri_pec,
+                node_metal,
                 signal,
                 tol,
                 1,

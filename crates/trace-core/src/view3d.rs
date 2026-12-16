@@ -1040,7 +1040,10 @@ pub fn html(model: &Model, title: &str) -> String {
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;");
-    VIEWER.replace("__TITLE__", &esc).replace("__GLB__", &data)
+    VIEWER
+        .replace("__TITLE__", &esc)
+        .replace("__GLB__", &data)
+        .replace("__THREE_JS__", THREE_JS)
 }
 
 pub(crate) fn base64(b: &[u8]) -> String {
@@ -1524,6 +1527,11 @@ fn earcut(pts: &[[f64; 2]], holes: &[usize]) -> Vec<usize> {
 }
 
 const VIEWER: &str = include_str!("view3d.html");
+
+/// three.js and the addons the pages use, in one script: the pages open
+/// without a network (a viewer that blocks remote scripts showed them
+/// blank).
+pub(crate) const THREE_JS: &str = include_str!("three-0.160.0.min.js");
 
 #[cfg(test)]
 mod tests {

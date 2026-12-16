@@ -37,12 +37,7 @@
   #err { position:absolute; inset:0; display:none; align-items:center; justify-content:center;
     color:#b3261e; font-size:14px; padding:40px; text-align:center; }
 </style>
-<script type="importmap">
-{ "imports": {
-  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
-} }
-</script>
+<script>__THREE_JS__</script>
 </head>
 <body>
 <div id="side">
@@ -74,11 +69,11 @@
 <div id="help">Drag: rotate · Right-drag: pan · Wheel: zoom · Click a part for its details · Click a name in Parts to zoom to it</div>
 <div id="err"></div>
 <script type="module">
-import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+const THREE = globalThis.TRACE3.THREE;
+const { OrbitControls } = globalThis.TRACE3;
+const { GLTFLoader } = globalThis.TRACE3;
+const { CSS2DRenderer, CSS2DObject } = globalThis.TRACE3;
+const { RoomEnvironment } = globalThis.TRACE3;
 
 const GLB = "__GLB__";
 const host = document.getElementById('view');

@@ -336,6 +336,7 @@ impl FarField {
             .replace("__TITLE__", &t)
             .replace("__DATA__", &data)
             .replace("__GLB__", &glb)
+            .replace("__THREE_JS__", crate::view3d::THREE_JS)
     }
 
     /// HFSS's export layout: Phi[deg],Theta[deg],Gain (dBi), one row per

@@ -31,12 +31,7 @@
   #help { position:absolute; left:10px; bottom:8px; color:var(--mute); font-size:11px; background:rgba(255,255,255,.75);
     padding:2px 6px; border-radius:5px; }
 </style>
-<script type="importmap">
-{ "imports": {
-  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
-} }
-</script>
+<script>__THREE_JS__</script>
 </head>
 <body>
 <div id="wrap">
@@ -65,9 +60,9 @@
   </div>
 </div>
 <script type="module">
-import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+const THREE = globalThis.TRACE3.THREE;
+const { OrbitControls } = globalThis.TRACE3;
+const { GLTFLoader } = globalThis.TRACE3;
 
 const FF = __DATA__;
 const GLB = "__GLB__";

@@ -3,7 +3,7 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
-## Unreleased
+## 0.123.0 (2026-12-16)
 
 - `trace schedit` `symbol REF... | LIKE`: draws parts with another part's symbol (a capacitor drawn as an inductor), turned and moved so every pin keeps its place; wires and nets stay.
 - 3D FEM: coax ports read their metal as the mesh holds it. The port's 2D mode took the round shapes, so a faceted tube had field along sides the 3D field cannot have (a uniform coax lost 9% at the port: |S11|²+|S21|² 0.87-0.91, now 1.000); and every node inside a dielectric cut out of a metal block (a coax's PTFE) counted as metal, so a coarse mesh shorted the coax across (the SMA launch model's port read 26-47 ohm and lost 7%; now 50-54 ohm on the way to 50, lossless).

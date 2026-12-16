@@ -826,6 +826,58 @@ pub fn model(
             links.join(", ")
         ));
     }
+    // Bond wires: a lumped port across the gap between the two top pads
+    // they land on, loaded with the wire's own R + L (a 25 um wire is far
+    // thinner than any mesh, so it is a circuit element, not metal).
+    let mut bonds = 0;
+    for (bi, w) in board.bonds.iter().enumerate() {
+        let under = |p: &crate::Point| {
+            let (x, y) = (p.x.mil(), p.y.mil());
+            side_pads[0].iter().copied().find(|q| {
+                let (hx, hy) = (q.size_x.mil() / 2.0, q.size_y.mil() / 2.0);
+                let r = q.rotation_deg.rem_euclid(180.0);
+                let (hx, hy) = if (r - 90.0).abs() < 1.0 {
+                    (hy, hx)
+                } else {
+                    (hx, hy)
+                };
+                (x - q.at.x.mil()).abs() <= hx && (y - q.at.y.mil()).abs() <= hy
+            })
+        };
+        let (Some(a), Some(b)) = (under(&w.from), under(&w.to)) else {
+            continue;
+        };
+        if std::ptr::eq(a, b) {
+            continue;
+        }
+        let Some((lo, hi, dir)) = crate::planar::pad_gap(a, b, &xy) else {
+            notes.push(format!(
+                "bond wire {} is not along x or y: left out",
+                bi + 1
+            ));
+            continue;
+        };
+        parts.push(Part {
+            designator: format!("WB{}", bi + 1),
+            value: format!("{}mR+{}nH", w.resistance_mohm(), w.inductance_nh()),
+            port: 0,
+        });
+        lumped.push(Lumped {
+            name: format!("WB{}", bi + 1),
+            axis: 2,
+            z: z(0),
+            lo,
+            hi,
+            dir,
+            r: 50.0,
+        });
+        bonds += 1;
+    }
+    if bonds > 0 {
+        notes.push(format!(
+            "{bonds} bond wire(s) as lumped R + L between their pads (DC resistance, Grover inductance)"
+        ));
+    }
     for (k, p) in parts.iter_mut().enumerate() {
         p.port = nd + k;
     }
@@ -1210,6 +1262,59 @@ mod tests {
         let (m2, _, _) = model(&b, [0.0, 0.0, 200.0, 120.0], false, 0.0, &[]).unwrap();
         assert!(m2.ports.iter().all(|p| !p.passive));
         assert!(m2.lumped.is_empty());
+    }
+
+    /// The top line cut by a gap between two pads and a bond wire across
+    /// it: a lumped port across the gap, loaded with the wire's R + L.
+    #[test]
+    fn a_bond_wire_is_a_lumped_r_plus_l() {
+        let mut b = board();
+        b.geometry.tracks[0].end = Point::mil(20.0, 60.0);
+        b.geometry.tracks.push(Track {
+            start: Point::mil(60.0, 60.0),
+            end: Point::mil(100.0, 60.0),
+            ..b.geometry.tracks[0].clone()
+        });
+        let pad = |x: f64| Pad {
+            layer: LayerRef::Copper(0),
+            net: Some(1),
+            component: None,
+            name: "1".into(),
+            at: Point::mil(x, 60.0),
+            size_x: Length::from_mil(16.0),
+            size_y: Length::from_mil(12.0),
+            hole: Length(0),
+            shape: PadShape::Rect,
+            rotation_deg: 0.0,
+            outline: Vec::new(),
+            stack: Vec::new(),
+            fab: Default::default(),
+        };
+        b.geometry.pads.push(pad(20.0));
+        b.geometry.pads.push(pad(60.0));
+        b.bonds.push(crate::WireBond::new(
+            Point::mil(22.0, 60.0),
+            Point::mil(58.0, 60.0),
+            Some(1),
+        ));
+        let (m, parts, notes) = model(&b, [0.0, 0.0, 200.0, 120.0], false, 0.0, &[]).unwrap();
+        let k = parts
+            .iter()
+            .position(|p| p.designator == "WB1")
+            .expect("WB1");
+        let l = m.lumped.iter().find(|l| l.name == "WB1").expect("port");
+        assert_eq!(l.dir, 0);
+        // Across the gap: from the first pad's edge (28 mil) to the second's (52).
+        assert!((l.lo[0] - 28.0 * MIL).abs() < 1e-9 && (l.hi[0] - 52.0 * MIL).abs() < 1e-9);
+        let w = &b.bonds[0];
+        match crate::planar::parse_load(&parts[k].designator, &parts[k].value) {
+            Some(crate::planar::Load::Rl(r, h)) => {
+                assert!((r * 1e3 - w.resistance_mohm()).abs() < 1e-6);
+                assert!((h * 1e9 - w.inductance_nh()).abs() < 1e-6);
+            }
+            o => panic!("{o:?} from {}", parts[k].value),
+        }
+        assert!(notes.iter().any(|n| n.contains("bond wire")), "{notes:?}");
     }
 
     #[test]

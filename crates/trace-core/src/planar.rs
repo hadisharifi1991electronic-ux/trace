@@ -424,12 +424,27 @@ pub enum Load {
     R(f64),
     L(f64),
     C(f64),
+    /// A resistor and an inductor in series (a bond wire).
+    Rl(f64, f64),
 }
 
 /// "1.5nH", "2.2 pF", "0R", "49.9", "10k", "DNP", "open": the part's
 /// load (the designator's letter says L, C or R when the value has no
 /// unit).
 pub fn parse_load(designator: &str, value: &str) -> Option<Load> {
+    // "12mR+0.8nH": a resistor and an inductor in series.
+    if let Some((a, b)) = value.split_once('+') {
+        let (mut r, mut l) = (0.0, 0.0);
+        for t in [a, b] {
+            match parse_load("", t)? {
+                Load::R(x) => r += x,
+                Load::L(x) => l += x,
+                Load::Short => {}
+                _ => return None,
+            }
+        }
+        return Some(Load::Rl(r, l));
+    }
     let v = value
         .trim()
         .to_ascii_lowercase()
@@ -493,6 +508,7 @@ impl Load {
             Load::R(x) => c64::new(x, 0.0),
             Load::L(l) => c64::new(0.0, w * l),
             Load::C(c) => c64::new(0.0, -1.0 / (w * c).max(1e-30)),
+            Load::Rl(x, l) => c64::new(x, w * l),
         };
         (z - r) / (z + r)
     }
@@ -504,6 +520,7 @@ impl Load {
             Load::R(x) => format!("{x} Ω"),
             Load::L(l) => format!("{:.3} nH", l * 1e9),
             Load::C(c) => format!("{:.3} pF", c * 1e12),
+            Load::Rl(x, l) => format!("{:.1} mΩ + {:.3} nH", x * 1e3, l * 1e9),
         }
     }
 }
@@ -539,6 +556,10 @@ mod tests {
     #[test]
     fn part_values() {
         assert_eq!(parse_load("L3", "1.5nH"), Some(Load::L(1.5e-9)));
+        assert_eq!(
+            parse_load("WB1", "12mR+0.8nH"),
+            Some(Load::Rl(12e-3, 0.8e-9))
+        );
         assert_eq!(parse_load("C1", "2.2pF"), Some(Load::C(2.2e-12)));
         assert_eq!(parse_load("C1", "4p7"), Some(Load::C(4.7e-12)));
         assert_eq!(parse_load("R2", "0R"), Some(Load::Short));

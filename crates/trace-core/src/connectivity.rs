@@ -196,10 +196,11 @@ enum Src {
     Via(usize),
     Pad(usize),
     Polygon(usize),
+    Bond(usize),
 }
 
-/// One connected piece of a net's copper: the pads, tracks, arcs, vias
-/// and copper areas (polygons) in it, by index.
+/// One connected piece of a net's copper: the pads, tracks, arcs, vias,
+/// copper areas (polygons) and bond wires in it, by index.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Group {
     pub net: u32,
@@ -208,6 +209,7 @@ pub struct Group {
     pub arcs: Vec<usize>,
     pub vias: Vec<usize>,
     pub polygons: Vec<usize>,
+    pub bonds: Vec<usize>,
 }
 
 /// Every connected piece of copper of every net, as the router and the
@@ -350,6 +352,21 @@ fn trace_nets(board: &Board) -> Traced {
         }
     }
 
+    // Bond wires join what is under their two ends on the top copper (a
+    // ball on a die pad, a wedge on a board pad); the wire between them
+    // is in the air and touches nothing.
+    for (bi, w) in board.bonds.iter().enumerate() {
+        let r = w.diameter.mil() / 2.0;
+        let end = |p: &crate::Point| Capsule::point(p.x.mil(), p.y.mil(), r);
+        add(
+            w.net,
+            vec![0],
+            vec![end(&w.from), end(&w.to)],
+            Kind::Wire,
+            Src::Bond(bi),
+        );
+    }
+
     // Copper areas (regions and poured fills): their edges join what they
     // cross; what sits inside them is joined in a second pass below.
     let mut areas: HashMap<u32, Vec<(usize, u8, usize)>> = HashMap::new();
@@ -476,6 +493,7 @@ fn trace_nets(board: &Board) -> Traced {
                 Src::Via(i) => gr.vias.push(i),
                 Src::Pad(i) => gr.pads.push(i),
                 Src::Polygon(i) => gr.polygons.push(i),
+                Src::Bond(i) => gr.bonds.push(i),
             }
         }
         all_groups.extend(pieces.into_values());
@@ -569,6 +587,21 @@ mod tests {
         let b = board(vec![track(0, 0.0, 40.0), track(0, 60.0, 100.0)], vec![]);
         assert_eq!(b.nets[0].pieces, 2);
         assert!(!b.nets[0].is_complete());
+    }
+
+    #[test]
+    fn bond_wire_joins_its_pads() {
+        let mut b = board(vec![], vec![]);
+        assert_eq!(b.nets[0].pieces, 2);
+        b.bonds
+            .push(WireBond::new(pt(0.0, 0.0), pt(100.0, 0.0), Some(0)));
+        analyse(&mut b);
+        assert_eq!((b.nets[0].pads, b.nets[0].pieces), (2, 1));
+        assert_eq!(groups(&b)[0].bonds, [0]);
+        // A wire of another net joins nothing.
+        b.bonds[0].net = None;
+        analyse(&mut b);
+        assert_eq!(b.nets[0].pieces, 2);
     }
 
     #[test]

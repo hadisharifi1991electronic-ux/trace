@@ -240,7 +240,7 @@ diameter, metal, loop and die height; `path`, `length_mm`,
 undo; Place > Bond wire (`Tool::Bond`, two clicks snapping to pads), the
 Edge plating window's Bond wires list, 2D (`canvas::draw_bonds`), 3D (a
 round wire, `Builder::wire`, and a ball), the .GWB bond diagram Gerber.
-STEP writes each wire as a closed tube (`step::tube`, `step::mesh`); the DRC checks them (`bondcheck.rs`: on a pad, right net, length ≤ WireBond MAXLENGTH or 5 mm, gap ≥ GAP or one diameter). Not yet: the 3D FEM and connectivity.
+STEP writes each wire as a closed tube (`step::tube`, `step::mesh`); the DRC checks them (`bondcheck.rs`: on a pad, right net, length ≤ WireBond MAXLENGTH or 5 mm, gap ≥ GAP or one diameter). Since 2026-12-16 bonds join their pads in `connectivity` (`Group.bonds`), follow Update PCB (`Edit::Mechanical`), and are lumped R + L ports in `cutout::model` (part `WB<n>`, value `mR+nH`, `planar::Load::Rl`); the wire itself is not meshed.
 Moving a part leaves its tracks and draws thin lines to its copper (pads, vias, track ends, pour edges); Ctrl while moving stretches the tracks (`Moving::stretch`).
 Hadi (2026-12-04): no routing for now; Hadi will route later.
 Schematic Find Text (Ctrl+F, `schfind.rs`; F3/Shift+F3; TRACE_OPEN=find:TEXT). Selected part: Description field (saved in `Symbol.description`) and a datasheet lookup (`datasheet.rs`: DuckDuckGo HTML through the system `curl`, links listed; blocked in the cloud sandbox, so untested live). Place symbol also opens .PcbLib (footprints) and Altium .SchDoc/.PrjPcb (`symlib::sheet_library`: each part used on the sheets as a symbol).

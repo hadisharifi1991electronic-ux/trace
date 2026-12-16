@@ -555,7 +555,7 @@ pub fn plan_with(
         crate::connectivity::groups(board)
     };
     for g in &groups {
-        if g.tracks.is_empty() && g.arcs.is_empty() && g.vias.is_empty() {
+        if g.tracks.is_empty() && g.arcs.is_empty() && g.vias.is_empty() && g.bonds.is_empty() {
             continue;
         }
         if !g.pads.iter().any(|p| pad_after.contains_key(p)) {
@@ -742,6 +742,22 @@ pub fn plan_with(
             edits.push(Edit::RemoveVia { index: i, via: old });
             edits.push(Edit::InsertVia { index: i, via: new });
         }
+    }
+    // Bond wires too, in one edit.
+    let bonds: Vec<(usize, u32)> = copper_moves
+        .iter()
+        .flat_map(|(g, t)| g.bonds.iter().map(move |&i| (i, *t)))
+        .collect();
+    if !bonds.is_empty() {
+        let before = crate::edit::Mechanical::of(board);
+        let mut after = before.clone();
+        for (i, t) in bonds {
+            after.bonds[i].net = Some(t);
+        }
+        edits.push(Edit::Mechanical {
+            before: Box::new(before),
+            after: Box::new(after),
+        });
     }
     if !adding.is_empty() {
         // New parts go in after the net list changes, beside the board.

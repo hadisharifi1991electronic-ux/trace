@@ -165,6 +165,8 @@ pub struct App {
     ask_close: bool,
     /// The Move Selection by X, Y dialog's fields, while it is open.
     move_by: Option<[String; 2]>,
+    /// The Rotate Selection dialog's angle, while it is open.
+    rotate_by: Option<String>,
     allow_close: bool,
     title_dirty: bool,
     view: canvas::View,
@@ -323,6 +325,7 @@ impl App {
             dirty: false,
             ask_close: false,
             move_by: None,
+            rotate_by: None,
             allow_close: false,
             title_dirty: false,
             view: canvas::View::default(),
@@ -2005,6 +2008,44 @@ impl App {
         }
     }
 
+    /// Altium's Rotate Selection: turns the selection by a typed angle
+    /// (degrees, counter-clockwise) about its centre.
+    fn rotate_by_dialog(&mut self, ctx: &egui::Context) {
+        let Some(t) = &mut self.rotate_by else { return };
+        let (mut go, mut close) = (false, false);
+        egui::Window::new("Rotate selection")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Angle");
+                    let r = ui.add(egui::TextEdit::singleline(t).desired_width(70.0));
+                    if r.ctx.memory(|m| m.focused().is_none()) {
+                        r.request_focus();
+                    }
+                    ui.label("° (counter-clockwise)");
+                });
+                ui.horizontal(|ui| {
+                    go |=
+                        ui.button("OK").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    close |= ui.button("Cancel").clicked()
+                        || ui.input(|i| i.key_pressed(egui::Key::Escape));
+                });
+            });
+        if go {
+            match t.trim().trim_end_matches('°').parse::<f64>() {
+                Ok(d) => {
+                    self.rotate_by = None;
+                    self.rotate_sel(d);
+                }
+                Err(_) => self.message = Some(("The angle is a number of degrees.".into(), true)),
+            }
+        } else if close {
+            self.rotate_by = None;
+        }
+    }
+
     fn rotate_sel(&mut self, deg: f64) {
         let Some(s) = &self.scene else { return };
         let edits = trace_core::select::rotate(&s.board, &self.edit.sel, deg, None);
@@ -2559,6 +2600,9 @@ impl App {
             Rotate(f64),
             MoveBy,
             FlipParts,
+            RotateBy,
+            Swap,
+            ToGrid,
             Delete,
             Align(Align),
             Command(&'static str),
@@ -2584,6 +2628,7 @@ impl App {
         let routing = self.router.active.is_some();
         let any = !self.edit.sel.is_empty();
         let parts = !self.edit.sel.parts.is_empty();
+        let two = self.edit.sel.parts.len() == 2;
         let net = self.selected.is_some();
         let shape_kind = self.shape.kind;
         let mi = |ui: &mut egui::Ui, act: &mut Option<Act>, on: bool, label: &str, a: Act| {
@@ -2635,6 +2680,8 @@ impl App {
                                 mi(ui, a, any, "Rotate selection −90°", Act::Rotate(-90.0));
                                 mi(ui, a, any, "Move selection by X, Y…", Act::MoveBy);
                                 mi(ui, a, parts, "Flip selected parts to the other side", Act::FlipParts);
+                                mi(ui, a, any, "Rotate selection by…", Act::RotateBy);
+                                mi(ui, a, two, "Swap the two selected parts", Act::Swap);
                                 mi(ui, a, any, "Delete selection", Act::Delete);
                             }) {
                                 *a = Some(if any { Act::Rotate(90.0) } else { Act::Tool(Tool::Select) });
@@ -2647,6 +2694,8 @@ impl App {
                                     }
                                     mi(ui, a, any, how.label(), Act::Align(how));
                                 }
+                                ui.separator();
+                                mi(ui, a, parts, "Align parts to the snap grid", Act::ToGrid);
                             }) {
                                 *a = Some(Act::Align(Align::Left));
                             }
@@ -2753,6 +2802,25 @@ impl App {
             Act::Rotate(d) => self.rotate_sel(d),
             Act::MoveBy => self.move_by = Some([String::new(), String::new()]),
             Act::FlipParts => self.flip_sel(),
+            Act::RotateBy => self.rotate_by = Some("45".into()),
+            Act::Swap => {
+                if let Some(s) = &self.scene {
+                    let edits = trace_core::select::swap_parts(&s.board, &self.edit.sel);
+                    self.sel_edit("Swapped two parts".into(), edits);
+                }
+            }
+            Act::ToGrid => {
+                let step = self.grid_snap as f64;
+                if step <= 0.0 {
+                    self.message = Some((
+                        "Set a snap grid first (Options pane, or the command grid N).".into(),
+                        true,
+                    ));
+                } else if let Some(s) = &self.scene {
+                    let edits = trace_core::select::parts_to_grid(&s.board, &self.edit.sel, step);
+                    self.sel_edit(format!("Parts onto the {step} mil grid"), edits);
+                }
+            }
             Act::Delete => self.delete_sel(),
             Act::Align(how) => self.align_sel(how),
             Act::Command(c) => self.run_command(c),
@@ -3888,6 +3956,7 @@ impl eframe::App for App {
                 });
         }
         self.move_by_dialog(ctx);
+        self.rotate_by_dialog(ctx);
         let typing = ctx.wants_keyboard_input();
         let board2d = !self.mode3d && !self.mode_sch && !self.mode_fp && !self.studio.home;
         // Altium's keys: P and U open the Place and Route key menus,

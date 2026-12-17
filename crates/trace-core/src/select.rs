@@ -458,6 +458,57 @@ pub fn flip_parts(board: &Board, sel: &Sel) -> Vec<Edit> {
     edits
 }
 
+/// Swaps the places of two selected parts (Altium's Swap Components):
+/// each takes the other's position and turn, keeping its own side.
+pub fn swap_parts(board: &Board, sel: &Sel) -> Vec<Edit> {
+    let parts: Vec<usize> = sel.parts.iter().copied().collect();
+    let [a, b] = parts[..] else {
+        return Vec::new();
+    };
+    let (Some(pa), Some(pb)) = (Placement::of(board, a), Placement::of(board, b)) else {
+        return Vec::new();
+    };
+    vec![
+        Edit::PlaceComponent {
+            index: a,
+            from: pa,
+            to: Placement {
+                side: pa.side,
+                ..pb
+            },
+        },
+        Edit::PlaceComponent {
+            index: b,
+            from: pb,
+            to: Placement {
+                side: pb.side,
+                ..pa
+            },
+        },
+    ]
+}
+
+/// Puts each selected part's origin on a `step` mil grid (Altium's Align
+/// to Grid); parts already on it stay.
+pub fn parts_to_grid(board: &Board, sel: &Sel, step: f64) -> Vec<Edit> {
+    if step <= 0.0 {
+        return Vec::new();
+    }
+    let on = |v: Length| Length::from_mil((v.mil() / step).round() * step);
+    sel.parts
+        .iter()
+        .filter_map(|&i| {
+            let from = Placement::of(board, i)?;
+            let to = Placement {
+                x: on(from.x),
+                y: on(from.y),
+                ..from
+            };
+            (to != from).then_some(Edit::PlaceComponent { index: i, from, to })
+        })
+        .collect()
+}
+
 /// Ways to line things up, as Altium's and Allegro's align menus offer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Align {
@@ -1287,6 +1338,22 @@ mod tests {
             x.inverse().apply(&mut u);
         }
         assert_eq!(u.components[1].side, Side::Top);
+    }
+
+    #[test]
+    fn swap_and_grid() {
+        let b = board();
+        let sel = Sel {
+            parts: BTreeSet::from([0, 2]),
+            ..Sel::default()
+        };
+        let s = run(&b, &swap_parts(&b, &sel));
+        assert_eq!(s.components[0].x, b.components[2].x);
+        assert_eq!(s.components[2].y, b.components[0].y);
+        assert!(swap_parts(&b, &Sel::default()).is_empty());
+        let g = run(&b, &parts_to_grid(&b, &sel, 25.0));
+        // R3 sits at (1000, 20): onto (1000, 25).
+        assert!((g.components[2].y.mil() - 25.0).abs() < 1e-6);
     }
 
     #[test]

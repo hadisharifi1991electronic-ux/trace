@@ -5,6 +5,7 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- IBIS rising and falling waveforms drive the signal simulation: each edge follows the switching curve worked out from the model's waveform into its fixture (one-waveform method), instead of a straight ramp fitted to [Ramp]. Models without waveforms keep the ramp; the run's notes say which was used.
 - Broadside crosstalk: a track running over another on the next signal layer, with no plane between, now couples in the signal and eye simulations. The 2D field solver solves the two layers' cross-section between their planes (`field::broadside`, any side offset, air past an outer layer); stripline in one dielectric gives no far-end crosstalk, as it should.
 - Push-and-shove moves arcs: an arc in the way keeps its centre and angles and grows or shrinks just enough to clear the route, and the tracks on its ends follow (one ending on a pad, a via or another arc still blocks the push). Shown in the route's preview.
 - Ctrl-dragging a part: a track with one end on it keeps its direction from its far end and turns 45° or 90° onto the pad (a new bend track), instead of stretching into a long diagonal; off-angle tracks still stretch straight.

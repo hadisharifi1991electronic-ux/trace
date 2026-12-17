@@ -387,12 +387,12 @@ Also queued (PCB and schematic):
 - STEP export with the parts' own 3D models; keep 3D bodies in libraries.
 
 Also queued (EM and thermal):
-- IBIS rising and falling waveforms in signal simulation; later IBIS-AMI.
+- IBIS-AMI. (Rising/falling waveforms done 2026-12-17: `sim::edge_curve`,
+  `sim::Slew`, one-waveform method, the ramp kept without them.)
 - Crosstalk at vias. (Broadside between adjacent signal layers done
   2026-12-17: `field::broadside`, `xtalk::find` with `Raw.broadside`,
   plane layers from `drc::si::Planes`.)
 - PDN with every plane pair, not only the main one.
-- Electro-thermal IR drop: copper heats, resistance rises.
 
 ## Next: an X2AS-style RF/DC crossover, simulated in Trace, with HFSS export
 

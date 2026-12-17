@@ -1320,9 +1320,106 @@ fn build<'a>(
     })
 }
 
+/// How a driver's pullup share moves through an edge: the model's
+/// rising and falling waveforms turned into a switching curve where it
+/// has them, else a straight slew over the switching time.
+#[derive(Clone, Debug)]
+pub struct Slew {
+    pub t_r: f64,
+    pub t_f: f64,
+    /// Ku at each step of the simulation's `dt` through a rising edge
+    /// (0 to 1) and a falling one (1 to 0).
+    pub rise: Option<Vec<f64>>,
+    pub fall: Option<Vec<f64>>,
+}
+
+impl Slew {
+    pub fn new(model: &Model, corner: Corner, dt: f64, t_r: f64, t_f: f64) -> Slew {
+        Slew {
+            t_r,
+            t_f,
+            rise: edge_curve(model, corner, true, dt),
+            fall: edge_curve(model, corner, false, dt),
+        }
+    }
+}
+
+/// The waveform of `model` to take for an edge: one into the fixture its
+/// [Ramp] is measured into if there is one, else the first.
+fn waveform(model: &Model, corner: Corner, rising: bool) -> Option<&crate::ibis::Waveform> {
+    let list = if rising {
+        &model.rising
+    } else {
+        &model.falling
+    };
+    let want = fixture(model, corner, rising);
+    list.iter()
+        .filter(|w| w.rows.len() >= 2 && w.r_fixture > 0.0)
+        .min_by(|a, b| {
+            let d = |w: &crate::ibis::Waveform| (w.v_fixture.at(corner) - want).abs();
+            d(a).total_cmp(&d(b))
+        })
+}
+
+/// The pullup share Ku at steps of `dt` through an edge, from the model's
+/// waveform into its fixture (the one-waveform method): at each moment
+/// the buffer's current, Ku·pullup + (1 − Ku)·pulldown plus the clamps,
+/// must feed the fixture's resistor and the die and fixture capacitance
+/// at the waveform's voltage and slope. The flat start (the buffer's
+/// delay) is dropped, so the edge starts on the bit boundary as a ramp
+/// does. `None` without a usable waveform.
+pub fn edge_curve(model: &Model, corner: Corner, rising: bool, dt: f64) -> Option<Vec<f64>> {
+    let w = waveform(model, corner, rising)?;
+    if model.pullup.is_empty() || model.pulldown.is_empty() || dt.is_nan() || dt <= 0.0 {
+        return None;
+    }
+    let (t0, t1) = (w.rows[0].0, w.rows.last()?.0);
+    let n = ((t1 - t0) / dt).ceil() as usize;
+    if !(2..=200_000).contains(&n) {
+        return None;
+    }
+    let (r, vf) = (w.r_fixture, w.v_fixture.at(corner));
+    let c = model.c_comp.at(corner).max(0.0) + w.c_fixture.max(0.0);
+    let mut ku = Vec::with_capacity(n + 1);
+    for k in 0..=n {
+        let t = t0 + k as f64 * dt;
+        let v = w.at(t, corner);
+        let slope = (w.at(t + dt / 2.0, corner) - w.at(t - dt / 2.0, corner)) / dt;
+        // Current into the pin from the net.
+        let load = -((v - vf) / r + c * slope);
+        let i0 = model.current(v, 0.0, 1.0, corner);
+        let i1 = model.current(v, 1.0, 0.0, corner);
+        let span = i1 - i0;
+        let u = if span.abs() > 1e-12 {
+            (load - i0) / span
+        } else {
+            ku.last().copied().unwrap_or(if rising { 0.0 } else { 1.0 })
+        };
+        ku.push(if u.is_finite() {
+            u.clamp(0.0, 1.0)
+        } else {
+            0.5
+        });
+    }
+    let (from, to) = if rising { (0.0, 1.0) } else { (1.0, 0.0) };
+    // A table that does not end where the edge should is not one to use.
+    let end = ku[ku.len().saturating_sub(3)..].iter().sum::<f64>() / 3.0f64.min(ku.len() as f64);
+    if (end - to).abs() > 0.2 {
+        return None;
+    }
+    let first = ku.iter().position(|&u| (u - from).abs() > 0.02)?;
+    let mut curve: Vec<f64> = ku[first.saturating_sub(1)..].to_vec();
+    curve[0] = from;
+    // Drop the settled tail.
+    while curve.len() > 2 && (curve[curve.len() - 2] - to).abs() < 0.01 {
+        curve.pop();
+    }
+    *curve.last_mut()? = to;
+    Some(curve)
+}
+
 /// A driver's pullup share at each step: `bits` after a settling time of
-/// `start` steps on the first bit, slewing at `t_r` and `t_f`.
-#[allow(clippy::too_many_arguments)]
+/// `start` steps on the first bit, through edges as `slew` has them.
 fn drive(
     bits: &[bool],
     invert: bool,
@@ -1330,11 +1427,13 @@ fn drive(
     per_bit: f64,
     steps: usize,
     dt: f64,
-    t_r: f64,
-    t_f: f64,
+    slew: &Slew,
 ) -> Vec<f64> {
     let want = |b: bool| if b ^ invert { 1.0 } else { 0.0 };
     let mut cur = want(bits[0]);
+    let mut aim = cur;
+    // The curve being followed and where along it.
+    let mut on: Option<(&[f64], usize)> = None;
     let mut list = Vec::with_capacity(steps);
     for s in 0..steps {
         let bit = if s < start {
@@ -1343,10 +1442,31 @@ fn drive(
             bits[(((s - start) as f64 / per_bit) as usize).min(bits.len() - 1)]
         };
         let w = want(bit);
-        if w > cur {
-            cur = (cur + dt / t_r).min(w);
+        if w != aim {
+            aim = w;
+            let curve = if w > cur { &slew.rise } else { &slew.fall };
+            // Join the curve where it passes the share now (mid-edge when
+            // the last edge has not finished).
+            on = curve.as_deref().map(|c| {
+                let at = c
+                    .iter()
+                    .position(|&u| if w > cur { u >= cur } else { u <= cur })
+                    .unwrap_or(c.len());
+                (c, at)
+            });
+        }
+        if let Some((c, k)) = on {
+            if k + 1 < c.len() {
+                cur = c[k + 1];
+                on = Some((c, k + 1));
+            } else {
+                cur = w;
+                on = None;
+            }
+        } else if w > cur {
+            cur = (cur + dt / slew.t_r).min(w);
         } else if w < cur {
-            cur = (cur - dt / t_f).max(w);
+            cur = (cur - dt / slew.t_f).max(w);
         }
         list.push(cur);
     }
@@ -1405,8 +1525,20 @@ pub fn simulate(
             dt * 1e12
         ));
     }
+    let slew = Slew::new(driver.model, corner, dt, t_r, t_f);
+    if slew.rise.is_some() || slew.fall.is_some() {
+        notes.push(format!(
+            "{}: edges from its {} waveforms",
+            driver.model.name,
+            match (slew.rise.is_some(), slew.fall.is_some()) {
+                (true, true) => "rising and falling",
+                (true, false) => "rising",
+                _ => "falling",
+            }
+        ));
+    }
     let ku: Vec<Vec<f64>> = (0..victim.at.len())
-        .map(|k| drive(&bits, k == 1, start, per_bit, steps, dt, t_r, t_f))
+        .map(|k| drive(&bits, k == 1, start, per_bit, steps, dt, &slew))
         .collect();
     let mut record = Vec::new();
     for (k, &(a, _)) in victim.at.iter().enumerate() {
@@ -1417,7 +1549,7 @@ pub fn simulate(
     let ku_at = |d: usize, s: usize| ku[d][s];
     let (inject, aggressors) = if setup.crosstalk {
         crosstalk(
-            board, &victim, &pins, driver, receiver, setup, dt, start, per_bit, steps, t_r, t_f,
+            board, &victim, &pins, driver, receiver, setup, dt, start, per_bit, steps, &slew,
             &mut notes,
         )
     } else {
@@ -1586,8 +1718,7 @@ fn crosstalk(
     start: usize,
     per_bit: f64,
     steps: usize,
-    t_r: f64,
-    t_f: f64,
+    slew: &Slew,
     notes: &mut Vec<String>,
 ) -> (Inject, Vec<Aggressor>) {
     let victims: Vec<u32> = victim.parts.iter().map(|p| p.net).collect();
@@ -1700,7 +1831,7 @@ fn crosstalk(
         let shift = 23 * (group + 1);
         let all = prbs7(setup.bits.max(16) + shift);
         let bits = &all[shift..];
-        let ku = drive(bits, inverted, start, per_bit, steps, dt, t_r, t_f);
+        let ku = drive(bits, inverted, start, per_bit, steps, dt, slew);
         let part = &built.parts[0];
         // The aggressor lines that couple, and where the victim's are.
         let mine: Vec<&xtalk::Raw> = raw.iter().filter(|r| r.aggressor == net).collect();
@@ -2404,6 +2535,106 @@ mod tests {
             text: false,
         }];
         b
+    }
+
+    /// A 40 Ω push-pull buffer on 3.3 V with 2 pF at the die, and its
+    /// rising and falling waveforms into 50 Ω to ground, made by running
+    /// a known switching ramp (100 ps flat, then 0 to 1 over 300 ps).
+    fn waveform_buffer() -> crate::ibis::Model {
+        use crate::ibis::{Model, Table, Tmm, Waveform};
+        let tm = |v: f64| Tmm {
+            typ: v,
+            min: None,
+            max: None,
+        };
+        let mut m = Model {
+            voltage: Some(tm(3.3)),
+            c_comp: tm(2e-12),
+            ..Model::default()
+        };
+        let xs: Vec<f64> = (-10..=10).map(|i| i as f64 * 0.5).collect();
+        m.pullup = Table {
+            rows: xs.iter().map(|&x| (x, tm(-x / 40.0))).collect(),
+        };
+        m.pulldown = Table {
+            rows: xs.iter().map(|&x| (x, tm(x / 40.0))).collect(),
+        };
+        for rising in [true, false] {
+            let ku = |t: f64| {
+                let u = ((t - 100e-12) / 300e-12).clamp(0.0, 1.0);
+                if rising {
+                    u
+                } else {
+                    1.0 - u
+                }
+            };
+            let h = 0.05e-12;
+            let mut v: f64 = if rising { 0.0 } else { 3.3 * 50.0 / 90.0 };
+            let mut rows = Vec::new();
+            for k in 0..=24_000 {
+                let t = k as f64 * h;
+                if k % 100 == 0 {
+                    rows.push((t, tm(v)));
+                }
+                let u = ku(t);
+                let into_net = -m.current(v, u, 1.0 - u, Corner::Typ);
+                v += h * (into_net - v / 50.0) / 2e-12;
+            }
+            let w = Waveform {
+                r_fixture: 50.0,
+                v_fixture: tm(0.0),
+                c_fixture: 0.0,
+                l_fixture: 0.0,
+                rows,
+            };
+            if rising {
+                m.rising.push(w);
+            } else {
+                m.falling.push(w);
+            }
+        }
+        m
+    }
+
+    #[test]
+    fn waveforms_give_back_the_switching_ramp() {
+        let m = waveform_buffer();
+        let dt = 1e-12;
+        for rising in [true, false] {
+            let c = edge_curve(&m, Corner::Typ, rising, dt).expect("a curve");
+            // About 300 steps of 1 ps, along the ramp.
+            assert!((c.len() as i64 - 301).abs() <= 12, "{}", c.len());
+            let worst = c
+                .iter()
+                .enumerate()
+                .map(|(k, &u)| {
+                    let want = (k as f64 / 300.0).min(1.0);
+                    (u - if rising { want } else { 1.0 - want }).abs()
+                })
+                .fold(0.0, f64::max);
+            assert!(worst < 0.04, "rising {rising}: off by {worst}");
+        }
+        // Driving with the curves follows them, and a straight slew is
+        // kept where there are none.
+        let slew = Slew {
+            t_r: 300e-12,
+            t_f: 300e-12,
+            rise: edge_curve(&m, Corner::Typ, true, dt),
+            fall: None,
+        };
+        let bits = [false, true, true, false];
+        let u = drive(&bits, false, 10, 500.0, 2000, dt, &slew);
+        assert_eq!(u[5], 0.0);
+        let rise = slew.rise.as_ref().unwrap();
+        assert!((u[10 + 500 + 150] - rise[151]).abs() < 1e-9);
+        assert_eq!(u[10 + 1000], 1.0);
+        // The fall: a straight 300 ps slew.
+        assert!(
+            (u[10 + 1500 + 149] - 0.5).abs() < 0.01,
+            "{}",
+            u[10 + 1500 + 149]
+        );
+        assert_eq!(u[1999], 0.0);
     }
 
     #[test]

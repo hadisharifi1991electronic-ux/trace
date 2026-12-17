@@ -149,7 +149,7 @@ pub fn draw_grid(shapes: &mut Vec<Shape>, view: &View, rect: egui::Rect, step: f
 }
 
 /// A number in the board's units (mil, or mm when the app shows mm).
-fn parse_len(s: &str, mm: bool) -> Option<f32> {
+pub(crate) fn parse_len(s: &str, mm: bool) -> Option<f32> {
     let t = s.trim().to_ascii_lowercase();
     let (num, unit) = match t.find(|c: char| c.is_ascii_alphabetic()) {
         Some(i) => (&t[..i], &t[i..]),

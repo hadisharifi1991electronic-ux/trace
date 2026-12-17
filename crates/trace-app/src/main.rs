@@ -163,6 +163,8 @@ pub struct App {
     /// The board has edits not yet saved.
     pub dirty: bool,
     ask_close: bool,
+    /// The Move Selection by X, Y dialog's fields, while it is open.
+    move_by: Option<[String; 2]>,
     allow_close: bool,
     title_dirty: bool,
     view: canvas::View,
@@ -320,6 +322,7 @@ impl App {
             picked: None,
             dirty: false,
             ask_close: false,
+            move_by: None,
             allow_close: false,
             title_dirty: false,
             view: canvas::View::default(),
@@ -554,6 +557,16 @@ impl App {
                 // The Path window with its eye section open.
                 app.pathloss.open = true;
                 app.pathloss.show_eye = true;
+            } else if let Some(r) = w.strip_prefix("moveby:") {
+                // moveby:REF: the part selected and Move Selection by X, Y open.
+                if let Some(i) = app
+                    .scene
+                    .as_ref()
+                    .and_then(|s| s.board.components.iter().position(|c| c.designator == r))
+                {
+                    app.edit.sel.parts.insert(i);
+                }
+                app.move_by = Some(["100".into(), "-50".into()]);
             } else if w == "colors" {
                 // The Color dialog.
                 app.colors_open = true;
@@ -1924,6 +1937,74 @@ impl App {
         self.sel_edit(format!("Moved {what}"), edits);
     }
 
+    /// Flips the selected parts to the other board side (Altium's Flip
+    /// Selection), each about its own origin.
+    fn flip_sel(&mut self) {
+        let Some(s) = &self.scene else { return };
+        let edits = trace_core::select::flip_parts(&s.board, &self.edit.sel);
+        let n = self.edit.sel.parts.len();
+        self.sel_edit(format!("Flipped {n} part(s) to the other side"), edits);
+    }
+
+    /// Altium's Move Selection by X, Y: a dialog for an exact offset, in
+    /// the shown units unless a unit is typed (mil, mm, in).
+    fn move_by_dialog(&mut self, ctx: &egui::Context) {
+        let Some(f) = &mut self.move_by else { return };
+        let mm = self.studio.mm;
+        let unit = if mm { "mm" } else { "mil" };
+        let (mut go, mut close) = (false, false);
+        egui::Window::new("Move selection by X, Y")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                egui::Grid::new("moveby").show(ui, |ui| {
+                    for (k, name) in ["X offset", "Y offset"].into_iter().enumerate() {
+                        ui.label(name);
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut f[k])
+                                .desired_width(90.0)
+                                .hint_text("0"),
+                        );
+                        if k == 0 && r.ctx.memory(|m| m.focused().is_none()) {
+                            r.request_focus();
+                        }
+                        ui.label(unit);
+                        ui.end_row();
+                    }
+                });
+                ui.horizontal(|ui| {
+                    go |=
+                        ui.button("OK").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    close |= ui.button("Cancel").clicked()
+                        || ui.input(|i| i.key_pressed(egui::Key::Escape));
+                });
+            });
+        if go {
+            let v = |t: &str| {
+                if t.trim().is_empty() {
+                    Some(0.0)
+                } else {
+                    allegro::parse_len(t, mm)
+                }
+            };
+            match (v(&f[0]), v(&f[1])) {
+                (Some(dx), Some(dy)) => {
+                    self.move_by = None;
+                    self.nudge_sel(dx as f64, dy as f64);
+                }
+                _ => {
+                    self.message = Some((
+                        "Offsets are numbers, with mil, mm or in if not the shown unit.".into(),
+                        true,
+                    ))
+                }
+            }
+        } else if close {
+            self.move_by = None;
+        }
+    }
+
     fn rotate_sel(&mut self, deg: f64) {
         let Some(s) = &self.scene else { return };
         let edits = trace_core::select::rotate(&s.board, &self.edit.sel, deg, None);
@@ -2476,6 +2557,8 @@ impl App {
             All,
             Clear,
             Rotate(f64),
+            MoveBy,
+            FlipParts,
             Delete,
             Align(Align),
             Command(&'static str),
@@ -2500,6 +2583,7 @@ impl App {
         let pairs = self.router.pairs;
         let routing = self.router.active.is_some();
         let any = !self.edit.sel.is_empty();
+        let parts = !self.edit.sel.parts.is_empty();
         let net = self.selected.is_some();
         let shape_kind = self.shape.kind;
         let mi = |ui: &mut egui::Ui, act: &mut Option<Act>, on: bool, label: &str, a: Act| {
@@ -2549,6 +2633,8 @@ impl App {
                                 mi(ui, a, true, "Drag to move (Select tool)", Act::Tool(Tool::Select));
                                 mi(ui, a, any, "Rotate selection 90°", Act::Rotate(90.0));
                                 mi(ui, a, any, "Rotate selection −90°", Act::Rotate(-90.0));
+                                mi(ui, a, any, "Move selection by X, Y…", Act::MoveBy);
+                                mi(ui, a, parts, "Flip selected parts to the other side", Act::FlipParts);
                                 mi(ui, a, any, "Delete selection", Act::Delete);
                             }) {
                                 *a = Some(if any { Act::Rotate(90.0) } else { Act::Tool(Tool::Select) });
@@ -2665,6 +2751,8 @@ impl App {
             Act::All => self.select_all(),
             Act::Clear => self.edit.sel.clear(),
             Act::Rotate(d) => self.rotate_sel(d),
+            Act::MoveBy => self.move_by = Some([String::new(), String::new()]),
+            Act::FlipParts => self.flip_sel(),
             Act::Delete => self.delete_sel(),
             Act::Align(how) => self.align_sel(how),
             Act::Command(c) => self.run_command(c),
@@ -3799,6 +3887,7 @@ impl eframe::App for App {
                     });
                 });
         }
+        self.move_by_dialog(ctx);
         let typing = ctx.wants_keyboard_input();
         let board2d = !self.mode3d && !self.mode_sch && !self.mode_fp && !self.studio.home;
         // Altium's keys: P and U open the Place and Route key menus,

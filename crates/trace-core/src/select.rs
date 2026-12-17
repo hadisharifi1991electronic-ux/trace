@@ -10,7 +10,9 @@ use std::collections::BTreeSet;
 use crate::edit::{Edit, Prims};
 use crate::font::{self, Placing};
 use crate::place::Placement;
-use crate::{Arc, Board, Body3d, Component, LayerRef, Length, Pad, Point, Polygon, Track, Via};
+use crate::{
+    Arc, Board, Body3d, Component, LayerRef, Length, Pad, Point, Polygon, Side, Track, Via,
+};
 
 /// What is selected, by index into the board's lists. Tracks and arcs here
 /// are the board's own (no part owns them); a part's drawing goes with it.
@@ -432,6 +434,28 @@ pub fn rotate(board: &Board, sel: &Sel, deg: f64, about: Option<[f64; 2]>) -> Ve
     };
     let x = Some(Xf::Turn { about: c, deg });
     transform(board, sel, |_| x, |_| x)
+}
+
+/// Flips the selected parts to the other side of the board, each about
+/// its own origin, mirrored left to right (Altium's Flip Selection: a
+/// side change and a half turn, as `L` while moving).
+pub fn flip_parts(board: &Board, sel: &Sel) -> Vec<Edit> {
+    let mut edits = Vec::new();
+    for &i in &sel.parts {
+        let Some(from) = Placement::of(board, i) else {
+            continue;
+        };
+        let to = Placement {
+            side: match from.side {
+                Side::Top => Side::Bottom,
+                Side::Bottom => Side::Top,
+            },
+            rotation_deg: (from.rotation_deg + 180.0).rem_euclid(360.0),
+            ..from
+        };
+        edits.push(Edit::PlaceComponent { index: i, from, to });
+    }
+    edits
 }
 
 /// Ways to line things up, as Altium's and Allegro's align menus offer.
@@ -1243,6 +1267,26 @@ mod tests {
         assert!((r.components[1].y.mil() - 300.0).abs() < 1e-6);
         let touch = Sel::in_box(&b, [250.0, -5.0, 260.0, 5.0], true);
         assert_eq!(touch.parts, BTreeSet::from([1]));
+    }
+
+    #[test]
+    fn flip_selected_parts() {
+        let b = board();
+        let sel = Sel {
+            parts: BTreeSet::from([1]),
+            ..Sel::default()
+        };
+        let e = flip_parts(&b, &sel);
+        let f = run(&b, &e);
+        assert_eq!(f.components[1].side, Side::Bottom);
+        assert_eq!(f.components[1].rotation_deg, 180.0);
+        assert_eq!(f.components[1].x, b.components[1].x);
+        assert_eq!(f.components[0].side, Side::Top);
+        let mut u = f.clone();
+        for x in e.iter().rev() {
+            x.inverse().apply(&mut u);
+        }
+        assert_eq!(u.components[1].side, Side::Top);
     }
 
     #[test]

@@ -4061,8 +4061,31 @@ impl eframe::App for App {
                     i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
                 )
             });
+            // Arrows step the part by the snap grid (else 5 mil), ten with Shift.
+            let (arrows, shift) = ctx.input_mut(|i| {
+                let a = [
+                    (egui::Key::ArrowLeft, [-1.0, 0.0]),
+                    (egui::Key::ArrowRight, [1.0, 0.0]),
+                    (egui::Key::ArrowUp, [0.0, 1.0]),
+                    (egui::Key::ArrowDown, [0.0, -1.0]),
+                ]
+                .into_iter()
+                .filter(|(k, _)| i.consume_key(egui::Modifiers::NONE, *k))
+                .fold([0.0f64, 0.0], |a, (_, d)| [a[0] + d[0], a[1] + d[1]]);
+                (a, i.modifiers.shift)
+            });
+            let step = if self.grid_snap > 0.0 {
+                self.grid_snap as f64
+            } else {
+                self.edit.nudge
+            } * if shift { 10.0 } else { 1.0 };
             let at = self.cursor.map(|[x, y]| [x as f64, y as f64]);
             if let (Some(m), Some(at)) = (self.moving.as_mut(), at) {
+                if arrows != [0.0, 0.0] {
+                    m.kick = [m.kick[0] + arrows[0] * step, m.kick[1] + arrows[1] * step];
+                    m.follow(at);
+                    m.snap_to(self.grid_snap as f64);
+                }
                 if turn {
                     m.rotate(at);
                 }
@@ -4164,7 +4187,13 @@ impl eframe::App for App {
                 self.delete_sel();
             }
             if arrows != [0.0, 0.0] {
-                let k = self.edit.nudge * if shift { 10.0 } else { 1.0 };
+                // One snap grid step when a grid is set (Altium), else 5 mil.
+                let base = if self.grid_snap > 0.0 {
+                    self.grid_snap as f64
+                } else {
+                    self.edit.nudge
+                };
+                let k = base * if shift { 10.0 } else { 1.0 };
                 self.nudge_sel(arrows[0] * k, arrows[1] * k);
             }
         }

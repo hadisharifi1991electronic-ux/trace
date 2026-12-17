@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Moving parts: the arrow keys step the selection by the snap grid when one is set (else 5 mil; ten steps with Shift), and they now work while dragging a part too, as in Altium.
+
 - Moving parts: Move > Rotate selection by… (any angle), Move > Swap the two selected parts (each takes the other's place and turn), and Align > Align parts to the snap grid, as Altium's.
 
 - Moving parts: Move > Move selection by X, Y… moves the selection by an exact offset (shown units, or type mil/mm/in), and Move > Flip selected parts to the other side flips each selected part about its own origin, as Altium's Edit > Move menu.

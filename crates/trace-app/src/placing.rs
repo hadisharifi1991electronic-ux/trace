@@ -40,6 +40,8 @@ pub struct Moving {
     /// moves.
     pub room: Option<trace_core::drc::PartRoom>,
     pub pad_gap: HashMap<usize, f64>,
+    /// Arrow keys while moving (Altium): an offset (mil) from the cursor.
+    pub kick: P,
 }
 
 /// Where a track from `far` that ran to `was` turns to reach `to`: along
@@ -182,6 +184,7 @@ impl Moving {
             stretch: false,
             room: trace_core::drc::part_room(board, index),
             pad_gap,
+            kick: [0.0, 0.0],
         })
     }
 
@@ -193,8 +196,8 @@ impl Moving {
             ..self.to
         };
         let d = frame.to_board(self.grab);
-        self.to.x = Length::from_mil(cursor[0] - d[0]);
-        self.to.y = Length::from_mil(cursor[1] - d[1]);
+        self.to.x = Length::from_mil(cursor[0] + self.kick[0] - d[0]);
+        self.to.y = Length::from_mil(cursor[1] + self.kick[1] - d[1]);
     }
 
     /// Puts the part's origin on the snap grid (`step` mil; 0 leaves it).

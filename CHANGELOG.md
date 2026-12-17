@@ -5,9 +5,11 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Pair tuning: meanders carry on round corners onto the next coupled tracks too.
+
 - Eye diagrams: a receiver DFE (taps and a limit), and IBIS-AMI parameter files. An .ami file, or the .ami files an .ibs names, sets the transmit taps, CTLE and DFE from the parameters Trace recognises and lists the rest; the model's own executable is not run. In the Path window (DFE taps, IBIS-AMI…) and `trace path --dfe N[@LIMIT] --ami FILE`.
 
-- Length tuning: when a track is full of bumps and the net is still short, the bumps carry on round its corners onto the next tracks, on the same side of the route, starting clear of the corner (net length and phase tuning; not yet for pairs).
+- Length tuning: when a track is full of bumps and the net is still short, the bumps carry on round its corners onto the next tracks, on the same side of the route, starting clear of the corner (net length, phase and pair tuning).
 
 - Crosstalk between vias: two signal vias side by side couple over the board thickness they share, returning on the nearest ground via. It is in the eye's crosstalk, and the simulator lists the strongest.
 

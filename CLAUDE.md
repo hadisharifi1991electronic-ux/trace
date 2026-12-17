@@ -390,7 +390,7 @@ STEP writes each model once for all boards (`Ctx.models`).
 
 Also queued (PCB and schematic): nothing (the DRC Height/Net Antennae
 rules, negative planes and hatched pours, STEP with the parts' models
-were done 2026-12-10). Next PCB item: corner bumps in Pair mode.
+were done 2026-12-10; corner bumps in Pair mode done 2026-12-17).
 
 Also queued (EM and thermal):
 - IBIS-AMI (2026-12-17, without running vendor executables): DFE in the

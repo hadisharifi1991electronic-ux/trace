@@ -682,7 +682,77 @@ pub fn tune_pair_at(
     let c = runs.iter().find(|c| c.ip == track || c.jn == track)?;
     let skew = board.net_length(p).mil() - board.net_length(n).mil();
     let r = pair_run(obstacles, c, (p, n), need, skew, o, &[], &[flip])?;
-    Some((vec![(c.ip, r.newp), (c.jn, r.newn)], r.added))
+    let mut swaps = vec![(c.ip, r.newp), (c.jn, r.newn)];
+    let mut added = r.added;
+    // Legs placed so far, each with the track it replaces.
+    let piece = |old: Old| run_of(board, old).map(|r| r.piece);
+    let mut legs: Vec<(Vec<Piece>, Piece, f64)> = Vec::new();
+    if let (Some(a), Some(b)) = (piece(c.ip), piece(c.jn)) {
+        legs.push((r.lp, a, c.widths.0));
+        legs.push((r.ln, b, c.widths.1));
+    }
+    // A run full and the pair still short: carry on round its corners
+    // onto the coupled runs joined to it, as `bumps_round` does for one
+    // net, each starting clear of the corner.
+    let near = |a: P, b: P| (a[0] - b[0]).hypot(a[1] - b[1]) < 0.01;
+    let [back, on] = joined(board, c.ip, 4);
+    for (way, backwards) in [(on, false), (back, true)] {
+        let Some(mut prev) = piece(c.ip) else { break };
+        for (o_p, rp) in way {
+            let mean = (added.0 + added.1) / 2.0;
+            if mean >= need - 0.5 {
+                break;
+            }
+            let corner =
+                if near(rp.piece.start(), prev.start()) || near(rp.piece.start(), prev.end()) {
+                    rp.piece.start()
+                } else {
+                    rp.piece.end()
+                };
+            prev = rp.piece;
+            let used: std::collections::HashSet<Old> = swaps.iter().map(|s| s.0).collect();
+            let Some(mut c2) = coupled(board, p, n, &used)
+                .into_iter()
+                .find(|x| x.ip == o_p)
+            else {
+                break;
+            };
+            let at_start = near(rp.piece.start(), corner);
+            let lead = o.amp + o.clearance + c2.widths.0.max(c2.widths.1) + c2.d.abs();
+            if at_start {
+                c2.span.0 = c2.span.0.max(lead);
+            } else {
+                c2.span.1 = c2.span.1.min(c2.len - lead);
+            }
+            if c2.span.1 - c2.span.0 < 1.0 {
+                break;
+            }
+            let flip2 = flip ^ (at_start == backwards);
+            let skew2 = skew + added.0 - added.1;
+            let Some(r2) = pair_run(obstacles, &c2, (p, n), need - mean, skew2, o, &[], &[flip2])
+            else {
+                break;
+            };
+            let (Some(a), Some(b)) = (piece(c2.ip), piece(c2.jn)) else {
+                break;
+            };
+            let new = [(&r2.lp, a, c2.widths.0), (&r2.ln, b, c2.widths.1)];
+            let apart = new.iter().all(|(v, orig, w)| {
+                legs.iter()
+                    .all(|(lv, lo, lw)| bumps_apart(v, orig, lv, lo, w.max(*lw), o.clearance))
+            });
+            if !apart {
+                break;
+            }
+            legs.push((r2.lp.clone(), a, c2.widths.0));
+            legs.push((r2.ln.clone(), b, c2.widths.1));
+            swaps.push((c2.ip, r2.newp));
+            swaps.push((c2.jn, r2.newn));
+            added.0 += r2.added.0;
+            added.1 += r2.added.1;
+        }
+    }
+    Some((swaps, added))
 }
 
 /// Which side tuning bumps on track or arc `track` go to keep away from
@@ -1674,6 +1744,47 @@ mod tests {
                 5.0,
                 5.0
             ));
+        }
+    }
+
+    #[test]
+    fn pair_meanders_carry_on_round_a_corner() {
+        // Pair 0/1, 10 mil apart, turning a corner: 300 along x, then 500 up.
+        let mut b = board();
+        let t = |net: u32, x0: f64, y0: f64, x1: f64, y1: f64| Track {
+            component: None,
+            layer: LayerRef::Copper(0),
+            net: Some(net),
+            start: Point::mil(x0, y0),
+            end: Point::mil(x1, y1),
+            width: Length::from_mil(5.0),
+            text: false,
+        };
+        b.geometry.tracks = vec![
+            t(0, 0.0, -600.0, 300.0, -600.0),
+            t(0, 300.0, -600.0, 300.0, -100.0),
+            t(1, 0.0, -610.0, 310.0, -610.0),
+            t(1, 310.0, -610.0, 310.0, -100.0),
+        ];
+        crate::connectivity::analyse(&mut b);
+        let obs = Obstacles::new(&b);
+        let o = opts(30.0, 5.0);
+        let one = tune_pair_at(&b, &obs, (0, 1), Old::Track(0), 50.0, true, &o).unwrap();
+        assert_eq!(one.0.len(), 2, "a small need stays on the first run");
+        let (swaps, (ap, an)) =
+            tune_pair_at(&b, &obs, (0, 1), Old::Track(0), 450.0, true, &o).unwrap();
+        assert_eq!(swaps.len(), 4, "{ap} {an}");
+        let mean = (ap + an) / 2.0;
+        assert!(mean > 300.0, "{ap} {an}");
+        // The new copper of the two nets never touches.
+        let mut h = crate::edit::History::default();
+        let edits = swap_edits(&b, &swaps);
+        h.apply(&mut b, "tune", edits);
+        let (c0, c1) = (chords_of(&b, 0), chords_of(&b, 1));
+        for &(s, e) in &c0 {
+            for &(c, d) in &c1 {
+                assert!(seg_seg(s, e, c, d) > 5.0 - 1e-6);
+            }
         }
     }
 }

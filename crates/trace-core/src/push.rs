@@ -10,8 +10,11 @@
 //! grid so it hugs the copper it goes round, and its ends stay where they
 //! are. A line of a differential pair is moved together with its partner,
 //! so the pair keeps its gap. A via is moved the least distance that clears
-//! what pushes it, and the tracks that end on it follow. Pads, arcs and
-//! holes never move: a push that needs them to fails.
+//! what pushes it, and the tracks that end on it follow. An arc keeps its
+//! centre and angles and grows or shrinks just enough to clear what pushes
+//! it, and the tracks on its ends follow; one whose end sits on a pad, a
+//! via or another arc stays. Pads and holes never move: a push that needs
+//! them to fails.
 //!
 //! Everything moved keeps the board clearance and each net's own rule
 //! (checked once more at the end), or nothing is moved.
@@ -69,12 +72,22 @@ pub struct Pushed {
     pub remove: Vec<usize>,
     pub add: Vec<Track>,
     pub vias: Vec<(usize, P)>,
+    /// Arcs given a new radius (mil).
+    pub arcs: Vec<(usize, f64)>,
 }
 
 impl Pushed {
-    /// How many tracks (lines of track) and vias moved.
+    /// How many tracks (lines of track and arcs) and vias moved.
     pub fn counts(&self) -> (usize, usize) {
-        (self.remove.len(), self.vias.len())
+        (self.remove.len() + self.arcs.len(), self.vias.len())
+    }
+
+    /// Arc `i` of `board` as it will be after the push.
+    pub fn arc(&self, board: &Board, i: usize) -> Option<crate::Arc> {
+        let &(_, r) = self.arcs.iter().find(|a| a.0 == i)?;
+        let mut a = board.geometry.arcs.get(i)?.clone();
+        a.radius = Length::from_mil(r);
+        Some(a)
     }
 
     /// The edits, for a board that will have `tracks` tracks when they
@@ -103,6 +116,12 @@ impl Pushed {
             new.at = point(p);
             out.push(Edit::RemoveVia { index: i, via: old });
             out.push(Edit::InsertVia { index: i, via: new });
+        }
+        for &(i, _) in &self.arcs {
+            let old = board.geometry.arcs[i].clone();
+            let new = self.arc(board, i).expect("listed");
+            out.push(Edit::RemoveArc { index: i, arc: old });
+            out.push(Edit::InsertArc { index: i, arc: new });
         }
         out
     }
@@ -153,6 +172,24 @@ fn pt(p: Point) -> P {
 
 fn key(p: P) -> (i64, i64) {
     ((p[0] * 100.0).round() as i64, (p[1] * 100.0).round() as i64)
+}
+
+/// The end of an arc of radius `r` about `c` at angle `deg`.
+fn arc_end(c: P, r: f64, deg: f64) -> P {
+    let t = deg.to_radians();
+    [c[0] + r * t.cos(), c[1] + r * t.sin()]
+}
+
+/// An arc as chords of at most 10°, as the obstacles hold it.
+fn arc_chords(a: &crate::Arc, r: f64) -> Vec<(P, P)> {
+    let c = pt(a.center);
+    let mut sweep = (a.end_deg - a.start_deg).rem_euclid(360.0);
+    if sweep == 0.0 {
+        sweep = 360.0;
+    }
+    let n = (sweep / 10.0).ceil().max(1.0) as usize;
+    let at = |i: usize| arc_end(c, r, a.start_deg + sweep * i as f64 / n as f64);
+    (0..n).map(|i| (at(i), at(i + 1))).collect()
 }
 
 fn dist(a: P, b: P) -> f64 {
@@ -218,6 +255,8 @@ struct Line {
     pts: Vec<P>,
     /// The via each end sits on, if any.
     ends: [Option<usize>; 2],
+    /// The arc end (arc, 0 start or 1 end) each end sits on, if any.
+    arc_ends: [Option<(usize, usize)>; 2],
     moves: u32,
     /// The board's segments, to tell new copper from what was there.
     orig: Vec<(P, P)>,
@@ -246,6 +285,9 @@ impl Line {
     }
 }
 
+/// Arc ends by layer and point: (arc, 0 start or 1 end).
+type ArcEnds = HashMap<(u8, (i64, i64)), Vec<(usize, usize)>>;
+
 /// Lines are moved at most this many times, and the chain stops after
 /// this many lines and vias, so a push never runs away across the board.
 const MAX_MOVES: u32 = 4;
@@ -266,6 +308,9 @@ struct State<'a> {
     line_of: HashMap<usize, usize>,
     /// Vias moved: new centre and how often.
     vias: HashMap<usize, (P, u32)>,
+    /// Arcs moved: new radius and how often.
+    arcs: HashMap<usize, (f64, u32)>,
+    arc_end_at: ArcEnds,
     /// Track ends by layer and point.
     ends_at: HashMap<(u8, (i64, i64)), Vec<usize>>,
     /// Vias by centre.
@@ -309,12 +354,14 @@ impl<'a> State<'a> {
             };
             stops.insert((l, key(pt(p.at))));
         }
-        for a in &g.arcs {
+        let mut arc_end_at: ArcEnds = HashMap::new();
+        for (i, a) in g.arcs.iter().enumerate() {
             if let LayerRef::Copper(l) = a.layer {
                 let (c, r) = (pt(a.center), a.radius.mil());
-                for d in [a.start_deg, a.end_deg] {
-                    let t = d.to_radians();
-                    stops.insert((l, key([c[0] + r * t.cos(), c[1] + r * t.sin()])));
+                for (e, d) in [a.start_deg, a.end_deg].into_iter().enumerate() {
+                    let k = key(arc_end(c, r, d));
+                    stops.insert((l, k));
+                    arc_end_at.entry((l, k)).or_default().push((i, e));
                 }
             }
         }
@@ -344,6 +391,8 @@ impl<'a> State<'a> {
             lines: Vec::new(),
             line_of: HashMap::new(),
             vias: HashMap::new(),
+            arcs: HashMap::new(),
+            arc_end_at,
             ends_at,
             via_at,
             stops,
@@ -372,6 +421,30 @@ impl<'a> State<'a> {
             .get(&v)
             .map(|x| x.0)
             .unwrap_or_else(|| pt(self.b.geometry.vias[v].at))
+    }
+
+    /// Arc `a`'s radius now.
+    fn arc_radius(&self, a: usize) -> f64 {
+        self.arcs
+            .get(&a)
+            .map(|x| x.0)
+            .unwrap_or_else(|| self.b.geometry.arcs[a].radius.mil())
+    }
+
+    /// Where end `e` of line `l` has to be: on its via or arc end if
+    /// either moved.
+    fn end_now(&self, l: &Line, e: usize) -> Option<P> {
+        if let Some(v) = l.ends[e].filter(|v| self.vias.contains_key(v)) {
+            return Some(self.via_pos(v));
+        }
+        let (a, which) = l.arc_ends[e].filter(|x| self.arcs.contains_key(&x.0))?;
+        let arc = &self.b.geometry.arcs[a];
+        let deg = if which == 0 {
+            arc.start_deg
+        } else {
+            arc.end_deg
+        };
+        Some(arc_end(pt(arc.center), self.arc_radius(a), deg))
     }
 
     fn line_moved(&self, t: usize) -> bool {
@@ -456,6 +529,12 @@ impl<'a> State<'a> {
             })
         };
         let ends = [via_on(pts[0]), via_on(*pts.last().unwrap())];
+        let arc_on = |p: P| {
+            self.arc_end_at
+                .get(&(layer, key(p)))
+                .and_then(|v| v.iter().copied().find(|&(a, _)| g.arcs[a].net == net))
+        };
+        let arc_ends = [arc_on(pts[0]), arc_on(*pts.last().unwrap())];
         let li = self.lines.len();
         for &i in &tracks {
             self.line_of.insert(i, li);
@@ -472,6 +551,7 @@ impl<'a> State<'a> {
             w: width.mil(),
             pts,
             ends,
+            arc_ends,
             moves: 0,
         });
         li
@@ -502,6 +582,13 @@ impl<'a> State<'a> {
                 out.push((c, c, via_radius(via) + grow(via.net)));
             }
         }
+        for (&a, &(r, _)) in &self.arcs {
+            let arc = &self.b.geometry.arcs[a];
+            if arc.layer == LayerRef::Copper(layer) && !nets.contains(&arc.net) {
+                let g = grow(arc.net) + arc.width.mil() / 2.0;
+                out.extend(arc_chords(arc, r).into_iter().map(|(p, q)| (p, q, g)));
+            }
+        }
         for (li, l) in self.lines.iter().enumerate() {
             if l.moves == 0 || l.layer != layer || nets.contains(&l.net) || skip_line.contains(&li)
             {
@@ -516,9 +603,11 @@ impl<'a> State<'a> {
     /// What `p` runs into that has to move: unmoved tracks (as lines) and
     /// vias of the board, and moved lines and vias. `None` when something
     /// that cannot move is in the way.
-    fn victims(&mut self, p: &Pusher) -> Option<(Vec<usize>, Vec<usize>)> {
+    #[allow(clippy::type_complexity)]
+    fn victims(&mut self, p: &Pusher) -> Option<(Vec<usize>, Vec<usize>, Vec<usize>)> {
         let mut lines = Vec::new();
         let mut vias = Vec::new();
+        let mut arcs = Vec::new();
         let need = p
             .nets
             .iter()
@@ -537,6 +626,7 @@ impl<'a> State<'a> {
                 &mut |i, _, _| match i {
                     Item::Track(t) => tracks.push(t),
                     Item::Via(v) => vias.push(v),
+                    Item::Arc(a) => arcs.push(a),
                     Item::Fixed => fixed = true,
                 },
             );
@@ -575,11 +665,32 @@ impl<'a> State<'a> {
                 vias.push(v);
             }
         }
+        // Moved arcs too are seen where they are now.
+        arcs.retain(|a| !self.arcs.contains_key(a));
+        for (&a, &(r, _)) in &self.arcs {
+            let arc = &self.b.geometry.arcs[a];
+            let LayerRef::Copper(l) = arc.layer else {
+                continue;
+            };
+            if !p.on(l) || p.nets.contains(&arc.net) {
+                continue;
+            }
+            let need = need.max(self.gap(arc.net));
+            let w = arc.width.mil() / 2.0;
+            if arc_chords(arc, r)
+                .iter()
+                .any(|&(c, d)| seg_seg(c, d, p.a, p.b) - w - p.r < need - 1e-3)
+            {
+                arcs.push(a);
+            }
+        }
         lines.sort_unstable();
         lines.dedup();
         vias.sort_unstable();
         vias.dedup();
-        Some((lines, vias))
+        arcs.sort_unstable();
+        arcs.dedup();
+        Some((lines, vias, arcs))
     }
 
     fn run(&mut self, pushers: &[Pusher]) -> Option<()> {
@@ -590,8 +701,22 @@ impl<'a> State<'a> {
             if steps > MAX_STEPS || self.late() {
                 return None;
             }
-            let (lines, vias) = self.victims(&p)?;
+            let (lines, vias, arcs) = self.victims(&p)?;
             let mut dirty = Vec::new();
+            for a in arcs {
+                if let Some(r) = self.push_arc(a, &p)? {
+                    let arc = &self.b.geometry.arcs[a];
+                    let LayerRef::Copper(l) = arc.layer else {
+                        unreachable!("only copper arcs are obstacles")
+                    };
+                    let w = arc.width.mil() / 2.0;
+                    let nets = self.friends(arc.net);
+                    for (c, d) in arc_chords(arc, r) {
+                        queue.push_back(Pusher::track(l, c, d, w, &nets));
+                    }
+                    dirty.extend(self.lines_on_arc(a));
+                }
+            }
             for v in vias {
                 let moved = self.push_via(v, &p)?;
                 if let Some(np) = moved {
@@ -644,6 +769,129 @@ impl<'a> State<'a> {
         out
     }
 
+    /// Lines that end on arc `a`'s ends (built from the board if need be).
+    fn lines_on_arc(&mut self, a: usize) -> Vec<usize> {
+        let arc = &self.b.geometry.arcs[a];
+        let LayerRef::Copper(l) = arc.layer else {
+            return Vec::new();
+        };
+        let (c, r, net) = (pt(arc.center), arc.radius.mil(), arc.net);
+        let mut out = Vec::new();
+        for d in [arc.start_deg, arc.end_deg] {
+            let ts: Vec<usize> = self
+                .ends_at
+                .get(&(l, key(arc_end(c, r, d))))
+                .map(|v| v.to_vec())
+                .unwrap_or_default();
+            for t in ts {
+                if self.b.geometry.tracks[t].net == net {
+                    out.push(self.line(t));
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
+    /// Gives arc `a` the radius nearest its own that clears `p`, keeping
+    /// its centre and angles, clear of everything that cannot move.
+    /// `Some(None)` when it is already clear, `None` when it cannot move
+    /// (an end on a pad, a via or another arc, or no radius fits).
+    fn push_arc(&mut self, a: usize, p: &Pusher) -> Option<Option<f64>> {
+        let g = &self.b.geometry;
+        let arc = &g.arcs[a];
+        let LayerRef::Copper(layer) = arc.layer else {
+            return None;
+        };
+        let (c, w) = (pt(arc.center), arc.width.mil() / 2.0);
+        let r0 = self.arc_radius(a);
+        let need = p
+            .nets
+            .iter()
+            .map(|&n| self.gap(n))
+            .fold(self.gap(arc.net), f64::max);
+        let req = p.r + w + need + 0.05;
+        let chords = arc_chords(arc, r0);
+        let clear = |ch: &[(P, P)]| {
+            ch.iter()
+                .all(|&(x, y)| seg_seg(x, y, p.a, p.b) - w - p.r >= need - 1e-3)
+        };
+        if clear(&chords) {
+            return Some(None);
+        }
+        let times = self.arcs.get(&a).map_or(0, |x| x.1);
+        if times >= MAX_MOVES {
+            return None;
+        }
+        // Its ends must be free to move: only tracks of its own net there.
+        let orig = arc.radius.mil();
+        for d in [arc.start_deg, arc.end_deg] {
+            let k = key(arc_end(c, orig, d));
+            let others = self.arc_end_at.get(&(layer, k)).map_or(0, |v| v.len());
+            let pad = g.pads.iter().any(|q| {
+                key(pt(q.at)) == k
+                    && matches!(q.layer, LayerRef::Copper(l) if l == layer || q.hole.0 != 0 || !q.stack.is_empty())
+            });
+            let via = self.via_at.contains_key(&k);
+            if others > 1 || pad || via {
+                return None;
+            }
+        }
+        // The pusher's points near the arc, by distance from its centre:
+        // all outside, it shrinks; all inside, it grows.
+        let n = ((dist(p.a, p.b) / 2.0).ceil() as usize).clamp(1, 400);
+        let (mut lo, mut hi) = (f64::MAX, f64::MIN);
+        let (mut outside, mut inside) = (false, false);
+        for i in 0..=n {
+            let t = i as f64 / n as f64;
+            let q = [
+                p.a[0] + t * (p.b[0] - p.a[0]),
+                p.a[1] + t * (p.b[1] - p.a[1]),
+            ];
+            if chords.iter().all(|&(x, y)| seg_seg(x, y, q, q) >= req) {
+                continue;
+            }
+            let d = dist(c, q);
+            lo = lo.min(d);
+            hi = hi.max(d);
+            if d >= r0 {
+                outside = true;
+            } else {
+                inside = true;
+            }
+        }
+        let r1 = match (outside, inside) {
+            (true, false) => lo - req,
+            (false, true) => hi + req,
+            _ => return None,
+        };
+        if r1 < w + 1.0 {
+            return None;
+        }
+        let new = arc_chords(arc, r1);
+        if !clear(&new) {
+            return None;
+        }
+        let nets = [arc.net];
+        let gap = self.gap(arc.net);
+        let hard = self.hard(layer, &nets, gap, &[]);
+        let skip = |i: Item| i.movable();
+        for &(x, y) in &new {
+            if !self
+                .obs
+                .clear_items(Some(layer), x, y, w, &nets, gap, &skip)
+                || hard
+                    .iter()
+                    .any(|&(u, v, rr)| seg_seg(x, y, u, v) - rr - w < gap - 1e-3)
+            {
+                return None;
+            }
+        }
+        self.arcs.insert(a, (r1, times + 1));
+        Some(Some(r1))
+    }
+
     /// Moves via `v` the least distance that clears `p`, to a spot clear
     /// of everything that cannot move. `Some(None)` when it is already
     /// clear, `None` when there is no such spot.
@@ -687,7 +935,7 @@ impl<'a> State<'a> {
             if seg_seg(at, at, p.a, p.b) - p.r - rv < need - 1e-3 {
                 return false;
             }
-            let skip = |i: Item| matches!(i, Item::Track(_) | Item::Via(_));
+            let skip = |i: Item| i.movable();
             for (l, caps) in &hard {
                 if !self
                     .obs
@@ -733,10 +981,9 @@ impl<'a> State<'a> {
         if self.lines[li].moves >= MAX_MOVES || self.late() {
             return None;
         }
-        // Ends follow moved vias.
+        // Ends follow moved vias and arcs.
         for e in 0..2 {
-            if let Some(v) = self.lines[li].ends[e] {
-                let at = self.via_pos(v);
+            if let Some(at) = self.end_now(&self.lines[li], e) {
                 let l = &mut self.lines[li];
                 if e == 0 {
                     l.pts[0] = at;
@@ -760,7 +1007,7 @@ impl<'a> State<'a> {
         let l = &self.lines[li];
         let r = l.r();
         let nets = self.friends(l.net);
-        let skip = |i: Item| matches!(i, Item::Track(_) | Item::Via(_));
+        let skip = |i: Item| i.movable();
         let mut cum = vec![0.0];
         for (a, b) in l.segs() {
             cum.push(cum.last().unwrap() + dist(a, b));
@@ -793,7 +1040,7 @@ impl<'a> State<'a> {
             }
         }
         for e in 0..2 {
-            if l.ends[e].is_some_and(|v| self.vias.contains_key(&v)) {
+            if self.end_now(l, e).is_some() {
                 let m = 4.0 * reach + 10.0;
                 if e == 0 {
                     lo = lo.min(0.0);
@@ -841,7 +1088,7 @@ impl<'a> State<'a> {
         need: f64,
         hard: &[Capsule],
     ) -> bool {
-        let skip = |i: Item| matches!(i, Item::Track(_) | Item::Via(_));
+        let skip = |i: Item| i.movable();
         self.obs
             .clear_items(Some(layer), at, at, r, nets, need, &skip)
             && hard
@@ -1146,7 +1393,7 @@ impl<'a> State<'a> {
     /// Whether the new copper of a moved pair keeps clearance from what
     /// cannot move and from hard copper.
     fn pair_clear(&self, li: usize, pi: usize, need: f64) -> bool {
-        let skip = |i: Item| matches!(i, Item::Track(_) | Item::Via(_));
+        let skip = |i: Item| i.movable();
         [li, pi].iter().all(|&i| {
             let l = &self.lines[i];
             let nets = self.friends(l.net);
@@ -1167,6 +1414,7 @@ impl<'a> State<'a> {
         let skip = |i: Item| match i {
             Item::Track(t) => self.line_moved(t),
             Item::Via(v) => self.vias.contains_key(&v),
+            Item::Arc(a) => self.arcs.contains_key(&a),
             Item::Fixed => false,
         };
         for (li, l) in self.lines.iter().enumerate() {
@@ -1215,6 +1463,27 @@ impl<'a> State<'a> {
                 }
             }
         }
+        for (&a, &(r, _)) in &self.arcs {
+            let arc = &self.b.geometry.arcs[a];
+            let LayerRef::Copper(l) = arc.layer else {
+                continue;
+            };
+            let (nets, need, w) = (
+                self.friends(arc.net),
+                self.gap(arc.net),
+                arc.width.mil() / 2.0,
+            );
+            let others: Vec<Capsule> = self.hard(l, &nets, need, &[]).into_iter().collect();
+            for (x, y) in arc_chords(arc, r) {
+                if !self.obs.clear_items(Some(l), x, y, w, &nets, need, &skip)
+                    || others
+                        .iter()
+                        .any(|&(u, v, rr)| seg_seg(x, y, u, v) - rr - w < need - 1e-3)
+                {
+                    return None;
+                }
+            }
+        }
         Some(())
     }
 
@@ -1242,6 +1511,9 @@ impl<'a> State<'a> {
         let mut vias: Vec<(usize, P)> = self.vias.iter().map(|(&v, &(c, _))| (v, c)).collect();
         vias.sort_by_key(|v| v.0);
         out.vias = vias;
+        let mut arcs: Vec<(usize, f64)> = self.arcs.iter().map(|(&a, &(r, _))| (a, r)).collect();
+        arcs.sort_by_key(|a| a.0);
+        out.arcs = arcs;
         out
     }
 }

@@ -396,3 +396,83 @@ fn copper_already_tight_on_the_board_does_not_block_a_push() {
     let s = push(&b, &obs, CL, &route, &[]).expect("pushed");
     assert_eq!(s.remove, vec![0, 1]);
 }
+
+#[test]
+fn an_arc_shrinks_and_its_tracks_follow() {
+    // Net 1: pad, track, a half-round dome over (100, 0), track, pad.
+    let tracks = vec![
+        track(1, (-50.0, 0.0), (50.0, 0.0), 6.0),
+        track(1, (150.0, 0.0), (250.0, 0.0), 6.0),
+    ];
+    let pads = vec![pad(-50.0, 0.0, 1, 20.0), pad(250.0, 0.0, 1, 20.0)];
+    let mut b = board(tracks, pads, vec![], 2);
+    b.geometry.arcs.push(Arc {
+        layer: LayerRef::Copper(0),
+        net: Some(1),
+        center: p(100.0, 0.0),
+        radius: Length::from_mil(50.0),
+        start_deg: 0.0,
+        end_deg: 180.0,
+        width: Length::from_mil(6.0),
+        component: None,
+    });
+    let obs = Obstacles::new(&b);
+    // A route of net 0 across the dome's top.
+    let route = [Pusher::track(
+        0,
+        [40.0, 58.0],
+        [160.0, 58.0],
+        3.0,
+        &[Some(0)],
+    )];
+    let s = push(&b, &obs, CL, &route, &[]).expect("pushed");
+    assert_eq!(s.arcs.len(), 1);
+    let r = s.arcs[0].1;
+    // Shrunk just enough: 58 - 3 - 3 - CL, give or take the 0.05 margin.
+    assert!(r < 50.0 && r > 58.0 - 6.0 - CL - 0.2, "{r}");
+    let nb = after(&b, &s, &[track(0, (40.0, 58.0), (160.0, 58.0), 6.0)]);
+    let a = &nb.geometry.arcs[0];
+    assert!((a.radius.mil() - r).abs() < 1e-3);
+    // The arc keeps its gap to the route.
+    let gap = 58.0 - 3.0 - (a.radius.mil() + 3.0);
+    assert!(gap >= CL - 1e-3, "{gap}");
+    // The tracks still reach the arc's (new) ends.
+    let ends = [[100.0 + r, 0.0], [100.0 - r, 0.0]];
+    for e in ends {
+        assert!(
+            nb.geometry
+                .tracks
+                .iter()
+                .filter(|t| t.net == Some(1))
+                .any(|t| dist(pt(t.start), e) < 1e-3 || dist(pt(t.end), e) < 1e-3),
+            "nothing ends at {e:?}"
+        );
+    }
+    joined(&nb, 1, &ends);
+}
+
+#[test]
+fn an_arc_ending_on_a_pad_stays() {
+    let tracks = vec![track(1, (150.0, 0.0), (250.0, 0.0), 6.0)];
+    let pads = vec![pad(50.0, 0.0, 1, 20.0), pad(250.0, 0.0, 1, 20.0)];
+    let mut b = board(tracks, pads, vec![], 2);
+    b.geometry.arcs.push(Arc {
+        layer: LayerRef::Copper(0),
+        net: Some(1),
+        center: p(100.0, 0.0),
+        radius: Length::from_mil(50.0),
+        start_deg: 0.0,
+        end_deg: 180.0,
+        width: Length::from_mil(6.0),
+        component: None,
+    });
+    let obs = Obstacles::new(&b);
+    let route = [Pusher::track(
+        0,
+        [40.0, 58.0],
+        [160.0, 58.0],
+        3.0,
+        &[Some(0)],
+    )];
+    assert!(push(&b, &obs, CL, &route, &[]).is_none());
+}

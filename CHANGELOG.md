@@ -5,6 +5,7 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Push-and-shove moves arcs: an arc in the way keeps its centre and angles and grows or shrinks just enough to clear the route, and the tracks on its ends follow (one ending on a pad, a via or another arc still blocks the push). Shown in the route's preview.
 - Ctrl-dragging a part: a track with one end on it keeps its direction from its far end and turns 45° or 90° onto the pad (a new bend track), instead of stretching into a long diagonal; off-angle tracks still stretch straight.
 - PCB snap grid: Options pane "Snap grid" (mil, 0 off) or the command line `grid 5` / `grid 0.1mm` / `grid snap` (off). Moved parts' origins, free route points and measuring land on it; the Allegro grid dots follow its step.
 - Bond wires join their pads in the net connectivity (ratsnest, unrouted nets, DRC), move with their pads' net in Update PCB, and go into the 3D FEM cutout as a lumped port across the gap between their pads loaded with the wire's own R + L (DC resistance, Grover inductance). Part values may be a series `R+L` (`12mR+0.8nH`).

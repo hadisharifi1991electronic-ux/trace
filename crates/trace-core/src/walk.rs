@@ -40,7 +40,7 @@ impl Ask<'_> {
     /// As `clear`, for something `r` wide instead.
     fn clear_r(&self, a: P, b: P, r: f64) -> bool {
         if self.see_through {
-            let skip = |i: Item| matches!(i, Item::Track(_) | Item::Via(_));
+            let skip = |i: Item| i.movable();
             if !self.obstacles.clear_items(
                 Some(self.layer),
                 a,

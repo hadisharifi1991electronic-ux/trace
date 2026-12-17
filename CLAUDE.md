@@ -276,8 +276,10 @@ STEP writes each model once for all boards (`Ctx.models`).
    the sheets come off the board (`Sources.keep_removed` to keep),
    tracks/arcs/vias follow pads that all go to one net
    (`connectivity::groups`, `Change::Copper`), else `Change::Split`.
-2. Tracks follow a moved part (done 2026-12-17: `placing::knee`,
-   `Moving::dragged`, a 45°/90° bend track); push that moves arcs.
+2. (Done 2026-12-17.) Tracks follow a moved part (`placing::knee`,
+   `Moving::dragged`, a 45°/90° bend track); push moves arcs
+   (`route::Item::Arc`, `push::State::push_arc`: new radius about the
+   same centre, `Line.arc_ends` follow, `Pushed.arcs`).
 3. Polygon pours: hatched pours, Altium negative planes and split
    planes, a Polygon Manager (list, repour, order).
 4. DRC: Height and Net Antennae rules; the rest of Altium's rule kinds.
@@ -380,7 +382,6 @@ STEP writes each model once for all boards (`Ctx.models`).
    approximation). TRACE_OPEN=move:REF,dx,dy,scale for screenshots.
 
 Also queued (PCB and schematic):
-- Push that moves arcs.
 - DRC: Height and Net Antennae rules.
 - Read Altium internal (negative) plane layers; draw hatched pours.
 - STEP export with the parts' own 3D models; keep 3D bodies in libraries.

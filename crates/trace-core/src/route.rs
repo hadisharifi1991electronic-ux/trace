@@ -1244,22 +1244,33 @@ struct Obstacle {
     track: Option<usize>,
     /// The board via it is, for shoving.
     via: Option<usize>,
+    /// The board arc it is, for shoving.
+    arc: Option<usize>,
 }
 
-/// What a piece of copper in the way is, for push-and-shove: tracks and
-/// vias can be moved, everything else (pads, arcs, holes) is fixed.
+/// What a piece of copper in the way is, for push-and-shove: tracks,
+/// vias and arcs can be moved, everything else (pads, holes) is fixed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Item {
     Track(usize),
     Via(usize),
+    Arc(usize),
     Fixed,
+}
+
+impl Item {
+    /// Whether push-and-shove can move it.
+    pub fn movable(self) -> bool {
+        !matches!(self, Item::Fixed)
+    }
 }
 
 impl Obstacle {
     fn item(&self) -> Item {
-        match (self.track, self.via) {
-            (Some(t), _) => Item::Track(t),
-            (_, Some(v)) => Item::Via(v),
+        match (self.track, self.via, self.arc) {
+            (Some(t), _, _) => Item::Track(t),
+            (_, Some(v), _) => Item::Via(v),
+            (_, _, Some(a)) => Item::Arc(a),
             _ => Item::Fixed,
         }
     }
@@ -1351,10 +1362,11 @@ impl Obstacles {
                     },
                     track: Some(ti),
                     via: None,
+                    arc: None,
                 });
             }
         }
-        for a in &g.arcs {
+        for (ai, a) in g.arcs.iter().enumerate() {
             let Some(layer) = layer_of(&a.layer) else {
                 continue;
             };
@@ -1379,6 +1391,7 @@ impl Obstacles {
                     },
                     track: None,
                     via: None,
+                    arc: Some(ai),
                 });
             }
         }
@@ -1405,6 +1418,7 @@ impl Obstacles {
                     },
                     track: None,
                     via: Some(vi),
+                    arc: None,
                 });
             }
         }
@@ -1427,6 +1441,7 @@ impl Obstacles {
                     ),
                     track: None,
                     via: None,
+                    arc: None,
                 });
             } else {
                 for l in &p.stack {
@@ -1443,6 +1458,7 @@ impl Obstacles {
                         ),
                         track: None,
                         via: None,
+                        arc: None,
                     });
                 }
             }
@@ -1458,6 +1474,7 @@ impl Obstacles {
                     },
                     track: None,
                     via: None,
+                    arc: None,
                 });
             }
         }
@@ -1517,6 +1534,7 @@ impl Obstacles {
             shape,
             track: None,
             via: None,
+            arc: None,
         });
         self.boxes.push(bb);
         for gx in (bb[0] / CELL).floor() as i32..=(bb[2] / CELL).floor() as i32 {

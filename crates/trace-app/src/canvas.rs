@@ -879,6 +879,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let vias_away: Vec<usize> = shove
         .map(|s| s.vias.iter().map(|v| v.0).collect())
         .unwrap_or_default();
+    let arcs_away: Vec<usize> = shove
+        .map(|s| s.arcs.iter().map(|a| a.0).collect())
+        .unwrap_or_default();
     // A part being dragged, and the tracks stretching to it, are drawn
     // where they go instead.
     let moving = app.moving.as_ref();
@@ -935,6 +938,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             .filter(|p| p.slot == Slot::Vias || scene.shows(p))
             .filter(|p| !matches!(p.source, Source::Track(t) if shoved_away.contains(&t)))
             .filter(|p| !matches!(p.source, Source::Via(v) if vias_away.contains(&v)))
+            .filter(|p| !matches!(p.source, Source::Arc(a) if arcs_away.contains(&a)))
             .filter(|p| !lifted(p))
         {
             let b = p.geom.bbox();
@@ -1655,6 +1659,24 @@ fn draw_route(
                 t.width.mil(),
                 pushed,
             );
+        }
+        for &(ai, _) in &s.arcs {
+            let Some(arc) = s.arc(board, ai) else {
+                continue;
+            };
+            let (c, r) = ([arc.center.x.mil(), arc.center.y.mil()], arc.radius.mil());
+            let mut sweep = (arc.end_deg - arc.start_deg).rem_euclid(360.0);
+            if sweep == 0.0 {
+                sweep = 360.0;
+            }
+            let n = (sweep / 5.0).ceil().max(1.0) as usize;
+            let at = |i: usize| {
+                let t = (arc.start_deg + sweep * i as f64 / n as f64).to_radians();
+                [c[0] + r * t.cos(), c[1] + r * t.sin()]
+            };
+            for i in 0..n {
+                seg(shapes, at(i), at(i + 1), arc.width.mil(), pushed);
+            }
         }
         for &(vi, at) in &s.vias {
             let Some(v) = board.geometry.vias.get(vi) else {

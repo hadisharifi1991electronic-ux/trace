@@ -495,7 +495,11 @@ Queued after the crossover, in this order (estimates at the pace of
    S, efficiency the elements' weighted), `array_mismatch`,
    `active_reflection`, `scan_reflection` (0-60 deg, scan blindness);
    `FieldAsk.weights` drives all ports at once (CLI far field,
-   `ff_embedded=1` for port 1 alone).
+   `ff_embedded=1` for port 1 alone). Checked in the app (2026-12-17,
+   TRACE_OPEN=antenna:dipole:2.45:100000:array=2x1:steer=30, ~20 min
+   here): active -9.1/-8.6 dB, S21 -14.1 dB, steered pattern 5.29 dBi
+   directivity / 4.68 realised, as the CLI's all-ports-driven run (5.29 /
+   4.64).
 5. Antenna window (done 2026-11-30, Tools > Antenna…, antwin.rs): kind,
    frequency, laminate, dimensions; solve with optional tune; S11 plot,
    dip and -10 dB band; gain, directivity, efficiency, beamwidths, polar

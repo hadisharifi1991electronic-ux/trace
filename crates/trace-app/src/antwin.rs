@@ -71,6 +71,8 @@ pub struct AntennaWindow {
     /// The array solved whole, and a run of it.
     coupled: Option<Coupled>,
     coupled_run: Option<CoupledRun>,
+    /// Solve the array whole once the element is solved (`TRACE_OPEN`).
+    auto_coupled: bool,
     note: Option<String>,
     /// A model for the 3D window, taken by the app.
     to_3d: Option<(Model, String, f64, Option<FarField>)>,
@@ -158,6 +160,7 @@ impl Default for AntennaWindow {
             taper: Taper::Uniform,
             coupled: None,
             coupled_run: None,
+            auto_coupled: false,
             note: None,
             to_3d: None,
             auto_3d: false,
@@ -207,6 +210,17 @@ impl AntennaWindow {
                 self.auto_3d = true;
             } else if o == "nosolve" {
                 solve = false;
+            } else if let Some((nx, ny)) = o.strip_prefix("array=").and_then(|a| a.split_once('x'))
+            {
+                // array=NXxNY: the array section on, solved whole (coupled)
+                // once the element is solved.
+                if let (Ok(nx), Ok(ny)) = (nx.parse(), ny.parse()) {
+                    (self.nx, self.ny) = (nx, ny);
+                    self.array_on = true;
+                    self.auto_coupled = true;
+                }
+            } else if let Some(t) = o.strip_prefix("steer=").and_then(|t| t.parse().ok()) {
+                self.steer.0 = t;
             } else if let Some(list) = o.strip_prefix("vary=") {
                 // vary=KEY/LO/HI+KEY/LO/HI...: those ticked, with limits;
                 // band=LO/HI GHz, goal=DB (one goal) or goals=LO/HI/DB[/W]+...,
@@ -256,6 +270,7 @@ impl AntennaWindow {
             } else if let Some((k, v)) = o.split_once('=') {
                 match (k, v.parse::<f64>()) {
                     ("order", Ok(n)) if n == 1.0 || n == 2.0 => self.order = n as usize,
+                    ("dof", Ok(n)) if n >= 10_000.0 => self.dof = n as usize,
                     ("budget", Ok(n)) if n >= 2.0 => self.opt.budget = n as usize,
                     // Two resonances: the goals over the band ask for that now.
                     ("two", Ok(_)) => {}
@@ -340,6 +355,9 @@ impl AntennaWindow {
                     self.done = Some(d);
                     self.run = None;
                     self.reshape();
+                    if std::mem::take(&mut self.auto_coupled) {
+                        self.start_coupled(ctx);
+                    }
                     if std::mem::take(&mut self.auto_3d) {
                         if let Ok(m) = self.ant.model() {
                             let name = label(self.kind_name()).to_string();

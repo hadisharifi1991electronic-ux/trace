@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Crosstalk between vias: two signal vias side by side couple over the board thickness they share, returning on the nearest ground via. It is in the eye's crosstalk, and the simulator lists the strongest.
+
 - PCB view: Allegro-style strokes. Hold Ctrl and drag with the right button: a diagonal line zooms to its box, a Z zooms to fit, ^ undoes and V redoes.
 
 - Color dialog for the PCB view (View > Colors…, Ctrl+F5, or `color` on the command line), as Allegro's: each layer's colour and visibility, kept per look (Allegro or Altium) and between sessions, with Default per layer and one button to go back to the look's colours. `TRACE_OPEN=colors` opens it.

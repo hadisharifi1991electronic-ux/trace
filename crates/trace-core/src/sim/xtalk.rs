@@ -10,6 +10,10 @@
 //! aggressor's waves are taken as not disturbed by the victim (weak
 //! coupling), and its noise enters the victim's lines as extra incoming
 //! waves at their ends.
+//!
+//! Vias of two nets side by side couple over the barrel length they
+//! share (`vias`): round wires returning on the nearest plane-net via, one
+//! medium, so backward coupling only.
 
 use crate::impedance::{microstrip, microstrip_eeff, LayerGeometry};
 use crate::{Board, LayerRef};
@@ -280,6 +284,149 @@ pub fn find(board: &Board, victims: &[u32], field: bool) -> Vec<Raw> {
     out
 }
 
+/// Two signal vias of different nets side by side: their barrels run
+/// together through the board where their layer spans overlap.
+#[derive(Clone, Debug)]
+pub struct ViaRaw {
+    pub victim: u32,
+    pub vvia: usize,
+    pub aggressor: u32,
+    pub avia: usize,
+    /// Backward coupling; the dielectric round a via is one medium, so
+    /// there is no forward coupling (Kf 0).
+    pub kb: f64,
+    /// Barrel length they share, mil, and its mean permittivity.
+    pub len: f64,
+    pub er: f64,
+    /// Centre to centre, mil.
+    pub gap: f64,
+    /// The return via (a plane net's) taken, or None when none is within
+    /// `VIA_RETURN` mil (then a return that far off is assumed).
+    pub ret: Option<usize>,
+}
+
+/// Farthest a via's return via is looked for, mil.
+pub const VIA_RETURN: f64 = 200.0;
+
+/// Backward coupling of two parallel round wires (radii `ra`, `rv`, mil)
+/// `s` apart whose current returns on a third (radius `rg`) `dag` and
+/// `dvg` away: mutual over self inductance (per length, one medium, so
+/// the capacitive ratio is the same) halved.
+pub fn wire_kb(ra: f64, rv: f64, s: f64, rg: f64, dag: f64, dvg: f64) -> f64 {
+    let laa = (dag * dag / (ra * rg)).ln();
+    let lvv = (dvg * dvg / (rv * rg)).ln();
+    let lav = (dag * dvg / (s * rg)).ln();
+    if !(laa > 0.0 && lvv > 0.0 && lav > 0.0) {
+        return 0.0;
+    }
+    (lav / (laa * lvv).sqrt()).min(1.0) / 2.0
+}
+
+/// Every pair of a victim net's via and another signal net's via within
+/// `reach` mil centre to centre whose spans overlap, with their coupling
+/// (`kb` at least 0.002). Each via's current returns on the plane-net via
+/// nearest the two (vias of nets with copper areas are returns, never
+/// aggressors).
+pub fn vias(board: &Board, victims: &[u32], reach: f64) -> Vec<ViaRaw> {
+    let geo = board.layer_geometry();
+    let g = &board.geometry;
+    let planes: std::collections::HashSet<u32> = g.polygons.iter().filter_map(|p| p.net).collect();
+    let n = geo.len().max(1);
+    let span = |v: &crate::Via| {
+        let (a, b) = (
+            v.from_layer.min(v.to_layer) as usize,
+            v.from_layer.max(v.to_layer) as usize,
+        );
+        (a.min(n - 1), b.min(n - 1))
+    };
+    // Each gap from copper l to l + 1: length and permittivity.
+    let gaps: Vec<(f64, f64)> = geo
+        .iter()
+        .map(|lg| {
+            let h = lg.below.unwrap_or(0.0);
+            let er = if lg.slabs_below.is_empty() {
+                lg.er
+            } else {
+                let t: f64 = lg.slabs_below.iter().map(|s| s[0]).sum();
+                if t > 0.0 {
+                    lg.slabs_below.iter().map(|s| s[0] * s[1]).sum::<f64>() / t
+                } else {
+                    lg.er
+                }
+            };
+            (h + lg.t, er)
+        })
+        .collect();
+    let radius = |v: &crate::Via| v.hole.mil().max(v.diameter.mil() * 0.5).max(1.0) / 2.0;
+    let pt = |v: &crate::Via| [v.at.x.mil(), v.at.y.mil()];
+    let dist = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let returns: Vec<usize> = (0..g.vias.len())
+        .filter(|&i| g.vias[i].net.is_some_and(|n| planes.contains(&n)))
+        .collect();
+    let mut out = Vec::new();
+    for (vi, v) in g.vias.iter().enumerate() {
+        let Some(vn) = v.net else { continue };
+        if !victims.contains(&vn) {
+            continue;
+        }
+        let (pv, (v0, v1)) = (pt(v), span(v));
+        for (ai, a) in g.vias.iter().enumerate() {
+            let Some(an) = a.net else { continue };
+            if victims.contains(&an) || planes.contains(&an) {
+                continue;
+            }
+            let pa = pt(a);
+            let s = dist(pa, pv);
+            let (ra, rv) = (radius(a), radius(v));
+            if s > reach || s <= ra + rv {
+                continue;
+            }
+            let (a0, a1) = span(a);
+            let (lo, hi) = (a0.max(v0), a1.min(v1));
+            if hi <= lo {
+                continue;
+            }
+            let len: f64 = gaps[lo..hi].iter().map(|x| x.0).sum();
+            if len <= 0.0 {
+                continue;
+            }
+            let er = gaps[lo..hi].iter().map(|x| x.0 * x.1).sum::<f64>() / len;
+            let mid = [(pa[0] + pv[0]) / 2.0, (pa[1] + pv[1]) / 2.0];
+            let ret = returns
+                .iter()
+                .copied()
+                .filter(|&r| {
+                    let (r0, r1) = span(&g.vias[r]);
+                    r0 <= lo && r1 >= hi && dist(pt(&g.vias[r]), mid) <= VIA_RETURN
+                })
+                .min_by(|&x, &y| dist(pt(&g.vias[x]), mid).total_cmp(&dist(pt(&g.vias[y]), mid)));
+            let (rg, dag, dvg) = match ret {
+                Some(r) => {
+                    let pr = pt(&g.vias[r]);
+                    (radius(&g.vias[r]), dist(pa, pr), dist(pv, pr))
+                }
+                None => ((ra + rv) / 2.0, VIA_RETURN, VIA_RETURN),
+            };
+            let kb = wire_kb(ra, rv, s, rg, dag, dvg);
+            if kb < 0.002 {
+                continue;
+            }
+            out.push(ViaRaw {
+                victim: vn,
+                vvia: vi,
+                aggressor: an,
+                avia: ai,
+                kb,
+                len,
+                er,
+                gap: s,
+                ret,
+            });
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -364,5 +511,94 @@ mod tests {
         let (kb, kf) = coefficients(ze, zo, ee, eo);
         assert!(kb > 0.01 && kb < 0.15, "{kb}");
         assert!(kf < 0.0, "{kf}");
+    }
+
+    /// Six layers, 8 mil gaps, planes on 1 and 4 (GND); two signal vias
+    /// through all of it and, where asked, a ground via.
+    fn via_board(s: f64, ground: Option<[f64; 2]>) -> Board {
+        use crate::*;
+        let mut b = Board::default();
+        for i in 0..6 {
+            if i > 0 {
+                b.stackup.layers.push(StackLayer {
+                    name: format!("D{i}"),
+                    altium_id: None,
+                    kind: LayerKind::Dielectric,
+                    thickness: Length::from_mil(8.0),
+                    dielectric_constant: Some(4.0),
+                    loss_tangent: Some(0.0),
+                    roughness_um: None,
+                    material: None,
+                    spec_ghz: None,
+                    etch_factor: None,
+                });
+            }
+            b.stackup.layers.push(StackLayer {
+                name: format!("L{i}"),
+                altium_id: None,
+                kind: LayerKind::Copper,
+                thickness: Length::from_mil(1.4),
+                dielectric_constant: None,
+                loss_tangent: None,
+                roughness_um: None,
+                material: None,
+                spec_ghz: None,
+                etch_factor: None,
+            });
+        }
+        for n in ["A", "V", "GND"] {
+            b.nets.push(Net {
+                name: n.into(),
+                ..Default::default()
+            });
+        }
+        b.geometry.polygons.push(Polygon {
+            teardrop: false,
+            layer: LayerRef::Copper(1),
+            net: Some(2),
+            outline: vec![
+                Point::mil(-500.0, -500.0),
+                Point::mil(500.0, -500.0),
+                Point::mil(500.0, 500.0),
+                Point::mil(-500.0, 500.0),
+            ],
+            holes: Vec::new(),
+            pour: None,
+            component: None,
+        });
+        let via = |net: u32, x: f64, y: f64| Via {
+            net: Some(net),
+            from_layer: 0,
+            to_layer: 5,
+            at: Point::mil(x, y),
+            diameter: Length::from_mil(20.0),
+            hole: Length::from_mil(10.0),
+            rings: Vec::new(),
+            fab: Default::default(),
+        };
+        b.geometry.vias.push(via(0, 0.0, 0.0));
+        b.geometry.vias.push(via(1, s, 0.0));
+        if let Some(p) = ground {
+            b.geometry.vias.push(via(2, p[0], p[1]));
+        }
+        b
+    }
+
+    #[test]
+    fn via_coupling_falls_with_gap_and_with_a_return_via_near() {
+        let kb = |s: f64, g: Option<[f64; 2]>| {
+            let b = via_board(s, g);
+            let r = vias(&b, &[1], 100.0);
+            assert_eq!(r.len(), 1);
+            assert!((r[0].len - 5.0 * 9.4).abs() < 0.1, "{}", r[0].len);
+            r[0].kb
+        };
+        let (near, far) = (kb(30.0, None), kb(60.0, None));
+        assert!(near > far && far > 0.0, "{near} {far}");
+        // A ground via between them takes most of it.
+        let shielded = kb(30.0, Some([15.0, 15.0]));
+        assert!(shielded < near * 0.7, "{shielded} {near}");
+        // Out of reach: nothing.
+        assert!(vias(&via_board(150.0, None), &[1], 100.0).is_empty());
     }
 }

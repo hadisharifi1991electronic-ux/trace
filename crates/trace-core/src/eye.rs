@@ -829,6 +829,9 @@ fn shape(setup: &EyeSetup, df: f64, fmax: f64, h: &[Cx], ffe: bool) -> Pulse {
 /// dielectric heights), grouped by net or pair, with their near- and
 /// far-end coupling into the path's receiver. The noise is taken where
 /// it couples, without the loss on its way to the receiver (a bound).
+/// How far apart (centre to centre, mil) two vias are taken to couple.
+pub const VIA_REACH: f64 = 100.0;
+
 pub fn aggressors(board: &crate::Board, rep: &Report, amplitude: f64) -> Vec<Aggressor> {
     use std::collections::{HashMap, HashSet};
     const C0: f64 = 2.998e8;
@@ -937,6 +940,38 @@ pub fn aggressors(board: &crate::Board, rep: &Report, amplitude: f64) -> Vec<Agg
             let fext = Cx::new(0.0, w).mul(Cx::expj(-w)).scale(r.kf * k);
             a.next[i] = a.next[i].add(next);
             a.fext[i] = a.fext[i].add(fext);
+        }
+    }
+    // Vias side by side: backward coupling only, over the barrel they share.
+    for r in crate::sim::xtalk::vias(board, &victims, VIA_REACH) {
+        let (key, asign) = match partner.get(&r.aggressor) {
+            Some(&o) if positive.contains(&o) => (o, -1.0),
+            _ => (r.aggressor, 1.0),
+        };
+        let k = sign.get(&r.victim).copied().unwrap_or(1.0) * asign;
+        let at = board.geometry.vias[r.vvia].at;
+        let a = groups.entry(key).or_insert_with(|| Aggressor {
+            name: match partner.get(&key) {
+                Some(&o) if positive.contains(&key) => format!("{} / {}", name(key), name(o)),
+                _ => name(key),
+            },
+            length: 0.0,
+            kb: 0.0,
+            kf: 0.0,
+            next: vec![Cx::default(); f.len()],
+            fext: vec![Cx::default(); f.len()],
+            swing: if diff { amplitude / 2.0 } else { amplitude },
+            at: [at.x.mil(), at.y.mil()],
+        });
+        a.length = a.length.max(r.len);
+        a.kb = a.kb.max(r.kb);
+        let tau = r.len * 25.4e-6 * r.er.sqrt() / C0;
+        for (i, &fq) in f.iter().enumerate() {
+            let w = 2.0 * PI * fq * tau;
+            let next = Cx::new(1.0, 0.0)
+                .add(Cx::expj(-2.0 * w).scale(-1.0))
+                .scale(r.kb * k);
+            a.next[i] = a.next[i].add(next);
         }
     }
     let mut out: Vec<Aggressor> = groups.into_values().collect();

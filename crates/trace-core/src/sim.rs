@@ -1722,6 +1722,21 @@ fn crosstalk(
     notes: &mut Vec<String>,
 ) -> (Inject, Vec<Aggressor>) {
     let victims: Vec<u32> = victim.parts.iter().map(|p| p.net).collect();
+    // Vias side by side couple too; their noise is in the eye's
+    // crosstalk (eye::aggressors), not in this run.
+    let mut via = xtalk::vias(board, &victims, crate::eye::VIA_REACH);
+    via.sort_by(|a, b| (b.kb * b.len).total_cmp(&(a.kb * a.len)));
+    for r in via.iter().take(3) {
+        notes.push(format!(
+            "Via of {} {:.0} mil from one of {}: Kb {:.3} over {:.0} mil{} (in the eye's crosstalk, not this run)",
+            board.nets[r.aggressor as usize].name,
+            r.gap,
+            board.nets[r.victim as usize].name,
+            r.kb,
+            r.len,
+            if r.ret.is_none() { ", no return via near" } else { "" }
+        ));
+    }
     let raw = xtalk::find(board, &victims, setup.field);
     if raw.is_empty() {
         return (Vec::new(), Vec::new());

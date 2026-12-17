@@ -391,7 +391,7 @@ Also queued (PCB and schematic):
 Also queued (EM and thermal):
 - IBIS-AMI. (Rising/falling waveforms done 2026-12-17: `sim::edge_curve`,
   `sim::Slew`, one-waveform method, the ramp kept without them.)
-- Crosstalk at vias. (Broadside between adjacent signal layers done
+- (Done 2026-12-17.) Crosstalk at vias: `xtalk::vias` (barrels as round wires returning on the nearest plane-net via, else one 200 mil off; Kb only, over the shared span), in `eye::aggressors` (VIA_REACH 100 mil); the time-domain run only notes them. (Broadside between adjacent signal layers done
   2026-12-17: `field::broadside`, `xtalk::find` with `Raw.broadside`,
   plane layers from `drc::si::Planes`.)
 - (Done 2026-12-17.) PDN with every plane pair (`pdn::model`: pairs per

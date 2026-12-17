@@ -26,6 +26,80 @@ pub struct Cmd {
     back: usize,
 }
 
+/// What a stroke (Ctrl + right drag) asks for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Stroke {
+    /// A diagonal line: zoom to the box it spans (screen corners).
+    ZoomBox([f32; 2], [f32; 2]),
+    /// Z: zoom to fit.
+    Fit,
+    /// ^: undo (Allegro's oops).
+    Undo,
+    /// V: redo.
+    Redo,
+}
+
+/// The strokes, as the directions they are drawn in (0 east, 1 north
+/// east ... 7 south east, screen y down): what each runs through.
+const STROKES: [(&[u8], &str); 3] = [(&[0, 5, 0], "Z"), (&[1, 7], "^"), (&[7, 1], "V")];
+
+/// Reads a stroke: its path cut into runs of one of 8 directions (runs
+/// under 12 px dropped, so a wobble is not a turn).
+pub fn read_stroke(pts: &[[f32; 2]]) -> Option<Stroke> {
+    let (first, last) = (*pts.first()?, *pts.last()?);
+    let mut dirs: Vec<u8> = Vec::new();
+    let mut from = first;
+    for &p in pts {
+        let (dx, dy) = (p[0] - from[0], p[1] - from[1]);
+        if dx.hypot(dy) < 12.0 {
+            continue;
+        }
+        let a = (-dy).atan2(dx).to_degrees().rem_euclid(360.0);
+        let d = ((a + 22.5) / 45.0).floor() as u8 % 8;
+        if dirs.last() != Some(&d) {
+            dirs.push(d);
+        }
+        from = p;
+    }
+    // A run that is only a corner's rounding (one step between two
+    // directions next to it) goes.
+    let mut clean: Vec<u8> = Vec::new();
+    for &d in &dirs {
+        if clean.last() != Some(&d) {
+            clean.push(d);
+        }
+    }
+    if clean.len() == 1 && clean[0] % 2 == 1 {
+        let (dx, dy) = (last[0] - first[0], last[1] - first[1]);
+        return (dx.abs() > 20.0 && dy.abs() > 20.0).then_some(Stroke::ZoomBox(first, last));
+    }
+    let near = |a: u8, b: u8| {
+        let d = (a as i8 - b as i8).rem_euclid(8);
+        d == 0 || d == 1 || d == 7
+    };
+    for (shape, name) in STROKES {
+        // Each of the shape's runs in order, a neighbouring direction
+        // allowed, nothing else between.
+        let mut k = 0;
+        for &d in &clean {
+            if k < shape.len() && d == shape[k] {
+                k += 1;
+            } else if !(k > 0 && near(d, shape[k - 1]) || k < shape.len() && near(d, shape[k])) {
+                k = usize::MAX - 1;
+                break;
+            }
+        }
+        if k == shape.len() {
+            return Some(match name {
+                "Z" => Stroke::Fit,
+                "^" => Stroke::Undo,
+                _ => Stroke::Redo,
+            });
+        }
+    }
+    None
+}
+
 /// The background of the Allegro look.
 pub const BLACK: Color32 = Color32::from_rgb(0, 0, 0);
 
@@ -123,6 +197,39 @@ impl App {
         if k(egui::Key::F9) {
             self.router.cancel();
         }
+    }
+
+    /// Does what a stroke drawn on the board asks for.
+    pub(crate) fn do_stroke(&mut self, pts: &[[f32; 2]]) {
+        let said = match read_stroke(pts) {
+            Some(Stroke::ZoomBox(a, b)) => {
+                let (p, q) = (
+                    self.view.to_board(Pos2::new(a[0], a[1])),
+                    self.view.to_board(Pos2::new(b[0], b[1])),
+                );
+                self.focus = Some(crate::Focus::Area([
+                    p[0].min(q[0]),
+                    p[1].min(q[1]),
+                    p[0].max(q[0]),
+                    p[1].max(q[1]),
+                ]));
+                "Stroke: zoom to the box"
+            }
+            Some(Stroke::Fit) => {
+                self.needs_fit = true;
+                "Stroke Z: zoom fit"
+            }
+            Some(Stroke::Undo) => {
+                self.undo();
+                "Stroke ^: undo"
+            }
+            Some(Stroke::Redo) => {
+                self.redo();
+                "Stroke V: redo"
+            }
+            None => "Stroke not known: a diagonal zooms to its box, Z fits, ^ undoes, V redoes",
+        };
+        self.message = Some((said.into(), false));
     }
 
     /// Finishes the route being drawn (Allegro's Done).
@@ -600,6 +707,46 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn strokes_are_read() {
+        // Screen points every 4 px along straight runs.
+        let path = |runs: &[(f32, f32, usize)]| {
+            let mut p = [100.0f32, 100.0];
+            let mut v = vec![p];
+            for &(dx, dy, n) in runs {
+                for _ in 0..n {
+                    p = [p[0] + dx, p[1] + dy];
+                    v.push(p);
+                }
+            }
+            v
+        };
+        assert_eq!(
+            read_stroke(&path(&[(4.0, 0.0, 20), (-3.0, 3.0, 20), (4.0, 0.0, 20)])),
+            Some(Stroke::Fit)
+        );
+        assert_eq!(
+            read_stroke(&path(&[(3.0, -3.0, 15), (3.0, 3.0, 15)])),
+            Some(Stroke::Undo)
+        );
+        assert_eq!(
+            read_stroke(&path(&[(3.0, 3.0, 15), (3.0, -3.0, 15)])),
+            Some(Stroke::Redo)
+        );
+        assert!(matches!(
+            read_stroke(&path(&[(3.0, 3.0, 30)])),
+            Some(Stroke::ZoomBox(..))
+        ));
+        // A wobbly line along the diagonal is still one.
+        let mut w = path(&[(3.0, 3.0, 30)]);
+        for (i, p) in w.iter_mut().enumerate() {
+            p[0] += if i % 2 == 0 { 1.5 } else { -1.5 };
+        }
+        assert!(matches!(read_stroke(&w), Some(Stroke::ZoomBox(..))));
+        assert_eq!(read_stroke(&path(&[(4.0, 0.0, 30)])), None);
+        assert_eq!(read_stroke(&path(&[(0.0, 4.0, 30), (4.0, 0.0, 30)])), None);
+    }
 
     #[test]
     fn lengths_take_the_board_units() {

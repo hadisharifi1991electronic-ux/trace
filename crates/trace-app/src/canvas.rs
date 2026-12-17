@@ -380,12 +380,29 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             app.edit.boxing = None;
             app.edit.dragging = None;
         }
+    } else if resp.dragged_by(egui::PointerButton::Secondary)
+        && (app.stroke.is_some() || ui.input(|i| i.modifiers.command))
+    {
+        // Ctrl + right drag draws a stroke (Allegro's), not a pan.
+        if let Some(p) = resp.interact_pointer_pos() {
+            app.stroke.get_or_insert_with(Vec::new).push([p.x, p.y]);
+        }
     } else if resp.dragged() {
         let d = resp.drag_delta();
         app.view.tx += d.x;
         app.view.ty += d.y;
     }
 
+    if app.stroke.is_some() && !resp.dragged_by(egui::PointerButton::Secondary) {
+        app.stroke_done = app.stroke.take();
+    }
+    if let Some(pts) = &app.stroke {
+        let line: Vec<egui::Pos2> = pts.iter().map(|p| egui::pos2(p[0], p[1])).collect();
+        ui.painter().add(egui::Shape::line(
+            line,
+            egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(255, 255, 255)),
+        ));
+    }
     // Right click: a 3D model of the via under the pointer, of the box
     // last drawn, or of a box to draw.
     if resp.secondary_clicked() {

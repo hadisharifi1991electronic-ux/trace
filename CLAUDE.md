@@ -356,7 +356,7 @@ STEP writes each model once for all boards (`Ctx.models`).
    `grid N|Nmm|snap`), `placing::on_grid`, `Moving::snap_to`; free route
    points and measuring too. Color dialog (2026-12-17: `App::color_dialog`,
    `Studio.colors` by look and `scene::slot_key`, Ctrl+F5, `color`,
-   TRACE_OPEN=colors). Not yet: strokes.
+   TRACE_OPEN=colors). Strokes (2026-12-17: Ctrl + right drag, `allegro::read_stroke`, `App::do_stroke`): a diagonal zooms to its box, Z fits, ^ undoes, V redoes. Under Xvfb, focus the window (`xdotool windowfocus`) or Ctrl does not reach egui.
 
 15. (Done 2026-12-04, Hadi: "make the DRC like Altium".) `drc.rs`:
    Design Rule Checker dialog (Online/Batch per `drc::Kind`, stop at N =

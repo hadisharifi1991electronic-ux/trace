@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- PCB view: Allegro-style strokes. Hold Ctrl and drag with the right button: a diagonal line zooms to its box, a Z zooms to fit, ^ undoes and V redoes.
+
 - Color dialog for the PCB view (View > Colors…, Ctrl+F5, or `color` on the command line), as Allegro's: each layer's colour and visibility, kept per look (Allegro or Altium) and between sessions, with Default per layer and one button to go back to the look's colours. `TRACE_OPEN=colors` opens it.
 - PDN: every plane pair the supply forms is solved, not only the nearest one: ground planes above and below each supply plane layer (and supply planes on more than one layer) act in parallel on one grid, each with its own spacing, permittivity and loss. The report's notes list the extra pairs (`Cavity.pairs`).
 - IBIS rising and falling waveforms drive the signal simulation: each edge follows the switching curve worked out from the model's waveform into its fixture (one-waveform method), instead of a straight ramp fitted to [Ramp]. Models without waveforms keep the ramp; the run's notes say which was used.

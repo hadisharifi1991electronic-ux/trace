@@ -199,6 +199,10 @@ pub struct App {
     grid_dots: bool,
     /// The Color dialog (Ctrl+F5, `color`) is open.
     pub(crate) colors_open: bool,
+    /// A stroke being drawn (Ctrl + right drag), screen points.
+    pub(crate) stroke: Option<Vec<[f32; 2]>>,
+    /// A finished stroke, read after the canvas is drawn.
+    pub(crate) stroke_done: Option<Vec<[f32; 2]>>,
     /// Snap grid, mil (0: off): moved parts' origins, free route points
     /// and measuring land on it; the grid dots follow it.
     grid_snap: f32,
@@ -341,6 +345,8 @@ impl App {
             find: scene::Find::default(),
             grid_dots: true,
             colors_open: false,
+            stroke: None,
+            stroke_done: None,
             grid_snap: 0.0,
             off_board: true,
             vis: scene::Vis::default(),
@@ -4409,6 +4415,9 @@ impl eframe::App for App {
         }
         if board2d {
             self.color_dialog(ctx);
+            if let Some(pts) = self.stroke_done.take() {
+                self.do_stroke(&pts);
+            }
         }
         if board2d && self.studio.allegro {
             egui::TopBottomPanel::bottom("command_line")

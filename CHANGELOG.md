@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Moving parts: as in Altium, a part can be clicked or dragged anywhere inside its outline (between its pads, over a pour), not only on a pad. Parts on the active layer's side come first, then the smallest; a track or via right under the pointer still wins.
+
 - 3D FEM: when the driven metal is too thin for second-order elements in the unknowns allowed (a dipole's rods at 100k unknowns read S11 0 dB), the solve switches to first-order elements, which mesh it finely, and says so (`TRACE_FEM_KEEP_ORDER=1` keeps order 2).
 
 ## 0.124.0 (2026-12-17)

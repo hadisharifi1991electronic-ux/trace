@@ -810,6 +810,68 @@ impl Scene {
         best.map(|(_, i)| i)
     }
 
+    /// What a click or drag in the Select tool takes: the usual pick, but
+    /// a part's body wins (as in Altium) over anything not right under
+    /// the pointer, so a part can be grabbed anywhere inside its outline,
+    /// between its pads or over a pour, not only on a pad.
+    pub fn pick_for_edit(&self, x: f32, y: f32, tolerance: f32, active: Slot) -> Option<usize> {
+        let hit = self
+            .pick(x, y, tolerance, active, true)
+            .or_else(|| self.pick(x, y, tolerance, active, false));
+        match hit {
+            Some(i) if self.prims[i].component.is_some() => Some(i),
+            Some(i) if self.prims[i].geom.distance(x, y) <= 0.0 => Some(i),
+            _ => self.part_at(x, y, active).or(hit),
+        }
+    }
+
+    /// The part whose outline (the box round its pads and silk) holds a
+    /// board point, as one of its pads' primitives: parts on the active
+    /// layer's side first, then the smallest. None when Find leaves parts
+    /// out.
+    pub fn part_at(&self, x: f32, y: f32, active: Slot) -> Option<usize> {
+        if !self.find.comps {
+            return None;
+        }
+        let bottom = matches!(active, Slot::Copper(k) if k > 0 && k + 1 == self.copper_count);
+        // Per part: box, a pad's primitive, whether it is on the active side.
+        let mut parts: HashMap<u32, ([f32; 4], Option<usize>, bool)> = HashMap::new();
+        for (i, p) in self.prims.iter().enumerate() {
+            let Some(c) = p.component else { continue };
+            if !self.shows(p) {
+                continue;
+            }
+            let b = p.geom.bbox();
+            let e =
+                parts
+                    .entry(c)
+                    .or_insert(([f32::MAX, f32::MAX, f32::MIN, f32::MIN], None, false));
+            e.0 = [
+                e.0[0].min(b[0]),
+                e.0[1].min(b[1]),
+                e.0[2].max(b[2]),
+                e.0[3].max(b[3]),
+            ];
+            if matches!(p.source, Source::Pad(_)) && e.1.is_none() {
+                e.1 = Some(i);
+            }
+            let side = match p.slot {
+                Slot::TopSilk => !bottom,
+                Slot::BottomSilk => bottom,
+                s => s == active,
+            };
+            e.2 |= side;
+        }
+        parts
+            .into_values()
+            .filter(|(b, pad, _)| pad.is_some() && x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3])
+            .min_by(|a, b| {
+                let area = |q: &[f32; 4]| (q[2] - q[0]) * (q[3] - q[1]);
+                b.2.cmp(&a.2).then(area(&a.0).total_cmp(&area(&b.0)))
+            })
+            .and_then(|(_, pad, _)| pad)
+    }
+
     /// What a click at a board point lands on, as the person sees it: the
     /// active layer's copper, then its pours, then other layers' copper,
     /// then their pours. Returns the net and the part (for pads).

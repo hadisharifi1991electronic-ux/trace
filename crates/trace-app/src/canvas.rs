@@ -238,9 +238,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if let Some(o) = ui.input(|i| i.pointer.press_origin()) {
             let [x, y] = app.view.to_board(o);
             let tol = 3.0 / app.view.scale;
-            let hit = scene
-                .pick(x, y, tol, app.active, true)
-                .or_else(|| scene.pick(x, y, tol, app.active, false));
+            let hit = scene.pick_for_edit(x, y, tol, app.active);
             let item = hit.map(|i| crate::editing::item_of(&scene.prims[i]));
             let in_sel = item.as_ref().is_some_and(|s| {
                 !s.is_empty() && {
@@ -736,9 +734,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 }
                 Tool::Select => {
                     app.marker = None;
-                    let hit = scene
-                        .pick(x, y, tol, app.active, true)
-                        .or_else(|| scene.pick(x, y, tol, app.active, false));
+                    let hit = scene.pick_for_edit(x, y, tol, app.active);
                     // Nothing else there: the board's edge or a board
                     // cutout opens for editing (drag corners, Delete).
                     let edge = if hit.is_none() && !ui.input(|i| i.modifiers.command) {

@@ -598,6 +598,8 @@ impl Model3dWindow {
                 f_ghz: f,
                 port: self.port,
                 points: 1_200_000,
+                weights: Vec::new(),
+                each: None,
             }),
             ..fem3d::Setup::default()
         };

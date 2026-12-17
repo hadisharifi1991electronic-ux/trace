@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Coupled arrays: the Antenna window's array section can solve the whole array in one 3D FEM model (Solve coupled, up to 25 elements, a port each). Each element's embedded pattern is kept, so the steering and taper change the pattern at once with the mutual coupling in; it shows each element's active reflection, the strongest coupling and the worst element's reflection as the beam scans (scan blindness). `trace fem antenna:KIND array=NXxNY coupled=1 farfield=...` now gives the coupled array's pattern with every element driven (`ff_embedded=1` for element 1's embedded pattern) and the scan table.
+
 - Pair tuning: meanders carry on round corners onto the next coupled tracks too.
 
 - Eye diagrams: a receiver DFE (taps and a limit), and IBIS-AMI parameter files. An .ami file, or the .ami files an .ibs names, sets the transmit taps, CTLE and DFE from the parameters Trace recognises and lists the rest; the model's own executable is not run. In the Path window (DFE taps, IBIS-AMI…) and `trace path --dfe N[@LIMIT] --ami FILE`.

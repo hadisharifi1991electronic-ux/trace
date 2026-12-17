@@ -692,6 +692,8 @@ impl RenderOpts {
                 f_ghz: self.field_ghz.unwrap_or(f_adapt),
                 port: self.port,
                 points: 1_500_000,
+                weights: Vec::new(),
+                each: None,
             }
         })
     }
@@ -2199,11 +2201,26 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
         // farfield=OUT.csv: the far field (from the fields at ff_f, the
         // adaptive frequency by default) on a fine field grid.
         fields: match kv.get("farfield") {
-            Some(_) => Some(fem3d::FieldAsk {
-                f_ghz: num("ff_f", f)?,
-                port: 0,
-                points: 2_000_000,
-            }),
+            Some(_) => {
+                let ff_f = num("ff_f", f)?;
+                // A coupled array: all ports driven for the steering and
+                // taper (ff_embedded=1: element 1 alone, the others
+                // matched, its embedded pattern).
+                let weights = match &coupled_spec {
+                    Some(spec) if num("ff_embedded", 0.0)? == 0.0 => {
+                        let k0 = 2.0 * std::f64::consts::PI * ff_f * 1e9 / 299_792_458.0;
+                        spec.weights(k0).iter().map(|e| e.2).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                Some(fem3d::FieldAsk {
+                    f_ghz: ff_f,
+                    port: 0,
+                    points: 2_000_000,
+                    weights,
+                    each: None,
+                })
+            }
             None => render_ask(f),
         },
         ..fem3d::Setup::default()
@@ -2371,6 +2388,17 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
                     .norm()
                     .total_cmp(&r.s[k][b.0 * n + b.1].norm())
             });
+        // Scan blindness: the reflections as the beam moves off broadside.
+        println!(
+            "scan in the phi {} plane (theta, worst element, rms, whole array):",
+            spec.steer.1
+        );
+        let thetas: Vec<f64> = (0..=6).map(|i| 10.0 * i as f64).collect();
+        for (t, worst, rms, all) in
+            trace_core::farfield::scan_reflection(&r.s[k], spec, r.f[k], &thetas)
+        {
+            println!("  {t:>4.0}  {worst:7.2} dB  {rms:7.2} dB  {all:7.2} dB");
+        }
         if let Some((i, j)) = worst {
             println!(
                 "strongest coupling: S{}{} {:.2} dB",
@@ -2401,7 +2429,17 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
                     .total_cmp(&(r.f[b] - g.f_ghz).abs())
             })
             .ok_or("no S-parameters")?;
-        let s11 = r.s[k][0].norm();
+        let s11 = if g.port == "array" {
+            let k0 = 2.0 * std::f64::consts::PI * g.f_ghz * 1e9 / 299_792_458.0;
+            let spec = coupled_spec
+                .as_ref()
+                .ok_or("array fields without an array")?;
+            let w: Vec<_> = spec.weights(k0).iter().map(|e| e.2).collect();
+            println!("far field of the coupled array, every element driven (mutual coupling in)");
+            trace_core::farfield::array_mismatch(&r.s[k], &w)
+        } else {
+            r.s[k][0].norm()
+        };
         let step = num("ff_step", 2.0)?;
         let mut ff = trace_core::farfield::compute(&model, g, Some(s11), step)?;
         // array=NXxNY [dx dy mm, λ/2 by default] [steer=θ:φ] [taper=

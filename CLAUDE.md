@@ -208,7 +208,8 @@ order first:
    runs `bus::joined` end to end at plain corners, nearer corner first,
    same side of the route, a lead-in of height + clearance + width from
    the corner, `bus::bumps_apart`); `bus::local_bumps` moved from the
-   canvas. Not yet for pairs (Pair mode).
+   canvas. Pair mode too (2026-12-17, `bus::tune_pair_at`: coupled runs
+   joined at each end, lead-in plus the pair spacing).
 11. (Done 2026-12-03, see Altium parity 1.) Complete Update PCB.
 
 Edge-fed stacked patch with the end-launch SMA (done 2026-12-03, cloud):
@@ -486,8 +487,15 @@ Queued after the crossover, in this order (estimates at the pace of
    element's. CLI: farfield=... array=4x4 [dx= dy= mm] [steer=30:0]
    [taper=cos]. 4x4 FR4 inset patches at 2.45 GHz steered to 30: peak
    theta 26 (the element's pattern pulls it in), 15.7 dBi directivity,
-   12.6 dBi gain. Not yet: mutual coupling (a solved sub-array or an
-   embedded element pattern), array S-parameters.
+   12.6 dBi gain. Mutual coupling (2026-12-17): `coupled=1` (CLI) and
+   the Antenna window's Solve coupled tile the element (`Model::tiled`, a
+   port each, up to 25 in the app); `FieldAsk.each` keeps each port's far
+   field (`Solution.embedded`, embedded element patterns),
+   `farfield::combine` steers them after the solve (power accepted from
+   S, efficiency the elements' weighted), `array_mismatch`,
+   `active_reflection`, `scan_reflection` (0-60 deg, scan blindness);
+   `FieldAsk.weights` drives all ports at once (CLI far field,
+   `ff_embedded=1` for port 1 alone).
 5. Antenna window (done 2026-11-30, Tools > Antenna…, antwin.rs): kind,
    frequency, laminate, dimensions; solve with optional tune; S11 plot,
    dip and -10 dB band; gain, directivity, efficiency, beamwidths, polar

@@ -31,7 +31,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use faer::c64;
+pub use faer::c64;
 use faer::linalg::solvers::Solve;
 use faer::sparse::{SparseColMat, Triplet};
 
@@ -405,6 +405,13 @@ pub struct FieldAsk {
     pub port: usize,
     /// About this many grid points over the box.
     pub points: usize,
+    /// All ports driven at once with these incident waves (a coupled
+    /// array's steering), in place of `port` alone; empty: `port` only.
+    pub weights: Vec<c64>,
+    /// Also each port's own far field (every other port matched), on
+    /// this angular step (degrees): a coupled array's embedded element
+    /// patterns, to steer afterwards with `farfield::combine`.
+    pub each: Option<f64>,
 }
 
 /// E and H phasors (per unit mode at the excited port) on a regular grid
@@ -602,6 +609,8 @@ pub struct Solution {
     pub unknowns: usize,
     /// The fields asked for in the setup.
     pub fields: Option<FieldGrid>,
+    /// Each port's own far field, when asked (`FieldAsk::each`).
+    pub embedded: Vec<crate::farfield::FarField>,
 }
 
 impl Solution {
@@ -7149,6 +7158,7 @@ pub fn solve(
         .map(|p| p.name.clone())
         .chain(model.lumped.iter().map(|l| l.name.clone()))
         .collect();
+    let mut embedded = Vec::new();
     let fields = match &setup.fields {
         Some(ask) => {
             progress(&format!("fields at {:.3} GHz for the 3D view", ask.f_ghz));
@@ -7167,17 +7177,38 @@ pub fn solve(
                 }
                 Err(e) => return Err(e),
             };
-            let p = ask.port.min(sols.len().saturating_sub(1));
-            sols.get(p).map(|sol| {
-                field_grid(
-                    model,
-                    &mesh,
-                    &asm,
-                    sol,
-                    ask,
-                    names.get(p).cloned().unwrap_or_default(),
-                )
-            })
+            if let Some(step) = ask.each {
+                for (p, sol) in sols.iter().enumerate() {
+                    progress(&format!("far field of port {} of {}", p + 1, sols.len()));
+                    let name = names.get(p).cloned().unwrap_or_default();
+                    let g = field_grid(model, &mesh, &asm, sol, ask, name);
+                    embedded.push(crate::farfield::compute(model, &g, None, step)?);
+                }
+            }
+            if ask.weights.is_empty() {
+                let p = ask.port.min(sols.len().saturating_sub(1));
+                sols.get(p).map(|sol| {
+                    field_grid(
+                        model,
+                        &mesh,
+                        &asm,
+                        sol,
+                        ask,
+                        names.get(p).cloned().unwrap_or_default(),
+                    )
+                })
+            } else {
+                // The problem is linear: the field of all ports driven
+                // is the weighted sum of each port's own.
+                let len = sols.first().map_or(0, |s| s.len());
+                let mut sum = vec![czero(); len];
+                for (sol, w) in sols.iter().zip(&ask.weights) {
+                    for (a, b) in sum.iter_mut().zip(sol.iter()) {
+                        *a += *w * *b;
+                    }
+                }
+                (len > 0).then(|| field_grid(model, &mesh, &asm, &sum, ask, "array".into()))
+            }
         }
         None => None,
     };
@@ -7199,6 +7230,7 @@ pub fn solve(
         tets: mesh.tets.len(),
         unknowns: last_unknowns,
         fields,
+        embedded,
     })
 }
 

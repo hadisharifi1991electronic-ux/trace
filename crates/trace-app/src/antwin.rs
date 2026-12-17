@@ -22,6 +22,22 @@ struct Done {
     steps: Vec<(String, f64, f64)>,
 }
 
+/// A coupled array solved whole: one port per element, the S-matrix at
+/// the design frequency and each element's embedded pattern, for the
+/// array geometry it was solved for.
+struct Coupled {
+    geom: (usize, usize, f64, f64),
+    f_ghz: f64,
+    s: Vec<trace_core::fem3d::c64>,
+    each: Vec<FarField>,
+}
+
+struct CoupledRun {
+    rx: mpsc::Receiver<Result<Coupled, String>>,
+    line: Arc<Mutex<String>>,
+    stop: Arc<AtomicBool>,
+}
+
 struct Run {
     rx: mpsc::Receiver<Result<Done, String>>,
     line: Arc<Mutex<String>>,
@@ -52,6 +68,9 @@ pub struct AntennaWindow {
     dy: f64,
     steer: (f64, f64),
     taper: Taper,
+    /// The array solved whole, and a run of it.
+    coupled: Option<Coupled>,
+    coupled_run: Option<CoupledRun>,
     note: Option<String>,
     /// A model for the 3D window, taken by the app.
     to_3d: Option<(Model, String, f64, Option<FarField>)>,
@@ -137,6 +156,8 @@ impl Default for AntennaWindow {
             dy: C0 / (f * 1e9) / 2.0 * 1e3,
             steer: (0.0, 0.0),
             taper: Taper::Uniform,
+            coupled: None,
+            coupled_run: None,
             note: None,
             to_3d: None,
             auto_3d: false,
@@ -336,6 +357,23 @@ impl AntennaWindow {
                 Err(mpsc::TryRecvError::Disconnected) => self.run = None,
             }
         }
+        if let Some(r) = &self.coupled_run {
+            match r.rx.try_recv() {
+                Ok(Ok(c)) => {
+                    self.coupled = Some(c);
+                    self.coupled_run = None;
+                    self.reshape();
+                }
+                Ok(Err(e)) => {
+                    self.note = Some(e);
+                    self.coupled_run = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(250))
+                }
+                Err(mpsc::TryRecvError::Disconnected) => self.coupled_run = None,
+            }
+        }
         let mut open = self.open;
         egui::Window::new("Antenna")
             .open(&mut open)
@@ -348,11 +386,137 @@ impl AntennaWindow {
 
     /// The pattern shown: the element's, or the array's of it.
     fn reshape(&mut self) {
-        self.shown = self.done.as_ref().map(|d| {
-            if self.array_on {
-                d.ff.array(&self.spec())
-            } else {
-                d.ff.clone()
+        let coupled = self.coupled_now().and_then(|c| {
+            let k0 = 2.0 * std::f64::consts::PI * c.f_ghz * 1e9 / C0;
+            let w: Vec<_> = self.spec().weights(k0).iter().map(|e| e.2).collect();
+            farfield::combine(&c.each, &c.s, &w)
+        });
+        self.shown = coupled.or_else(|| {
+            self.done.as_ref().map(|d| {
+                if self.array_on {
+                    d.ff.array(&self.spec())
+                } else {
+                    d.ff.clone()
+                }
+            })
+        });
+    }
+
+    /// The coupled solve, if it is of the array set now.
+    fn coupled_now(&self) -> Option<&Coupled> {
+        let c = self.coupled.as_ref()?;
+        let g = (self.nx.max(1), self.ny.max(1), self.dx, self.dy);
+        (self.array_on && c.geom == g).then_some(c)
+    }
+
+    /// Solve the whole array: the element tiled, a port each.
+    fn start_coupled(&mut self, ctx: &egui::Context) {
+        let (ant, f, dof, order) = (self.ant, self.f_ghz, self.dof, self.order);
+        let spec = self.spec();
+        let geom = (spec.nx, spec.ny, self.dx, self.dy);
+        let (tx, rx) = mpsc::channel();
+        let line = Arc::new(Mutex::new("meshing the array".to_string()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (l2, s2, c) = (line.clone(), stop.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let mut progress = |m: &str| {
+                if let Ok(mut l) = l2.lock() {
+                    *l = m.to_string();
+                }
+                c.request_repaint();
+                !s2.load(Ordering::Relaxed)
+            };
+            let r = (|| -> Result<Coupled, String> {
+                let at: Vec<(f64, f64)> =
+                    spec.weights(0.0).iter().map(|&(x, y, _)| (x, y)).collect();
+                let model = ant.model()?.tiled(&at)?;
+                let setup = fem3d::Setup {
+                    f_adapt: f,
+                    max_unknowns: dof,
+                    order,
+                    fields: Some(fem3d::FieldAsk {
+                        f_ghz: f,
+                        port: 0,
+                        points: 1_000_000,
+                        weights: Vec::new(),
+                        each: Some(2.0),
+                    }),
+                    ..fem3d::Setup::default()
+                };
+                let sol = fem3d::solve(&model, &setup, &mut progress)?;
+                let s = sol.s.first().cloned().ok_or("no S-parameters")?;
+                if sol.embedded.len() != at.len() {
+                    return Err("the element patterns were not kept".into());
+                }
+                Ok(Coupled {
+                    geom,
+                    f_ghz: f,
+                    s,
+                    each: sol.embedded,
+                })
+            })();
+            let _ = tx.send(r);
+            c.request_repaint();
+        });
+        self.note = None;
+        self.coupled_run = Some(CoupledRun { rx, line, stop });
+    }
+
+    /// The coupled solve's figures: each element's active reflection for
+    /// the steering, the strongest coupling, the scan.
+    fn coupled_figures(&self, ui: &mut egui::Ui) {
+        let Some(c) = self.coupled_now() else {
+            return;
+        };
+        let spec = self.spec();
+        let n = c.each.len();
+        let k0 = 2.0 * std::f64::consts::PI * c.f_ghz * 1e9 / C0;
+        let w: Vec<_> = spec.weights(k0).iter().map(|e| e.2).collect();
+        let act = farfield::active_reflection(&c.s, &w);
+        let d = |x: f64| 20.0 * x.max(1e-9).log10();
+        ui.label(format!(
+            "Coupled: the {n}-element array solved whole at {:.3} GHz (mutual coupling in). Active reflection by element (x across, y down):",
+            c.f_ghz
+        ));
+        egui::Grid::new("ant-active").striped(true).show(ui, |ui| {
+            for iy in 0..spec.ny {
+                for ix in 0..spec.nx {
+                    let g = act[ix * spec.ny + iy].norm();
+                    let col = if g > 0.316 {
+                        Color32::from_rgb(230, 110, 90)
+                    } else {
+                        ui.visuals().text_color()
+                    };
+                    ui.colored_label(col, format!("{:.1} dB", d(g)));
+                }
+                ui.end_row();
+            }
+        });
+        let worst = (0..n)
+            .flat_map(|i| (0..n).filter(move |&j| j != i).map(move |j| (i, j)))
+            .max_by(|a, b| {
+                c.s[a.0 * n + a.1]
+                    .norm()
+                    .total_cmp(&c.s[b.0 * n + b.1].norm())
+            });
+        if let Some((i, j)) = worst {
+            ui.label(format!(
+                "Strongest coupling S{}{} {:.1} dB; whole array {:.1} dB.",
+                i + 1,
+                j + 1,
+                d(c.s[i * n + j].norm()),
+                d(farfield::array_mismatch(&c.s, &w))
+            ));
+        }
+        let thetas: Vec<f64> = (0..=6).map(|i| 10.0 * i as f64).collect();
+        let scan = farfield::scan_reflection(&c.s, &spec, c.f_ghz, &thetas);
+        ui.label(format!(
+            "Scan in the φ {}° plane (worst element):",
+            spec.steer.1
+        ));
+        ui.horizontal_wrapped(|ui| {
+            for (t, worst, _, _) in scan {
+                ui.weak(format!("{t:.0}°: {worst:.1} dB"));
             }
         });
     }
@@ -589,7 +753,40 @@ impl AntennaWindow {
             );
         }
         if self.array_on {
-            ui.weak("Pattern multiplication of the isolated element: mutual coupling left out.");
+            let cells = self.nx.max(1) * self.ny.max(1);
+            ui.horizontal_wrapped(|ui| {
+                let busy = self.run.is_some() || self.coupled_run.is_some();
+                if ui
+                    .add_enabled(
+                        !busy && (2..=25).contains(&cells),
+                        egui::Button::new(format!("Solve coupled ({cells} ports)")),
+                    )
+                    .on_hover_text(
+                        "Solve the whole array in one 3D FEM model, a port per element: \
+                         the coupling between elements, each one's active reflection and \
+                         embedded pattern. Up to 25 elements.",
+                    )
+                    .clicked()
+                {
+                    self.start_coupled(ui.ctx());
+                }
+                if let Some(r) = &self.coupled_run {
+                    ui.spinner();
+                    if ui.button("Stop").clicked() {
+                        r.stop.store(true, Ordering::Relaxed);
+                    }
+                    if let Ok(l) = r.line.lock() {
+                        ui.weak(l.as_str());
+                    }
+                }
+            });
+            if self.coupled_now().is_some() {
+                self.coupled_figures(ui);
+            } else {
+                ui.weak(
+                    "Pattern multiplication of the isolated element: mutual coupling left out.",
+                );
+            }
         }
         if changed {
             self.reshape();
@@ -1113,6 +1310,8 @@ impl AntennaWindow {
                         f_ghz: f,
                         port: 0,
                         points: 2_000_000,
+                        weights: Vec::new(),
+                        each: None,
                     }),
                     ..base
                 };

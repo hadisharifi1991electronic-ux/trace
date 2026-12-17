@@ -433,6 +433,111 @@ pub struct ArraySpec {
     pub taper: Taper,
 }
 
+/// A coupled array steered after the solve: the ports' own far fields
+/// (`fem3d::Solution::embedded`, each with every other port matched, so
+/// the coupling is in them) summed with the incident waves `w`. `s` is
+/// the S-matrix at that frequency, for the power accepted (Σ|a|² − Σ|b|²)
+/// and the realised gain; the radiation efficiency is the elements'
+/// own, weighted by |w|².
+pub fn combine(each: &[FarField], s: &[c64], w: &[c64]) -> Option<FarField> {
+    let first = each.first()?;
+    let n = each.len();
+    if w.len() != n || s.len() != n * n || each.iter().any(|f| f.u.len() != first.u.len()) {
+        return None;
+    }
+    let mut out = first.clone();
+    for k in 0..first.u.len() {
+        let (mut t, mut p) = (czero(), czero());
+        for (f, a) in each.iter().zip(w) {
+            t += *a * f.e_theta[k];
+            p += *a * f.e_phi[k];
+        }
+        out.e_theta[k] = t;
+        out.e_phi[k] = p;
+        out.u[k] = (t.norm_sqr() + p.norm_sqr()) / (2.0 * ETA0);
+    }
+    let nt = first.theta.len();
+    let np = first.phi.len();
+    let (dt, dp) = (
+        (first.theta[1.min(nt - 1)] - first.theta[0]).to_radians(),
+        (360.0 / np.max(1) as f64).to_radians(),
+    );
+    out.p_rad = 0.0;
+    for (i, th) in first.theta.iter().enumerate() {
+        let wt = if i == 0 || i == nt - 1 { 0.5 } else { 1.0 };
+        for j in 0..np {
+            out.p_rad += out.u[i * np + j] * th.to_radians().sin() * wt * dt * dp;
+        }
+    }
+    // Each port's accepted power per unit incident power is
+    // 1 − Σm |Smn|²; their patterns' own p_acc give the unit's watts.
+    let units: Vec<f64> = (0..n)
+        .filter_map(|j| {
+            let kept = 1.0 - (0..n).map(|m| s[m * n + j].norm_sqr()).sum::<f64>();
+            (kept > 0.05).then(|| each[j].p_acc() / kept)
+        })
+        .collect();
+    let unit = units.iter().sum::<f64>() / units.len().max(1) as f64;
+    let wt: f64 = w.iter().map(|a| a.norm_sqr()).sum();
+    let eff = if wt > 0.0 {
+        each.iter()
+            .zip(w)
+            .map(|(f, a)| f.efficiency() * a.norm_sqr())
+            .sum::<f64>()
+            / wt
+    } else {
+        0.0
+    };
+    let mis = array_mismatch(s, w);
+    let acc = unit * wt * (1.0 - mis * mis).max(0.0);
+    out.p_flux = acc * eff;
+    out.p_diel = acc * (1.0 - eff);
+    out.s11 = Some(mis);
+    Some(out)
+}
+
+/// The whole array's reflection when all ports are driven with waves
+/// `w`: √(Σ|b|² / Σ|a|²), b = S a. As |S11| for one port: the power
+/// accepted is 1 minus its square (realised gain).
+pub fn array_mismatch(s: &[c64], w: &[c64]) -> f64 {
+    let n = w.len();
+    let pa: f64 = w.iter().map(|a| a.norm_sqr()).sum();
+    let pb: f64 = (0..n)
+        .map(|m| (0..n).map(|j| s[m * n + j] * w[j]).sum::<c64>().norm_sqr())
+        .sum();
+    if pa > 0.0 {
+        (pb / pa).sqrt()
+    } else {
+        0.0
+    }
+}
+
+/// Active reflection against scan angle: for each θ0 in `thetas`
+/// (degrees, in the plane φ0 of `spec.steer`), the array steered there:
+/// (θ0, worst element's |Γ|, rms |Γ|, whole array), all in dB. Scan
+/// blindness shows as a worst element near 0 dB.
+pub fn scan_reflection(
+    s: &[c64],
+    spec: &ArraySpec,
+    f_ghz: f64,
+    thetas: &[f64],
+) -> Vec<(f64, f64, f64, f64)> {
+    let k0 = 2.0 * std::f64::consts::PI * f_ghz * 1e9 / C0;
+    let db = |x: f64| 20.0 * x.max(1e-9).log10();
+    thetas
+        .iter()
+        .map(|&t| {
+            let mut sp = spec.clone();
+            sp.steer.0 = t;
+            let w: Vec<c64> = sp.weights(k0).iter().map(|e| e.2).collect();
+            let g = active_reflection(s, &w);
+            let worst = g.iter().map(|x| x.norm()).fold(0.0, f64::max);
+            let rms = (g.iter().map(|x| x.norm_sqr()).sum::<f64>() / g.len().max(1) as f64).sqrt();
+            (t, db(worst), db(rms), db(array_mismatch(s, &w)))
+        })
+        .collect()
+}
+
 /// Each port's active reflection coefficient when all are driven with
 /// waves `w`: Γm = Σn Smn wn / wm (S row-major, n x n).
 pub fn active_reflection(s: &[c64], w: &[c64]) -> Vec<c64> {
@@ -794,6 +899,57 @@ mod tests {
             s11: None,
             points: 0,
         }
+    }
+
+    #[test]
+    fn coupled_array_combines_the_embedded_patterns() {
+        // Two isotropic elements at one spot, E consistent with U.
+        let mut e = isotropic();
+        let amp = (2.0 * ETA0 / (4.0 * std::f64::consts::PI)).sqrt();
+        e.e_theta.iter_mut().for_each(|x| *x = c64::new(amp, 0.0));
+        let each = [e.clone(), e.clone()];
+        let one = |x: f64| c64::new(x, 0.0);
+        let z = one(0.0);
+        // Matched and uncoupled: in phase, 4x the intensity, 2 W in,
+        // directivity unchanged; out of phase, nothing radiates.
+        let s = [z, z, z, z];
+        let a = combine(&each, &s, &[one(1.0), one(1.0)]).unwrap();
+        assert!((a.u[0] - 4.0 * e.u[0]).abs() < 1e-9 * e.u[0]);
+        assert!((a.p_acc() - 2.0).abs() < 1e-9 && a.s11 == Some(0.0));
+        assert!((a.directivity(0) - e.directivity(0)).abs() < 1e-3);
+        let b = combine(&each, &s, &[one(1.0), one(-1.0)]).unwrap();
+        assert!(b.u.iter().all(|&u| u < 1e-20));
+        // Coupled by S21 = 0.5: in phase the array reflects half its
+        // wave, out of phase too (sign flips); 3/4 of the power goes in.
+        let s = [z, one(0.5), one(0.5), z];
+        let w = [one(1.0), one(1.0)];
+        assert!((array_mismatch(&s, &w) - 0.5).abs() < 1e-12);
+        let c = combine(&each, &s, &w).unwrap();
+        // Each element alone accepts 1 W of 0.75 W per unit: unit 4/3 W.
+        assert!(
+            (c.p_acc() - 2.0 * 4.0 / 3.0 * 0.75).abs() < 1e-9,
+            "{}",
+            c.p_acc()
+        );
+        assert!((c.realised_gain(0) - c.gain(0) * 0.75).abs() < 1e-9);
+        // The scan: 2 x 1 half a wavelength apart, coupled -6 dB. At
+        // broadside the active |Γ| is 0.5; steered to 90 degrees the
+        // phase is π: still 0.5, and none of it is past 0 dB.
+        let spec = ArraySpec {
+            nx: 2,
+            ny: 1,
+            dx: C0 / 3e9 / 2.0,
+            dy: 0.0,
+            steer: (0.0, 0.0),
+            taper: Taper::Uniform,
+        };
+        let sc = scan_reflection(&s, &spec, 3.0, &[0.0, 30.0, 90.0]);
+        assert_eq!(sc.len(), 3);
+        for (_, worst, rms, all) in &sc {
+            assert!((worst - 20.0 * 0.5f64.log10()).abs() < 1e-6, "{sc:?}");
+            assert!(rms <= worst && all <= &(worst + 1e-9));
+        }
+        assert!(combine(&each, &s, &[one(1.0)]).is_none());
     }
 
     #[test]

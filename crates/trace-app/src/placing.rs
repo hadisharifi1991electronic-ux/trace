@@ -2,8 +2,9 @@
 //! Space turns it 90°, L flips it to the other side, Escape puts it back.
 //! Tracks that end on its pads stay where they are, as Altium's Move
 //! leaves them, and a thin ratsnest line joins each pad to where its
-//! connection now ends; with Ctrl held the tracks stretch to follow
-//! instead (Altium's Drag).
+//! connection now ends; with Ctrl held the tracks follow instead
+//! (Altium's Drag): each keeps its direction from its far end and turns
+//! 45° or 90° onto the pad.
 
 use std::collections::HashMap;
 use trace_core::edit::Edit;
@@ -39,6 +40,40 @@ pub struct Moving {
     /// moves.
     pub room: Option<trace_core::drc::PartRoom>,
     pub pad_gap: HashMap<usize, f64>,
+}
+
+/// Where a track from `far` that ran to `was` turns to reach `to`: along
+/// its old direction from `far`, then 45° or 90° off it onto `to` (the
+/// shortest such path). None when the old direction is not a multiple of
+/// 45° or no such path goes forward on both legs.
+pub fn knee(far: P, was: P, to: P) -> Option<P> {
+    let (dx, dy) = (was[0] - far[0], was[1] - far[1]);
+    let len = dx.hypot(dy);
+    if len < 1e-6 {
+        return None;
+    }
+    let ang = dy.atan2(dx).to_degrees();
+    if ((ang / 45.0).round() * 45.0 - ang).abs() > 0.5 {
+        return None;
+    }
+    let d = [dx / len, dy / len];
+    let v = [to[0] - far[0], to[1] - far[1]];
+    let cross = |a: P, b: P| a[0] * b[1] - a[1] * b[0];
+    let mut best: Option<(f64, P)> = None;
+    for turn in [45.0f64, -45.0, 90.0, -90.0] {
+        let (c, s) = (turn.to_radians().cos(), turn.to_radians().sin());
+        let e = [d[0] * c - d[1] * s, d[0] * s + d[1] * c];
+        let det = cross(d, e);
+        let a = cross(v, e) / det;
+        let b = cross(d, v) / det;
+        if a < -1e-6 || b < -1e-6 {
+            continue;
+        }
+        if best.is_none_or(|(l, _)| a + b < l) {
+            best = Some((a + b, [far[0] + a * d[0], far[1] + a * d[1]]));
+        }
+    }
+    best.map(|(_, k)| k)
 }
 
 /// The nearest point of a `step` mil grid (the board origin on it).
@@ -200,8 +235,18 @@ impl Moving {
     /// be: index and new track. A pad that changes layer (a surface pad
     /// flipped to the other side) leaves its track where it is.
     pub fn stretched(&self, board: &Board) -> Vec<(usize, Track)> {
+        self.dragged(board).0
+    }
+
+    /// The tracks on the part's pads as they follow it: each changed track
+    /// (index, new track) and the new tracks for the bends. A track with
+    /// one end on the part keeps its direction from its far end and turns
+    /// 45° or 90° onto the pad (Altium's Drag), so no long diagonal; one
+    /// whose direction is not a multiple of 45°, or that would have to
+    /// double back, stretches straight.
+    pub fn dragged(&self, board: &Board) -> (Vec<(usize, Track)>, Vec<Track>) {
         if !self.stretch {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
         let m = self.transform(board);
         let g = &board.geometry;
@@ -234,7 +279,44 @@ impl Moving {
                 out[i].1.end = at;
             }
         }
-        out
+        // Tracks with one end on the part: a bend instead of a diagonal.
+        let mut bends = Vec::new();
+        for (ti, new) in out.iter_mut() {
+            let ends: Vec<bool> = self
+                .ends
+                .iter()
+                .filter(|e| e.0 == *ti)
+                .map(|e| e.1)
+                .collect();
+            let [start] = ends[..] else { continue };
+            let old = &g.tracks[*ti];
+            let (far, was, to) = if start {
+                (xy(old.end), xy(old.start), xy(new.start))
+            } else {
+                (xy(old.start), xy(old.end), xy(new.end))
+            };
+            let Some(k) = knee(far, was, to) else {
+                continue;
+            };
+            let kp = Point::mil(k[0], k[1]);
+            // No bend needed: already straight on, or the knee at the far
+            // end (the straight line is itself at 45° or 90°).
+            if (k[0] - to[0]).hypot(k[1] - to[1]) < 0.01
+                || (k[0] - far[0]).hypot(k[1] - far[1]) < 0.01
+            {
+                continue;
+            }
+            let mut b = new.clone();
+            if start {
+                new.start = kp;
+                b.end = kp;
+            } else {
+                new.end = kp;
+                b.start = kp;
+            }
+            bends.push(b);
+        }
+        (out, bends)
     }
 
     /// From each of the part's pads that no track reaches, a line to the
@@ -281,12 +363,20 @@ impl Moving {
             from: self.from,
             to: self.to,
         }];
-        for (i, t) in self.stretched(board) {
+        let (changed, bends) = self.dragged(board);
+        for (i, t) in changed {
             out.push(Edit::RemoveTrack {
                 index: i,
                 track: board.geometry.tracks[i].clone(),
             });
             out.push(Edit::InsertTrack { index: i, track: t });
+        }
+        let n = board.geometry.tracks.len();
+        for (k, t) in bends.into_iter().enumerate() {
+            out.push(Edit::InsertTrack {
+                index: n + k,
+                track: t,
+            });
         }
         out
     }
@@ -364,10 +454,15 @@ mod tests {
         let mut h = trace_core::edit::History::default();
         let edits = m.edits(&b);
         h.apply(&mut b, "Moved R1", edits);
+        // The track keeps running along x from its far end, then turns 45°
+        // onto the pad: no long diagonal.
         let t = &b.geometry.tracks[0];
-        assert_eq!((t.start, t.end), (pt(60.0, 20.0), pt(200.0, 0.0)));
+        assert_eq!((t.start, t.end), (pt(80.0, 0.0), pt(200.0, 0.0)));
+        let k = &b.geometry.tracks[1];
+        assert_eq!((k.start, k.end), (pt(60.0, 20.0), pt(80.0, 0.0)));
         assert_eq!(b.geometry.pads[0].at, pt(60.0, 20.0));
         h.undo(&mut b);
+        assert_eq!(b.geometry.tracks.len(), 1);
         assert_eq!(b.geometry.tracks[0].start, pt(10.0, 0.0));
         assert_eq!(b.geometry.pads[0].at, pt(10.0, 0.0));
         // On a 5 mil snap grid the part's origin lands on the grid.
@@ -378,6 +473,22 @@ mod tests {
         m.snap_to(0.0);
         assert_eq!((m.to.x.mil(), m.to.y.mil()), (55.0, 20.0));
         assert_eq!(on_grid([-7.4, 2.4], 5.0), [-5.0, 0.0]);
+        // Bends: straight on, 45° off, 90° off, and doubling back (none).
+        let r = |k: Option<P>| k.map(|k| [(k[0] * 1e6).round() / 1e6, (k[1] * 1e6).round() / 1e6]);
+        assert_eq!(
+            r(knee([0.0, 0.0], [10.0, 0.0], [50.0, 0.0])),
+            Some([50.0, 0.0])
+        );
+        assert_eq!(
+            r(knee([0.0, 0.0], [10.0, 0.0], [50.0, 10.0])),
+            Some([40.0, 0.0])
+        );
+        assert_eq!(
+            r(knee([0.0, 0.0], [10.0, 0.0], [5.0, 30.0])),
+            Some([5.0, 0.0])
+        );
+        assert_eq!(knee([0.0, 0.0], [10.0, 0.0], [-20.0, 0.0]), None);
+        assert_eq!(knee([0.0, 0.0], [10.0, 3.0], [50.0, 10.0]), None);
         assert_eq!(on_grid([-7.4, 2.4], 0.0), [-7.4, 2.4]);
     }
 }

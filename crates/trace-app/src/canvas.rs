@@ -2574,7 +2574,8 @@ fn draw_moving(
         }
     }
     shapes.extend(label);
-    for (_, tr) in m.stretched(board) {
+    let (changed, bends) = m.dragged(board);
+    for tr in changed.into_iter().map(|e| e.1).chain(bends) {
         let LayerRef::Copper(l) = tr.layer else {
             continue;
         };

@@ -231,13 +231,6 @@ impl Moving {
         Move::new(board, self.from, self.to)
     }
 
-    /// The tracks that stretch to stay on the part's pads, as they would
-    /// be: index and new track. A pad that changes layer (a surface pad
-    /// flipped to the other side) leaves its track where it is.
-    pub fn stretched(&self, board: &Board) -> Vec<(usize, Track)> {
-        self.dragged(board).0
-    }
-
     /// The tracks on the part's pads as they follow it: each changed track
     /// (index, new track) and the new tracks for the bends. A track with
     /// one end on the part keeps its direction from its far end and turns
@@ -448,7 +441,7 @@ mod tests {
         assert_eq!(m.ends, vec![(0, true, 0)]);
         m.follow([50.0, 20.0]);
         // Without Ctrl the track stays, and a line shows the connection.
-        assert!(m.stretched(&b).is_empty());
+        assert!(m.dragged(&b).0.is_empty());
         assert_eq!(m.ratsnest(&b), vec![([60.0, 20.0], [10.0, 0.0])]);
         m.stretch = true;
         let mut h = trace_core::edit::History::default();

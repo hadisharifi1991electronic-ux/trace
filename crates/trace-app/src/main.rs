@@ -197,6 +197,8 @@ pub struct App {
     allegro_docked: bool,
     /// Grid dots on the board (F10 in the Allegro look).
     grid_dots: bool,
+    /// The Color dialog (Ctrl+F5, `color`) is open.
+    pub(crate) colors_open: bool,
     /// Snap grid, mil (0: off): moved parts' origins, free route points
     /// and measuring land on it; the grid dots follow it.
     grid_snap: f32,
@@ -338,6 +340,7 @@ impl App {
             menu_at: None,
             find: scene::Find::default(),
             grid_dots: true,
+            colors_open: false,
             grid_snap: 0.0,
             off_board: true,
             vis: scene::Vis::default(),
@@ -541,6 +544,9 @@ impl App {
                 // fpwizard[:family]: the footprint editor with the wizard.
                 app.fped.wizard_example(rest.trim_start_matches(':'));
                 app.mode_fp = true;
+            } else if w == "colors" {
+                // The Color dialog.
+                app.colors_open = true;
             } else if w == "polygons" {
                 // The Polygon Manager.
                 app.polys.open = true;
@@ -4400,6 +4406,9 @@ impl eframe::App for App {
             ] {
                 self.studio.show(p);
             }
+        }
+        if board2d {
+            self.color_dialog(ctx);
         }
         if board2d && self.studio.allegro {
             egui::TopBottomPanel::bottom("command_line")

@@ -300,6 +300,9 @@ impl App {
         if item(ui, board, "Zoom out", "", "") {
             self.zoom_by(1.0 / 1.5);
         }
+        if item(ui, board, "Colors…", "Ctrl+F5", "") {
+            self.colors_open = true;
+        }
         if ui
             .checkbox(&mut self.studio.allegro, "Allegro look")
             .on_hover_text(

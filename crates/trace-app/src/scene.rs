@@ -166,6 +166,22 @@ pub struct Vis {
 
 /// A layer's colour: Trace's own, or the Allegro look's solid colours on
 /// black (`copper` is the number of copper layers).
+/// A short name for a slot, to save its colour under.
+pub fn slot_key(slot: Slot) -> String {
+    match slot {
+        Slot::Copper(i) => format!("cu{i}"),
+        Slot::TopSilk => "tsilk".into(),
+        Slot::BottomSilk => "bsilk".into(),
+        Slot::Vias => "vias".into(),
+        Slot::Pours => "pours".into(),
+        Slot::Mechanical => "mech".into(),
+        Slot::Keepout => "keepout".into(),
+        Slot::TopMask => "tmask".into(),
+        Slot::BottomMask => "bmask".into(),
+        Slot::Other => "other".into(),
+    }
+}
+
 pub fn layer_color(slot: Slot, copper: u8, allegro: bool) -> [u8; 3] {
     const ALLEGRO: [[u8; 3]; 10] = [
         [255, 255, 0],
@@ -280,6 +296,16 @@ fn mil(l: trace_core::Length) -> f32 {
 }
 
 impl Scene {
+    /// The colour a layer is drawn in now (set from the look and the
+    /// Color dialog each frame).
+    pub fn color_of(&self, slot: Slot) -> [u8; 3] {
+        self.layers
+            .iter()
+            .find(|l| l.slot == slot)
+            .map(|l| l.color)
+            .unwrap_or_else(|| layer_color(slot, self.copper_count, true))
+    }
+
     /// Opens an Altium `.PcbDoc` or a Trace `.tracepcb` board.
     pub fn load(path: PathBuf) -> Result<Self, String> {
         let ext = path

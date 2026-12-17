@@ -181,7 +181,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         s.vis = app.vis.clone();
         let n = s.copper_count;
         for l in &mut s.layers {
-            l.color = crate::scene::layer_color(l.slot, n, allegro);
+            l.color = app.studio.color(l.slot, n);
         }
     }
     // A point typed on the command line is a click there.
@@ -946,7 +946,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 continue;
             }
             let (c, a) = match p.source {
-                Source::Via(vi) => (via_color(scene, vi, allegro), 0.95 * dim),
+                Source::Via(vi) => (via_color(scene, vi), 0.95 * dim),
                 _ => (*color, alpha),
             };
             if relief {
@@ -964,7 +964,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             .map(|(s, _)| *s);
         if Some(*slot) == last_copper {
             let th_color = if allegro {
-                crate::scene::layer_color(Slot::Copper(0), scene.copper_count, true)
+                scene.color_of(Slot::Copper(0))
             } else {
                 [201, 180, 88]
             };
@@ -1808,7 +1808,7 @@ fn draw_measure(
 
 /// Colour of a via: gold for through vias, and one colour per layer span
 /// for blind and buried ones, so staggered vias are told apart at a glance.
-fn via_color(scene: &Scene, vi: usize, allegro: bool) -> [u8; 3] {
+fn via_color(scene: &Scene, vi: usize) -> [u8; 3] {
     const SPANS: [[u8; 3]; 8] = [
         [236, 112, 99],
         [93, 173, 226],
@@ -1823,7 +1823,7 @@ fn via_color(scene: &Scene, vi: usize, allegro: bool) -> [u8; 3] {
     let (a, z) = (v.from_layer.min(v.to_layer), v.from_layer.max(v.to_layer));
     let last = scene.copper_count.saturating_sub(1);
     if a == 0 && z >= last {
-        crate::scene::layer_color(Slot::Vias, scene.copper_count, allegro)
+        scene.color_of(Slot::Vias)
     } else {
         SPANS[(a as usize * 7 + z as usize * 3) % SPANS.len()]
     }

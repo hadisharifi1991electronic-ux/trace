@@ -143,6 +143,9 @@ pub struct Studio {
     /// The PCB view drawn as Allegro draws it: solid colours on black,
     /// grid dots, Allegro's function keys and command line.
     pub allegro: bool,
+    /// Layer colours set in the Color dialog, by look ("a." for the
+    /// Allegro look) and slot (`scene::slot_key`).
+    pub colors: std::collections::BTreeMap<String, [u8; 3]>,
     /// Messages shown this session, newest last.
     pub log: Vec<(String, bool)>,
     last_msg: Option<(String, bool)>,
@@ -178,6 +181,7 @@ impl Default for Studio {
             mm: false,
             dark: true,
             allegro: true,
+            colors: Default::default(),
             log: Vec::new(),
             last_msg: None,
             last_modes: (false, false, false),
@@ -206,6 +210,16 @@ impl Studio {
                 "mm" => st.mm = v == "1",
                 "dark" => st.dark = v != "0",
                 "allegro" => st.allegro = v == "1",
+                "colors" => {
+                    for e in v.split(',') {
+                        let Some((k, hex)) = e.split_once(':') else {
+                            continue;
+                        };
+                        if let Some(c) = parse_hex(hex) {
+                            st.colors.insert(k.to_string(), c);
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -222,7 +236,7 @@ impl Studio {
         };
         let on = |d: &Dock| d.on.map(|p| p.key()).unwrap_or("");
         format!(
-            "L={};R={};l={};r={};lo={};ro={};mm={};dark={};allegro={}",
+            "L={};R={};l={};r={};lo={};ro={};mm={};dark={};allegro={};colors={}",
             list(&self.left),
             list(&self.right),
             on(&self.left),
@@ -231,8 +245,32 @@ impl Studio {
             self.right.open as u8,
             self.mm as u8,
             self.dark as u8,
-            self.allegro as u8
+            self.allegro as u8,
+            self.colors
+                .iter()
+                .map(|(k, c)| format!("{k}:{:02x}{:02x}{:02x}", c[0], c[1], c[2]))
+                .collect::<Vec<_>>()
+                .join(",")
         )
+    }
+
+    /// The key a slot's colour is saved under in the look now shown.
+    pub fn color_key(&self, slot: crate::scene::Slot) -> String {
+        let k = crate::scene::slot_key(slot);
+        if self.allegro {
+            format!("a.{k}")
+        } else {
+            k
+        }
+    }
+
+    /// A layer's colour in the look now shown: the Color dialog's, else
+    /// the look's own.
+    pub fn color(&self, slot: crate::scene::Slot, copper: u8) -> [u8; 3] {
+        self.colors
+            .get(&self.color_key(slot))
+            .copied()
+            .unwrap_or_else(|| crate::scene::layer_color(slot, copper, self.allegro))
     }
 
     pub fn dock(&mut self, side: DockSide) -> &mut Dock {
@@ -1168,4 +1206,52 @@ pub fn logo(p: &egui::Painter, r: Rect) {
         r.width() * 0.09,
         Color32::from_rgb(222, 184, 74),
     );
+}
+
+/// "rrggbb" as a colour.
+fn parse_hex(h: &str) -> Option<[u8; 3]> {
+    if h.len() != 6 {
+        return None;
+    }
+    let b = |i: usize| u8::from_str_radix(h.get(i..i + 2)?, 16).ok();
+    Some([b(0)?, b(2)?, b(4)?])
+}
+
+#[cfg(test)]
+mod color_tests {
+    use super::*;
+    use crate::scene::Slot;
+
+    #[test]
+    fn colours_are_kept_per_look_and_saved() {
+        let mut st = Studio {
+            allegro: true,
+            ..Studio::default()
+        };
+        let own = st.color(Slot::Copper(1), 4);
+        st.colors.insert(st.color_key(Slot::Copper(1)), [1, 2, 3]);
+        assert_eq!(st.color(Slot::Copper(1), 4), [1, 2, 3]);
+        assert_ne!(own, [1, 2, 3]);
+        let back = Studio::from_store(Some(st.to_store()));
+        assert_eq!(back.color(Slot::Copper(1), 4), [1, 2, 3]);
+        // The other look keeps its own colours.
+        let mut altium = back.clone_colors();
+        altium.allegro = false;
+        assert_eq!(
+            altium.color(Slot::Copper(1), 4),
+            crate::scene::layer_color(Slot::Copper(1), 4, false)
+        );
+        assert_eq!(parse_hex("00ff80"), Some([0, 255, 128]));
+        assert_eq!(parse_hex("zz"), None);
+    }
+
+    impl Studio {
+        fn clone_colors(&self) -> Studio {
+            Studio {
+                allegro: self.allegro,
+                colors: self.colors.clone(),
+                ..Studio::default()
+            }
+        }
+    }
 }

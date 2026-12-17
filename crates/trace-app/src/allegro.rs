@@ -94,6 +94,13 @@ impl App {
     /// Allegro's function keys, in the Allegro look: F2 zoom fit, F10 grid
     /// on and off, F11 zoom in, F12 zoom out, F9 cancel, F6 done.
     pub(crate) fn allegro_keys(&mut self, ctx: &egui::Context) {
+        if self.scene.is_some()
+            && !self.mode_sch
+            && !self.mode_fp
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F5))
+        {
+            self.colors_open = !self.colors_open;
+        }
         if !self.studio.allegro || self.scene.is_none() || self.mode_sch || self.mode_fp {
             return;
         }
@@ -226,7 +233,11 @@ impl App {
                 self.undo();
                 Ok("Undo".into())
             }
-            "help" | "?" => Ok("x X Y · ix D · iy D · ixy DX DY · zoom fit|in|out|center X Y · grid [on|off|MIL|0.1mm] · add connect · done · oops · cancel · measure · select · undo".into()),
+            "color" | "colour" => {
+                self.colors_open = true;
+                Ok("Color dialog".into())
+            }
+            "help" | "?" => Ok("x X Y · ix D · iy D · ixy DX DY · zoom fit|in|out|center X Y · grid [on|off|MIL|0.1mm] · add connect · done · oops · cancel · measure · select · undo · color".into()),
             w => Err(format!("{w}: not a command (help lists them)")),
         }
     }
@@ -437,6 +448,70 @@ impl App {
                 .small(),
             );
         }
+    }
+
+    /// Allegro's Color dialog: each layer's colour and visibility, kept
+    /// per look and between sessions.
+    pub(crate) fn color_dialog(&mut self, ctx: &egui::Context) {
+        if !self.colors_open {
+            return;
+        }
+        let Some(scene) = &mut self.scene else {
+            return;
+        };
+        let mut open = true;
+        let look = if self.studio.allegro {
+            "Allegro look"
+        } else {
+            "Altium look"
+        };
+        let n = scene.copper_count;
+        let studio = &mut self.studio;
+        egui::Window::new("Color")
+            .open(&mut open)
+            // Clear of the floating tool bar over the board.
+            .default_pos(ctx.screen_rect().left_top() + egui::vec2(320.0, 160.0))
+            .resizable(true)
+            .default_width(320.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(format!("Colours for the {look}, kept between sessions."))
+                        .small()
+                        .weak(),
+                );
+                egui::ScrollArea::vertical()
+                    .max_height(420.0)
+                    .show(ui, |ui| {
+                        egui::Grid::new("color_dialog")
+                            .num_columns(4)
+                            .striped(true)
+                            .show(ui, |ui| {
+                                for l in scene.layers.iter_mut() {
+                                    let key = studio.color_key(l.slot);
+                                    let mut c = studio.color(l.slot, n);
+                                    if ui.color_edit_button_srgb(&mut c).changed() {
+                                        studio.colors.insert(key.clone(), c);
+                                    }
+                                    ui.checkbox(&mut l.visible, "");
+                                    ui.label(&l.name);
+                                    let set = studio.colors.contains_key(&key);
+                                    if ui
+                                        .add_enabled(set, egui::Button::new("Default").small())
+                                        .clicked()
+                                    {
+                                        studio.colors.remove(&key);
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                    });
+                ui.separator();
+                if ui.button("All back to the look's colours").clicked() {
+                    let allegro = studio.allegro;
+                    studio.colors.retain(|k, _| k.starts_with("a.") != allegro);
+                }
+            });
+        self.colors_open = open;
     }
 
     /// The Visibility panel: etch and pins per copper layer, and the rest.

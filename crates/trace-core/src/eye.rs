@@ -92,6 +92,12 @@ pub struct Equaliser {
     pub ctle_db: f64,
     /// CTLE peak (its first pole), GHz (0: half the bit rate).
     pub ctle_ghz: f64,
+    /// Receive DFE: this many post-cursor taps, each taking away its
+    /// cursor at the sampling point (held for the bit) from the bits
+    /// decided before (0: none).
+    pub dfe: u8,
+    /// Largest DFE tap as a fraction of the main cursor (0: no limit).
+    pub dfe_limit: f64,
 }
 
 impl Equaliser {
@@ -101,7 +107,7 @@ impl Equaliser {
     }
 
     pub fn is_none(&self) -> bool {
-        self.pre == 0.0 && self.post == 0.0 && self.ctle_db <= 0.0
+        self.pre == 0.0 && self.post == 0.0 && self.ctle_db <= 0.0 && self.dfe == 0
     }
 
     /// Transmit FFE at `f` Hz for a bit `ui` s long.
@@ -165,6 +171,17 @@ impl Equaliser {
                 trim(self.ctle_db),
                 trim(fp)
             ));
+        }
+        if self.dfe > 0 {
+            parts.push(if self.dfe_limit > 0.0 {
+                format!(
+                    "DFE {} taps (each at most {} of the main cursor)",
+                    self.dfe,
+                    trim(self.dfe_limit)
+                )
+            } else {
+                format!("DFE {} taps", self.dfe)
+            });
         }
         if parts.is_empty() {
             "no equalisation".into()
@@ -694,6 +711,8 @@ pub fn optimise(
         s2.eq = Equaliser {
             ctle_db: db,
             ctle_ghz: ghz,
+            dfe: setup.eq.dfe,
+            dfe_limit: setup.eq.dfe_limit,
             ..Default::default()
         };
         let (pulse, ..) = spectrum(rep, &s2)?;
@@ -724,6 +743,8 @@ pub fn optimise(
                         post,
                         ctle_db: db,
                         ctle_ghz: ghz,
+                        dfe: setup.eq.dfe,
+                        dfe_limit: setup.eq.dfe_limit,
                     },
                     centre * setup.amplitude,
                 );
@@ -979,6 +1000,48 @@ pub fn aggressors(board: &crate::Board, rep: &Report, amplitude: f64) -> Vec<Agg
     out
 }
 
+/// The DFE on the cursors' rows (each over the 2 UI window, the sampling
+/// point in the middle): tap `j` (1..=`n`) is cursor `j` at the sampling
+/// point (at most `limit` of the main one), fed back from the bit decided
+/// `j` bits before and held for a bit from half a bit before each
+/// sampling point. So row `k` loses tap `k` in the middle bit of the
+/// window, tap `k - 1` in the bit before and tap `k + 1` in the bit after.
+fn dfe(rows: &mut [(isize, Vec<f64>)], n: isize, limit: f64) {
+    let at = |rows: &[(isize, Vec<f64>)], k: isize| {
+        rows.iter().find(|r| r.0 == k).map_or(0.0, |r| r.1[PER_UI])
+    };
+    let main = at(rows, 0);
+    let taps: Vec<f64> = (0..=n)
+        .map(|j| {
+            if j == 0 {
+                return 0.0;
+            }
+            let c = at(rows, j);
+            if limit > 0.0 {
+                c.clamp(-limit * main.abs(), limit * main.abs())
+            } else {
+                c
+            }
+        })
+        .collect();
+    let half = PER_UI / 2;
+    for (k, row) in rows.iter_mut() {
+        for (s, v) in row.iter_mut().enumerate() {
+            let j = if s < half {
+                -1
+            } else if s >= PER_UI + half {
+                1
+            } else {
+                0
+            };
+            let lag = *k + j;
+            if (1..=n).contains(&lag) {
+                *v -= taps[lag as usize];
+            }
+        }
+    }
+}
+
 /// An aggressor's noise at the receiver for one of its bits: per cursor,
 /// samples over the 2 UI window around the victim's sampling point
 /// (lined up at its worst phase), with its worst case closure and peak.
@@ -1099,7 +1162,11 @@ pub fn eye(rep: &Report, setup: &EyeSetup) -> Result<EyeResult, String> {
         rows.push((k, row));
     }
     let keep = 1e-4 * vpk;
-    rows.retain(|(k, row)| *k == 0 || row.iter().any(|v| v.abs() > keep));
+    let n_dfe = setup.eq.dfe as isize;
+    rows.retain(|(k, row)| (0..=n_dfe + 1).contains(k) || row.iter().any(|v| v.abs() > keep));
+    if n_dfe > 0 {
+        dfe(&mut rows, n_dfe, setup.eq.dfe_limit);
+    }
     // The tail at the end of the period (it would wrap into the start).
     // (Leaving out the edge's own spread before t = 0, which wraps to
     // the end of the period.)
@@ -1449,5 +1516,49 @@ mod tests {
             plain.summary(),
             eq.summary()
         );
+    }
+
+    #[test]
+    fn dfe_takes_away_the_post_cursors_it_has_taps_for() {
+        let rep = line_report(50.0, 1.0, 4.0, 20.0, 400);
+        let setup = EyeSetup {
+            gbps: 10.0,
+            ..Default::default()
+        };
+        let plain = eye(&rep, &setup).unwrap();
+        let mut d = setup.clone();
+        d.eq.dfe = 3;
+        let fb = eye(&rep, &d).unwrap();
+        // Its cursors 1-3 are gone at the sampling point; the main one stays.
+        for j in 1..=3 {
+            assert!(fb.cursors[fb.main + j].abs() < 1e-9, "{}", fb.summary());
+        }
+        assert!((fb.cursors[fb.main] - plain.cursors[plain.main]).abs() < 1e-9);
+        assert!(
+            fb.height > plain.height + 0.02,
+            "{}{}",
+            plain.summary(),
+            fb.summary()
+        );
+        // Less ISI left (the long tail keeps both worst cases shut).
+        let isi = |e: &EyeResult| -> f64 {
+            e.cursors
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != e.main)
+                .map(|(_, v)| v.abs())
+                .sum()
+        };
+        assert!(
+            isi(&fb) < isi(&plain) - 0.15,
+            "{} {}",
+            isi(&plain),
+            isi(&fb)
+        );
+        // A tight limit leaves part of them.
+        d.eq.dfe_limit = 0.01;
+        let lim = eye(&rep, &d).unwrap();
+        assert!(isi(&lim) > isi(&fb) + 0.1, "{} {}", isi(&lim), isi(&fb));
+        assert!(fb.eq.describe(10.0).contains("DFE 3 taps"));
     }
 }

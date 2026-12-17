@@ -39,6 +39,8 @@ pub struct PathWindow {
     /// Let the picker choose the taps and the CTLE.
     pick_ffe: bool,
     pick_ctle: bool,
+    /// What the last IBIS-AMI file set and left out.
+    ami_note: Option<String>,
     picked: Option<trace_core::eye::EqChoice>,
     /// Nets beside the path switch too.
     xtalk: bool,
@@ -69,6 +71,7 @@ impl Default for PathWindow {
             eye_result: None,
             pick_ffe: true,
             pick_ctle: true,
+            ami_note: None,
             picked: None,
             xtalk: false,
         }
@@ -377,6 +380,33 @@ impl PathWindow {
                                     .custom_formatter(|v, _| if v <= 0.0 { "half the rate".into() } else { format!("{v:.2} GHz") }),
                             );
                         });
+                        ui.horizontal(|ui| {
+                            ui.label("DFE taps");
+                            ui.add(egui::DragValue::new(&mut self.eye.eq.dfe).range(0..=32))
+                                .on_hover_text("Receiver decision feedback: each tap takes away a post-cursor at the sampling point (0: none)");
+                            ui.label("limit");
+                            ui.add(
+                                egui::DragValue::new(&mut self.eye.eq.dfe_limit)
+                                    .speed(0.01)
+                                    .range(0.0..=1.0)
+                                    .custom_formatter(|v, _| if v <= 0.0 { "none".into() } else { format!("{v:.2} of main") }),
+                            );
+                            if ui
+                                .button("IBIS-AMI…")
+                                .on_hover_text("Takes the transmit taps, CTLE and DFE from an .ami file (or the .ami files an .ibs names); the model's executable is not run")
+                                .clicked()
+                            {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .add_filter("IBIS-AMI", &["ami", "ibs"])
+                                    .pick_file()
+                                {
+                                    self.ami_note = Some(load_ami(&path, &mut self.eye.eq));
+                                }
+                            }
+                        });
+                        if let Some(n) = &self.ami_note {
+                            ui.label(egui::RichText::new(n).small().weak());
+                        }
                         ui.horizontal(|ui| {
                             let rep = match &self.last {
                                 Some(Ok((r, _))) => Some(r),
@@ -943,4 +973,40 @@ fn eye_plot(ui: &mut egui::Ui, e: &EyeResult) {
             );
         }
     }
+}
+
+/// Applies the parameters of an .ami file (or of the .ami files an .ibs
+/// names, next to it) to `eq`; what was set and left out, one line.
+fn load_ami(path: &std::path::Path, eq: &mut trace_core::eye::Equaliser) -> String {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return format!("{}: cannot read it", path.display());
+    };
+    let files: Vec<std::path::PathBuf> = if path
+        .extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("ibs"))
+    {
+        let dir = path.parent().unwrap_or(std::path::Path::new("."));
+        trace_core::ami::ami_files(&text)
+            .iter()
+            .map(|f| dir.join(f))
+            .collect()
+    } else {
+        vec![path.to_path_buf()]
+    };
+    if files.is_empty() {
+        return "no [Algorithmic Model] .ami file named in it".into();
+    }
+    let mut out = Vec::new();
+    for f in files {
+        let read = std::fs::read_to_string(&f).map_err(|e| e.to_string());
+        match read.and_then(|t| trace_core::ami::AmiModel::read(&t)) {
+            Ok(m) => {
+                let (e, notes) = m.equaliser(*eq);
+                *eq = e;
+                out.push(format!("AMI {}: {}", m.name, notes.join("; ")));
+            }
+            Err(e) => out.push(format!("{}: {e}", f.display())),
+        }
+    }
+    out.join("\n")
 }

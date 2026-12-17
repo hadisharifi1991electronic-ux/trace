@@ -121,7 +121,7 @@ USAGE:
     trace path <board> <from> [<to>] [--ghz 6] [--points 200] [--quick-vias] [--model PATTERN=file.sNp]
                [--load chip.s1p] [--df 0.02] [--fmin GHz] [--fit PATTERN] [--tune [1-6] [--il-weight 1]
                [--any] [--free PATTERN]] [--eye GBPS [--amp 0.8] [--rise PS] [--prbs 7] [--eye-svg eye.svg]
-               [--ffe PRE,POST] [--ctle DB[@GHZ]] [--eq auto|ffe|ctle] [--xtalk]]
+               [--ffe PRE,POST] [--ctle DB[@GHZ]] [--dfe N[@LIMIT]] [--ami FILE.ami|.ibs] [--eq auto|ffe|ctle] [--xtalk]]
                [out.s2p] [out.svg] [out.csv]
                                                 whole-path loss: the routed path from a pin (J503.1, or a part
                                                 with one signal pin, or a net) to another (default: the farthest
@@ -4824,6 +4824,62 @@ fn path_cmd(file: &str, rest: &[&str]) -> Res {
                 e.eq.ctle_db = db.trim_end_matches("db").parse()?;
                 if !at.is_empty() {
                     e.eq.ctle_ghz = at.trim_end_matches("ghz").parse()?;
+                }
+                eye = Some(e);
+                i += 1;
+            }
+            "--dfe" => {
+                let mut e = eye.take().unwrap_or_default();
+                let v = next(i)?;
+                let (n, lim) = v.split_once('@').unwrap_or((v, ""));
+                e.eq.dfe = n.trim().parse()?;
+                if !lim.is_empty() {
+                    e.eq.dfe_limit = lim.trim().parse()?;
+                }
+                eye = Some(e);
+                i += 1;
+            }
+            "--ami" => {
+                // An .ami parameter file, or an .ibs whose [Algorithmic
+                // Model] names them (next to it).
+                let mut e = eye.take().unwrap_or_default();
+                let path = std::path::PathBuf::from(next(i)?);
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|err| format!("{}: {err}", path.display()))?;
+                let files: Vec<std::path::PathBuf> = if path
+                    .extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("ibs"))
+                {
+                    let dir = path.parent().unwrap_or(std::path::Path::new("."));
+                    trace_core::ami::ami_files(&text)
+                        .iter()
+                        .map(|f| dir.join(f))
+                        .collect()
+                } else {
+                    vec![path.clone()]
+                };
+                if files.is_empty() {
+                    return Err(format!(
+                        "{}: no [Algorithmic Model] .ami file named",
+                        path.display()
+                    )
+                    .into());
+                }
+                for f in files {
+                    let t = std::fs::read_to_string(&f)
+                        .map_err(|err| format!("{}: {err}", f.display()))?;
+                    let m = trace_core::ami::AmiModel::read(&t)
+                        .map_err(|err| format!("{}: {err}", f.display()))?;
+                    let (eq, notes) = m.equaliser(e.eq);
+                    e.eq = eq;
+                    println!(
+                        "AMI {} ({}): the executable is not run; its parameters:",
+                        m.name,
+                        f.display()
+                    );
+                    for n in notes {
+                        println!("  {n}");
+                    }
                 }
                 eye = Some(e);
                 i += 1;

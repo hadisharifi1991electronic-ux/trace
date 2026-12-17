@@ -394,7 +394,16 @@ Also queued (PCB and schematic):
 - STEP export with the parts' own 3D models; keep 3D bodies in libraries.
 
 Also queued (EM and thermal):
-- IBIS-AMI. (Rising/falling waveforms done 2026-12-17: `sim::edge_curve`,
+- IBIS-AMI (2026-12-17, without running vendor executables): DFE in the
+  eye (`Equaliser.dfe`/`dfe_limit`, `eye::dfe` on the cursor rows: tap j
+  = cursor j, held a bit from half a bit before the sample), `ami.rs`
+  (S-expression reader, `AmiModel::read`, `equaliser` maps parameters by
+  name to taps/CTLE/DFE and lists the rest, `ami_files` from an .ibs's
+  [Algorithmic Model]); CLI `--dfe N[@LIMIT] --ami FILE`, Path window's
+  DFE taps/limit and IBIS-AMI… button (not looked at in the app).
+  `optimise` keeps the DFE but does not use it when scoring. Not yet:
+  running AMI DLLs (Windows only), GetWave/adaptation, CDR.
+  (Rising/falling waveforms done 2026-12-17: `sim::edge_curve`,
   `sim::Slew`, one-waveform method, the ramp kept without them.)
 - (Done 2026-12-17.) Crosstalk at vias: `xtalk::vias` (barrels as round wires returning on the nearest plane-net via, else one 200 mil off; Kb only, over the shared span), in `eye::aggressors` (VIA_REACH 100 mil); the time-domain run only notes them. (Broadside between adjacent signal layers done
   2026-12-17: `field::broadside`, `xtalk::find` with `Raw.broadside`,

@@ -2240,88 +2240,6 @@ fn tune_gauge(
     shapes.push(Shape::rect_filled(fill, 2.0, color));
 }
 
-/// Bumps on the track or arc `run` that add `need`, placed about the
-/// cursor (as Altium builds them where you point) on as short a stretch as
-/// holds them, the rest of the track left as it was. Where the full height
-/// would come too close to other copper, lower bumps are tried; failing
-/// all, the full height is returned with the place it hits.
-fn local_bumps(
-    obstacles: &trace_core::route::Obstacles,
-    (net, clearance): (u32, f64),
-    run: &trace_core::bus::Run,
-    cursor: [f64; 2],
-    need: f64,
-    (amp, space, flip, shape): (f64, f64, bool, trace_core::route::TuneShape),
-) -> (
-    Vec<trace_core::route::Piece>,
-    f64,
-    Option<trace_core::route::Hit>,
-) {
-    use trace_core::route::{pin, tune_on, TuneStyle};
-    let style = shape.style;
-    let (f, len, width, layer) = (&run.frame, run.len, run.width, run.layer);
-    let (a, b) = (run.piece.start(), run.piece.end());
-    let mid = f.local(cursor)[0].clamp(0.0, len);
-    let pitch = if style == TuneStyle::Sawtooth {
-        space
-    } else {
-        2.0 * space
-    };
-    let build = |h: f64| -> (Vec<trace_core::route::Piece>, f64) {
-        if style == TuneStyle::Trombone {
-            let (mut v, added) = tune_on(f, (0.0, len, 0.0), need, h, space, flip, shape);
-            pin(&mut v, a, b);
-            return (v, added);
-        }
-        let mut best = (vec![run.piece], 0.0);
-        let mut n = 1.0;
-        loop {
-            let span = (n * pitch + space).min(len);
-            let s0 = (mid - span / 2.0).clamp(0.0, len - span);
-            let s1 = s0 + span;
-            let (v, added) = tune_on(f, (s0, s1, 0.0), need, h, space, flip, shape);
-            if added > best.1 {
-                let line =
-                    |x: f64, y: f64| f.map(&[trace_core::route::Piece::Line([x, 0.0], [y, 0.0])]);
-                let mut out = Vec::new();
-                if s0 > 1e-6 {
-                    out.extend(line(0.0, s0));
-                }
-                out.extend(v);
-                if s1 < len - 1e-6 {
-                    out.extend(line(s1, len));
-                }
-                pin(&mut out, a, b);
-                best = (out, added);
-            }
-            if best.1 >= need - 0.01 || span >= len {
-                return best;
-            }
-            n += 1.0;
-        }
-    };
-    let full = build(amp);
-    let mut first_hit = None;
-    for k in [1.0, 0.7, 0.5, 0.35, 0.25] {
-        let h = amp * k;
-        if h < 1.5 * width && k < 1.0 {
-            break;
-        }
-        let (v, added) = if k == 1.0 { full.clone() } else { build(h) };
-        if added <= 0.0 {
-            continue;
-        }
-        let hit =
-            trace_core::bus::bumps_hit(obstacles, layer, net, &run.piece, width, &v, clearance);
-        match hit {
-            None => return (v, added, None),
-            Some(h) if first_hit.is_none() => first_hit = Some(h),
-            _ => {}
-        }
-    }
-    (full.0, full.1, first_hit)
-}
-
 /// Works out the tuning bumps for track or arc `ti` in the tuning mode chosen:
 /// meanders that bring its net (or its pair's mean) to the target, or
 /// phase bumps that bring its pair's skew to zero.
@@ -2401,21 +2319,24 @@ fn tune_preview(
             };
             let flip = bus::away_from(board, ti, *partner).unwrap_or(false) ^ router.tune.flip;
             let obstacles = router.obstacles(board);
-            let (pieces, added, hit) = local_bumps(
+            let Some((swaps, added, hit)) = bus::bumps_round(
+                board,
                 obstacles,
                 (net, clearance),
-                &run,
+                ti,
                 cursor,
                 need,
                 (amp, space, flip, opts.shape),
-            );
+            ) else {
+                return;
+            };
             let skew = len(*p) - len(*n);
             let after = skew + if net == *p { added } else { -added };
             TunePreview {
                 layer,
                 net,
                 width,
-                swaps: vec![(ti, pieces)],
+                swaps,
                 added,
                 length,
                 target: other,
@@ -2517,14 +2438,17 @@ fn tune_preview(
                 .unwrap_or(false);
             let flip = away ^ router.tune.flip;
             let obstacles = router.obstacles(board);
-            let (pieces, added, hit) = local_bumps(
+            let Some((swaps, added, hit)) = bus::bumps_round(
+                board,
                 obstacles,
                 (net, clearance),
-                &run,
+                ti,
                 cursor,
                 extra,
                 (opts.amp, space, flip, opts.shape),
-            );
+            ) else {
+                return;
+            };
             let skew = pair.as_ref().map(|(_, p, n, _)| {
                 let s = len(*p) - len(*n);
                 (s, s + if net == *p { added } else { -added })
@@ -2533,7 +2457,7 @@ fn tune_preview(
                 layer,
                 net,
                 width,
-                swaps: vec![(ti, pieces)],
+                swaps,
                 added,
                 length,
                 target,

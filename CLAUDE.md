@@ -203,7 +203,12 @@ order first:
    `route::tune_on`, `bus::Old` (track or arc) / `Run` / `runs_of`; pairs
    on concentric arcs; pair legs are the mapped centre line offset on the
    board (`route::offset` now trims at arc joins). Angled tracks already
-   worked. Not yet: bumps carrying on round a corner across tracks.
+   worked. Bumps carry on round corners (2026-12-17, tuning tool, net
+   length and phase modes): `bus::bumps_round` (first run full, then the
+   runs `bus::joined` end to end at plain corners, nearer corner first,
+   same side of the route, a lead-in of height + clearance + width from
+   the corner, `bus::bumps_apart`); `bus::local_bumps` moved from the
+   canvas. Not yet for pairs (Pair mode).
 11. (Done 2026-12-03, see Altium parity 1.) Complete Update PCB.
 
 Edge-fed stacked patch with the end-launch SMA (done 2026-12-03, cloud):

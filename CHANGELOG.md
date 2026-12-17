@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Length tuning: when a track is full of bumps and the net is still short, the bumps carry on round its corners onto the next tracks, on the same side of the route, starting clear of the corner (net length and phase tuning; not yet for pairs).
+
 - Crosstalk between vias: two signal vias side by side couple over the board thickness they share, returning on the nearest ground via. It is in the eye's crosstalk, and the simulator lists the strongest.
 
 - PCB view: Allegro-style strokes. Hold Ctrl and drag with the right button: a diagonal line zooms to its box, a Z zooms to fit, ^ undoes and V redoes.

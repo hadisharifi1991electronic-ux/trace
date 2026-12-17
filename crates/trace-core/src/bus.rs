@@ -805,6 +805,287 @@ fn tune_net(
     start - need
 }
 
+/// Bumps on the track or arc `run` that add `need`, placed about the
+/// cursor (as Altium builds them where you point) on as short a stretch as
+/// holds them, the rest of the track left as it was. Where the full height
+/// would come too close to other copper, lower bumps are tried; failing
+/// all, the full height is returned with the place it hits.
+pub fn local_bumps(
+    obstacles: &Obstacles,
+    (net, clearance): (u32, f64),
+    run: &Run,
+    cursor: [f64; 2],
+    need: f64,
+    tune: (f64, f64, bool, TuneShape),
+) -> (Vec<Piece>, f64, Option<route::Hit>) {
+    bumps_on(obstacles, (net, clearance), run, Err(cursor), need, tune)
+}
+
+/// As [`local_bumps`], about `at`'s `Err(cursor)`, or with `Ok((from_start,
+/// gap))` starting `gap` from the run's start (or end) and growing on
+/// from there (bumps carried on past a corner).
+fn bumps_on(
+    obstacles: &Obstacles,
+    (net, clearance): (u32, f64),
+    run: &Run,
+    at: Result<(bool, f64), [f64; 2]>,
+    need: f64,
+    (amp, space, flip, shape): (f64, f64, bool, TuneShape),
+) -> (Vec<Piece>, f64, Option<route::Hit>) {
+    use route::{pin, tune_on, TuneStyle};
+    let style = shape.style;
+    let (f, len, width, layer) = (&run.frame, run.len, run.width, run.layer);
+    let (a, b) = (run.piece.start(), run.piece.end());
+    let mid = match at {
+        Err(cursor) => f.local(cursor)[0].clamp(0.0, len),
+        Ok(_) => 0.0,
+    };
+    let pitch = if style == TuneStyle::Sawtooth {
+        space
+    } else {
+        2.0 * space
+    };
+    let build = |h: f64| -> (Vec<Piece>, f64) {
+        if style == TuneStyle::Trombone {
+            let (mut v, added) = tune_on(f, (0.0, len, 0.0), need, h, space, flip, shape);
+            pin(&mut v, a, b);
+            return (v, added);
+        }
+        let mut best = (vec![run.piece], 0.0);
+        let mut n = 1.0;
+        loop {
+            let (s0, s1, room) = match at {
+                Err(_) => {
+                    let span = (n * pitch + space).min(len);
+                    let s0 = (mid - span / 2.0).clamp(0.0, len - span);
+                    (s0, s0 + span, span >= len)
+                }
+                Ok((from_start, gap)) => {
+                    let free = (len - gap).max(0.0);
+                    let span = (n * pitch + space).min(free);
+                    let s0 = if from_start { gap } else { len - gap - span };
+                    (s0, s0 + span, span >= free)
+                }
+            };
+            let span = s1 - s0;
+            if span < pitch {
+                return best;
+            }
+            let (v, added) = tune_on(f, (s0, s1, 0.0), need, h, space, flip, shape);
+            if added > best.1 {
+                let line = |x: f64, y: f64| f.map(&[Piece::Line([x, 0.0], [y, 0.0])]);
+                let mut out = Vec::new();
+                if s0 > 1e-6 {
+                    out.extend(line(0.0, s0));
+                }
+                out.extend(v);
+                if s1 < len - 1e-6 {
+                    out.extend(line(s1, len));
+                }
+                pin(&mut out, a, b);
+                best = (out, added);
+            }
+            if best.1 >= need - 0.01 || room {
+                return best;
+            }
+            n += 1.0;
+        }
+    };
+    let full = build(amp);
+    let mut first_hit = None;
+    for k in [1.0, 0.7, 0.5, 0.35, 0.25] {
+        let h = amp * k;
+        if h < 1.5 * width && k < 1.0 {
+            break;
+        }
+        let (v, added) = if k == 1.0 { full.clone() } else { build(h) };
+        if added <= 0.0 {
+            continue;
+        }
+        let hit = bumps_hit(obstacles, layer, net, &run.piece, width, &v, clearance);
+        match hit {
+            None => return (v, added, None),
+            Some(h) if first_hit.is_none() => first_hit = Some(h),
+            _ => {}
+        }
+    }
+    (full.0, full.1, first_hit)
+}
+
+/// The runs joined end to end to `ti` (same net and layer, at a plain
+/// corner: only the two meet there, no via or pad), walking on from its
+/// start (`[0]`) and from its end (`[1]`), nearest first, at most `max`
+/// each way.
+pub fn joined(board: &Board, ti: Old, max: usize) -> [Vec<(Old, Run)>; 2] {
+    let Some(run) = run_of(board, ti) else {
+        return [Vec::new(), Vec::new()];
+    };
+    let Some(net) = run.net else {
+        return [Vec::new(), Vec::new()];
+    };
+    let all: Vec<(Old, Run)> = runs_of(board, net)
+        .into_iter()
+        .filter(|(_, r)| r.layer == run.layer)
+        .collect();
+    let g = &board.geometry;
+    let near = |a: P, b: P| (a[0] - b[0]).hypot(a[1] - b[1]) < 0.01;
+    let mil = |p: &Point| [p.x.mil(), p.y.mil()];
+    let blocked = |p: P| {
+        g.vias.iter().any(|v| {
+            near(mil(&v.at), p) || {
+                let q = mil(&v.at);
+                (q[0] - p[0]).hypot(q[1] - p[1]) < v.diameter.mil() / 2.0
+            }
+        }) || g.pads.iter().any(|pad| {
+            pad.net == Some(net) && {
+                let q = mil(&pad.at);
+                (q[0] - p[0]).hypot(q[1] - p[1]) < pad.size_x.mil().max(pad.size_y.mil()) / 2.0
+            }
+        })
+    };
+    let walk = |mut at: P| {
+        let mut seen = vec![ti];
+        let mut out = Vec::new();
+        while out.len() < max && !blocked(at) {
+            let meet: Vec<&(Old, Run)> = all
+                .iter()
+                .filter(|(o, r)| {
+                    !seen.contains(o) && (near(r.piece.start(), at) || near(r.piece.end(), at))
+                })
+                .collect();
+            let others = all
+                .iter()
+                .filter(|(o, r)| {
+                    seen.last() != Some(o) && (near(r.piece.start(), at) || near(r.piece.end(), at))
+                })
+                .count();
+            if meet.len() != 1 || others != 1 {
+                break;
+            }
+            let (o, r) = *meet[0];
+            at = if near(r.piece.start(), at) {
+                r.piece.end()
+            } else {
+                r.piece.start()
+            };
+            seen.push(o);
+            out.push((o, r));
+        }
+        out
+    };
+    [walk(run.piece.start()), walk(run.piece.end())]
+}
+
+/// Whether bumps `a` (in place of `a_orig`) and `b` (in place of
+/// `b_orig`), both `w` wide, keep `clearance` apart where they leave
+/// their tracks.
+pub fn bumps_apart(
+    a: &[Piece],
+    a_orig: &Piece,
+    b: &[Piece],
+    b_orig: &Piece,
+    w: f64,
+    clearance: f64,
+) -> bool {
+    let off = |v: &[Piece], orig: &Piece| -> Vec<(P, P)> {
+        v.iter()
+            .flat_map(Piece::chords)
+            .filter(|&(s, e)| !(on_piece(s, orig) && on_piece(e, orig)))
+            .collect()
+    };
+    let (ca, cb) = (off(a, a_orig), off(b, b_orig));
+    ca.iter().all(|&(s, e)| {
+        cb.iter()
+            .all(|&(c, d)| seg_seg(s, e, c, d) - w >= clearance - 1e-3)
+    })
+}
+
+/// Bumps for `need` mil on the run `ti` about `cursor` (as
+/// [`local_bumps`]); when that run is full, they carry on round its
+/// corners onto the runs joined to it (the corner nearer the cursor
+/// first), each starting at the corner, while they keep clear of other
+/// copper and of each other. Returns the swaps, the length added and,
+/// when the first run's bumps hit, where.
+#[allow(clippy::too_many_arguments)]
+pub fn bumps_round(
+    board: &Board,
+    obstacles: &Obstacles,
+    (net, clearance): (u32, f64),
+    ti: Old,
+    cursor: P,
+    need: f64,
+    (amp, space, flip, shape): (f64, f64, bool, TuneShape),
+) -> Option<(Swaps, f64, Option<route::Hit>)> {
+    let run = run_of(board, ti)?;
+    let (pieces, added, hit) = local_bumps(
+        obstacles,
+        (net, clearance),
+        &run,
+        cursor,
+        need,
+        (amp, space, flip, shape),
+    );
+    let mut swaps: Swaps = vec![(ti, pieces)];
+    let mut total = added;
+    if hit.is_some() || total >= need - 0.5 {
+        return Some((swaps, total, hit));
+    }
+    let [back, on] = joined(board, ti, 4);
+    let at = run.frame.local(cursor)[0];
+    let ways = if at < run.len / 2.0 {
+        [(back, true), (on, false)]
+    } else {
+        [(on, false), (back, true)]
+    };
+    let mut done = vec![(run.piece, run.width)];
+    for (way, backwards) in ways {
+        // The corner this way: where the next run meets the last one.
+        let mut prev = run.piece;
+        for (o, r) in way {
+            if total >= need - 0.5 {
+                break;
+            }
+            let near = |a: P, b: P| (a[0] - b[0]).hypot(a[1] - b[1]) < 0.01;
+            let corner = if near(r.piece.start(), prev.start()) || near(r.piece.start(), prev.end())
+            {
+                r.piece.start()
+            } else {
+                r.piece.end()
+            };
+            prev = r.piece;
+            // Bumps the same side of the route as on the first run: left
+            // of the way each run is stored, so flip where it runs back.
+            // Stored the other way from the route: the corner is its end
+            // going on, its start going back.
+            let back = near(r.piece.start(), corner) == backwards;
+            // Bumps start clear of the corner: a bump's height and the
+            // clearance on from it.
+            let lead = amp + clearance + r.width;
+            let (v, got, h) = bumps_on(
+                obstacles,
+                (net, clearance),
+                &r,
+                Ok((near(r.piece.start(), corner), lead)),
+                need - total,
+                (amp, space, flip ^ back, shape),
+            );
+            if got <= 0.0 || h.is_some() {
+                break;
+            }
+            let apart = swaps.iter().zip(done.iter()).all(|((_, sv), (orig, _))| {
+                bumps_apart(&v, &r.piece, sv, orig, r.width, clearance)
+            });
+            if !apart {
+                break;
+            }
+            swaps.push((o, v));
+            done.push((r.piece, r.width));
+            total += got;
+        }
+    }
+    Some((swaps, total, None))
+}
+
 /// The first place where `pieces`, put in for net `net`'s track or arc
 /// `orig` of width `w`, come closer to other copper than `clearance`.
 /// Copper the track was already closer to (a pair partner at its gap) may
@@ -1324,6 +1605,75 @@ mod tests {
                     "{style:?}"
                 );
             }
+        }
+    }
+
+    /// Net 0 turns a corner: 200 mil along x, then 400 up (B stored
+    /// either way round).
+    fn corner_board(b_reversed: bool) -> Board {
+        let mut b = board();
+        let t = |x0: f64, y0: f64, x1: f64, y1: f64| Track {
+            component: None,
+            layer: LayerRef::Copper(0),
+            net: Some(0),
+            start: Point::mil(x0, y0),
+            end: Point::mil(x1, y1),
+            width: Length::from_mil(5.0),
+            text: false,
+        };
+        b.geometry.tracks = vec![
+            t(0.0, -600.0, 200.0, -600.0),
+            if b_reversed {
+                t(200.0, -200.0, 200.0, -600.0)
+            } else {
+                t(200.0, -600.0, 200.0, -200.0)
+            },
+        ];
+        crate::connectivity::analyse(&mut b);
+        b
+    }
+
+    #[test]
+    fn bumps_carry_on_round_a_corner_on_the_same_side() {
+        for rev in [false, true] {
+            let b = corner_board(rev);
+            let obs = Obstacles::new(&b);
+            let shape = TuneShape::default();
+            // More than the first track holds (about 190 mil).
+            let (swaps, added, hit) = bumps_round(
+                &b,
+                &obs,
+                (0, 5.0),
+                Old::Track(0),
+                [100.0, -600.0],
+                450.0,
+                (30.0, 20.0, false, shape),
+            )
+            .unwrap();
+            assert!(hit.is_none());
+            assert_eq!(swaps.len(), 2, "rev {rev}");
+            assert!((added - 450.0).abs() < 1.0, "rev {rev}: {added}");
+            // Same side of the route: right of travel on both (y below
+            // the first track, x right of the second).
+            let side = |v: &[Piece], f: &dyn Fn(P) -> f64| {
+                v.iter()
+                    .flat_map(Piece::chords)
+                    .map(|(a, _)| f(a))
+                    .fold(0.0, |m: f64, x| if x.abs() > m.abs() { x } else { m })
+            };
+            let s0 = side(&swaps[0].1, &|p| p[1] + 600.0);
+            let s1 = side(&swaps[1].1, &|p| 200.0 - p[0]);
+            assert!(s0 * s1 > 0.0, "rev {rev}: {s0} {s1}");
+            // The two sets of bumps keep clear of each other.
+            let o = |i: usize| run_of(&b, swaps[i].0).unwrap().piece;
+            assert!(bumps_apart(
+                &swaps[0].1,
+                &o(0),
+                &swaps[1].1,
+                &o(1),
+                5.0,
+                5.0
+            ));
         }
     }
 }

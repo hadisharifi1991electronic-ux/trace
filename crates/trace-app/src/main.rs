@@ -550,6 +550,10 @@ impl App {
                 // fpwizard[:family]: the footprint editor with the wizard.
                 app.fped.wizard_example(rest.trim_start_matches(':'));
                 app.mode_fp = true;
+            } else if w == "path:eye" {
+                // The Path window with its eye section open.
+                app.pathloss.open = true;
+                app.pathloss.show_eye = true;
             } else if w == "colors" {
                 // The Color dialog.
                 app.colors_open = true;

@@ -388,10 +388,9 @@ STEP writes each model once for all boards (`Ctx.models`).
    other-net copper inside it (`Scene::near`, 16-point samples, so an
    approximation). TRACE_OPEN=move:REF,dx,dy,scale for screenshots.
 
-Also queued (PCB and schematic):
-- DRC: Height and Net Antennae rules.
-- Read Altium internal (negative) plane layers; draw hatched pours.
-- STEP export with the parts' own 3D models; keep 3D bodies in libraries.
+Also queued (PCB and schematic): nothing (the DRC Height/Net Antennae
+rules, negative planes and hatched pours, STEP with the parts' models
+were done 2026-12-10). Next PCB item: corner bumps in Pair mode.
 
 Also queued (EM and thermal):
 - IBIS-AMI (2026-12-17, without running vendor executables): DFE in the
@@ -400,7 +399,7 @@ Also queued (EM and thermal):
   (S-expression reader, `AmiModel::read`, `equaliser` maps parameters by
   name to taps/CTLE/DFE and lists the rest, `ami_files` from an .ibs's
   [Algorithmic Model]); CLI `--dfe N[@LIMIT] --ami FILE`, Path window's
-  DFE taps/limit and IBIS-AMI… button (not looked at in the app).
+  DFE taps/limit and IBIS-AMI… button (TRACE_OPEN=path:eye opens it).
   `optimise` keeps the DFE but does not use it when scoring. Not yet:
   running AMI DLLs (Windows only), GetWave/adaptation, CDR.
   (Rising/falling waveforms done 2026-12-17: `sim::edge_curve`,

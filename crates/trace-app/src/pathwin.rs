@@ -13,6 +13,8 @@ type Run = (mpsc::Receiver<Outcome>, Arc<Mutex<(f64, String)>>);
 
 pub struct PathWindow {
     pub open: bool,
+    /// Open the Eye diagram section (once, for screenshots).
+    pub show_eye: bool,
     from: String,
     to: String,
     ghz: f64,
@@ -50,6 +52,7 @@ impl Default for PathWindow {
     fn default() -> Self {
         PathWindow {
             open: false,
+            show_eye: false,
             from: String::new(),
             to: String::new(),
             ghz: 6.0,
@@ -333,6 +336,7 @@ impl PathWindow {
                     });
                 egui::CollapsingHeader::new("Eye diagram")
                     .default_open(false)
+                    .open(std::mem::take(&mut self.show_eye).then_some(true))
                     .show(ui, |ui| {
                         ui.label(
                             RichText::new(

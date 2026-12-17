@@ -388,8 +388,9 @@ Also queued (PCB and schematic):
 
 Also queued (EM and thermal):
 - IBIS rising and falling waveforms in signal simulation; later IBIS-AMI.
-- Crosstalk between layers (broadside) and at vias, not only parallel
-  tracks on one layer.
+- Crosstalk at vias. (Broadside between adjacent signal layers done
+  2026-12-17: `field::broadside`, `xtalk::find` with `Raw.broadside`,
+  plane layers from `drc::si::Planes`.)
 - PDN with every plane pair, not only the main one.
 - Electro-thermal IR drop: copper heats, resistance rises.
 

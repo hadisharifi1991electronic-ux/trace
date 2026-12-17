@@ -1,7 +1,9 @@
 //! Crosstalk between parallel tracks, for the simulator.
 //!
 //! Two tracks of different nets running side by side on one layer form a
-//! coupled pair of lines. Their even and odd modes (Garg and Bahl's
+//! coupled pair of lines; so do two running over each other on adjacent
+//! signal layers with no plane between (broadside, solved by
+//! `crate::field::broadside`). Their even and odd modes (Garg and Bahl's
 //! capacitances for microstrip, Cohn's formulas for stripline) give the
 //! mutual inductance and capacitance ratios, and from those the backward
 //! (near-end) coupling Kb and forward (far-end) coupling Kf. The
@@ -94,6 +96,8 @@ pub struct Raw {
     pub kf: f64,
     /// Length of the stretch, mil.
     pub len: f64,
+    /// The aggressor is on another layer (broadside).
+    pub broadside: bool,
 }
 
 /// Kb and Kf of two tracks `w` wide `s` apart on layer `g`, from the
@@ -127,12 +131,33 @@ pub fn field_coupling(g: &LayerGeometry, w: f64, s: f64) -> Option<(f64, f64)> {
 
 /// Every stretch where tracks of `victims` run parallel to tracks of
 /// other nets within reach (four dielectric heights, at most 50 mil edge
-/// to edge). Nets with copper areas (planes) are left out. With `field`,
-/// the coupling comes from the field solver.
+/// to edge), on the same layer or on the next signal layer with no plane
+/// between (broadside: always from the field solver). Nets with copper
+/// areas (planes) are left out. With `field`, the coupling on one layer
+/// comes from the field solver.
 pub fn find(board: &Board, victims: &[u32], field: bool) -> Vec<Raw> {
     let geo = board.layer_geometry();
     let g = &board.geometry;
     let planes: std::collections::HashSet<u32> = g.polygons.iter().filter_map(|p| p.net).collect();
+    let plane_layers: Vec<bool> = {
+        let p = crate::drc::si::Planes::new(board);
+        (0..geo.len()).map(|l| p.is_plane(l)).collect()
+    };
+    // Copper layers a track on `l` couples to: its own, and the next
+    // layer up or down when neither is a plane.
+    let reach_layers = |l: u8| -> Vec<u8> {
+        let mut v = vec![l];
+        let ok = |k: usize| k < geo.len() && !plane_layers[k];
+        if ok(l as usize) {
+            if l > 0 && ok(l as usize - 1) {
+                v.push(l - 1);
+            }
+            if ok(l as usize + 1) {
+                v.push(l + 1);
+            }
+        }
+        v
+    };
     let pt = |p: crate::Point| [p.x.mil(), p.y.mil()];
     let mut out = Vec::new();
     for (vi, v) in g.tracks.iter().enumerate() {
@@ -151,6 +176,7 @@ pub fn find(board: &Board, victims: &[u32], field: bool) -> Vec<Raw> {
             _ => continue,
         };
         let reach = (4.0 * h).min(50.0);
+        let near = reach_layers(l);
         let (a, b) = (pt(v.start), pt(v.end));
         let len = (b[0] - a[0]).hypot(b[1] - a[1]);
         if len < 5.0 {
@@ -162,9 +188,13 @@ pub fn find(board: &Board, victims: &[u32], field: bool) -> Vec<Raw> {
         let (miny, maxy) = (a[1].min(b[1]) - reach - wv, a[1].max(b[1]) + reach + wv);
         for (oi, o) in g.tracks.iter().enumerate() {
             let Some(on) = o.net else { continue };
-            if o.layer != v.layer || o.text || victims.contains(&on) || planes.contains(&on) {
+            let LayerRef::Copper(ol) = o.layer else {
+                continue;
+            };
+            if !near.contains(&ol) || o.text || victims.contains(&on) || planes.contains(&on) {
                 continue;
             }
+            let broad = ol != l;
             let (p, q) = (pt(o.start), pt(o.end));
             if p[0].max(q[0]) < minx
                 || p[0].min(q[0]) > maxx
@@ -185,7 +215,7 @@ pub fn find(board: &Board, victims: &[u32], field: bool) -> Vec<Raw> {
             let across = |x: [f64; 2]| u[0] * (x[1] - a[1]) - u[1] * (x[0] - a[0]);
             let (p1, p2) = (along(p), along(q));
             let (d1, d2) = (across(p), across(q));
-            if d1.signum() != d2.signum() {
+            if !broad && d1.signum() != d2.signum() {
                 continue;
             }
             let lo = p1.min(p2).max(0.0);
@@ -194,19 +224,43 @@ pub fn find(board: &Board, victims: &[u32], field: bool) -> Vec<Raw> {
                 continue;
             }
             let w = (wv + o.width.mil()) / 2.0;
-            let gap = (d1.abs() + d2.abs()) / 2.0 - w;
-            if gap <= 0.1 || gap > reach {
-                continue;
-            }
-            let Some((ze, zo, ee, eo)) = modes(lg, w, gap) else {
-                continue;
-            };
-            if !(ze.is_finite() && zo.is_finite() && ze > zo) {
-                continue;
-            }
-            let (kb, kf) = match field.then(|| field_coupling(lg, w, gap)).flatten() {
-                Some(k) => k,
-                None => coefficients(ze, zo, ee, eo),
+            let (kb, kf) = if broad {
+                // Over each other: any offset, as far as edge to edge
+                // within reach.
+                let off = (d1 + d2) / 2.0;
+                if (d1 - d2).abs() > 2.0 || off.abs() - w > reach {
+                    continue;
+                }
+                let Some(k) = crate::field::broadside(
+                    &geo,
+                    &plane_layers,
+                    l as usize,
+                    wv,
+                    ol as usize,
+                    o.width.mil(),
+                    off,
+                ) else {
+                    continue;
+                };
+                if k.0 < 1e-3 {
+                    continue;
+                }
+                k
+            } else {
+                let gap = (d1.abs() + d2.abs()) / 2.0 - w;
+                if gap <= 0.1 || gap > reach {
+                    continue;
+                }
+                let Some((ze, zo, ee, eo)) = modes(lg, w, gap) else {
+                    continue;
+                };
+                if !(ze.is_finite() && zo.is_finite() && ze > zo) {
+                    continue;
+                }
+                match field.then(|| field_coupling(lg, w, gap)).flatten() {
+                    Some(k) => k,
+                    None => coefficients(ze, zo, ee, eo),
+                }
             };
             let r = |x: f64| (x - p1) / (p2 - p1);
             out.push(Raw {
@@ -219,6 +273,7 @@ pub fn find(board: &Board, victims: &[u32], field: bool) -> Vec<Raw> {
                 kb,
                 kf,
                 len: hi - lo,
+                broadside: broad,
             });
         }
     }
@@ -245,6 +300,44 @@ mod tests {
             etch_factor: None,
             spec_ghz: None,
         }
+    }
+
+    /// Planes on 0 and 3, signal layers 1 and 2 between: 8 mil to each
+    /// plane, 6 mil between the signals, er 4 throughout.
+    fn dual_stripline() -> (Vec<LayerGeometry>, Vec<bool>) {
+        let mut v = Vec::new();
+        for (i, (a, b)) in [
+            (None, Some(8.0)),
+            (Some(8.0), Some(6.0)),
+            (Some(6.0), Some(8.0)),
+            (Some(8.0), None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut g = layer(a, b);
+            g.copper = i as u8;
+            g.er = 4.0;
+            g.t = 0.6;
+            v.push(g);
+        }
+        (v, vec![true, false, false, true])
+    }
+
+    #[test]
+    fn broadside_coupling_falls_with_offset_and_has_no_far_end_in_one_dielectric() {
+        let (geo, planes) = dual_stripline();
+        let (kb0, kf0) = crate::field::broadside(&geo, &planes, 1, 5.0, 2, 5.0, 0.0).unwrap();
+        let (kb1, _) = crate::field::broadside(&geo, &planes, 1, 5.0, 2, 5.0, 10.0).unwrap();
+        let (kb2, _) = crate::field::broadside(&geo, &planes, 1, 5.0, 2, 5.0, 30.0).unwrap();
+        assert!(kb0 > 0.05 && kb0 < 0.35, "{kb0}");
+        assert!(kb1 < kb0 && kb2 < kb1, "{kb0} {kb1} {kb2}");
+        assert!(kf0.abs() < 0.01 * kb0.max(0.01) + 2e-3, "{kf0}");
+        // The same seen from the other track.
+        let (kb3, _) = crate::field::broadside(&geo, &planes, 2, 5.0, 1, 5.0, -10.0).unwrap();
+        assert!((kb3 - kb1).abs() < 0.02 * kb1, "{kb1} {kb3}");
+        // A plane between: nothing.
+        assert!(crate::field::broadside(&geo, &planes, 1, 5.0, 3, 5.0, 0.0).is_none());
     }
 
     #[test]

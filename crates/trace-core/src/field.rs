@@ -597,11 +597,28 @@ fn mesh(sec: &Section, odd: bool) -> Mesh {
             }
         }
     }
+    let edges = edges_for(&xs, &ys, &kind, |x, y| sec.material(x, y));
+    Mesh {
+        xs,
+        ys,
+        kind,
+        edges,
+    }
+}
+
+/// The mesh's edges with their coefficients, from the material
+/// (permittivity, loss tangent, whether given) in each cell.
+fn edges_for(
+    xs: &[f64],
+    ys: &[f64],
+    kind: &[u8],
+    material: impl Fn(f64, f64) -> (f64, f64, bool),
+) -> Vec<Edge> {
+    let (nx, ny) = (xs.len(), ys.len());
     let mut cell = vec![(1.0, 0.0, false); (nx - 1) * (ny - 1)];
     for j in 0..ny - 1 {
         for i in 0..nx - 1 {
-            cell[j * (nx - 1) + i] =
-                sec.material((xs[i] + xs[i + 1]) / 2.0, (ys[j] + ys[j + 1]) / 2.0);
+            cell[j * (nx - 1) + i] = material((xs[i] + xs[i + 1]) / 2.0, (ys[j] + ys[j + 1]) / 2.0);
         }
     }
     let mut edges = Vec::with_capacity(2 * nx * ny);
@@ -659,12 +676,7 @@ fn mesh(sec: &Section, odd: bool) -> Mesh {
             }
         }
     }
-    Mesh {
-        xs,
-        ys,
-        kind,
-        edges,
-    }
+    edges
 }
 
 /// Potentials with track k at `v[k]` and ground at 0, solving with the
@@ -935,6 +947,201 @@ fn pair_uncached(g: &LayerGeometry, w: f64, s: f64, side: Option<f64>) -> Option
         single,
     };
     (p.z_odd.is_finite() && p.z_even.is_finite()).then(|| (p, picture(&sec, &mo, po, true)))
+}
+
+/// Two tracks on different copper layers, for broadside coupling: track
+/// `a` on copper layer `la`, `wa` mil wide, and `b` on `lb`, `wb` wide,
+/// its centre `offset` mil to the side. `planes` says which copper layers
+/// are planes: the section runs from the nearest plane above the pair to
+/// the nearest below (air past an outer layer), and signal layers between
+/// are only dielectric. Returns the backward and forward coupling Kb, Kf
+/// (as `crate::sim::xtalk::coefficients`, from the capacitance matrices
+/// with the dielectric and in air). Kept, so asking again is free.
+pub fn broadside(
+    geo: &[LayerGeometry],
+    planes: &[bool],
+    la: usize,
+    wa: f64,
+    lb: usize,
+    wb: f64,
+    offset: f64,
+) -> Option<(f64, f64)> {
+    type Kept = Mutex<HashMap<String, Option<(f64, f64)>>>;
+    static KEPT: std::sync::OnceLock<Kept> = std::sync::OnceLock::new();
+    let round = |x: f64| (x * 20.0).round() / 20.0;
+    let (wa, wb, offset) = (round(wa), round(wb), round(offset));
+    let k = format!(
+        "{la}|{lb}|{wa}|{wb}|{offset}|{planes:?}|{}",
+        geo.iter()
+            .map(|g| format!(
+                "{:?}{:?}{}{:?}{:?}",
+                g.above, g.below, g.t, g.slabs_above, g.slabs_below
+            ))
+            .collect::<String>()
+    );
+    let c = KEPT.get_or_init(Default::default);
+    if let Some(v) = c.lock().ok().and_then(|m| m.get(&k).copied()) {
+        return v;
+    }
+    let v = broadside_uncached(geo, planes, la, wa, lb, wb, offset);
+    if let Ok(mut m) = c.lock() {
+        if m.len() > 20_000 {
+            m.clear();
+        }
+        m.insert(k, v);
+    }
+    v
+}
+
+fn broadside_uncached(
+    geo: &[LayerGeometry],
+    planes: &[bool],
+    la: usize,
+    wa: f64,
+    lb: usize,
+    wb: f64,
+    offset: f64,
+) -> Option<(f64, f64)> {
+    let n = geo.len();
+    if la == lb || la >= n || lb >= n || wa <= 0.0 || wb <= 0.0 {
+        return None;
+    }
+    let plane = |l: usize| planes.get(l).copied().unwrap_or(false);
+    if plane(la) || plane(lb) {
+        return None;
+    }
+    // Depth of each copper layer's top face below the top layer's, mil,
+    // and the dielectric slabs between them (depth from, to, er).
+    let mut z = vec![0.0; n];
+    let mut slabs: Vec<(f64, f64, f64)> = Vec::new();
+    for l in 0..n {
+        let below = geo[l].below;
+        if l + 1 < n {
+            let h = below?;
+            let top = z[l] + geo[l].t;
+            z[l + 1] = top + h;
+            let list: Vec<Slab> = if geo[l].slabs_below.is_empty() {
+                vec![[h, geo[l].er, -1.0]]
+            } else {
+                geo[l].slabs_below.clone()
+            };
+            let mut d = top;
+            for sl in list {
+                slabs.push((d, d + sl[0].max(0.0), sl[1].max(1.0)));
+                d += sl[0].max(0.0);
+            }
+        }
+    }
+    let (hi, lo) = (la.min(lb), la.max(lb));
+    let up = (0..hi).rev().find(|&l| plane(l));
+    let down = (lo + 1..n).find(|&l| plane(l));
+    // A typical height: the gap between the two tracks' layers.
+    let h = (z[lo] - z[hi] - geo[hi].t).max(0.5);
+    // Into air past an outer layer: far enough not to matter.
+    let open = 20.0 * h + 4.0 * wa.max(wb) + offset.abs();
+    let z_top = match up {
+        Some(l) => z[l] + geo[l].t,
+        None => -open,
+    };
+    let z_bot = match down {
+        Some(l) => z[l],
+        None => z[n - 1] + geo[n - 1].t + open,
+    };
+    // y up from the lower boundary.
+    let y = |d: f64| z_bot - d;
+    let top = y(z_top);
+    let track =
+        |l: usize, w: f64, xc: f64| [xc - w / 2.0, xc + w / 2.0, y(z[l] + geo[l].t), y(z[l])];
+    let ta = track(la, wa, 0.0);
+    let tb = track(lb, wb, offset);
+    let er_at = |yy: f64| -> f64 {
+        let d = z_bot - yy;
+        if let Some(sl) = slabs.iter().find(|s| d >= s.0 && d < s.1) {
+            return sl.2;
+        }
+        // Inside a copper layer's thickness: the mean of its neighbours.
+        let near: Vec<f64> = slabs
+            .iter()
+            .filter(|s| (s.0 - d).abs() < 3.0 || (s.1 - d).abs() < 3.0)
+            .map(|s| s.2)
+            .collect();
+        if d < 0.0 || d > z[n - 1] + geo[n - 1].t || near.is_empty() {
+            1.0
+        } else {
+            near.iter().sum::<f64>() / near.len() as f64
+        }
+    };
+    let w = wa.min(wb);
+    let t = geo[la].t.min(geo[lb].t);
+    let fine = ((w / 16.0)
+        .min(h / 8.0)
+        .min(if t > 0.0 { t / 3.0 } else { f64::MAX }))
+    .clamp(0.01, 1.0)
+        * 0.1;
+    let coarse = (h / 6.0).max(fine);
+    let reach = 8.0 * h + 3.0 * w.max(wa.max(wb));
+    let xl = ta[0].min(tb[0]) - reach;
+    let xr = ta[1].max(tb[1]) + reach;
+    let mut kx = vec![(xl, coarse * 4.0), (xr, coarse * 4.0)];
+    let mut ky = vec![(0.0, coarse), (top, coarse)];
+    for r in [ta, tb] {
+        kx.push((r[0], fine));
+        kx.push((r[1], fine));
+        ky.push((r[2], fine));
+        ky.push((r[3], fine));
+    }
+    for s in &slabs {
+        for d in [s.0, s.1] {
+            let yy = y(d);
+            if yy > 0.0 && yy < top {
+                ky.push((yy, coarse.min(fine * 4.0)));
+            }
+        }
+    }
+    let xs = axis(kx, 1.25, h.max(w));
+    let ys = axis(ky, 1.25, (h / 2.0).max(fine));
+    let (nx, ny) = (xs.len(), ys.len());
+    let eps = 1e-7;
+    let mut kind = vec![0u8; nx * ny];
+    for j in 0..ny {
+        for i in 0..nx {
+            let (x, yy) = (xs[i], ys[j]);
+            let nd = j * nx + i;
+            if j == 0 || j == ny - 1 {
+                kind[nd] = 1;
+                continue;
+            }
+            for (k, r) in [ta, tb].iter().enumerate() {
+                if x >= r[0] - eps && x <= r[1] + eps && yy >= r[2] - eps && yy <= r[3] + eps {
+                    kind[nd] = 2 + k as u8;
+                }
+            }
+        }
+    }
+    let edges = edges_for(&xs, &ys, &kind, |_, yy| (er_at(yy), 0.0, false));
+    let m = Mesh {
+        xs,
+        ys,
+        kind,
+        edges,
+    };
+    let caps = |air: bool| {
+        let pa = solve(&m, &[1.0, 0.0], air);
+        let pb = solve(&m, &[0.0, 1.0], air);
+        let f = |e: &Edge| if air { e.k0 } else { e.k };
+        (
+            energy(&m, &pa, &pa, f),
+            energy(&m, &pb, &pb, f),
+            energy(&m, &pa, &pb, f),
+        )
+    };
+    let (c11, c22, c12) = caps(false);
+    let (a11, a22, a12) = caps(true);
+    // The mutual terms come out negative (Maxwell's matrix).
+    let kc = -c12 / (c11 * c22).sqrt();
+    let kl = -a12 / (a11 * a22).sqrt();
+    let (kb, kf) = ((kl + kc) / 4.0, (kc - kl) / 2.0);
+    (kb.is_finite() && kf.is_finite()).then_some((kb, kf))
 }
 
 /// The whole cross-section from the right half, mirrored (the potential

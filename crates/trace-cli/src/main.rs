@@ -74,7 +74,7 @@ USAGE:
     trace drc <board> [--all]                   Design rule check: clearance, shorts, width, unrouted nets,
                                                 holes, annular rings, mask slivers, silk on pads, silk to silk,
                                                 part clearance, board edge, return paths over plane voids
-                                                and splits, crosstalk between parallel tracks
+                                                and splits, crosstalk between parallel tracks (also broadside)
     trace impedance <board> [--field]           Stack-up, widths for 50/100 ohm, and the impedance of each pair;
                                                 with --field, nets from the field solver, pour beside tracks
                                                 counted as coplanar ground

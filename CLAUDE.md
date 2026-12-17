@@ -525,7 +525,13 @@ nodal-gradient coarse solve, 2 Gauss-Seidel sweeps on the rest, GMRES
 restart 25) and a nested-dissection order (`nd_order`). patch245 603k
 unknowns peak 3.2 GB (dip 2.475 GHz -18.3 dB), patch5 609k 3.9 GB (5.000
 GHz -25.8 dB). Old paths: TRACE_FEM_PRE=full, TRACE_FEM_ORDER=amd;
-TRACE_FEM_GS, TRACE_FEM_RESTART tune it.
+TRACE_FEM_GS, TRACE_FEM_RESTART tune it. Speed (2026-12-17): GMRES
+tolerance 1e-7 (was 1e-9; TRACE_FEM_TOL), ~30% fewer iterations, S the
+same to 3e-8. Where the time goes (TRACE_FEM_TIME): the Whitney block's
+f32 factor solve reads the whole factor each iteration (memory-bound,
+about half the preconditioner), Gauss-Seidel the rest. Tried and dropped:
+a multicolour parallel Gauss-Seidel (no gain, the sweeps are memory-
+bound too) and longer GMRES restarts (50/100: no fewer iterations).
 
 Dip depth is not a mesh question (2026-12-11, cloud, 15 GB): patch245
 with radiation walls at maxdof=1.15M converged to dS 0.020 in 6 passes

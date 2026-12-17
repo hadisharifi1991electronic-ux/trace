@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- 3D FEM: the iterative solver stops at a relative residual of 1e-7 instead of 1e-9: about 30% fewer iterations, so each pass is faster, with the same S-parameters (patch245 through its -24 dB dip agreed to 3e-8 even at 1e-6). `TRACE_FEM_TOL` sets another; `TRACE_FEM_TIME` now also shows the time in the preconditioner.
+
 - Coupled arrays: the Antenna window's array section can solve the whole array in one 3D FEM model (Solve coupled, up to 25 elements, a port each). Each element's embedded pattern is kept, so the steering and taper change the pattern at once with the mutual coupling in; it shows each element's active reflection, the strongest coupling and the worst element's reflection as the beam scans (scan blindness). `trace fem antenna:KIND array=NXxNY coupled=1 farfield=...` now gives the coupled array's pattern with every element driven (`ff_embedded=1` for element 1's embedded pattern) and the scan table.
 
 - Pair tuning: meanders carry on round corners onto the next coupled tracks too.

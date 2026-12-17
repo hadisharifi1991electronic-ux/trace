@@ -5313,6 +5313,17 @@ impl Csr {
     }
 }
 
+/// The iterative solvers' relative residual (TRACE_FEM_TOL to try
+/// others). 1e-7, not 1e-9 (2026-12-17): patch245 through its -24 dB dip
+/// read the same S to 3e-8 even at 1e-6, in 40% fewer iterations; 1e-7
+/// keeps a margin for larger, worse-conditioned models.
+fn gmres_tol() -> f64 {
+    std::env::var("TRACE_FEM_TOL")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1e-7)
+}
+
 /// Right-preconditioned restarted GMRES for A x = b, for several
 /// right-hand sides in step, so the preconditioner works on all of them
 /// at once (`m` maps a batch of vectors to M⁻¹ of each; it must be the
@@ -5871,7 +5882,7 @@ fn iter_solve(
     let batch = ((4.0e8 / per) as usize).clamp(1, bs.len().max(1));
     let mut its = Vec::new();
     for (b, y) in bs.chunks(batch).zip(ys.chunks_mut(batch)) {
-        its.extend(gmres(&a, &pre, b, y, 1e-9, 300)?);
+        its.extend(gmres(&a, &pre, b, y, gmres_tol(), 300)?);
     }
     tlog("gmres");
     if std::env::var_os("TRACE_FEM_MESH").is_some() {
@@ -6142,12 +6153,18 @@ fn pmg_solve(
     };
     // Two sweeps each side: 82 GMRES iterations against 138 with one
     // (patch245 at 433k unknowns).
+    // Time in the preconditioner and in its Whitney solve (TRACE_FEM_TIME).
+    let (t_pre, t_w) = (
+        std::sync::atomic::AtomicU64::new(0),
+        std::sync::atomic::AtomicU64::new(0),
+    );
     let sweeps: usize = std::env::var("TRACE_FEM_GS")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(2);
     let pre = |rs: &[&[c64]]| -> Vec<Vec<c64>> {
         let mut zs: Vec<Vec<c64>> = vec![vec![czero(); n]; rs.len()];
+        let t0 = std::time::Instant::now();
         // Each right-hand side's sweeps on its own thread.
         std::thread::scope(|sc| {
             for (r, z) in rs.iter().zip(zs.iter_mut()) {
@@ -6169,7 +6186,12 @@ fn pmg_solve(
                 wl.iter().map(|&i| r[i as usize] - az[i as usize]).collect()
             })
             .collect();
+        let t1 = std::time::Instant::now();
         let zw = solve_w(&rw);
+        t_w.fetch_add(
+            t1.elapsed().as_micros() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         for (z, w) in zs.iter_mut().zip(&zw) {
             for (k, &i) in wl.iter().enumerate() {
                 z[i as usize] += w[k];
@@ -6185,6 +6207,10 @@ fn pmg_solve(
                 });
             }
         });
+        t_pre.fetch_add(
+            t0.elapsed().as_micros() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         zs
     };
     let bs: Vec<Vec<c64>> = (0..rhs.ncols())
@@ -6195,9 +6221,19 @@ fn pmg_solve(
     let batch = ((4.0e8 / per) as usize).clamp(1, bs.len().max(1));
     let mut its = Vec::new();
     for (b, y) in bs.chunks(batch).zip(ys.chunks_mut(batch)) {
-        its.extend(gmres(&a, &pre, b, y, 1e-9, 600)?);
+        its.extend(gmres(&a, &pre, b, y, gmres_tol(), 600)?);
     }
     tlog("gmres");
+    if std::env::var_os("TRACE_FEM_TIME").is_some() {
+        let us = |a: &std::sync::atomic::AtomicU64| {
+            a.load(std::sync::atomic::Ordering::Relaxed) as f64 * 1e-6
+        };
+        eprintln!(
+            "  t   in the preconditioner {:.1} s, of it the Whitney solve {:.1} s",
+            us(&t_pre),
+            us(&t_w)
+        );
+    }
     if std::env::var_os("TRACE_FEM_MESH").is_some() {
         eprintln!("  gmres (p-multigrid, {nw} of {n} unknowns factored): {its:?} iterations");
     }

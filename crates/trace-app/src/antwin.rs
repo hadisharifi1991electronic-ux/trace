@@ -474,10 +474,13 @@ impl AntennaWindow {
         let w: Vec<_> = spec.weights(k0).iter().map(|e| e.2).collect();
         let act = farfield::active_reflection(&c.s, &w);
         let d = |x: f64| 20.0 * x.max(1e-9).log10();
-        ui.label(format!(
-            "Coupled: the {n}-element array solved whole at {:.3} GHz (mutual coupling in). Active reflection by element (x across, y down):",
-            c.f_ghz
-        ));
+        ui.add(
+            egui::Label::new(format!(
+                "Coupled: the {n}-element array solved whole at {:.3} GHz (mutual coupling in). Active reflection by element (x across, y down):",
+                c.f_ghz
+            ))
+            .wrap(),
+        );
         egui::Grid::new("ant-active").striped(true).show(ui, |ui| {
             for iy in 0..spec.ny {
                 for ix in 0..spec.nx {

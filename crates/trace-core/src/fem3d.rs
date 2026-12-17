@@ -6633,13 +6633,31 @@ pub fn solve(
     // Metal a lumped port drives, thinner than the start mesh (a 0.5 mm
     // dipole rod in a coarse start: no tetrahedron inside it, the port
     // saw an open, S11 0 dB everywhere): refine about it first.
+    let mut thin_left = false;
     for _ in 0..16 {
         let marked = model.thin_driven_metal(&mesh);
-        if !marked.iter().any(|&m| m) || mesh.tets.len() > 2 * max_tets {
+        thin_left = marked.iter().any(|&m| m);
+        if !thin_left || mesh.tets.len() > 2 * max_tets {
             break;
         }
         mesh.refine(&marked, &[]);
         model.snap_round(&mut mesh);
+    }
+    // Still too coarse for it at order 2 (a dipole's rods at 100k
+    // unknowns: S11 0 dB): first-order elements give about five times the
+    // tetrahedra for the same unknowns, so solve at order 1 instead.
+    if thin_left && setup.order >= 2 && std::env::var_os("TRACE_FEM_KEEP_ORDER").is_none() {
+        if !progress(
+            "the driven metal is too thin for second-order elements in these unknowns: \
+             solving with first-order elements (finer mesh) instead",
+        ) {
+            return Err("stopped".into());
+        }
+        let first = Setup {
+            order: 1,
+            ..setup.clone()
+        };
+        return solve(model, &first, progress);
     }
     // The driven copper must be whole before any solve: when the start
     // ran short of room, refine the driven nets' own copper again with

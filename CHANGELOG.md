@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- 3D FEM: when the driven metal is too thin for second-order elements in the unknowns allowed (a dipole's rods at 100k unknowns read S11 0 dB), the solve switches to first-order elements, which mesh it finely, and says so (`TRACE_FEM_KEEP_ORDER=1` keeps order 2).
+
 ## 0.124.0 (2026-12-17)
 
 - 3D FEM: the iterative solver stops at a relative residual of 1e-7 instead of 1e-9: about 30% fewer iterations, so each pass is faster, with the same S-parameters (patch245 through its -24 dB dip agreed to 3e-8 even at 1e-6). `TRACE_FEM_TOL` sets another; `TRACE_FEM_TIME` now also shows the time in the preconditioner.

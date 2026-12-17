@@ -507,7 +507,9 @@ Queued after the crossover, in this order (estimates at the pace of
    Solver fix found there: metal a lumped port drives thinner than the
    start mesh (0.5 mm dipole rods at 150k) had no tetrahedra, the port
    saw an open (S11 0 dB everywhere); now refined about it first (edges
-   under 2.5x its smallest size).
+   under 2.5x its smallest size). When that refinement hits its cap at
+   order 2 with thin metal left, `solve` restarts at order 1 (2026-12-17;
+   dipole at 100k: 0 dB -> -10.7 dB; TRACE_FEM_KEEP_ORDER=1 to keep it).
 
 Queued next (Hadi, 2026-12-07: "when the weekly is reset"): optimise the
 EM simulator, then more antenna features. Candidates: solver memory and

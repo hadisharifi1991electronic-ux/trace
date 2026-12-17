@@ -392,7 +392,8 @@ Also queued (EM and thermal):
 - Crosstalk at vias. (Broadside between adjacent signal layers done
   2026-12-17: `field::broadside`, `xtalk::find` with `Raw.broadside`,
   plane layers from `drc::si::Planes`.)
-- PDN with every plane pair, not only the main one.
+- (Done 2026-12-17.) PDN with every plane pair (`pdn::model`: pairs per
+  supply layer, nearest ground each side, in parallel; `Cavity.pairs`).
 
 ## Next: an X2AS-style RF/DC crossover, simulated in Trace, with HFSS export
 

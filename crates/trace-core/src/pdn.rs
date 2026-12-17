@@ -549,6 +549,11 @@ pub struct Cavity {
     pub farads: f64,
     pub cell_mil: f64,
     pub nodes: usize,
+    /// Every plane pair in the solve, the one above first: supply layer,
+    /// ground layer, spacing (mil) and capacitance (F). They act in
+    /// parallel: the supply layers are taken as stitched together, and so
+    /// are the grounds.
+    pub pairs: Vec<(String, String, f64, f64)>,
 }
 
 /// The cavity solved at every frequency, with its ports.
@@ -937,25 +942,46 @@ pub fn model(board: &Board, setup: &Setup) -> Result<Model, String> {
                 .then(ga[b].total_cmp(&ga[a]))
         })
         .ok_or("the ground net has no plane or pour on another layer")?;
-    let (l0, l1) = (pl.min(gl), pl.max(gl));
-    let (mut d, mut t_over_er, mut loss) = (0.0, 0.0, 0.0);
-    for gap in &gaps[l0..l1] {
-        d += gap.0;
-        t_over_er += gap.0 / gap.1;
-        loss += gap.0 * gap.2;
-    }
-    let (er, tan_d) = if d > 0.0 && t_over_er > 0.0 {
-        (d / t_over_er, loss / d)
-    } else {
-        d = 4.0 * MIL * (l1 - l0) as f64;
-        notes.push(format!(
-            "the stack-up gives no dielectric thickness between {} and {}: taken as {:.0} mil of εr 4.2 (give a stack-up file with --stackup)",
-            names[l0],
-            names[l1],
-            d / MIL
-        ));
-        (4.2, 0.02)
+    // Spacing (m), εr and tanδ between two copper layers.
+    let dielectric = |a: usize, b: usize, notes: &mut Vec<String>| -> (f64, f64, f64) {
+        let (l0, l1) = (a.min(b), a.max(b));
+        let (mut d, mut t_over_er, mut loss) = (0.0, 0.0, 0.0);
+        for gap in &gaps[l0..l1] {
+            d += gap.0;
+            t_over_er += gap.0 / gap.1;
+            loss += gap.0 * gap.2;
+        }
+        if d > 0.0 && t_over_er > 0.0 {
+            (d, d / t_over_er, loss / d)
+        } else {
+            let d = 4.0 * MIL * (l1 - l0) as f64;
+            notes.push(format!(
+                "the stack-up gives no dielectric thickness between {} and {}: taken as {:.0} mil of εr 4.2 (give a stack-up file with --stackup)",
+                names[l0],
+                names[l1],
+                d / MIL
+            ));
+            (d, 4.2, 0.02)
+        }
     };
+    let (l0, l1) = (pl.min(gl), pl.max(gl));
+    let (d, er, tan_d) = dielectric(pl, gl, &mut notes);
+    // Every plane pair: each supply plane layer with the nearest ground
+    // plane above and below it (a supply layer between ends the search).
+    let pmax = pa.iter().copied().fold(0.0, f64::max);
+    let gmax = ga.iter().copied().fold(0.0, f64::max);
+    let supply = |l: usize| pa[l] > 0.2 * pmax;
+    let gnd = |l: usize| ga[l] > 0.2 * gmax && !supply(l);
+    let mut pairs: Vec<(usize, usize)> = vec![(pl, gl)];
+    for sl in (0..nl).filter(|&l| supply(l)) {
+        let up = (0..sl).rev().take_while(|&l| !supply(l)).find(|&l| gnd(l));
+        let down = (sl + 1..nl).take_while(|&l| !supply(l)).find(|&l| gnd(l));
+        for g in [up, down].into_iter().flatten() {
+            if !pairs.contains(&(sl, g)) {
+                pairs.push((sl, g));
+            }
+        }
+    }
     if l1 - l0 > 1 {
         notes.push(format!(
             "{} and {} are {} layers apart; the copper between is not part of the cavity",
@@ -966,11 +992,9 @@ pub fn model(board: &Board, setup: &Setup) -> Result<Model, String> {
     }
     // Grid over the supply plane.
     let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
-    for p in g
-        .polygons
-        .iter()
-        .filter(|p| p.net == Some(net) && p.layer == LayerRef::Copper(pl as u8))
-    {
+    for p in g.polygons.iter().filter(|p| {
+        p.net == Some(net) && pairs.iter().any(|q| p.layer == LayerRef::Copper(q.0 as u8))
+    }) {
         for q in &p.outline {
             lo = [lo[0].min(q.x.mil()), lo[1].min(q.y.mil())];
             hi = [hi[0].max(q.x.mil()), hi[1].max(q.y.mil())];
@@ -985,8 +1009,15 @@ pub fn model(board: &Board, setup: &Setup) -> Result<Model, String> {
     let cols = ((hi[0] - lo[0]) / cell).ceil().max(1.0) as usize;
     let rows = ((hi[1] - lo[1]) / cell).ceil().max(1.0) as usize;
     let origin = lo;
-    let pw = raster(board, net, pl as u8, origin, cell, cols, rows);
-    let gw = raster(board, ground, gl as u8, origin, cell, cols, rows);
+    // Where each pair's two planes overlap.
+    let cover: Vec<Vec<bool>> = pairs
+        .iter()
+        .map(|&(p, q)| {
+            let pw = raster(board, net, p as u8, origin, cell, cols, rows);
+            let gw = raster(board, ground, q as u8, origin, cell, cols, rows);
+            pw.iter().zip(&gw).map(|(a, b)| *a && *b).collect()
+        })
+        .collect();
     // Nodes numbered along the shorter side, for a narrow band.
     let by_cols = cols > rows;
     let mut id = vec![usize::MAX; cols * rows];
@@ -996,7 +1027,7 @@ pub fn model(board: &Board, setup: &Setup) -> Result<Model, String> {
         for k in 0..inner {
             let (i, j) = if by_cols { (o, k) } else { (k, o) };
             let c = j * cols + i;
-            if pw[c] && gw[c] {
+            if cover.iter().any(|v| v[c]) {
                 id[c] = n;
                 n += 1;
             }
@@ -1008,19 +1039,32 @@ pub fn model(board: &Board, setup: &Setup) -> Result<Model, String> {
             names[pl], names[gl]
         ));
     }
-    let mut links: Vec<(usize, usize)> = Vec::new();
+    // Links between neighbouring nodes, with the pairs both share (a
+    // bit each).
+    let mut links: Vec<(usize, usize, u64)> = Vec::new();
     let mut band = 0;
+    let pairs_at = |c: usize| -> u64 {
+        cover
+            .iter()
+            .enumerate()
+            .take(64)
+            .filter(|(_, v)| v[c])
+            .fold(0, |m, (k, _)| m | 1 << k)
+    };
+    let mut at_node = vec![0u64; n];
     for j in 0..rows {
         for i in 0..cols {
             let a = id[j * cols + i];
             if a == usize::MAX {
                 continue;
             }
+            at_node[a] = pairs_at(j * cols + i);
             for (di, dj) in [(1, 0), (0, 1)] {
                 if i + di < cols && j + dj < rows {
                     let b = id[(j + dj) * cols + i + di];
-                    if b != usize::MAX {
-                        links.push((a, b));
+                    let both = pairs_at(j * cols + i) & pairs_at((j + dj) * cols + i + di);
+                    if b != usize::MAX && both != 0 {
+                        links.push((a, b, both));
                         band = band.max(a.abs_diff(b));
                     }
                 }
@@ -1035,7 +1079,35 @@ pub fn model(board: &Board, setup: &Setup) -> Result<Model, String> {
         ));
     }
     let cell_m = cell * MIL;
-    let c_cell = EPS0 * er * cell_m * cell_m / d;
+    // Each pair's spacing, εr, tanδ and a cell's capacitance.
+    let mut cav: Vec<(f64, f64, f64, f64)> = Vec::new();
+    for (k, &(p, q)) in pairs.iter().enumerate() {
+        let (dk, ek, tk) = if k == 0 {
+            (d, er, tan_d)
+        } else {
+            dielectric(p, q, &mut notes)
+        };
+        cav.push((dk, ek, tk, EPS0 * ek * cell_m * cell_m / dk));
+    }
+    // Per node: capacitance and its loss part, all pairs over it.
+    let node_c: Vec<(f64, f64)> = at_node
+        .iter()
+        .map(|&m| {
+            cav.iter()
+                .enumerate()
+                .filter(|(k, _)| m >> k & 1 == 1)
+                .fold((0.0, 0.0), |s, (_, c)| (s.0 + c.3, s.1 + c.3 * c.2))
+        })
+        .collect();
+    let farads: f64 = node_c.iter().map(|c| c.0).sum();
+    for (k, &(p, q)) in pairs.iter().enumerate().skip(1) {
+        notes.push(format!(
+            "also the plane pair {} and {} ({:.1} mil), in parallel",
+            names[p],
+            names[q],
+            cav[k].0 / MIL
+        ));
+    }
     let t_p = board
         .stackup
         .layers
@@ -1452,18 +1524,28 @@ pub fn model(board: &Board, setup: &Setup) -> Result<Model, String> {
     let freqs: Vec<f64> = (0..points)
         .map(|i| setup.fmin * (setup.fmax / setup.fmin).powf(i as f64 / (points - 1) as f64))
         .collect();
-    let (tp, tg) = (t_of(pl), t_of(gl));
     let solve_at = |f: f64| -> Vec<Cx> {
         let w = std::f64::consts::TAU * f;
         let skin = |t: f64| ((RHO / t).powi(2) + std::f64::consts::PI * f * MU0 * RHO).sqrt();
-        let zb = Cx::new(skin(tp) + skin(tg), w * MU0 * d);
-        let yb = Cx::new(1.0, 0.0).div(zb);
-        let ycell = Cx::new(w * c_cell * tan_d, w * c_cell);
+        // Each pair's link admittance: both planes' sheet resistance and
+        // the pair's inductance.
+        let ys: Vec<Cx> = pairs
+            .iter()
+            .zip(&cav)
+            .map(|(&(p, q), c)| {
+                Cx::new(1.0, 0.0).div(Cx::new(skin(t_of(p)) + skin(t_of(q)), w * MU0 * c.0))
+            })
+            .collect();
         let mut m = Band::new(n, band);
-        for i in 0..n {
-            *m.at(i, i) = ycell;
+        for (i, c) in node_c.iter().enumerate() {
+            *m.at(i, i) = Cx::new(w * c.1, w * c.0);
         }
-        for &(a, b) in &links {
+        for &(a, b, both) in &links {
+            let yb = ys
+                .iter()
+                .enumerate()
+                .filter(|(k, _)| both >> k & 1 == 1)
+                .fold(Cx::default(), |s, (_, y)| s.add(*y));
             *m.at(a, a) = m.get(a, a).add(yb);
             *m.at(b, b) = m.get(b, b).add(yb);
             *m.at(a, b) = m.get(a.max(b), a.min(b)).add(yb.scale(-1.0));
@@ -1551,9 +1633,18 @@ pub fn model(board: &Board, setup: &Setup) -> Result<Model, String> {
             er,
             tan_d,
             area_in2: shared,
-            farads: c_cell * n as f64,
+            farads,
             cell_mil: cell,
             nodes: n,
+            pairs: pairs
+                .iter()
+                .zip(&cav)
+                .zip(&cover)
+                .map(|((&(p, q), c), v)| {
+                    let cells = v.iter().filter(|x| **x).count() as f64;
+                    (names[p].clone(), names[q].clone(), c.0 / MIL, c.3 * cells)
+                })
+                .collect(),
         },
         target,
         band: setup.target_fmax.min(setup.fmax),
@@ -2401,6 +2492,37 @@ mod tests {
             .fold((0, 0.0), |b, (i, &v)| if v > b.1 { (i, v) } else { b });
         let f = m.freqs[fi];
         assert!(f > 1.3e9 && f < 1.65e9, "peak at {f}");
+    }
+
+    #[test]
+    fn a_supply_plane_between_two_grounds_counts_both_cavities() {
+        // The same 2 × 2 inch planes, now with ground poured on Top too:
+        // VDD is 5 mil under it and 4 mil over GND, two cavities in
+        // parallel.
+        let mut b = board(2000.0, 4.0);
+        let mut top = b.geometry.polygons[1].clone();
+        top.layer = LayerRef::Copper(0);
+        b.geometry.polygons.push(top);
+        part(
+            &mut b,
+            "U1",
+            "",
+            &[(30.0, 30.0, 0), (60.0, 30.0, 1), (30.0, 60.0, 0)],
+        );
+        let mut s = Setup::new(0);
+        s.fmin = 1e6;
+        s.fmax = 1e8;
+        s.points = 20;
+        s.cell_mil = 50.0;
+        s.loads = vec![0];
+        let m = model(&b, &s).unwrap();
+        assert_eq!(m.cavity.pairs.len(), 2, "{:?}", m.cavity.pairs);
+        let area = (2000.0 * MIL).powi(2);
+        let c = 8.854e-12 * 4.0 * area * (1.0 / (4.0 * MIL) + 1.0 / (5.0 * MIL));
+        assert!((m.cavity.farads - c).abs() / c < 0.02, "{:?}", m.cavity);
+        let z = m.evaluate(&m.as_built());
+        let z1 = 1.0 / (std::f64::consts::TAU * 1e6 * c);
+        assert!((z[0][0] - z1).abs() / z1 < 0.05, "{} vs {z1}", z[0][0]);
     }
 
     #[test]

@@ -1474,6 +1474,21 @@ impl Schematics {
     }
 
     /// The board now matches the sheets.
+    /// Update PCB without the dialog, for scripts: the changes as text
+    /// and the edits to apply to the board. The sheets count as synced.
+    pub fn update_for_script(
+        &mut self,
+        scene: &Scene,
+        library: &[Footprint],
+    ) -> (Vec<String>, Vec<trace_core::edit::Edit>) {
+        let plan = self.plan(scene, library);
+        let text = plan.changes.iter().map(|c| c.describe()).collect();
+        if !plan.edits.is_empty() {
+            self.synced_now();
+        }
+        (text, plan.edits)
+    }
+
     fn synced_now(&mut self) {
         self.baseline = self
             .slots

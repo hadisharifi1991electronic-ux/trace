@@ -854,6 +854,17 @@ impl App {
             .or_else(|| find(&["pcbdoc", "tracepcb", "brd"]))
             .or_else(|| find(&["schdoc"]))
             .or_else(|| find(&["pcblib", "intlib", "tracelib"]));
+        // Trace sheets and a board given together: both open, the sheets
+        // first, so Update PCB has the pair.
+        if let (Some(sch), Some(board)) =
+            (find(&["tracesch"]), find(&["pcbdoc", "tracepcb", "brd"]))
+        {
+            if pick.as_ref() == Some(&sch) {
+                self.open(sch);
+                self.open(board);
+                return;
+            }
+        }
         match pick {
             Some(p) => self.open(p),
             None => {

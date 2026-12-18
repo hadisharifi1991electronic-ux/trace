@@ -38,6 +38,7 @@ pub fn sections<'a>(text: &'a str, default: &'a str) -> Vec<(&'a str, usize, Str
                 "pcb" | "board" => "pcb",
                 "sch" | "schematic" => "sch",
                 "cmd" | "command" => "cmd",
+                "update" | "update pcb" | "updatepcb" => "update",
                 _ => "?",
             };
             out.push((kind, n + 1, String::new()));
@@ -52,6 +53,7 @@ pub fn sections<'a>(text: &'a str, default: &'a str) -> Vec<(&'a str, usize, Str
     }
     out.retain(|s| {
         s.0 == "?"
+            || s.0 == "update"
             || s.2
                 .lines()
                 .any(|l| !l.split('#').next().unwrap_or("").trim().is_empty())
@@ -112,7 +114,8 @@ impl App {
                         None => Ok(out),
                     }
                 }
-                _ => Err("unknown section: use [pcb], [sch] or [cmd]".into()),
+                "update" => self.script_update(),
+                _ => Err("unknown section: use [pcb], [sch], [update] or [cmd]".into()),
             };
             match r {
                 Ok(lines) => {
@@ -133,6 +136,26 @@ impl App {
             log.push(("Nothing to run.".into(), true));
         }
         self.script.log = log;
+    }
+
+    /// Update PCB from the sheets, as one undo step on the board.
+    fn script_update(&mut self) -> Result<Vec<String>, String> {
+        let scene = self.scene.as_ref().ok_or("Open a board first.")?;
+        if self.schem.is_empty() {
+            return Err("Open the sheets first.".into());
+        }
+        let (text, edits) = self
+            .schem
+            .update_for_script(scene, &self.fped.lib.footprints);
+        if edits.is_empty() {
+            return Ok(vec!["The board already matches the sheets.".into()]);
+        }
+        self.apply_edits("Updated the board from the schematic (script)", edits);
+        if let Some(s) = &mut self.scene {
+            s.from_sheets = true;
+        }
+        self.drc.invalidate();
+        Ok(text)
     }
 
     /// A placement section on the open board, as one undo step.
@@ -226,7 +249,7 @@ impl App {
                 ui.weak(
                     "[pcb] placement: outline, from, put, move, pack, chain, hug, unclash (reference FILE for from); copper in mm: track NET LAYER W x y x y…, via NET x y, pour NET LAYER x y x y…, unroute NET, route [NET] · \
                      [sch] sheets: dni, value, delete, copy, text, tidy, attach, redraw, title, box, row; build in mil: newsheet, part REF SHEET X Y [r90] | R|C|L|D|REF|box 1:VIN:L,… VALUE, wire, label SHEET X Y | NET, net NET REF.PIN… · \
-                     [cmd] command line: grid, zoom, color · # comments · each section is one undo step",
+                     [update] Update PCB from the sheets · [cmd] command line: grid, zoom, color · # comments · each section is one undo step",
                 );
                 ui.separator();
                 let h = (ui.available_height() - 140.0).max(120.0);

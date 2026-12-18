@@ -6,6 +6,7 @@ is moved to the Recycle Bin.
 ## Unreleased
 
 - Design by script: File > Run Script… opens a script window (open, save as .tracescript, Run or Ctrl+Enter, a log). A script has sections run in order, each one undo step: `[pcb]` placement on the open board (the `trace arrange` commands: put, move, pack, chain, hug, unclash, clear, outline, and `from` with `reference FILE`), `[sch]` edits to the open sheets (the `trace schedit` commands: value, dni, delete, copy, text, tidy, attach, redraw, title, box, row…), `[cmd]` command-line commands (grid, zoom, color…). On an open board every part counts as placed, so `move` shifts parts and `pack` takes only the ones a `clear` frees.
+- Copper by script: `[pcb]` also draws copper (mm): `track NET LAYER WIDTH X1 Y1 X2 Y2 …`, `via NET X Y [DIA HOLE] [La-Lb]`, `pour NET LAYER X1 Y1 X2 Y2 …` (two corners make a rectangle, poured at once), `unroute NET…` and `route [NET…] [layers= width= clearance=]` (the autorouter). Undoable with the rest of the section.
 
 ## 0.124.1 (2026-12-18)
 

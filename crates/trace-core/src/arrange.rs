@@ -1139,6 +1139,12 @@ pub fn run_with(
                     }
                 ));
             }
+            // Copper commands (track, via, pour, unroute, route) in the
+            // app's scripts.
+            _ if keep => match crate::pcb_script::command(board, cmd, args, &pats) {
+                Some(r) => log.push(r.map_err(|e| at(&e))?),
+                None => return Err(at(&format!("unknown command {cmd}"))),
+            },
             _ => return Err(at(&format!("unknown command {cmd}"))),
         }
     }

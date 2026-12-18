@@ -62,6 +62,7 @@ pub mod pairopt;
 pub mod panel;
 pub mod params;
 pub mod pathloss;
+pub mod pcb_script;
 pub mod pdn;
 pub mod pi;
 pub mod place;

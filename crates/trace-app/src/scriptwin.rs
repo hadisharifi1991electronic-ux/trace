@@ -166,14 +166,39 @@ impl App {
             after: Box::new(Prims::of(&b)),
             area: None,
         }];
-        if b.geometry.outline != old.geometry.outline {
+        // Vias are not in Prims: new ones appended by `via`/`route`, or
+        // (after `unroute`) the whole list replaced.
+        // (Via and Pour have no PartialEq: compared as JSON.)
+        let (ov, nv) = (&old.geometry.vias, &b.geometry.vias);
+        let (oj, nj): (Vec<_>, Vec<_>) = (ov.iter().map(js).collect(), nv.iter().map(js).collect());
+        let prefix = nj.starts_with(&oj);
+        if oj != nj {
+            if !prefix {
+                for (index, via) in ov.iter().enumerate().rev() {
+                    edits.push(Edit::RemoveVia {
+                        index,
+                        via: via.clone(),
+                    });
+                }
+            }
+            let from = if prefix { ov.len() } else { 0 };
+            for (index, via) in nv.iter().enumerate().skip(from) {
+                edits.push(Edit::InsertVia {
+                    index,
+                    via: via.clone(),
+                });
+            }
+        }
+        if b.geometry.outline != old.geometry.outline
+            || js(&b.geometry.pours) != js(&old.geometry.pours)
+        {
             edits.push(Edit::Shapes {
                 before: Box::new(Shapes::of(&old)),
                 after: Box::new(Shapes::of(&b)),
                 area: None,
             });
         }
-        self.apply_edits("Script (placement)", edits);
+        self.apply_edits("Script (board)", edits);
         Ok(log)
     }
 
@@ -199,7 +224,7 @@ impl App {
                     }
                 });
                 ui.weak(
-                    "[pcb] placement: outline, from, put, move, pack, chain, hug, unclash (reference FILE for from) · \
+                    "[pcb] placement: outline, from, put, move, pack, chain, hug, unclash (reference FILE for from); copper in mm: track NET LAYER W x y x y…, via NET x y, pour NET LAYER x y x y…, unroute NET, route [NET] · \
                      [sch] sheets: dni, value, delete, copy, text, tidy, attach, redraw, title, box, row · \
                      [cmd] command line: grid, zoom, color · # comments · each section is one undo step",
                 );
@@ -272,6 +297,11 @@ impl App {
             Err(e) => self.script.log = vec![(format!("{}: {e}", p.display()), true)],
         }
     }
+}
+
+/// A value as JSON, to compare types without `PartialEq`.
+fn js<T: serde::Serialize>(v: &T) -> String {
+    serde_json::to_string(v).unwrap_or_default()
 }
 
 #[cfg(test)]

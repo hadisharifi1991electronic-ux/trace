@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+## 0.124.1 (2026-12-18)
+
 - 3D FEM: the start mesh keeps to the unknowns allowed at any frequency. A model solved far above its size's frequency (patch_fr4 at 10 GHz, maxdof=60000) started with 489k unknowns and a 10 GB factor; now the start grid grows coarser than lambda/N until it fits (16k tetrahedra there) and the passes refine it. `trace fem` benchmarks default to their own frequency and sweep (patch_fr4 and dipole to 2.45 GHz) instead of 10 GHz.
 
 - 3D FEM: wideband dielectrics. A laminate whose Er/Df are given at a frequency (Layer stack, "Er/Df at GHz") now has them moved to each solve frequency by the Djordjevic-Sarkar model in board cutouts, as the 2D tools already did; `trace fem <kind> wideband=GHZ` does the same for the built-in models. The HFSS script writes such materials as Djordjevic-Sarkar expressions of Freq; the openEMS script takes the values at the band centre.

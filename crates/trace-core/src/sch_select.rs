@@ -61,6 +61,11 @@ pub struct SchSel {
     pub bus_entries: Vec<usize>,
     pub harnesses: Vec<usize>,
     pub signal_harnesses: Vec<usize>,
+    /// Drawn lines, boxes and arcs that belong to nothing (sheet frames,
+    /// notes' boxes): `Drawing::is_graphic`.
+    pub shapes: Vec<usize>,
+    /// Free texts (notes, titles): `Drawing::is_free_text`.
+    pub texts: Vec<usize>,
 }
 
 impl SchSel {
@@ -78,6 +83,8 @@ impl SchSel {
             + self.bus_entries.len()
             + self.harnesses.len()
             + self.signal_harnesses.len()
+            + self.shapes.len()
+            + self.texts.len()
     }
 
     pub fn part(i: usize) -> SchSel {
@@ -122,6 +129,8 @@ impl SchSel {
         flip(&mut self.bus_entries, &other.bus_entries);
         flip(&mut self.harnesses, &other.harnesses);
         flip(&mut self.signal_harnesses, &other.signal_harnesses);
+        flip(&mut self.shapes, &other.shapes);
+        flip(&mut self.texts, &other.texts);
     }
 
     /// Adds what `other` holds.
@@ -142,6 +151,8 @@ impl SchSel {
         join(&mut self.bus_entries, &other.bus_entries);
         join(&mut self.harnesses, &other.harnesses);
         join(&mut self.signal_harnesses, &other.signal_harnesses);
+        join(&mut self.shapes, &other.shapes);
+        join(&mut self.texts, &other.texts);
     }
 
     /// Whether everything `other` holds is in.
@@ -161,6 +172,8 @@ impl SchSel {
                 .signal_harnesses
                 .iter()
                 .all(|i| self.signal_harnesses.contains(i))
+            && other.shapes.iter().all(|i| self.shapes.contains(i))
+            && other.texts.iter().all(|i| self.texts.contains(i))
     }
 
     /// Drops indices the drawing no longer has.
@@ -175,6 +188,8 @@ impl SchSel {
         self.harnesses.retain(|&i| i < d.harnesses.len());
         self.signal_harnesses
             .retain(|&i| i < d.signal_harnesses.len());
+        self.shapes.retain(|&i| i < d.shapes.len());
+        self.texts.retain(|&i| i < d.texts.len());
     }
 }
 
@@ -249,7 +264,65 @@ pub(crate) fn is_cross(s: &SchShape, m: Pt) -> bool {
             && ((v[0][0] - v[1][0]).abs() - (v[0][1] - v[1][1]).abs()).abs() < 1.0)
 }
 
+/// The corners or points of a shape's outline, for boxes and hits.
+pub fn geom_points(g: &SchGeom) -> Vec<Pt> {
+    match g {
+        SchGeom::Line(v) | SchGeom::Poly(v) => v.clone(),
+        SchGeom::Rect { min, max, .. } => {
+            vec![*min, [max[0], min[1]], *max, [min[0], max[1]], *min]
+        }
+        SchGeom::Arc { c, r, .. } => {
+            let (lo, hi) = ([c[0] - r[0], c[1] - r[1]], [c[0] + r[0], c[1] + r[1]]);
+            vec![lo, [hi[0], lo[1]], hi, [lo[0], hi[1]], lo]
+        }
+    }
+}
+
+/// The edges of a shape, as segments.
+pub fn geom_segments(g: &SchGeom) -> Vec<[Pt; 2]> {
+    let mut pts = geom_points(g);
+    if let SchGeom::Poly(v) = g {
+        if let Some(&f) = v.first() {
+            pts.push(f);
+        }
+    }
+    pts.windows(2).map(|w| [w[0], w[1]]).collect()
+}
+
+/// The box a text takes on the sheet, roughly (0.6 em a letter).
+pub fn text_box(t: &SchText) -> (Pt, Pt) {
+    let n = t.text.lines().map(|l| l.chars().count()).max().unwrap_or(0) as f64;
+    let lines = t.text.lines().count().max(1) as f64;
+    let (mut w, mut h) = (
+        t.wrap.unwrap_or(n * t.size * 0.6).max(t.size * 0.5),
+        t.size * lines,
+    );
+    if t.rot % 2 == 1 {
+        std::mem::swap(&mut w, &mut h);
+    }
+    let fx = [0.0, 0.5, 1.0][(t.just % 3) as usize];
+    let fy = [0.0, 0.5, 1.0][(t.just / 3).min(2) as usize];
+    let lo = [t.at[0] - w * fx, t.at[1] - h * fy];
+    (lo, [lo[0] + w, lo[1] + h])
+}
+
 impl Drawing {
+    /// Whether shape `i` is a drawn graphic of its own: not a part's,
+    /// wire's or port's, nor a junction dot or No ERC cross.
+    pub fn is_graphic(&self, i: usize) -> bool {
+        self.shapes.get(i).is_some_and(|s| {
+            free(s)
+                && !self.junctions.iter().any(|&j| is_dot(s, j))
+                && !self.no_erc.iter().any(|&m| is_cross(s, m))
+        })
+    }
+
+    /// Whether text `i` is free: no part's and no label's name.
+    pub fn is_free_text(&self, i: usize) -> bool {
+        self.texts.get(i).is_some_and(|t| t.part.is_none())
+            && !self.tags.iter().any(|t| t.graphic == Some(i as u32))
+    }
+
     /// What lies in the box a-b: wholly inside, or (`touching`) anything
     /// that reaches into it. Sheet entries go with their sheet symbol and
     /// are not picked.
@@ -323,6 +396,30 @@ impl Drawing {
                 }
             })
             .collect();
+        sel.shapes = (0..self.shapes.len())
+            .filter(|&i| self.is_graphic(i))
+            .filter(|&i| {
+                let g = &self.shapes[i].geom;
+                if touching {
+                    geom_segments(g)
+                        .iter()
+                        .any(|s| segment_meets_box(s[0], s[1], lo, hi))
+                } else {
+                    geom_points(g).iter().all(inside)
+                }
+            })
+            .collect();
+        sel.texts = (0..self.texts.len())
+            .filter(|&i| self.is_free_text(i))
+            .filter(|&i| {
+                let (a, b) = text_box(&self.texts[i]);
+                if touching {
+                    a[0] <= hi[0] && b[0] >= lo[0] && a[1] <= hi[1] && b[1] >= lo[1]
+                } else {
+                    inside(&a) && inside(&b)
+                }
+            })
+            .collect();
         sel
     }
 
@@ -340,6 +437,12 @@ impl Drawing {
             bus_entries: (0..self.bus_entries.len()).collect(),
             harnesses: (0..self.harnesses.len()).collect(),
             signal_harnesses: (0..self.signal_harnesses.len()).collect(),
+            shapes: (0..self.shapes.len())
+                .filter(|&i| self.is_graphic(i))
+                .collect(),
+            texts: (0..self.texts.len())
+                .filter(|&i| self.is_free_text(i))
+                .collect(),
         }
     }
 
@@ -394,6 +497,21 @@ impl Drawing {
                 pts.push(h.max);
             }
         }
+        for &i in &sel.shapes {
+            pts.extend(
+                self.shapes
+                    .get(i)
+                    .map(|s| geom_points(&s.geom))
+                    .unwrap_or_default(),
+            );
+        }
+        for &i in &sel.texts {
+            if let Some(t) = self.texts.get(i) {
+                let (a, b) = text_box(t);
+                pts.push(a);
+                pts.push(b);
+            }
+        }
         let first = *pts.first()?;
         Some(pts.iter().fold((first, first), |(lo, hi), p| {
             (
@@ -424,6 +542,17 @@ impl Drawing {
     /// connected (Altium's Drag); without, only the selection moves and
     /// its connections break where they leave it (Altium's Move).
     pub fn xf_sel_mode(&mut self, sel: &SchSel, xf: Xf, drag: bool) {
+        // Drawn graphics and free texts just follow.
+        for &i in &sel.shapes {
+            if self.is_graphic(i) {
+                xf.geom(&mut self.shapes[i].geom);
+            }
+        }
+        for &i in &sel.texts {
+            if self.is_free_text(i) {
+                xf.text(&mut self.texts[i]);
+            }
+        }
         let mut moves: Vec<(Pt, Pt)> = Vec::new();
         for &i in &sel.parts {
             if i < self.parts.len() {
@@ -857,6 +986,20 @@ impl Drawing {
             v.reverse();
             v
         };
+        // Graphics and free texts first: removing the rest renumbers them.
+        let gone: Vec<usize> = down(&sel.shapes)
+            .into_iter()
+            .filter(|&i| self.is_graphic(i))
+            .collect();
+        for i in gone {
+            self.shapes.remove(i);
+        }
+        if sel.texts.iter().any(|&i| self.is_free_text(i)) {
+            let keep: Vec<bool> = (0..self.texts.len())
+                .map(|i| !(sel.texts.contains(&i) && self.is_free_text(i)))
+                .collect();
+            self.retain_texts(&keep);
+        }
         let mut near: Vec<Pt> = Vec::new();
         for t in down(&sel.tags) {
             if let Some(tag) = self.tags.get(t) {
@@ -955,11 +1098,12 @@ impl Sheet {
             .iter()
             .filter_map(|&j| d.no_erc.get(j).copied())
             .collect();
-        for s in &d.shapes {
+        for (si, s) in d.shapes.iter().enumerate() {
             let keep = match (s.part, s.wire, s.tag) {
                 (Some(p), _, _) => parts.get(&p).map(|&n| (Some(n), None, None)),
                 (_, Some(w), _) => wires.get(&w).map(|&n| (None, Some(n), None)),
                 (_, _, Some(t)) => tags.get(&t).map(|&n| (None, None, Some(n))),
+                _ if sel.shapes.contains(&si) && d.is_graphic(si) => Some((None, None, None)),
                 _ => (dots.iter().any(|&j| is_dot(s, j))
                     || crosses.iter().any(|&m| is_cross(s, m)))
                 .then_some((None, None, None)),
@@ -986,6 +1130,7 @@ impl Sheet {
                     None => continue,
                 },
                 None if tag_texts.contains(&(i as u32)) => None,
+                None if sel.texts.contains(&i) && d.is_free_text(i) => None,
                 None => continue,
             };
             text_map.insert(i as u32, o.texts.len() as u32);
@@ -1047,6 +1192,7 @@ impl Sheet {
             self.drawing.texts.len() as u32,
         );
         let (j0, m0) = (self.drawing.junctions.len(), self.drawing.no_erc.len());
+        let sh0 = self.drawing.shapes.len();
         let (b0, e0, h0, s0) = (
             self.drawing.buses.len(),
             self.drawing.bus_entries.len(),
@@ -1137,6 +1283,8 @@ impl Sheet {
             bus_entries: (e0..dr.bus_entries.len()).collect(),
             harnesses: (h0..dr.harnesses.len()).collect(),
             signal_harnesses: (s0..dr.signal_harnesses.len()).collect(),
+            shapes: Vec::new(),
+            texts: Vec::new(),
         };
         let mut near: Vec<Pt> = dr.pins[dr.pins.len() - c.pins.len()..]
             .iter()
@@ -1148,6 +1296,13 @@ impl Sheet {
         }
         dr.fix_junctions(&near);
         dr.connect();
+        let mut sel = sel;
+        sel.shapes = (sh0..dr.shapes.len())
+            .filter(|&i| dr.is_graphic(i))
+            .collect();
+        sel.texts = (x0 as usize..dr.texts.len())
+            .filter(|&i| dr.is_free_text(i))
+            .collect();
         sel
     }
 }
@@ -1230,6 +1385,62 @@ mod tests {
         assert_eq!(touch.parts, vec![1]);
         assert_eq!(touch.wires, vec![0]);
         assert_eq!(d.select_all().len(), 4);
+    }
+
+    #[test]
+    fn drawn_lines_and_free_texts_select_move_and_go() {
+        let mut s = sheet();
+        let d = &mut s.drawing;
+        d.shapes.push(SchShape {
+            geom: SchGeom::Line(vec![[-500.0, 500.0], [2000.0, 500.0]]),
+            width: 10.0,
+            stroke: Some([0, 0, 0]),
+            fill: None,
+            dashed: false,
+            part: None,
+            wire: None,
+            tag: None,
+        });
+        d.texts.push(SchText {
+            at: [0.0, 800.0],
+            text: "NOTE".into(),
+            size: 100.0,
+            color: [0, 0, 0],
+            rot: 0,
+            just: 0,
+            bold: false,
+            italic: false,
+            wrap: None,
+            part: None,
+        });
+        let line = d.shapes.len() - 1;
+        let note = d.texts.len() - 1;
+        // A touching box over part of the line holds it; an enclosing box
+        // misses it but takes the note.
+        let t = d.select_box([0.0, 400.0], [100.0, 600.0], true);
+        assert_eq!(t.shapes, vec![line]);
+        assert!(t.parts.is_empty());
+        let e = d.select_box([-100.0, 700.0], [1000.0, 1000.0], false);
+        assert_eq!(e.texts, vec![note]);
+        assert!(e.shapes.is_empty());
+        // Part outlines and designators are not free.
+        assert!(!d.is_graphic(0) && !d.is_free_text(0));
+        let sel = SchSel {
+            shapes: vec![line],
+            texts: vec![note],
+            ..Default::default()
+        };
+        d.xf_sel(&sel, Xf::Shift([0.0, 100.0]));
+        assert!(
+            matches!(&d.shapes[line].geom, SchGeom::Line(p) if p == &vec![[-500.0, 600.0], [2000.0, 600.0]])
+        );
+        assert_eq!(d.texts[note].at, [0.0, 900.0]);
+        let (ns, nt, np) = (d.shapes.len(), d.texts.len(), d.parts.len());
+        d.delete_sel(&sel);
+        assert_eq!(
+            (d.shapes.len(), d.texts.len(), d.parts.len()),
+            (ns - 1, nt - 1, np)
+        );
     }
 
     #[test]

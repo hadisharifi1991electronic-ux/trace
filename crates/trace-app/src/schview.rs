@@ -126,6 +126,30 @@ fn hit_sel(d: &Drawing, boxes: &[[f32; 4]], p: [f64; 2], tol: f64) -> SchSel {
             ..Default::default()
         };
     }
+    // Free texts (notes, titles), then drawn lines and boxes (by their
+    // edges, so a click inside a sheet's frame still picks nothing).
+    if let Some(t) = (0..d.texts.len()).rev().find(|&i| {
+        d.is_free_text(i) && {
+            let (a, b) = trace_core::sch_select::text_box(&d.texts[i]);
+            p[0] >= a[0] - tol && p[0] <= b[0] + tol && p[1] >= a[1] - tol && p[1] <= b[1] + tol
+        }
+    }) {
+        return SchSel {
+            texts: vec![t],
+            ..Default::default()
+        };
+    }
+    if let Some(g) = (0..d.shapes.len()).rev().find(|&i| {
+        d.is_graphic(i)
+            && trace_core::sch_select::geom_segments(&d.shapes[i].geom)
+                .iter()
+                .any(|s| seg_dist(p, s[0], s[1]) < tol * 1.5)
+    }) {
+        return SchSel {
+            shapes: vec![g],
+            ..Default::default()
+        };
+    }
     SchSel::default()
 }
 
@@ -1992,6 +2016,8 @@ impl Schematics {
                     "signal harness",
                     "signal harnesses",
                 ),
+                (s.shapes.len(), "drawn line or box", "drawn lines and boxes"),
+                (s.texts.len(), "text", "texts"),
             ] {
                 if n > 0 {
                     what.push(format!("{n} {}", if n == 1 { one } else { many }));
@@ -3478,6 +3504,13 @@ impl Schematics {
         };
         for b in self.sel.buses.iter().filter_map(|&b| d.buses.get(b)) {
             sel_line(b);
+        }
+        for g in self.sel.shapes.iter().filter_map(|&i| d.shapes.get(i)) {
+            sel_line(&trace_core::sch_select::geom_points(&g.geom));
+        }
+        for t in self.sel.texts.iter().filter_map(|&i| d.texts.get(i)) {
+            let (a, b) = trace_core::sch_select::text_box(t);
+            sel_line(&[a, [b[0], a[1]], b, [a[0], b[1]], a]);
         }
         for e in self
             .sel

@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Schematic: free drawn lines, boxes, arcs and free texts (sheet frames, notes, titles) can be selected: click on a line or a text, or draw a selection box over them. Selected, they move, turn, copy, paste and delete like the rest (Ctrl+Z undoes). Before, a box selection passed them by.
+
 ## 0.124.2 (2026-12-18)
 
 - Dragging a track works as in Altium: press on a track and drag. One segment slides across itself and the tracks joined to its ends stretch along their own direction to meet it, so the route stays connected and keeps its 45°/90° corners (shown while dragging). Several selected tracks move together and their joined tracks stretch. An end on a pad or via gets a new joining track. `zoom center X Y [PX_PER_MIL]` sets the scale too.

@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Design by script: File > Run Script… opens a script window (open, save as .tracescript, Run or Ctrl+Enter, a log). A script has sections run in order, each one undo step: `[pcb]` placement on the open board (the `trace arrange` commands: put, move, pack, chain, hug, unclash, clear, outline, and `from` with `reference FILE`), `[sch]` edits to the open sheets (the `trace schedit` commands: value, dni, delete, copy, text, tidy, attach, redraw, title, box, row…), `[cmd]` command-line commands (grid, zoom, color…). On an open board every part counts as placed, so `move` shifts parts and `pack` takes only the ones a `clear` frees.
+
 ## 0.124.1 (2026-12-18)
 
 - 3D FEM: the start mesh keeps to the unknowns allowed at any frequency. A model solved far above its size's frequency (patch_fr4 at 10 GHz, maxdof=60000) started with 489k unknowns and a 10 GB factor; now the start grid grows coarser than lambda/N until it fits (16k tetrahedra there) and the passes refine it. `trace fem` benchmarks default to their own frequency and sweep (patch_fr4 and dipole to 2.45 GHz) instead of 10 GHz.

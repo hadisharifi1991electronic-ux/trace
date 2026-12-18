@@ -45,6 +45,7 @@ mod rulewin;
 mod scene;
 mod schfind;
 mod schview;
+mod scriptwin;
 mod shapetool;
 mod simwin;
 mod smithwin;
@@ -262,6 +263,7 @@ pub struct App {
     tests: testwin::TestWindow,
     polys: polywin::PolyWindow,
     jobs: jobwin::JobWindow,
+    script: scriptwin::ScriptWin,
     multi: mbwin::MbWindow,
     snips: snipwin::SnipWindow,
     /// Board renames not yet carried to the sheets (old -> new).
@@ -401,6 +403,7 @@ impl App {
             tests: testwin::TestWindow::default(),
             polys: polywin::PolyWindow::default(),
             jobs: jobwin::JobWindow::default(),
+            script: Default::default(),
             multi: mbwin::MbWindow::default(),
             snips: snipwin::SnipWindow::default(),
             pending_renames: Default::default(),
@@ -560,6 +563,17 @@ impl App {
                 // The Path window with its eye section open.
                 app.pathloss.open = true;
                 app.pathloss.show_eye = true;
+            } else if let Some(p) = w.strip_prefix("script:") {
+                // script:PATH[:run]: the Run Script window with that file.
+                let (p, go) = match p.strip_suffix(":run") {
+                    Some(q) => (q, true),
+                    None => (p, false),
+                };
+                app.open_script(std::path::Path::new(p));
+                app.script.open = true;
+                if go {
+                    app.run_script();
+                }
             } else if let Some(r) = w.strip_prefix("moveby:") {
                 // moveby:REF: the part selected and Move Selection by X, Y open.
                 if let Some(i) = app
@@ -3956,6 +3970,7 @@ impl eframe::App for App {
                 });
         }
         self.move_by_dialog(ctx);
+        self.script_window(ctx);
         self.rotate_by_dialog(ctx);
         let typing = ctx.wants_keyboard_input();
         let board2d = !self.mode3d && !self.mode_sch && !self.mode_fp && !self.studio.home;

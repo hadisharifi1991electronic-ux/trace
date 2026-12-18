@@ -883,8 +883,21 @@ pub fn run(
     plan: &str,
     reference: Option<&Board>,
 ) -> Result<Vec<String>, String> {
+    run_with(board, plan, reference, false)
+}
+
+/// As `run`; with `keep`, every part on the board counts as placed where
+/// it is (the app's scripts on a board being worked on): `move` shifts
+/// them, `clear` frees some for a later `pack`, and none is reported
+/// as left over.
+pub fn run_with(
+    board: &mut Board,
+    plan: &str,
+    reference: Option<&Board>,
+    keep: bool,
+) -> Result<Vec<String>, String> {
     let mut log = Vec::new();
-    let mut placed = vec![false; board.components.len()];
+    let mut placed = vec![keep; board.components.len()];
     for (ln, raw) in plan.lines().enumerate() {
         let line = raw.split('#').next().unwrap_or("").trim();
         let (head, pats) = match line.split_once('|') {
@@ -1078,6 +1091,10 @@ pub fn run(
                 };
                 place::place(board, i, from, to);
                 placed[i] = true;
+                log.push(format!(
+                    "{} at {x}, {y} mm, {rot} deg",
+                    board.components[i].designator
+                ));
             }
             "pack" => {
                 if args.len() < 4 {

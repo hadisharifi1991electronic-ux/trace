@@ -1114,7 +1114,96 @@ impl Schematics {
             return Err("Wait until every sheet has been read.".into());
         }
         let path = self.save_path().ok_or("Nothing to save.")?;
-        let file = SchFile {
+        let file = self.as_file();
+        file.save(&path).map_err(|e| e.to_string())?;
+        self.saved_to = Some(path.clone());
+        self.dirty = false;
+        Ok(path)
+    }
+
+    /// Runs a sheet script (the `trace schedit` commands) on the open
+    /// sheets; one undo step takes back every sheet it changed. Returns
+    /// its report, a line per change.
+    pub fn run_script(&mut self, script: &str) -> Result<Vec<String>, String> {
+        if self.loader.is_some() {
+            return Err("Wait until every sheet has been read.".into());
+        }
+        if self.slots.iter().all(|s| s.sheet.is_none()) {
+            return Err("Open a schematic first.".into());
+        }
+        let mut file = self.as_file();
+        let log = trace_core::sch_script::run(&mut file, script)?;
+        let dir = self
+            .slots
+            .first()
+            .and_then(|s| s.path.parent())
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        let mut step = Vec::new();
+        for s in file.sheets {
+            let at = self.slots.iter().position(|sl| {
+                sl.path
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy() == s.file)
+            });
+            match at {
+                Some(i) => {
+                    let old = self.slots[i].sheet.clone();
+                    let same = |a: &Sheet| {
+                        serde_json::to_string(a).ok() == serde_json::to_string(&s.sheet).ok()
+                    };
+                    if !old.as_ref().is_some_and(same) {
+                        if let Some(o) = old {
+                            step.push((i, o));
+                        }
+                        let mut sheet = s.sheet;
+                        sheet.drawing.connect();
+                        self.slots[i].boxes = sheet
+                            .drawing
+                            .shapes
+                            .iter()
+                            .map(|sh| shape_box(&sh.geom, sh.width))
+                            .collect();
+                        self.slots[i].sheet = Some(sheet);
+                    }
+                }
+                None => {
+                    // A new sheet (newsheet): added, not undone.
+                    let path = dir.join(&s.file);
+                    let mut sheet = s.sheet;
+                    sheet.drawing.connect();
+                    self.slots.push(Slot {
+                        name: path
+                            .file_stem()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                        path,
+                        boxes: sheet
+                            .drawing
+                            .shapes
+                            .iter()
+                            .map(|sh| shape_box(&sh.geom, sh.width))
+                            .collect(),
+                        error: None,
+                        sheet: Some(sheet),
+                        auto: Default::default(),
+                    });
+                    self.original.push(None);
+                    self.baseline.push(None);
+                }
+            }
+        }
+        if !step.is_empty() {
+            self.undo.push(step);
+            self.redo.clear();
+        }
+        self.dirty = true;
+        Ok(log)
+    }
+
+    /// Every sheet as one Trace schematic file, as saved.
+    fn as_file(&self) -> SchFile {
+        SchFile {
             version: env!("CARGO_PKG_VERSION").to_string(),
             project: self
                 .project
@@ -1145,11 +1234,7 @@ impl Schematics {
                 .map(|(a, b)| (a.clone(), b.clone()))
                 .collect(),
             scope: self.scope,
-        };
-        file.save(&path).map_err(|e| e.to_string())?;
-        self.saved_to = Some(path.clone());
-        self.dirty = false;
-        Ok(path)
+        }
     }
 
     /// Writes every sheet into `dir` as an Altium `.SchDoc`, keeping what

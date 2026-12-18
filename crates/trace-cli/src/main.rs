@@ -2139,7 +2139,18 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
     };
     walls(&mut model);
     let crossover = kind == "crossover";
-    let f = num("f", if crossover { 6.0 } else { 10.0 })?;
+    // A benchmark's own frequency and sweep unless f= or sweep= is given
+    // (patch_fr4 at 10 GHz made a 489k-unknown start mesh).
+    let case_setup = trace_core::bench::cases()
+        .into_iter()
+        .find(|c| c.name == kind)
+        .map(|c| c.setup);
+    let f_default = match kind {
+        "crossover" => 6.0,
+        "patch_fr4" | "dipole" => 2.45,
+        _ => case_setup.as_ref().map_or(10.0, |s| s.f_adapt),
+    };
+    let f = num("f", f_default)?;
     // coupled=1 with array=: the whole array in one model, a port per
     // element, so the S-matrix holds the coupling between elements.
     let coupled = num("coupled", 0.0)? > 0.0;
@@ -2182,6 +2193,7 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
                 })
                 .collect()
         }
+        None if !kv.contains_key("f") => case_setup.map(|s| s.sweep).unwrap_or_default(),
         None => Vec::new(),
     };
     // A waveguide's TE10 port is hundreds of ohms: renormalising it to 50

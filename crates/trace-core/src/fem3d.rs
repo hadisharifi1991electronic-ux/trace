@@ -1286,18 +1286,25 @@ impl Model {
                     .collect::<Vec<_>>()
             }))
             .fold(ext, f64::min);
-        let lines =
-            |hard: &[Vec<f64>; 3], soft: &[Vec<f64>; 3], d: f64, pa: f64| -> Vec<Vec<f64>> {
-                (0..3)
-                    .map(|a| {
-                        axis_lines(
-                            merge_lines(&hard[a], &soft[a], d.max(tol)),
-                            h.min((self.hi[a] - self.lo[a]) / pa),
-                            tol,
-                        )
-                    })
-                    .collect()
-            };
+        let lines_h = |hard: &[Vec<f64>; 3],
+                       soft: &[Vec<f64>; 3],
+                       d: f64,
+                       pa: f64,
+                       h: f64|
+         -> Vec<Vec<f64>> {
+            (0..3)
+                .map(|a| {
+                    axis_lines(
+                        merge_lines(&hard[a], &soft[a], d.max(tol)),
+                        h.min((self.hi[a] - self.lo[a]) / pa),
+                        tol,
+                    )
+                })
+                .collect()
+        };
+        let lines = |hard: &[Vec<f64>; 3], soft: &[Vec<f64>; 3], d: f64, pa: f64| {
+            lines_h(hard, soft, d, pa, h)
+        };
         let count = |g: &[Vec<f64>]| 6 * (g[0].len() - 1) * (g[1].len() - 1) * (g[2].len() - 1);
         let log = std::env::var_os("TRACE_FEM_MESH").is_some();
         // The plain grid: every pad, antipad and barrel line through the
@@ -1394,10 +1401,16 @@ impl Model {
             }
         }
         let mut d = 0.0f64;
+        // The step per wavelength gives way last: a high frequency in a
+        // big box (a 2.45 GHz patch at 10 GHz: 421k tetrahedra against
+        // 17k allowed, a 10 GB factor) starts coarser than lambda/N and
+        // the passes refine it where the error is.
+        let mut hc = h;
+        let widest = (0..3).map(|a| self.hi[a] - self.lo[a]).fold(0.0, f64::max);
         let g = loop {
             // A few cells across each axis is enough here: the local
             // refinement puts the resolution where the copper is.
-            let g = lines(&hard, &br, d, per_axis.min(5.0));
+            let g = lines_h(&hard, &br, d, per_axis.min(5.0), hc);
             let tets = count(&g);
             if log {
                 eprintln!(
@@ -1408,11 +1421,22 @@ impl Model {
                     g[2].len()
                 );
             }
-            if tets <= budget || d > ext {
+            if tets <= budget || hc > widest {
                 break g;
             }
-            d = (d * 1.4).max(ext * 1e-3);
+            if d > ext {
+                hc *= 1.25;
+            } else {
+                d = (d * 1.4).max(ext * 1e-3);
+            }
         };
+        if log && hc > h {
+            eprintln!(
+                "  start step {:.2} mm (lambda/N {:.2} mm) to fit",
+                hc * 1e3,
+                h * 1e3
+            );
+        }
         let mut m = kuhn(&g[0], &g[1], &g[2]);
         // Up to half the unknowns (not a third): a start that misses its
         // vias is no start at all.

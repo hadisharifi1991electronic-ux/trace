@@ -549,6 +549,10 @@ with radiation walls at maxdof=1.15M converged to dS 0.020 in 6 passes
 2.4816 GHz -20.1 dB, as at 606k (-20.5 between the samples): the gap to
 HFSS (-27.5) is in the model (boundary, copper, port), not the unknowns.
 `Solution::dip` now reads the dip off the sweep's interpolant.
+Start mesh cap (2026-12-18): `mesh_grid`'s coarse loop grows the step past
+lambda/N (`hc`) when merging lines no longer fits `max_tets`; before, a
+high f in a big box ignored maxdof (489k unknowns, 10 GB). CLI benchmarks
+default to their case's f_adapt and sweep.
 The boundary is ruled out too (2026-12-11): the same model with 15 mm PML
 (pml=15, maxdof=1.15M, 5 passes to 1.05M unknowns, dS 0.019, 8.5 GB,
 101 min) dips at 2.4777 GHz -19.5 dB. Copper is ruled out without a run:

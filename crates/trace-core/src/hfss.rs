@@ -390,7 +390,22 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
     }
     let _ = writeln!(w, "# Materials");
     for (n, (er, tand)) in &mats {
-        let _ = writeln!(w, "material(\"{n}\", {er}, {tand})");
+        // Wideband laminates: Djordjevic-Sarkar in Freq, through the values
+        // given at spec_ghz (as Trace solves them).
+        match model
+            .spec_ghz
+            .filter(|g| *g > 0.0 && *er > 1.0 && *tand > 0.0)
+        {
+            Some(g) => {
+                let (e, t) =
+                    crate::dielectric::DjordjevicSarkar::fit(*er, *tand, g * 1e9).hfss_exprs();
+                let _ = writeln!(w, "# er {er}, tand {tand} at {g} GHz, Djordjevic-Sarkar");
+                let _ = writeln!(w, "material(\"{n}\", \"{e}\", \"{t}\")");
+            }
+            None => {
+                let _ = writeln!(w, "material(\"{n}\", {er}, {tand})");
+            }
+        }
     }
     let _ = writeln!(w);
 

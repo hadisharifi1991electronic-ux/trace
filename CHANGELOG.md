@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- 3D FEM: wideband dielectrics. A laminate whose Er/Df are given at a frequency (Layer stack, "Er/Df at GHz") now has them moved to each solve frequency by the Djordjevic-Sarkar model in board cutouts, as the 2D tools already did; `trace fem <kind> wideband=GHZ` does the same for the built-in models. The HFSS script writes such materials as Djordjevic-Sarkar expressions of Freq; the openEMS script takes the values at the band centre.
+
 - Moving parts: the arrow keys step the selection by the snap grid when one is set (else 5 mil; ten steps with Shift), and they now work while dragging a part too, as in Altium.
 
 - Moving parts: Move > Rotate selection by… (any angle), Move > Swap the two selected parts (each takes the other's place and turn), and Align > Align parts to the snap grid, as Altium's.

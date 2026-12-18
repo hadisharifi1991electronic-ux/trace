@@ -195,8 +195,12 @@ order first:
    `StackLayer.spec_ghz` (Er/Df given there, Djordjevic-Sarkar m1=4
    m2=12 from there: `dielectric.rs`, `Line::wide_scale/at`, path loss)
    and `etch_factor` (trapezoid tracks in the 2D solver, R_dc on the mean
-   width). Layer stack window: "Er/Df at GHz · etch" column. Not yet: the
-   stack-up file format, the HFSS/openEMS exports, drawing trapezoids.
+   width). Layer stack window: "Er/Df at GHz · etch" column. Since 2026-12-18 in the
+   3D FEM too: `Model.spec_ghz` (from the stack-up in `cutout::model`, CLI
+   `wideband=GHZ`), `Model::at_freq` in `assemble_mesh`/`build_at`; HFSS
+   scripts get Freq expressions (`DjordjevicSarkar::hfss_exprs`, checked
+   against `at` to 1e-15), openEMS the band-centre values. Not yet: the
+   stack-up file format, drawing trapezoids.
 10. (Done 2026-12-03.) Length tuning of a pair as a pair (it already was:
    `bus::tune_pair`, `tune_pair_at`); bumps round arcs: `route::Frame`
    (bumps built straight, mapped onto a track or round an arc),

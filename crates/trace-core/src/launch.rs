@@ -271,6 +271,7 @@ impl SmaTop {
             passive: false,
         };
         Ok(Model {
+            spec_ghz: None,
             lo: [m(-half), m(y0), m(zlo)],
             hi: [m(half), m(s.len), m(ztop)],
             walls: [Wall::Pec; 6],

@@ -1012,7 +1012,21 @@ pub fn model(
             barrels.len()
         ),
     );
+    // Wideband laminates: the frequency their er and tand are given at
+    // (the first that says; one for the whole model).
+    let spec_ghz = board
+        .stackup
+        .layers
+        .iter()
+        .filter(|l| l.dielectric_constant.is_some_and(|e| e > 1.0))
+        .find_map(|l| l.spec_ghz.filter(|g| *g > 0.0));
+    if let Some(g) = spec_ghz {
+        notes.push(format!(
+            "dielectrics wideband (Djordjevic-Sarkar), given at {g} GHz"
+        ));
+    }
     let m = Model {
+        spec_ghz,
         lo,
         hi,
         // Lids over the air are perfect conductor (as in `fem3d::via`);

@@ -47,6 +47,29 @@ impl DjordjevicSarkar {
     }
 }
 
+impl DjordjevicSarkar {
+    /// The model as HFSS expressions of `Freq` (Hz): permittivity and
+    /// dielectric loss tangent, as HFSS's own frequency-dependent
+    /// Djordjevic-Sarkar materials are written.
+    pub fn hfss_exprs(&self) -> (String, String) {
+        let (w1, w2) = (10f64.powf(M1), 10f64.powf(M2));
+        let w = format!("({:.15}*Freq)", 2.0 * PI);
+        let span = M2 - M1;
+        let er = format!(
+            "{} + {}*ln(({w2:e}^2 + {w}^2)/({w1:e}^2 + {w}^2))/{}",
+            self.eps_inf,
+            self.d_eps,
+            2.0 * LN_10 * span
+        );
+        let tand = format!(
+            "{}*(atan({w}/{w1:e}) - atan({w}/{w2:e}))/{}/({er})",
+            self.d_eps,
+            LN_10 * span
+        );
+        (er, tand)
+    }
+}
+
 /// Permittivity and loss tangent at `f_hz` of a material given as `er`
 /// and `df` at `spec_ghz`.
 pub fn at(er: f64, df: f64, spec_ghz: f64, f_hz: f64) -> (f64, f64) {

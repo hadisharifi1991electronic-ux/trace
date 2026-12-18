@@ -132,6 +132,7 @@ fn stub() -> Model {
     let top = 3.0;
     let xs = len / 2.0;
     Model {
+        spec_ghz: None,
         lo: [0.0, 0.0, -h * MM],
         hi: [len * MM, ymax * MM, top * MM],
         walls: [Wall::Pec; 6],
@@ -174,6 +175,7 @@ fn via_case() -> Model {
     let mut plane = rect(z_plane, 0.0, 0.0, len, ymax, 0);
     plane.holes = vec![([xv * MM, yc * MM], [xv * MM, yc * MM], 0.55 * MM)];
     Model {
+        spec_ghz: None,
         lo: [0.0; 3],
         hi: [len * MM, ymax * MM, (z_top + air) * MM],
         walls: [Wall::Pec; 6],
@@ -228,6 +230,7 @@ pub fn yagi() -> Model {
         rod(0, [y_drv, z_drv], gap / 2.0, half_drv, 2),
     ];
     Model {
+        spec_ghz: None,
         lo: [-1.0, -0.1525, -1.0],
         hi: [1.0, 2.8475, 1.0],
         walls: [Wall::Radiation; 6],
@@ -256,6 +259,7 @@ pub fn yagi() -> Model {
 /// patch stands on air, as here. All conductors perfect.
 pub fn patch28() -> Model {
     Model {
+        spec_ghz: None,
         lo: [-2.75 * MM, -2.85 * MM, -2.95 * MM],
         hi: [12.75 * MM, 14.85 * MM, 4.55 * MM],
         walls: [Wall::Radiation; 6],
@@ -405,6 +409,7 @@ pub fn patch28_built(kind: &str) -> Option<Model> {
         _ => return None,
     };
     Some(Model {
+        spec_ghz: None,
         lo: [m(c0 - air), m(c0 - air), m(-air)],
         hi: [m(c1 + air), m(c1 + air), m(top + air)],
         walls: [Wall::Radiation; 6],
@@ -487,6 +492,7 @@ pub fn patch_rhcp() -> Model {
         net: 1,
     };
     Model {
+        spec_ghz: None,
         lo: [
             (-dx / 2.0 - pad) * MM,
             (-dy / 2.0 - pad) * MM,
@@ -555,6 +561,7 @@ pub fn patch5() -> Model {
         net: 1,
     };
     Model {
+        spec_ghz: None,
         lo: [-pad * MM, -pad * MM, -pad * MM],
         hi: [(ws + pad) * MM, (ls + pad) * MM, (hs + pad) * MM],
         walls: [Wall::Radiation; 6],
@@ -615,6 +622,7 @@ pub fn patch245() -> Model {
     };
     let pw = 5.0 * wf;
     Model {
+        spec_ghz: None,
         lo: [-pad * MM, 0.0, -pad * MM],
         hi: [(ws + pad) * MM, (ws + pad) * MM, (hs + pad) * MM],
         walls: [Wall::Radiation; 6],
@@ -702,6 +710,7 @@ pub fn patch_fr4() -> Model {
         net: 1,
     };
     Model {
+        spec_ghz: None,
         lo: [
             -58.5572748979592 * MM,
             -55.0325148979592 * MM,
@@ -751,6 +760,7 @@ pub fn dipole(len_mm: f64) -> Model {
     let half = len_mm / 2.0;
     let pad = 31.25;
     Model {
+        spec_ghz: None,
         lo: [(-r - pad) * MM, (-r - pad) * MM, (-half - pad) * MM],
         hi: [(r + pad) * MM, (r + pad) * MM, (half + pad) * MM],
         walls: [Wall::Radiation; 6],

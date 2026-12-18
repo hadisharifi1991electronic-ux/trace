@@ -582,6 +582,7 @@ impl StackedPatch {
         // The end-launch connector sticks out past the board's -y edge.
         let front = if c.edge && c.sma { 1.6 + c.coax } else { 0.0 };
         Ok(Model {
+            spec_ghz: None,
             lo: [m(-g - a), m(-g - front - a), m(-bottom - a)],
             hi: [m(g + a), m(g + a), m(top + a)],
             walls: [Wall::Radiation; 6],
@@ -783,6 +784,7 @@ impl InsetPatch {
         );
         let a = c.air;
         Ok(Model {
+            spec_ghz: None,
             lo: [(-bx - a) * MM, (by0 - a) * MM, (-a) * MM],
             hi: [(bx + a) * MM, (by1 + a) * MM, (c.h + a) * MM],
             walls: [Wall::Radiation; 6],
@@ -869,6 +871,7 @@ impl Dipole {
         }
         let (half, a) = (c.len / 2.0, c.air);
         Ok(Model {
+            spec_ghz: None,
             lo: [(-c.r - a) * MM, (-c.r - a) * MM, (-half - a) * MM],
             hi: [(c.r + a) * MM, (c.r + a) * MM, (half + a) * MM],
             walls: [Wall::Radiation; 6],
@@ -946,6 +949,7 @@ impl Monopole {
         }
         let (g, a) = (c.gnd / 2.0, c.air);
         Ok(Model {
+            spec_ghz: None,
             lo: [(-g - a) * MM, (-g - a) * MM, (-a) * MM],
             hi: [(g + a) * MM, (g + a) * MM, (c.len + a) * MM],
             walls: [Wall::Radiation; 6],
@@ -1089,6 +1093,7 @@ impl Pifa {
             net: 1,
         };
         Ok(Model {
+            spec_ghz: None,
             lo: [(-gx - a) * MM, (-gy - a) * MM, (-a) * MM],
             hi: [(gx + a) * MM, (gy + a) * MM, (c.hp + a) * MM],
             walls: [Wall::Radiation; 6],
@@ -1194,6 +1199,7 @@ impl Slot {
         )];
         let (x0, x1) = (c.off - c.wf / 2.0, c.off + c.wf / 2.0);
         Ok(Model {
+            spec_ghz: None,
             lo: [(-gx - a) * MM, (-gy - a) * MM, (-a) * MM],
             hi: [(gx + a) * MM, (gy + a) * MM, (c.h + a) * MM],
             walls: [Wall::Radiation; 6],
@@ -1308,6 +1314,7 @@ impl Vivaldi {
         let yp = -(c.d - c.rc) / 2.0;
         let a = c.air;
         Ok(Model {
+            spec_ghz: None,
             lo: [(-bx - a) * MM, (yb - a) * MM, (-a) * MM],
             hi: [(bx + a) * MM, (yt + a) * MM, (c.h + a) * MM],
             walls: [Wall::Radiation; 6],

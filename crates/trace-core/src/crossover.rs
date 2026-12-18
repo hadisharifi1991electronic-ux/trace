@@ -552,6 +552,7 @@ impl Crossover {
             }
         };
         Ok(Model {
+            spec_ghz: None,
             lo: [0.0, 0.0, m(-c.pcb_h)],
             hi: [m(xmax), m(ymax), m(top)],
             walls: {
@@ -871,6 +872,7 @@ impl Crossover {
             }
         };
         Ok(Model {
+            spec_ghz: None,
             lo: [0.0, 0.0, m(-c.pcb_h)],
             hi: [m(xmax), m(ymax), m(top)],
             walls: {

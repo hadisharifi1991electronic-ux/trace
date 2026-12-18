@@ -308,6 +308,11 @@ pub struct Model {
     pub copper: Option<Copper>,
     /// Lumped ports (a part's two pads), after the wave ports in S.
     pub lumped: Vec<Lumped>,
+    /// The frequency (GHz) the dielectrics' er and tand are given at:
+    /// each solve moves them to its own frequency by the Djordjevic-Sarkar
+    /// model (`dielectric.rs`), as a laminate's datasheet values. None:
+    /// the same at every frequency.
+    pub spec_ghz: Option<f64>,
 }
 
 /// A lumped port: a rectangle in the plane `axis` = `z` between two
@@ -786,6 +791,34 @@ fn merge_lines(hard: &[f64], soft: &[f64], d: f64) -> Vec<f64> {
 }
 
 impl Model {
+    /// The model with its dielectrics moved to `f_ghz` (wideband, when
+    /// `spec_ghz` is set); `spec_ghz` becomes `f_ghz`, so moving it again
+    /// to the same frequency changes nothing.
+    pub fn at_freq(&self, f_ghz: f64) -> std::borrow::Cow<'_, Model> {
+        let Some(spec) = self
+            .spec_ghz
+            .filter(|s| *s > 0.0 && (s - f_ghz).abs() > 1e-12)
+        else {
+            return std::borrow::Cow::Borrowed(self);
+        };
+        let mut m = self.clone();
+        let mv = |er: f64, tand: f64| {
+            if er > 1.0 && tand > 0.0 {
+                crate::dielectric::at(er, tand, spec, f_ghz * 1e9)
+            } else {
+                (er, tand)
+            }
+        };
+        for s in &mut m.solids {
+            if let Fill::Dielectric { er, tand } = &mut s.fill {
+                (*er, *tand) = mv(*er, *tand);
+            }
+        }
+        m.er = mv(m.er, 0.0).0;
+        m.spec_ghz = Some(f_ghz);
+        std::borrow::Cow::Owned(m)
+    }
+
     /// Moves every radiation wall without a wave port on it in by `shrink`
     /// (m), then, for `pml` > 0, puts a PML that thick outside it (the box
     /// grows by it), backed by conductor.
@@ -2882,6 +2915,7 @@ fn assemble_mesh(
     f_ghz: f64,
     order: usize,
 ) -> Result<Assembled, String> {
+    let model = &*model.at_freq(f_ghz);
     let tol = model.tol();
     let k0 = 2.0 * std::f64::consts::PI * f_ghz * 1e9 / C0;
     let mut tets = Vec::with_capacity(mesh.tets.len());
@@ -4004,6 +4038,7 @@ fn build_at(
             );
         }
     };
+    let model = &*model.at_freq(f_ghz);
     let asm = assemble_mesh(model, mesh, f_ghz, order)?;
     tlog("assemble_mesh");
     let k0 = 2.0 * std::f64::consts::PI * f_ghz * 1e9 / C0;
@@ -7318,6 +7353,7 @@ pub fn waveguide(a: f64, b: f64, len: f64, slab: Option<(f64, f64)>) -> Model {
         passive: false,
     };
     Model {
+        spec_ghz: None,
         lo: [0.0; 3],
         hi: [a * MM, b * MM, len * MM],
         walls: [Wall::Pec; 6],
@@ -7468,6 +7504,7 @@ pub fn line_spec(spec: &LineSpec) -> Model {
         passive: false,
     };
     Model {
+        spec_ghz: None,
         lo: [0.0; 3],
         hi: [width * MIL, len * MIL, top * MIL],
         walls: [Wall::Pec; 6],
@@ -7692,6 +7729,7 @@ pub fn via(stackup: &crate::Stackup, setup: &crate::fdtd::ViaSetup) -> Result<Mo
     // wall that close soaks up the traces' fringing field.
     let wall_z = |_air: f64| Wall::Pec;
     Ok(Model {
+        spec_ghz: None,
         lo,
         hi,
         walls: [
@@ -7717,6 +7755,32 @@ pub fn via(stackup: &crate::Stackup, setup: &crate::fdtd::ViaSetup) -> Result<Mo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Wideband dielectrics: a laminate given at 1 GHz reads its own values
+    /// there and a lower er at 10 GHz; air stays air.
+    #[test]
+    fn wideband_dielectrics_move_with_frequency() {
+        let mut m = line(LineKind::Microstrip, 43.3, 20.0, 4.3, 0.02, 400.0);
+        m.spec_ghz = Some(1.0);
+        let er = |m: &Model| {
+            m.solids
+                .iter()
+                .find_map(|s| match s.fill {
+                    Fill::Dielectric { er, tand } if er > 1.0 => Some((er, tand)),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let (e1, d1) = er(&m.at_freq(1.0));
+        assert!((e1 - 4.3).abs() < 1e-12 && (d1 - 0.02).abs() < 1e-12);
+        let hi = m.at_freq(10.0);
+        let (e10, _) = er(&hi);
+        assert!(e10 < 4.3 - 0.05 && e10 > 4.0, "{e10}");
+        assert_eq!(hi.spec_ghz, Some(10.0));
+        assert_eq!(er(&hi.at_freq(10.0)).0, e10);
+        m.spec_ghz = None;
+        assert_eq!(er(&m.at_freq(10.0)).0, 4.3);
+    }
 
     #[test]
     fn unknowns_follow_free_memory() {
@@ -8145,6 +8209,7 @@ mod tests {
             passive: false,
         };
         let m = Model {
+            spec_ghz: None,
             lo: [-w, -w, 0.0],
             hi: [w, w, len],
             walls: [Wall::Pec; 6],
@@ -8204,6 +8269,7 @@ mod tests {
             passive: false,
         };
         let m = Model {
+            spec_ghz: None,
             lo: [-w, -w, 0.0],
             hi: [w, w, len],
             walls: [Wall::Pec; 6],
@@ -8303,6 +8369,7 @@ mod tests {
                 passive: false,
             };
             let m = Model {
+                spec_ghz: None,
                 lo: corner(-hx, -hz, 0.0),
                 hi: corner(hx, hz, len),
                 walls: [Wall::Pec; 6],
@@ -8377,6 +8444,7 @@ mod tests {
             passive: false,
         };
         let m = Model {
+            spec_ghz: None,
             lo: [-h, 0.0, -h],
             hi: [h, len, h],
             walls: [Wall::Pec; 6],

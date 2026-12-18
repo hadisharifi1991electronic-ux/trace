@@ -1040,6 +1040,7 @@ mod tests {
         let n = (side / h).round() as usize + 1;
         let lo = [-side / 2.0; 3];
         let model = Model {
+            spec_ghz: None,
             lo,
             hi: [side / 2.0; 3],
             walls: [Wall::Radiation; 6],

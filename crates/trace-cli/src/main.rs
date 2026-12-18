@@ -1983,10 +1983,10 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
         "crossover" => {
             // An X2AS-class SMT crossover on its test board; dimensions in
             // mm by name (trace_core::crossover::Crossover::KEYS).
-            const GENERIC: [&str; 26] = [
+            const GENERIC: [&str; 27] = [
                 "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
                 "refine", "openems", "farfield", "ff_step", "ff_ref", "ff_kind", "ff_f", "ff_html",
-                "ff_svg", "pml", "shrink", "array", "dx", "dy", "steer", "taper",
+                "ff_svg", "pml", "shrink", "wideband", "array", "dx", "dy", "steer", "taper",
             ];
             let mut c = trace_core::crossover::Crossover::default();
             for (k, v) in &kv {
@@ -2007,10 +2007,10 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
             // A top-mount edge SMA launch onto CPWG (SV 2921-61493 by
             // default); keys trace_core::launch::SmaTop::KEYS (w g h in
             // mil, the rest mm).
-            const GENERIC: [&str; 26] = [
+            const GENERIC: [&str; 27] = [
                 "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
                 "refine", "openems", "farfield", "ff_step", "ff_ref", "ff_kind", "ff_f", "ff_html",
-                "ff_svg", "pml", "shrink", "array", "dx", "dy", "steer", "taper",
+                "ff_svg", "pml", "shrink", "wideband", "array", "dx", "dy", "steer", "taper",
             ];
             let mut c = trace_core::launch::SmaTop::default();
             for (k, v) in &kv {
@@ -2031,10 +2031,11 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
             // A probe-fed (SMA) patch with a parasitic over it; dimensions
             // in mm by name (trace_core::antenna::StackedPatch::KEYS),
             // starting from the formulas for band=LO:HI GHz.
-            const GENERIC: [&str; 27] = [
+            const GENERIC: [&str; 28] = [
                 "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
                 "refine", "openems", "farfield", "ff_step", "ff_ref", "ff_kind", "ff_f", "ff_html",
-                "ff_svg", "band", "pml", "shrink", "array", "dx", "dy", "steer", "taper",
+                "ff_svg", "band", "pml", "shrink", "wideband", "array", "dx", "dy", "steer",
+                "taper",
             ];
             let mut a = match kv.get("band") {
                 Some(b) => {
@@ -2084,11 +2085,11 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
                     trace_core::antenna::Antenna::KINDS.join(", ")
                 )
             })?;
-            const GENERIC: [&str; 31] = [
+            const GENERIC: [&str; 32] = [
                 "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
                 "refine", "openems", "farfield", "ff_step", "ff_ref", "ff_kind", "ff_f", "ff_html",
-                "ff_svg", "pml", "shrink", "tune", "array", "dx", "dy", "steer", "taper", "vary",
-                "band", "goal", "coupled",
+                "ff_svg", "pml", "shrink", "wideband", "tune", "array", "dx", "dy", "steer",
+                "taper", "vary", "band", "goal", "coupled",
             ];
             for (k, v) in &kv {
                 if GENERIC.contains(k) {
@@ -2127,7 +2128,15 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
     // thick outside each one (the box grows by it), backed by conductor.
     let shrink = num("shrink", 0.0)? * 1e-3;
     let pml = num("pml", 0.0)? * 1e-3;
-    let walls = |model: &mut fem3d::Model| model.absorb(shrink, pml);
+    // wideband=GHZ: the dielectrics' er and tand are datasheet values at
+    // that frequency, moved to each solve frequency (Djordjevic-Sarkar).
+    let wideband = num("wideband", 0.0)?;
+    let walls = |model: &mut fem3d::Model| {
+        model.absorb(shrink, pml);
+        if wideband > 0.0 {
+            model.spec_ghz = Some(wideband);
+        }
+    };
     walls(&mut model);
     let crossover = kind == "crossover";
     let f = num("f", if crossover { 6.0 } else { 10.0 })?;

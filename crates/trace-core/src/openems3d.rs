@@ -115,6 +115,16 @@ pub fn script(model: &Model, setup: &Setup, title: &str, stem: &str) -> Result<E
     } else {
         (0.5 * setup.f_adapt, 1.5 * setup.f_adapt, 101)
     };
+    // openEMS takes one er and conductivity per material: a wideband
+    // laminate's at the band centre (f0 in the script).
+    let moved = model.at_freq(0.5 * (f_lo + f_hi));
+    if model.spec_ghz.is_some_and(|g| g > 0.0) {
+        notes.push(format!(
+            "wideband dielectrics taken at the band centre, {:.3} GHz (openEMS has no Djordjevic-Sarkar material)",
+            0.5 * (f_lo + f_hi)
+        ));
+    }
+    let model = &*moved;
     let er_max = model
         .solids
         .iter()

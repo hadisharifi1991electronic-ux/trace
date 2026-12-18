@@ -303,6 +303,7 @@ pub fn model(
         return Err("no trace leaves the window: nothing to drive (widen the window so the line in and out cross its edge)".into());
     }
     let m = Model {
+        spec_ghz: None,
         lo: [0.0; 3],
         hi: [wx, wy, h + air],
         walls: [Wall::Pec; 6],

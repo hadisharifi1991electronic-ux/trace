@@ -225,7 +225,7 @@ impl App {
                 });
                 ui.weak(
                     "[pcb] placement: outline, from, put, move, pack, chain, hug, unclash (reference FILE for from); copper in mm: track NET LAYER W x y x y…, via NET x y, pour NET LAYER x y x y…, unroute NET, route [NET] · \
-                     [sch] sheets: dni, value, delete, copy, text, tidy, attach, redraw, title, box, row · \
+                     [sch] sheets: dni, value, delete, copy, text, tidy, attach, redraw, title, box, row; build in mil: newsheet, part REF SHEET X Y [r90] | R|C|L|D|REF|box 1:VIN:L,… VALUE, wire, label SHEET X Y | NET, net NET REF.PIN… · \
                      [cmd] command line: grid, zoom, color · # comments · each section is one undo step",
                 );
                 ui.separator();

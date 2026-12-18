@@ -41,6 +41,10 @@
 //! - `box SHEET X0 Y0 X1 Y1 [RRGGBB] | TEXT` (`\n` breaks lines),
 //!   `line` / `arrow SHEET WIDTH RRGGBB X Y X Y...`,
 //!   `row SHEET X Y W1,W2,... [H] [header] | CELL | CELL...`: drawing.
+//!
+//! Building (`sch_build`): `part REF SHEET X Y [r90] | R|C|L|D|REF|box
+//! PINS [VALUE]`, `wire SHEET X Y X Y...`, `label SHEET X Y | NET`, `net
+//! NET REF.PIN...`.
 
 use crate::sch_select::SchSel;
 use crate::{SchFile, Sheet};
@@ -790,7 +794,10 @@ pub fn run(file: &mut SchFile, script: &str) -> Result<Vec<String>, String> {
                 );
                 log.push(format!("{name}: new sheet, page {}", pos + 1));
             }
-            o => return Err(at(format!("unknown command {o}"))),
+            o => match crate::sch_build::command(file, o, line) {
+                Some(r) => log.push(r.map_err(at)?),
+                None => return Err(at(format!("unknown command {o}"))),
+            },
         }
     }
     Ok(log)

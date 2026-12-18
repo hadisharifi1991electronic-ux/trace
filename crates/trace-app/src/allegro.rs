@@ -284,10 +284,17 @@ impl App {
                 }
                 Some("center") => {
                     let p = [len(2)?, len(3)?];
-                    self.view.center_on(p, self.view.scale);
+                    // An optional scale, pixels per mil.
+                    let s = words
+                        .get(4)
+                        .and_then(|w| w.parse::<f32>().ok())
+                        .filter(|s| *s > 0.0)
+                        .unwrap_or(self.view.scale);
+                    self.needs_fit = false;
+                    self.view.center_on(p, s);
                     Ok(format!("Centred on {:.2}, {:.2}", p[0], p[1]))
                 }
-                Some(w) => Err(format!("zoom {w}: not known (fit, in, out, center X Y)")),
+                Some(w) => Err(format!("zoom {w}: not known (fit, in, out, center X Y [PX_PER_MIL])")),
             },
             "grid" => {
                 let w = words.get(1).map(|w| w.to_ascii_lowercase());

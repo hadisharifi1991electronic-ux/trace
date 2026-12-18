@@ -1,0 +1,282 @@
+//! Dragging track segments as Altium does: a single segment slides
+//! sideways (across itself), and the tracks joined to its ends stretch
+//! along their own direction to meet it, so the route stays connected.
+//! Several selected tracks move by the drag as they are, and each track
+//! joined to them stretches its joined end along. An end that sat on a
+//! pad or via with no other track there gets a new joining track.
+
+use crate::edit::Edit;
+use crate::select::Sel;
+use crate::{Board, LayerRef, Point, Track};
+
+type V = [f64; 2];
+
+/// Changed tracks by index, and new joining tracks.
+pub type Dragged = (Vec<(usize, Track)>, Vec<Track>);
+
+fn v(p: Point) -> V {
+    [p.x.0 as f64, p.y.0 as f64]
+}
+
+fn pt(p: V) -> Point {
+    Point {
+        x: crate::Length(p[0].round() as i64),
+        y: crate::Length(p[1].round() as i64),
+    }
+}
+
+fn sub(a: V, b: V) -> V {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+fn add(a: V, b: V) -> V {
+    [a[0] + b[0], a[1] + b[1]]
+}
+
+fn cross(a: V, b: V) -> f64 {
+    a[0] * b[1] - a[1] * b[0]
+}
+
+/// Ends closer than this (nm, a tenth of a mil) are joined.
+const JOIN: f64 = 2540.0;
+
+fn near(a: V, b: V) -> bool {
+    (a[0] - b[0]).hypot(a[1] - b[1]) < JOIN
+}
+
+/// Where the line through `f` toward `e` meets the line through `q`
+/// along `dir`, if it does in front of `f` (the joined track keeps its
+/// direction and only gets longer or shorter).
+fn meet(f: V, e: V, q: V, dir: V) -> Option<V> {
+    let u = sub(e, f);
+    let c = cross(u, dir);
+    if c.abs() < 1e-9 * u[0].hypot(u[1]).max(1.0) * dir[0].hypot(dir[1]).max(1.0) {
+        return None;
+    }
+    let s = cross(sub(q, f), dir) / c;
+    (s > 0.05).then(|| add(f, [u[0] * s, u[1] * s]))
+}
+
+fn copper(t: &Track) -> bool {
+    matches!(t.layer, LayerRef::Copper(_)) && t.component.is_none() && !t.text
+}
+
+/// Whether a pad or via joins copper layer `l` at `p`.
+fn pad_or_via_at(board: &Board, l: u8, p: V) -> bool {
+    let g = &board.geometry;
+    g.pads.iter().any(|pad| {
+        matches!(pad.layer, LayerRef::AllCopper) || pad.layer == LayerRef::Copper(l)
+    } && near(v(pad.at), p))
+        || g.vias
+            .iter()
+            .any(|w| w.from_layer <= l && l <= w.to_layer && near(v(w.at), p))
+}
+
+/// The tracks after dragging the selected tracks by `d` (nm): the
+/// changed tracks by index, and new joining tracks. None when the
+/// selection is not tracks alone.
+pub fn dragged(board: &Board, sel: &Sel, d: V) -> Option<Dragged> {
+    if sel.tracks.is_empty()
+        || !sel.parts.is_empty()
+        || !sel.vias.is_empty()
+        || !sel.arcs.is_empty()
+    {
+        return None;
+    }
+    let tracks = &board.geometry.tracks;
+    if sel
+        .tracks
+        .iter()
+        .any(|&i| tracks.get(i).is_none_or(|t| !copper(t)))
+    {
+        return None;
+    }
+    let mut new: Vec<(usize, Track)> = Vec::new();
+    let mut added = Vec::new();
+    let set = |i: usize, start: bool, p: V, new: &mut Vec<(usize, Track)>| {
+        let k = match new.iter().position(|(j, _)| *j == i) {
+            Some(k) => k,
+            None => {
+                new.push((i, tracks[i].clone()));
+                new.len() - 1
+            }
+        };
+        if start {
+            new[k].1.start = pt(p);
+        } else {
+            new[k].1.end = pt(p);
+        }
+    };
+    let single = sel.tracks.len() == 1;
+    for &i in &sel.tracks {
+        let t = &tracks[i];
+        let (a, b) = (v(t.start), v(t.end));
+        let dir = sub(b, a);
+        let len = dir[0].hypot(dir[1]);
+        // One segment slides only across itself.
+        let off = if single && len > 0.0 {
+            let n = [-dir[1] / len, dir[0] / len];
+            let k = d[0] * n[0] + d[1] * n[1];
+            [n[0] * k, n[1] * k]
+        } else {
+            d
+        };
+        let LayerRef::Copper(l) = t.layer else {
+            continue;
+        };
+        for (start, e) in [(true, a), (false, b)] {
+            let mut mine = add(e, off);
+            // Tracks not dragged with an end here.
+            let joined: Vec<(usize, bool, V)> = tracks
+                .iter()
+                .enumerate()
+                .filter(|(j, o)| !sel.tracks.contains(j) && o.layer == t.layer && copper(o))
+                .filter_map(|(j, o)| {
+                    if near(v(o.start), e) {
+                        Some((j, true, v(o.end)))
+                    } else if near(v(o.end), e) {
+                        Some((j, false, v(o.start)))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if single {
+                if let Some(p) = joined.iter().find_map(|&(_, _, f)| meet(f, e, mine, dir)) {
+                    mine = p;
+                }
+            }
+            for &(j, js, f) in &joined {
+                // Each joined track keeps its direction where it can.
+                let p = if single {
+                    meet(f, e, mine, dir)
+                        .filter(|p| near(*p, mine))
+                        .unwrap_or(mine)
+                } else {
+                    mine
+                };
+                set(j, js, p, &mut new);
+            }
+            if joined.is_empty() && (off[0] != 0.0 || off[1] != 0.0) && pad_or_via_at(board, l, e) {
+                added.push(Track {
+                    start: pt(e),
+                    end: pt(mine),
+                    ..t.clone()
+                });
+            }
+            set(i, start, mine, &mut new);
+        }
+    }
+    Some((new, added))
+}
+
+/// The edits for dragging the selected tracks by `dx`, `dy` mil; None
+/// when the selection is not tracks alone (move it as a whole instead).
+pub fn edits(board: &Board, sel: &Sel, dx: f64, dy: f64) -> Option<Vec<Edit>> {
+    let nm = crate::Length::NM_PER_MIL;
+    let (new, added) = dragged(board, sel, [dx * nm, dy * nm])?;
+    let mut out = Vec::new();
+    for (i, t) in new {
+        out.push(Edit::RemoveTrack {
+            index: i,
+            track: board.geometry.tracks[i].clone(),
+        });
+        out.push(Edit::InsertTrack { index: i, track: t });
+    }
+    let n = board.geometry.tracks.len();
+    for (k, t) in added.into_iter().enumerate() {
+        out.push(Edit::InsertTrack {
+            index: n + k,
+            track: t,
+        });
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Length;
+
+    fn tr(a: [f64; 2], b: [f64; 2]) -> Track {
+        let p = |q: [f64; 2]| Point {
+            x: Length::from_mil(q[0]),
+            y: Length::from_mil(q[1]),
+        };
+        Track {
+            layer: LayerRef::Copper(0),
+            net: Some(0),
+            start: p(a),
+            end: p(b),
+            width: Length::from_mil(10.0),
+            component: None,
+            text: false,
+        }
+    }
+
+    fn mil(p: Point) -> [f64; 2] {
+        [
+            (p.x.mil() * 1000.0).round() / 1000.0,
+            (p.y.mil() * 1000.0).round() / 1000.0,
+        ]
+    }
+
+    #[test]
+    fn a_dragged_segment_keeps_its_neighbours_joined() {
+        // A 45° jog: across, down at 45°, across again.
+        let mut b = Board::default();
+        b.geometry.tracks = vec![
+            tr([0.0, 100.0], [100.0, 100.0]),
+            tr([100.0, 100.0], [200.0, 0.0]),
+            tr([200.0, 0.0], [300.0, 0.0]),
+        ];
+        let mut sel = Sel::default();
+        sel.tracks.insert(1);
+        // Dragged straight right: slides across itself by the normal part.
+        let e = edits(&b, &sel, 50.0, 0.0).unwrap();
+        for x in &e {
+            x.apply(&mut b);
+        }
+        let t = &b.geometry.tracks;
+        // Joined ends meet the moved segment, still on their lines.
+        assert_eq!(mil(t[0].end), mil(t[1].start));
+        assert_eq!(mil(t[2].start), mil(t[1].end));
+        assert_eq!(mil(t[0].end)[1], 100.0);
+        assert_eq!(mil(t[2].start)[1], 0.0);
+        // The segment still runs at 45°, its line moved 50 mil right.
+        let (s, en) = (mil(t[1].start), mil(t[1].end));
+        assert!((s[0] - en[0] + 100.0).abs() < 1e-6 && (s[1] - en[1] - 100.0).abs() < 1e-6);
+        assert_eq!(s, [150.0, 100.0]);
+        assert_eq!(b.geometry.tracks.len(), 3);
+    }
+
+    #[test]
+    fn an_end_on_a_via_gets_a_joining_track() {
+        let mut b = Board::default();
+        b.geometry.tracks = vec![tr([0.0, 0.0], [100.0, 0.0])];
+        b.geometry.vias.push(crate::Via {
+            net: Some(0),
+            from_layer: 0,
+            to_layer: 1,
+            at: Point {
+                x: Length::from_mil(0.0),
+                y: Length::from_mil(0.0),
+            },
+            diameter: Length::from_mil(20.0),
+            hole: Length::from_mil(10.0),
+            rings: Vec::new(),
+            fab: Default::default(),
+        });
+        let mut sel = Sel::default();
+        sel.tracks.insert(0);
+        let e = edits(&b, &sel, 0.0, 30.0).unwrap();
+        for x in &e {
+            x.apply(&mut b);
+        }
+        let t = &b.geometry.tracks;
+        assert_eq!(t.len(), 2);
+        assert_eq!(mil(t[0].start), [0.0, 30.0]);
+        assert_eq!(mil(t[1].start), [0.0, 0.0]);
+        assert_eq!(mil(t[1].end), [0.0, 30.0]);
+    }
+}

@@ -246,6 +246,27 @@ impl Editing {
             return;
         }
         let d = offset.unwrap_or([0.0, 0.0]);
+        // Tracks alone drag as Altium's: joined tracks stretch along.
+        if let Some(o) = offset {
+            let nm = trace_core::Length::NM_PER_MIL;
+            if let Some((moved, added)) = trace_core::track_drag::dragged(
+                &scene.board,
+                &self.sel,
+                [o[0] as f64 * nm, o[1] as f64 * nm],
+            ) {
+                let seg = |t: &Track| Geom::Seg {
+                    x1: t.start.x.mil() as f32,
+                    y1: t.start.y.mil() as f32,
+                    x2: t.end.x.mil() as f32,
+                    y2: t.end.y.mil() as f32,
+                    w: t.width.mil() as f32,
+                };
+                for t in moved.iter().map(|(_, t)| t).chain(&added) {
+                    draw(shapes, view, &seg(t), SEL.gamma_multiply(0.7));
+                }
+                return;
+            }
+        }
         let vis = view.visible();
         let pad = 40.0 / view.scale;
         for p in scene.prims.iter().filter(|p| holds(&self.sel, p)) {

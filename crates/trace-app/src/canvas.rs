@@ -252,6 +252,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 app.edit.boxing = Some([x, y]);
             } else if in_sel && !single_part {
                 app.edit.dragging = Some([x, y]);
+            } else if let Some(t) = item
+                .clone()
+                .filter(|s| s.parts.is_empty() && s.tracks.len() == 1 && s.len() == 1)
+            {
+                // A track pressed and dragged: Altium's drag of a segment.
+                app.edit.sel = t;
+                app.edit.dragging = Some([x, y]);
             } else if let Some(u) = hit
                 .and_then(|i| scene.prims[i].component)
                 .filter(|_| app.find.comps)
@@ -370,7 +377,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
             if let (Some(a), Some(b)) = (app.edit.dragging.take(), end) {
                 let (dx, dy) = ((b[0] - a[0]) as f64, (b[1] - a[1]) as f64);
-                let edits = trace_core::select::move_by(&scene.board, &app.edit.sel, dx, dy);
+                // Tracks alone: Altium's drag, joined tracks stretch along.
+                let edits = if dx.abs() < 1e-9 && dy.abs() < 1e-9 {
+                    Vec::new()
+                } else {
+                    trace_core::track_drag::edits(&scene.board, &app.edit.sel, dx, dy)
+                        .unwrap_or_else(|| {
+                            trace_core::select::move_by(&scene.board, &app.edit.sel, dx, dy)
+                        })
+                };
                 if !edits.is_empty() {
                     placed = Some((format!("Moved {}", app.edit.sel.describe()), edits));
                 }

@@ -2350,6 +2350,11 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
     );
     for (i, p) in r.ports.iter().enumerate() {
         let inf = r.info[0][i];
+        if i >= model.ports.len() {
+            // Lumped ports come after the wave ports and have no mode.
+            println!("port {p}: lumped, {:.2} ohm", inf.z0);
+            continue;
+        }
         println!(
             "port {p}: Z0 {:.2} ohm, Er,eff {:.3}, beta {:.2} rad/m",
             inf.z0, inf.eeff, inf.beta

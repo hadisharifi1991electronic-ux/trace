@@ -223,6 +223,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             let p = [x as f64, y as f64];
             let layer = crate::shapetool::layer_of(app.active);
             let tol = 6.0 / app.view.scale as f64;
+            app.shape.at_corner(&scene.board, p, tol, layer);
             if let Some(g) = app.shape.grab_at(&scene.board, p, tol, layer) {
                 app.shape.grab = Some((g, p));
             }
@@ -753,7 +754,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             pending_label = l;
                             pending = Some(e);
                         }
-                    } else {
+                    } else if !app.shape.at_corner(&scene.board, p, tol, layer) {
+                        app.shape.corner = 0;
                         app.shape.picked = trace_core::shape::pick(&scene.board, p, tol, layer);
                         app.message = app.shape.picked.map(|r| (r.describe(&scene.board), false));
                     }

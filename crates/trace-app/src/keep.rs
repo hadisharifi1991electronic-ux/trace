@@ -79,6 +79,8 @@ pub struct Keeper {
     board: Option<u64>,
     sheets: Option<u64>,
     fps: Option<u64>,
+    /// Changes to constraints and impedance settings seen so far.
+    settings: u64,
     job: Option<Receiver<Done>>,
     found: Vec<Found>,
 }
@@ -102,6 +104,7 @@ impl Default for Keeper {
             board: None,
             sheets: None,
             fps: None,
+            settings: 0,
             job: None,
         }
     }
@@ -293,7 +296,17 @@ impl App {
         }
     }
 
+    /// Puts the constraints and impedance settings in the board, so its
+    /// file has them on another computer too.
+    fn stamp(&mut self) {
+        if let Some(s) = &mut self.scene {
+            s.board.constraints = self.cm.kept();
+            s.board.impedance = self.imp.kept();
+        }
+    }
+
     fn save_board_to(&mut self, path: PathBuf) -> bool {
+        self.stamp();
         let Some(scene) = &self.scene else {
             return false;
         };
@@ -607,6 +620,13 @@ impl App {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => self.keeper.job = None,
             }
         }
+        // Constraints of a Trace board are part of its file.
+        let edits = self.cm.edits + self.imp.edits;
+        if std::mem::replace(&mut self.keeper.settings, edits) != edits && self.board_file.is_some()
+        {
+            self.dirty = true;
+            self.keeper.board = self.keeper.board.map(|_| u64::MAX);
+        }
         let edited = [
             (Doc::Board, self.dirty),
             (Doc::Sheets, self.schem.dirty),
@@ -637,6 +657,9 @@ impl App {
         let Some(dir) = self.keeper.folder() else {
             return;
         };
+        if self.dirty {
+            self.stamp();
+        }
         type Work = Box<dyn FnOnce() -> Result<u64, String> + Send>;
         let mut work: Vec<(Doc, Work)> = Vec::new();
         if let (true, Some(scene)) = (self.dirty, &self.scene) {
@@ -721,6 +744,7 @@ mod tests {
             board: None,
             sheets: None,
             fps: None,
+            settings: 0,
             job: None,
             found: Vec::new(),
         }

@@ -49,6 +49,8 @@ pub struct Cm {
     /// Per board path, kept between sessions.
     pub saved: HashMap<String, ConstraintSet>,
     board_key: String,
+    /// Changes made to the groups, for the board's unsaved mark.
+    pub edits: u64,
     results: Option<Vec<GroupResult>>,
     mm: bool,
     only_failing: bool,
@@ -69,6 +71,7 @@ impl Cm {
                 .and_then(|s| serde_json::from_str(&s).ok())
                 .unwrap_or_default(),
             board_key: String::new(),
+            edits: 0,
             results: None,
             mm: false,
             only_failing: false,
@@ -91,6 +94,10 @@ impl Cm {
     /// Loads the constraints for a newly opened board: the ones kept from
     /// last time, or else those read from the board's own rules.
     pub fn load(&mut self, key: String, board: &Board) {
+        // A Trace board brings its own.
+        if let Some(c) = &board.constraints {
+            self.saved.insert(key.clone(), c.clone());
+        }
         self.set = self
             .saved
             .get(&key)
@@ -109,7 +116,13 @@ impl Cm {
         self.board_key = key;
     }
 
+    /// What the board's file keeps: `None` when the rules' own hold.
+    pub fn kept(&self) -> Option<ConstraintSet> {
+        self.saved.get(&self.board_key).cloned()
+    }
+
     fn changed(&mut self) {
+        self.edits += 1;
         self.results = None;
         self.expanded.resize(self.set.groups.len(), false);
         self.saved.insert(self.board_key.clone(), self.set.clone());
@@ -842,5 +855,27 @@ mod tests {
         // Same layer, so the same speed: B goes to A's length.
         assert!((target - 1000.0).abs() < 0.01, "{target} {why}");
         assert!(why.contains("ps"), "{why}");
+    }
+}
+
+#[cfg(test)]
+mod keep_tests {
+    use super::*;
+
+    #[test]
+    fn a_trace_board_brings_its_constraints_to_another_computer() {
+        let mut b = Board::default();
+        let mut cm = Cm::new(None);
+        cm.load("a".into(), &b);
+        assert!(cm.kept().is_none());
+        cm.set.groups.clear();
+        cm.changed();
+        assert_eq!(cm.edits, 1);
+        b.constraints = cm.kept();
+        // Another computer: nothing in the app's own store.
+        let mut there = Cm::new(None);
+        there.load("b".into(), &b);
+        assert_eq!(there.kept(), b.constraints);
+        assert!(b.constraints.is_some());
     }
 }

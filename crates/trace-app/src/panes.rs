@@ -776,6 +776,52 @@ impl App {
         }
     }
 
+    /// The picked pour's, region's or cutout's settings and corners.
+    fn shape_fields(&mut self, ui: &mut egui::Ui) {
+        let Some(scene) = &self.scene else { return };
+        self.shape.docked = true;
+        let mut out = self.shape.fields(ui, &scene.board);
+        let ring = self.shape.picked.and_then(|r| r.ring(&scene.board));
+        if let Some(ring) = ring.filter(|r| !r.is_empty()) {
+            let n = ring.len();
+            let k = self.shape.corner.min(n - 1);
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.strong(format!("Corner {} of {n}", k + 1));
+                if ui.button("<").clicked() {
+                    self.shape.corner = (k + n - 1) % n;
+                }
+                if ui.button(">").clicked() {
+                    self.shape.corner = (k + 1) % n;
+                }
+            });
+            let mut to = ring[k];
+            egui::Grid::new("shape_corner")
+                .num_columns(2)
+                .show(ui, |ui| {
+                    for (axis, key, name) in [(0, "corner_x", "X"), (1, "corner_y", "Y")] {
+                        ui.label(RichText::new(name).weak());
+                        ui.horizontal(|ui| {
+                            if let Some(v) = self.len_field(ui, key, ring[k][axis]) {
+                                to[axis] = v;
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+            if let (true, Some(r), Some(s)) = (to != ring[k], self.shape.picked, &self.scene) {
+                let new = trace_core::shape::with_corner(&ring, k, to);
+                let edits = trace_core::shape::set_ring(&s.board, r, &new);
+                out = Some(("Moved a corner".into(), edits));
+            }
+        }
+        match out {
+            Some((why, e)) if e.is_empty() => self.message = Some((why, true)),
+            Some((label, e)) => self.apply_edits(&label, e),
+            None => {}
+        }
+    }
+
     /// A length field in the chosen units: shows `mil`, and gives the new
     /// value in mil once typed and committed with Enter or by leaving it.
     pub(crate) fn len_field(
@@ -910,6 +956,10 @@ impl App {
             });
             ui.separator();
         }
+        if self.tool == Tool::Shape && self.shape.picked.is_some() {
+            self.shape_fields(ui);
+            return;
+        }
         let Some(scene) = &self.scene else { return };
         let b = &scene.board;
         // What is selected: the box selection, else the last clicked item.
@@ -950,11 +1000,7 @@ impl App {
                 return;
             }
             caption(ui, "Board");
-            let name = scene
-                .path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
+            let name = self.board_name().unwrap_or_default();
             let (w, h) = {
                 let r = scene.bounds;
                 ((r[2] - r[0]) as f64, (r[3] - r[1]) as f64)

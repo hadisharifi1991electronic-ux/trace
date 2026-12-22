@@ -34,6 +34,10 @@ pub struct ShapeTool {
     pub rect: bool,
     /// A rectangle is being dragged out, from its first corner.
     pub pulling: bool,
+    /// Properties shows the picked shape's settings this frame.
+    pub docked: bool,
+    /// The corner whose place Properties shows.
+    pub corner: usize,
     /// Keep drawn edges to 45°.
     pub snap45: bool,
     /// Corners drawn so far.
@@ -55,6 +59,8 @@ impl Default for ShapeTool {
             kind: Kind::Pour,
             rect: false,
             pulling: false,
+            docked: false,
+            corner: 0,
             snap45: true,
             pts: Vec::new(),
             net: String::new(),
@@ -179,6 +185,22 @@ impl ShapeTool {
             .then_some(Grab::Whole)
     }
 
+    /// A press or click at `p`: the corner there is the one Properties
+    /// shows. True on a corner of the picked shape.
+    pub fn at_corner(&mut self, board: &Board, p: P, tol: f64, layer: Option<u8>) -> bool {
+        match self.grab_at(board, p, tol, layer) {
+            Some(Grab::Corner(k)) => {
+                self.corner = k;
+                true
+            }
+            Some(Grab::NewCorner(k)) => {
+                self.corner = k + 1;
+                false
+            }
+            _ => false,
+        }
+    }
+
     /// The picked shape's ring as the drag under way leaves it.
     fn dragged_ring(&self, board: &Board, to: P) -> Option<Vec<P>> {
         let (g, from) = self.grab?;
@@ -263,7 +285,9 @@ impl ShapeTool {
                 for k in 0..n {
                     let c = scr(ring[k]);
                     let rect = egui::Rect::from_center_size(c, egui::vec2(8.0, 8.0));
-                    shapes.push(Shape::rect_filled(rect, 0.0, Color32::WHITE));
+                    let on = k == self.corner.min(n - 1);
+                    let fill = if on { DRAW } else { Color32::WHITE };
+                    shapes.push(Shape::rect_filled(rect, 0.0, fill));
                     shapes.push(Shape::rect_stroke(
                         rect,
                         0.0,
@@ -338,8 +362,27 @@ impl ShapeTool {
         }
     }
 
-    /// The picked shape's settings, in a small window. Returns edits.
+    /// The picked shape's settings in a small window, unless Properties
+    /// shows them. Returns edits.
     pub fn window(&mut self, ctx: &egui::Context, board: &Board) -> Option<(String, Vec<Edit>)> {
+        if std::mem::take(&mut self.docked) || self.picked.is_none() {
+            return None;
+        }
+        let (mut out, mut open) = (None, true);
+        egui::Window::new("Shape")
+            .open(&mut open)
+            .default_width(330.0)
+            .default_pos(egui::pos2(300.0, 140.0))
+            .show(ctx, |ui| out = self.fields(ui, board));
+        if !open {
+            self.picked = None;
+        }
+        out
+    }
+
+    /// The picked shape's settings. Returns edits (none, with what is
+    /// wrong as the label).
+    pub fn fields(&mut self, ui: &mut egui::Ui, board: &Board) -> Option<(String, Vec<Edit>)> {
         let r = self.picked?;
         if !r.exists(board) {
             self.picked = None;
@@ -354,120 +397,106 @@ impl ShapeTool {
                 .unwrap_or_default();
         }
         let mut out = None;
-        let mut open = true;
-        egui::Window::new("Shape")
-            .open(&mut open)
-            .default_width(330.0)
-            .default_pos(egui::pos2(300.0, 140.0))
-            .show(ctx, |ui| {
-                ui.strong(r.describe(board));
-                if let Some(ring) = r.ring(board) {
-                    ui.label(RichText::new(format!("{} corners", ring.len())).weak());
+        ui.strong(r.describe(board));
+        if let Some(ring) = r.ring(board) {
+            ui.label(RichText::new(format!("{} corners", ring.len())).weak());
+        }
+        let kind = r.kind(board);
+        if matches!(kind, Kind::Pour | Kind::Region) {
+            ui.horizontal(|ui| {
+                ui.label("Net");
+                let resp =
+                    ui.add(egui::TextEdit::singleline(&mut self.edit_net).desired_width(150.0));
+                let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.button("Set").clicked() || enter {
+                    let name = self.edit_net.trim();
+                    let net = if name.is_empty() {
+                        Some(None)
+                    } else {
+                        trace_core::stitch::net_named(board, name).map(Some)
+                    };
+                    match (net, r) {
+                        (Some(n), ShapeRef::Pour(i)) => {
+                            out = Some((
+                                "Changed a pour's net".into(),
+                                shape::set_pour(board, i, |p| p.net = n),
+                            ))
+                        }
+                        (Some(n), ShapeRef::Area(i)) => {
+                            out = Some((
+                                "Changed a region's net".into(),
+                                shape::set_area_net(board, i, n),
+                            ))
+                        }
+                        (None, _) => {
+                            out =
+                                Some((format!("No net called \u{201c}{name}\u{201d}"), Vec::new()))
+                        }
+                        _ => {}
+                    }
                 }
-                let kind = r.kind(board);
-                if matches!(kind, Kind::Pour | Kind::Region) {
-                    ui.horizontal(|ui| {
-                        ui.label("Net");
-                        let resp = ui.add(
-                            egui::TextEdit::singleline(&mut self.edit_net).desired_width(150.0),
-                        );
-                        let enter =
-                            resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if ui.button("Set").clicked() || enter {
-                            let name = self.edit_net.trim();
-                            let net = if name.is_empty() {
-                                Some(None)
-                            } else {
-                                trace_core::stitch::net_named(board, name).map(Some)
-                            };
-                            match (net, r) {
-                                (Some(n), ShapeRef::Pour(i)) => {
-                                    out = Some((
-                                        "Changed a pour's net".into(),
-                                        shape::set_pour(board, i, |p| p.net = n),
-                                    ))
-                                }
-                                (Some(n), ShapeRef::Area(i)) => {
-                                    out = Some((
-                                        "Changed a region's net".into(),
-                                        shape::set_area_net(board, i, n),
-                                    ))
-                                }
-                                (None, _) => {
-                                    out = Some((
-                                        format!("No net called \u{201c}{name}\u{201d}"),
-                                        Vec::new(),
-                                    ))
-                                }
-                                _ => {}
-                            }
+            });
+        }
+        if let ShapeRef::Pour(i) = r {
+            if let Some(p) = board.geometry.pours.get(i) {
+                let mut np = p.clone();
+                ui.checkbox(&mut np.remove_dead, "Remove dead copper")
+                    .on_hover_text("Leave out islands that touch none of the pour's net");
+                ui.horizontal(|ui| {
+                    ui.label("Pour order");
+                    ui.add(egui::DragValue::new(&mut np.order).range(-100..=1000))
+                        .on_hover_text("Lower pours first; later ones keep clear of them");
+                });
+                ui.separator();
+                ui.strong("Connection to its net's pads and vias");
+                let mut own = np.connect.is_some();
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut own, false, "Board rules");
+                    ui.radio_value(&mut own, true, "Set here");
+                });
+                if own && np.connect.is_none() {
+                    np.connect = Some(PourConnect::USUAL);
+                }
+                if !own {
+                    np.connect = None;
+                }
+                if let Some(c) = &mut np.connect {
+                    egui::Grid::new("joins").num_columns(2).show(ui, |ui| {
+                        for (label, j) in [
+                            ("Through-hole pads", &mut c.th_pads),
+                            ("Surface pads", &mut c.smd_pads),
+                            ("Vias", &mut c.vias),
+                        ] {
+                            ui.label(label);
+                            join_ui(ui, label, j);
+                            ui.end_row();
                         }
                     });
                 }
-                if let ShapeRef::Pour(i) = r {
-                    if let Some(p) = board.geometry.pours.get(i) {
-                        let mut np = p.clone();
-                        ui.checkbox(&mut np.remove_dead, "Remove dead copper")
-                            .on_hover_text("Leave out islands that touch none of the pour's net");
-                        ui.horizontal(|ui| {
-                            ui.label("Pour order");
-                            ui.add(egui::DragValue::new(&mut np.order).range(-100..=1000))
-                                .on_hover_text("Lower pours first; later ones keep clear of them");
-                        });
-                        ui.separator();
-                        ui.strong("Connection to its net's pads and vias");
-                        let mut own = np.connect.is_some();
-                        ui.horizontal(|ui| {
-                            ui.radio_value(&mut own, false, "Board rules");
-                            ui.radio_value(&mut own, true, "Set here");
-                        });
-                        if own && np.connect.is_none() {
-                            np.connect = Some(PourConnect::USUAL);
-                        }
-                        if !own {
-                            np.connect = None;
-                        }
-                        if let Some(c) = &mut np.connect {
-                            egui::Grid::new("joins").num_columns(2).show(ui, |ui| {
-                                for (label, j) in [
-                                    ("Through-hole pads", &mut c.th_pads),
-                                    ("Surface pads", &mut c.smd_pads),
-                                    ("Vias", &mut c.vias),
-                                ] {
-                                    ui.label(label);
-                                    join_ui(ui, label, j);
-                                    ui.end_row();
-                                }
-                            });
-                        }
-                        if format!("{np:?}") != format!("{p:?}") {
-                            let label = if np.connect != p.connect {
-                                "Changed a pour's connection style"
-                            } else {
-                                "Changed a pour"
-                            };
-                            out = Some((label.into(), shape::set_pour(board, i, |q| *q = np)));
-                        }
-                    }
+                if format!("{np:?}") != format!("{p:?}") {
+                    let label = if np.connect != p.connect {
+                        "Changed a pour's connection style"
+                    } else {
+                        "Changed a pour"
+                    };
+                    out = Some((label.into(), shape::set_pour(board, i, |q| *q = np)));
                 }
-                ui.separator();
-                ui.horizontal(|ui| {
-                    if r != ShapeRef::Outline && ui.button("Delete").clicked() {
-                        out = Some((
-                            format!("Deleted a {}", kind.label().to_lowercase()),
-                            shape::delete(board, r),
-                        ));
-                    }
-                    if let ShapeRef::Pour(i) = r {
-                        if ui.button("Pour again").clicked() {
-                            out = Some(("Poured again".into(), shape::pour_again(board, i)));
-                        }
-                    }
-                });
-            });
-        if !open {
-            self.picked = None;
+            }
         }
+        ui.separator();
+        ui.horizontal(|ui| {
+            if r != ShapeRef::Outline && ui.button("Delete").clicked() {
+                out = Some((
+                    format!("Deleted a {}", kind.label().to_lowercase()),
+                    shape::delete(board, r),
+                ));
+            }
+            if let ShapeRef::Pour(i) = r {
+                if ui.button("Pour again").clicked() {
+                    out = Some(("Poured again".into(), shape::pour_again(board, i)));
+                }
+            }
+        });
         out
     }
 }

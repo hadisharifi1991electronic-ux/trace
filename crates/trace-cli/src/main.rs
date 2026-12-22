@@ -7595,7 +7595,7 @@ fn openems_compare(
 
 fn check(file: &str) -> Res {
     let b = board(file)?;
-    let set = b.imported_constraints();
+    let set = (b.constraints.clone()).unwrap_or_else(|| b.imported_constraints());
     if set.groups.is_empty() {
         println!("No length, matched-length or skew rules found.");
         return Ok(());

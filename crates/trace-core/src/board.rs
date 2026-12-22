@@ -57,6 +57,13 @@ pub struct Board {
     /// The board's Output Job (the default one when none is saved).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_job: Option<crate::outjob::OutputJob>,
+    /// The Constraint Manager's groups, once changed from those the design
+    /// rules give.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub constraints: Option<crate::constraints::ConstraintSet>,
+    /// The impedance window's stack-up and targets, as the app keeps them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impedance: Option<serde_json::Value>,
 }
 
 /// Board colours for the 3D view, as the design tool had them.

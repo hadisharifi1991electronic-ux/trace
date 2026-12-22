@@ -160,6 +160,8 @@ pub struct Imp {
     show_field: bool,
     saved: HashMap<String, Saved>,
     key: String,
+    /// Changes made to the settings, for the board's unsaved mark.
+    pub edits: u64,
     board_stackup: Stackup,
     stackup: Stackup,
     stack_msg: Option<String>,
@@ -195,6 +197,7 @@ impl Imp {
                 .and_then(|s| serde_json::from_str(&s).ok())
                 .unwrap_or_default(),
             key: String::new(),
+            edits: 0,
             board_stackup: Stackup::default(),
             stackup: Stackup::default(),
             stack_msg: None,
@@ -226,6 +229,11 @@ impl Imp {
 
     pub fn load(&mut self, key: String, board: &Board) {
         self.board_stackup = board.stackup.clone();
+        // A Trace board brings its own.
+        let own = (board.impedance.as_ref()).and_then(|v| Saved::deserialize(v).ok());
+        if let Some(s) = own {
+            self.saved.insert(key.clone(), s);
+        }
         match self.saved.get(&key) {
             Some(s) => {
                 self.stackup = s.stackup.clone();
@@ -267,11 +275,17 @@ impl Imp {
         self.key = key;
     }
 
+    /// What the board's file keeps.
+    pub fn kept(&self) -> Option<serde_json::Value> {
+        serde_json::to_value(self.saved.get(&self.key)?).ok()
+    }
+
     fn changed(&mut self, keep: bool) {
         self.geo = layer_geometry(&self.stackup);
         self.rows = None;
         self.gen += 1;
         if keep {
+            self.edits += 1;
             self.saved.insert(
                 self.key.clone(),
                 Saved {

@@ -5,10 +5,15 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Pours stop at board cutouts, with the board edge clearance rule round
+  them. Copper used to run across the hole.
+- A picked pour, region, keepout or cutout shows its settings in Properties,
+  with each corner's exact place, in place of a window over the board.
 - Save the board with Ctrl+S (also File > Save board and the toolbar). It
   saves to its Trace board file and asks where the first time; the Altium or
   Allegro file it came from is never written over. Constraints and stack-up
-  settings now follow a board saved under a new name.
+  settings now go into the board's file, so they follow it to a new name
+  or another computer. They used to stay in the app's data on one PC.
 - Unsaved work is not lost: closing Trace, or opening a file in the place of
   an edited one, asks about the board, schematic, symbol library and
   footprint library, and can save them all. Opening another board used to

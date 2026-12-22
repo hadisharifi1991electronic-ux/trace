@@ -794,14 +794,24 @@ fn pour_among(board: &Board, areas: &[Polygon], index: usize) -> Vec<Polygon> {
             }
         }
     }
-    // Keep back from the board edge.
+    // Keep back from the board edge, and from its cutouts: no copper over a
+    // hole in the board, whatever the rule.
     let edge = outline_clearance(board, def.net);
+    let holes = (g.slots.iter()).map(|s| s.iter().map(|&q| mil(q)).collect::<Vec<P>>());
+    let holes: Vec<Vec<P>> = holes
+        .filter(|r| r.len() >= 3 && overlaps(bbox(r), reach))
+        .collect();
     if edge > 0.0 {
         let ring: Vec<P> = g.outline.iter().map(|&q| mil(q)).collect();
-        let n = ring.len();
-        for i in 0..n {
-            add(capsule(ring[i], ring[(i + 1) % n], edge), &mut cuts);
+        for ring in std::iter::once(&ring).chain(&holes) {
+            let n = ring.len();
+            for i in 0..n {
+                add(capsule(ring[i], ring[(i + 1) % n], edge), &mut cuts);
+            }
         }
+    }
+    for h in holes {
+        add(h, &mut cuts);
     }
 
     // Only on the board: a pour drawn past its edge stops there.
@@ -1200,6 +1210,34 @@ mod tests {
         let e = repour_after(&b, std::slice::from_ref(&del)).unwrap();
         e.apply(&mut b);
         assert!((copper(&b.geometry.polygons) - 1_000_000.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn a_board_cutout_has_no_copper_over_it() {
+        let mut b = board();
+        let ring = vec![
+            p(400.0, 400.0),
+            p(400.0, 600.0),
+            p(600.0, 600.0),
+            p(600.0, 400.0),
+        ];
+        b.geometry.slots.push(ring);
+        assert!((copper(&pour(&b, 0)) - 960_000.0).abs() < 1.0);
+        // The edge clearance rule holds round it too.
+        b.rules.push(crate::Rule {
+            kind: "BoardOutlineClearance".into(),
+            name: "Edge".into(),
+            enabled: true,
+            priority: 1,
+            scope: Vec::new(),
+            params: [("GAP".to_string(), "10mil".to_string())].into(),
+        });
+        b.geometry.outline.clear();
+        let left = copper(&pour(&b, 0));
+        assert!(
+            (left - (1_000_000.0 - 220.0 * 220.0)).abs() < 100.0,
+            "{left}"
+        );
     }
 
     #[test]

@@ -622,7 +622,8 @@ export writes over), the question before edits are lost (`Leave`,
 `hold_open` at the top of `App::open`) and copies of unsaved work in
 `<storage>/recovery/<session>/` (a locked `lock` file means the session
 lives; `TRACE_KEEP_SECS` sets the interval for tests). `take_scene` puts a
-new board in; use it, not `self.scene = Some(..)`. Write design files with
+new board in (`stamp` puts the constraints and impedance settings in
+`Board.constraints/impedance` before a save); use it, not `self.scene = Some(..)`. Write design files with
 `trace_core::file::write_whole`.
 
 Thick lines and harnesses (2026-12-22): `sch_line.rs` reshapes buses and

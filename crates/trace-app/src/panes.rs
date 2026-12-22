@@ -844,6 +844,10 @@ impl App {
             self.schem.tag_form(ui, "pane");
             return;
         }
+        if self.mode_sch && !self.studio.home && self.schem.symbol_selected().is_some() {
+            self.schem.symbol_form(ui, "pane");
+            return;
+        }
         if self.mode_sch || self.mode_fp || self.studio.home {
             let what = if self.studio.home {
                 "the Home page"

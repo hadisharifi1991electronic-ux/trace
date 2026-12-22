@@ -231,7 +231,7 @@ pub fn bus_members(name: &str) -> Option<Vec<String>> {
     )
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SheetLink {
     pub min: Pt,
     pub max: Pt,

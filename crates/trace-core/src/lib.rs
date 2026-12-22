@@ -82,6 +82,7 @@ pub mod sch_graphic;
 pub mod sch_redraw;
 pub mod sch_script;
 pub mod sch_select;
+pub mod sch_sheet;
 pub mod sch_style;
 pub mod sch_tag;
 pub mod sch_tidy;

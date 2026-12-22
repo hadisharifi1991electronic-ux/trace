@@ -5,6 +5,11 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Schematic: sheet symbols are whole objects. A click picks one, and it moves, turns, mirrors, aligns, copies and deletes with its texts and entries, its wires following. Before, dragging one moved only its box: the real symbol, its entries and wiring stayed behind. Its form sets name, sheet, size and entries (name, side, place), marks entries whose sheet has no such port, and adds the missing ones from the sheet's ports.
+- Schematic: Sheet Symbol tool (Port button's menu, or the Navigator): two corners place one for the first sheet nothing places yet, with an entry per port. "Make it" adds a sheet that does not exist yet, with a port per entry.
+- Schematic: dragging parts, ports or symbols leaves one corner in a wire that follows, not one for every step of the drag.
+- Save as Altium: a sheet symbol moved or renamed keeps its unique id, and its entries their I/O types.
+
 - 3D EM: frequency sweeps read resonances correctly. The curve between the solved points came from a formula that knew nothing of resonances: from 20 exact points of a patch antenna it read a -27.5 dB dip as -23 dB and rippled 0.01-0.02 across the band. It now fits the resonances themselves (AAA rational fit), and needs about half the solved points (a 2.45 GHz patch over 2-3 GHz: 10 instead of 20). `trace fem ... interp=0` solves every point.
 - openEMS export: a finer grid at copper edges by default. The old one read that patch as -31 dB at 2.455 GHz; the new one -20 dB, near openEMS's own converged -19.4 dB at 2.480 GHz (about 3x the cells).
 

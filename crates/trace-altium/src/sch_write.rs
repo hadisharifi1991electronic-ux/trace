@@ -50,6 +50,14 @@ impl Rec {
             .find(|(a, _)| *a == k)
             .map(|(_, v)| v.as_str())
     }
+    /// Takes over the fields `keys` that `from` has.
+    fn copy(&mut self, from: &Props, keys: &[&str]) {
+        for k in keys {
+            if let Some(v) = from.get(k) {
+                self.set(k, v);
+            }
+        }
+    }
     pub(super) fn flag(&mut self, k: &str, on: bool) -> &mut Self {
         if on {
             self.set(k, "T");
@@ -579,6 +587,33 @@ struct Original {
 }
 
 impl Original {
+    /// The record of the sheet symbol `l` was: by its file, and with
+    /// `exact` its name too, else its place. Not one `taken` already.
+    fn sheet_symbol(
+        &self,
+        l: &trace_core::SheetLink,
+        exact: bool,
+        taken: &[Option<usize>],
+    ) -> Option<usize> {
+        let text = |k: usize, kind: i64| {
+            (self.children.get(&k).into_iter().flatten())
+                .find(|&&c| self.recs[c].int("RECORD") == Some(kind))
+                .map(|&c| self.recs[c].str("TEXT").trim().to_string())
+                .unwrap_or_default()
+        };
+        (0..self.recs.len()).find(|&k| {
+            let same_place = || close(at(&self.recs[k]), [l.min[0], l.max[1]]);
+            self.recs[k].int("RECORD") == Some(SHEET_SYMBOL)
+                && !taken.contains(&Some(k))
+                && if exact {
+                    text(k, SHEET_FILE_NAME) == l.file.trim()
+                        && text(k, SHEET_NAME) == l.name.trim()
+                } else {
+                    same_place()
+                }
+        })
+    }
+
     fn read(path: &Path) -> Result<Original> {
         let mut c = Container::open(path)?;
         let data = c
@@ -866,7 +901,10 @@ impl Kept {
         }
         for gl in &g.links {
             if !pick(&self.links, &mut l, &d.links, |x| {
-                x.file == gl.file && close(x.min, gl.min) && close(x.max, gl.max)
+                x.file == gl.file
+                    && x.name == gl.name
+                    && close(x.min, gl.min)
+                    && close(x.max, gl.max)
             }) {
                 return false;
             }
@@ -1540,6 +1578,16 @@ pub fn write_schdoc(sheet: &Sheet, original: Option<&Path>) -> Result<Vec<u8>> {
 
     // ---- net tags ---------------------------------------------------------
     let mut sheet_boxes: Vec<(usize, Pt, Pt)> = Vec::new();
+    // The records changed symbols had, for what a drawing does not hold.
+    let mut was: Vec<Option<usize>> = vec![None; d.links.len()];
+    for exact in [true, false] {
+        for (li, l) in d.links.iter().enumerate() {
+            if !kept.links[li] && was[li].is_none() {
+                was[li] = orig.as_ref().and_then(|o| o.sheet_symbol(l, exact, &was));
+            }
+        }
+    }
+    let mut was_of: HashMap<usize, usize> = HashMap::new();
     for (li, link) in d.links.iter().enumerate() {
         if kept.links[li] {
             continue;
@@ -1551,6 +1599,10 @@ pub fn write_schdoc(sheet: &Sheet, original: Option<&Path>) -> Result<Vec<u8>> {
             .len("YSIZE", link.max[1] - link.min[1])
             .set("ISSOLID", "T")
             .set("UNIQUEID", unique_id(5000 + body.len() as u64));
+        if let (Some(o), Some(k)) = (&orig, was[li]) {
+            r.copy(&o.recs[k], &["UNIQUEID", "SYMBOLTYPE"]);
+            was_of.insert(body.len(), k);
+        }
         let props = r.props();
         let (mn, mx) = (link.min, link.max);
         let g = draw(None, |b, k| {
@@ -1581,9 +1633,8 @@ pub fn write_schdoc(sheet: &Sheet, original: Option<&Path>) -> Result<Vec<u8>> {
             .owner(si)
             .set("OWNERPARTID", "-1")
             .set("TEXT", link.file.clone());
-        let ft = (0..d.texts.len()).find(|&i| {
-            !pool.text_used[i] && d.texts[i].part.is_none() && d.texts[i].text == link.file
-        });
+        let own = d.symbol_texts(li);
+        let ft = own[1].filter(|&i| !pool.text_used[i]);
         match ft {
             Some(i) => {
                 text_fields(&mut fname, &d.texts[i], &mut fonts);
@@ -1595,14 +1646,18 @@ pub fn write_schdoc(sheet: &Sheet, original: Option<&Path>) -> Result<Vec<u8>> {
                     .set("ISHIDDEN", "T");
             }
         }
-        let nt = (0..d.texts.len()).find(|&i| {
-            let t = &d.texts[i];
-            !pool.text_used[i]
-                && t.part.is_none()
-                && t.at[0] >= link.min[0] - 1.0
-                && t.at[0] <= link.max[0]
-                && t.at[1] >= link.max[1]
-                && t.at[1] <= link.max[1] + 200.0
+        let nt = own[0].filter(|&i| !pool.text_used[i]).or_else(|| {
+            // A sheet saved before symbols held their names.
+            (0..d.texts.len()).find(|&i| {
+                let t = &d.texts[i];
+                link.name.is_empty()
+                    && !pool.text_used[i]
+                    && t.part.is_none()
+                    && t.at[0] >= link.min[0] - 1.0
+                    && t.at[0] <= link.max[0]
+                    && t.at[1] >= link.max[1]
+                    && t.at[1] <= link.max[1] + 200.0
+            })
         });
         let mut sname = Rec::new(SHEET_NAME);
         sname.owner(si).set("OWNERPARTID", "-1");
@@ -1618,8 +1673,13 @@ pub fn write_schdoc(sheet: &Sheet, original: Option<&Path>) -> Result<Vec<u8>> {
                     .rsplit_once('.')
                     .map(|s| s.0)
                     .unwrap_or(&link.file);
+                let name = if link.name.is_empty() {
+                    stem
+                } else {
+                    &link.name
+                };
                 sname
-                    .set("TEXT", stem.to_string())
+                    .set("TEXT", name.to_string())
                     .at([link.min[0], link.max[1] + 50.0])
                     .set("ISHIDDEN", "T");
             }
@@ -1742,6 +1802,16 @@ pub fn write_schdoc(sheet: &Sheet, original: Option<&Path>) -> Result<Vec<u8>> {
                     .set("ARROWKIND", "Block & Triangle");
                 if frac != 0 {
                     r.set("DISTANCEFROMTOP_FRAC1", frac.to_string());
+                }
+                if let (Some(o), Some(&k)) = (&orig, was_of.get(&si)) {
+                    let old = (o.children.get(&k).into_iter().flatten()).find(|&&c| {
+                        o.recs[c].int("RECORD") == Some(SHEET_ENTRY)
+                            && o.recs[c].str("NAME") == tag.text
+                    });
+                    if let Some(&c) = old {
+                        let keys = ["IOTYPE", "STYLE", "ARROWKIND", "HARNESSTYPE", "UNIQUEID"];
+                        r.copy(&o.recs[c], &keys);
+                    }
                 }
                 // Draw it as the reader would, to find its glyph and text.
                 for id in candidate_fonts(&pool, &tag.text, &mut fonts) {
@@ -2517,6 +2587,79 @@ mod tests {
 
     /// A placed port and power ports are renamed and drawn another way,
     /// stay joined to their wire, and save as Altium records.
+    /// A placed sheet symbol comes back whole; moved and renamed, it keeps
+    /// the ids and I/O types its first file gave it.
+    #[test]
+    fn sheet_symbols_are_edited_and_saved() {
+        use trace_core::sch_sheet::SheetSymbol;
+        let mut sheet = Sheet::default();
+        sheet.drawing.size = [11500.0, 7600.0];
+        let mut s = SheetSymbol {
+            min: [2000.0, 3000.0],
+            max: [3000.0, 4000.0],
+            name: "CH1".into(),
+            file: "Amp.SchDoc".into(),
+            entries: Vec::new(),
+        };
+        s.add_entry("CLK", 0);
+        s.add_entry("OUT", 1);
+        s.add_entry("EN", 2);
+        sheet.drawing.add_sheet_symbol(&s);
+        let dir = std::env::temp_dir().join(format!("trace-sheetsym-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = dir.join("a.SchDoc");
+        // Ids and types as Altium would have written them.
+        let bytes = write_schdoc(&sheet, None).unwrap();
+        std::fs::write(&first, bytes).unwrap();
+        let names = |s: &SheetSymbol| {
+            let mut v: Vec<_> = (s.entries.iter())
+                .map(|e| (e.name.clone(), e.side, e.dist))
+                .collect();
+            v.sort_by(|a, b| a.0.cmp(&b.0));
+            v
+        };
+        let mut back = read_schdoc(&first).unwrap();
+        let got = back.drawing.sheet_symbol(0).unwrap();
+        assert_eq!((&got.name, &got.file), (&s.name, &s.file));
+        assert_eq!((got.min, got.max), (s.min, s.max));
+        assert_eq!(names(&got), names(&s));
+        assert_eq!(back.drawing.shapes.len(), sheet.drawing.shapes.len());
+        assert!(back.drawing.select_all().shapes.is_empty());
+        let id = |p: &Path| {
+            let o = Original::read(p).unwrap();
+            let r = o
+                .recs
+                .iter()
+                .find(|r| r.int("RECORD") == Some(SHEET_SYMBOL));
+            r.unwrap().str("UNIQUEID")
+        };
+        // Moved, renamed and an entry more.
+        let mut n = got.moved(trace_core::sch_edit::Xf::Shift([500.0, -300.0]));
+        n.add_entry("RST", 0);
+        back.drawing.set_sheet_symbol(0, &n);
+        let second = dir.join("b.SchDoc");
+        std::fs::write(&second, write_schdoc(&back, Some(&first)).unwrap()).unwrap();
+        assert_eq!(id(&first), id(&second));
+        let mut again = read_schdoc(&second).unwrap();
+        let got = again.drawing.sheet_symbol(0).unwrap();
+        assert_eq!(names(&got), names(&n));
+        assert_eq!(again.drawing.links.len(), 1);
+        assert_eq!(again.drawing.texts.len(), back.drawing.texts.len());
+        let mut n = got.clone();
+        n.name = "FRONT".into();
+        again.drawing.set_sheet_symbol(0, &n);
+        let third = dir.join("c.SchDoc");
+        std::fs::write(&third, write_schdoc(&again, Some(&second)).unwrap()).unwrap();
+        assert_eq!(id(&first), id(&third));
+        let got = read_schdoc(&third)
+            .unwrap()
+            .drawing
+            .sheet_symbol(0)
+            .unwrap();
+        assert_eq!(got.name, "FRONT");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn ports_are_restyled_and_saved() {
         let mut sheet = Sheet::default();

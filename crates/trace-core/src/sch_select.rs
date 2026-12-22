@@ -61,6 +61,8 @@ pub struct SchSel {
     pub bus_entries: Vec<usize>,
     pub harnesses: Vec<usize>,
     pub signal_harnesses: Vec<usize>,
+    /// Sheet symbols (`Drawing::links`), each with its texts and entries.
+    pub links: Vec<usize>,
     /// Drawn lines, boxes and arcs that belong to nothing (sheet frames,
     /// notes' boxes): `Drawing::is_graphic`.
     pub shapes: Vec<usize>,
@@ -83,6 +85,7 @@ impl SchSel {
             + self.bus_entries.len()
             + self.harnesses.len()
             + self.signal_harnesses.len()
+            + self.links.len()
             + self.shapes.len()
             + self.texts.len()
     }
@@ -129,6 +132,7 @@ impl SchSel {
         flip(&mut self.bus_entries, &other.bus_entries);
         flip(&mut self.harnesses, &other.harnesses);
         flip(&mut self.signal_harnesses, &other.signal_harnesses);
+        flip(&mut self.links, &other.links);
         flip(&mut self.shapes, &other.shapes);
         flip(&mut self.texts, &other.texts);
     }
@@ -151,6 +155,7 @@ impl SchSel {
         join(&mut self.bus_entries, &other.bus_entries);
         join(&mut self.harnesses, &other.harnesses);
         join(&mut self.signal_harnesses, &other.signal_harnesses);
+        join(&mut self.links, &other.links);
         join(&mut self.shapes, &other.shapes);
         join(&mut self.texts, &other.texts);
     }
@@ -168,6 +173,7 @@ impl SchSel {
                 .iter()
                 .all(|i| self.bus_entries.contains(i))
             && other.harnesses.iter().all(|i| self.harnesses.contains(i))
+            && other.links.iter().all(|i| self.links.contains(i))
             && other
                 .signal_harnesses
                 .iter()
@@ -186,6 +192,7 @@ impl SchSel {
         self.buses.retain(|&i| i < d.buses.len());
         self.bus_entries.retain(|&i| i < d.bus_entries.len());
         self.harnesses.retain(|&i| i < d.harnesses.len());
+        self.links.retain(|&i| i < d.links.len());
         self.signal_harnesses
             .retain(|&i| i < d.signal_harnesses.len());
         self.shapes.retain(|&i| i < d.shapes.len());
@@ -307,19 +314,23 @@ pub fn text_box(t: &SchText) -> (Pt, Pt) {
 
 impl Drawing {
     /// Whether shape `i` is a drawn graphic of its own: not a part's,
-    /// wire's or port's, nor a junction dot or No ERC cross.
+    /// wire's or port's, nor a junction dot, No ERC cross or part of a
+    /// sheet symbol.
     pub fn is_graphic(&self, i: usize) -> bool {
         self.shapes.get(i).is_some_and(|s| {
             free(s)
                 && !self.junctions.iter().any(|&j| is_dot(s, j))
                 && !self.no_erc.iter().any(|&m| is_cross(s, m))
+                && !self.is_symbol_shape(s)
         })
     }
 
-    /// Whether text `i` is free: no part's and no label's name.
+    /// Whether text `i` is free: no part's, no label's name and no sheet
+    /// symbol's name or file.
     pub fn is_free_text(&self, i: usize) -> bool {
         self.texts.get(i).is_some_and(|t| t.part.is_none())
             && !self.tags.iter().any(|t| t.graphic == Some(i as u32))
+            && !self.is_symbol_text(i)
     }
 
     /// What lies in the box a-b: wholly inside, or (`touching`) anything
@@ -385,15 +396,18 @@ impl Drawing {
         sel.signal_harnesses = (0..self.signal_harnesses.len())
             .filter(|&i| line_hit(&self.signal_harnesses[i]))
             .collect();
+        let box_hit = |min: &Pt, max: &Pt| {
+            if touching {
+                min[0] <= hi[0] && max[0] >= lo[0] && min[1] <= hi[1] && max[1] >= lo[1]
+            } else {
+                inside(min) && inside(max)
+            }
+        };
         sel.harnesses = (0..self.harnesses.len())
-            .filter(|&i| {
-                let h = &self.harnesses[i];
-                if touching {
-                    h.min[0] <= hi[0] && h.max[0] >= lo[0] && h.min[1] <= hi[1] && h.max[1] >= lo[1]
-                } else {
-                    inside(&h.min) && inside(&h.max)
-                }
-            })
+            .filter(|&i| box_hit(&self.harnesses[i].min, &self.harnesses[i].max))
+            .collect();
+        sel.links = (0..self.links.len())
+            .filter(|&i| box_hit(&self.links[i].min, &self.links[i].max))
             .collect();
         sel.shapes = (0..self.shapes.len())
             .filter(|&i| self.is_graphic(i))
@@ -436,6 +450,7 @@ impl Drawing {
             bus_entries: (0..self.bus_entries.len()).collect(),
             harnesses: (0..self.harnesses.len()).collect(),
             signal_harnesses: (0..self.signal_harnesses.len()).collect(),
+            links: (0..self.links.len()).collect(),
             shapes: (0..self.shapes.len())
                 .filter(|&i| self.is_graphic(i))
                 .collect(),
@@ -495,6 +510,10 @@ impl Drawing {
                 pts.push(h.min);
                 pts.push(h.max);
             }
+        }
+        for l in sel.links.iter().filter_map(|&l| self.links.get(l)) {
+            pts.push(l.min);
+            pts.push(l.max);
         }
         for &i in &sel.shapes {
             pts.extend(
@@ -702,7 +721,20 @@ impl Drawing {
             moves.push((c.bundle_at(), n.bundle_at()));
             self.harnesses[h] = n;
         }
+        // Sheet symbols too, with their texts and entries.
+        let from = moves.len();
+        for &l in &sel.links {
+            if let Some(s) = self.sheet_symbol(l) {
+                moves.extend(self.put_sheet_symbol(l, &s.moved(xf)));
+            }
+        }
         if drag {
+            // Buses follow sheet entries (nothing else drags them).
+            for (i, line) in self.buses.iter_mut().enumerate() {
+                if !sel.buses.contains(&i) {
+                    crate::sch_edit::drag_line_ends(line, &moves[from..]);
+                }
+            }
             self.drag_ends(&moves, &sel.wires);
             for (i, line) in self.signal_harnesses.iter_mut().enumerate() {
                 if !sel.signal_harnesses.contains(&i) {
@@ -833,6 +865,15 @@ impl Drawing {
         for &h in &sel.harnesses {
             let one = SchSel {
                 harnesses: vec![h],
+                ..Default::default()
+            };
+            if let Some((lo, hi)) = self.sel_bounds(&one) {
+                items.push((one, lo, hi));
+            }
+        }
+        for &l in &sel.links {
+            let one = SchSel {
+                links: vec![l],
                 ..Default::default()
             };
             if let Some((lo, hi)) = self.sel_bounds(&one) {
@@ -1038,6 +1079,12 @@ impl Drawing {
                 self.signal_harnesses.remove(b);
             }
         }
+        for l in down(&sel.links) {
+            for t in self.symbol_entries(l) {
+                near.extend(self.tags[t].at.iter().copied());
+            }
+            self.delete_sheet_symbol(l);
+        }
         for p in down(&sel.parts) {
             near.extend(
                 self.pins
@@ -1056,6 +1103,16 @@ impl Sheet {
     /// A sheet holding only the selection, to paste elsewhere.
     pub fn clip(&self, sel: &SchSel) -> Sheet {
         let d = &self.drawing;
+        // A sheet symbol takes its entries, texts and drawing along.
+        let mut sel = sel.clone();
+        let mut art: Vec<usize> = Vec::new();
+        let mut words: Vec<usize> = Vec::new();
+        for &l in &sel.links {
+            sel.tags.extend(d.symbol_entries(l));
+            art.extend(d.symbol_shapes(l));
+            words.extend(d.symbol_texts(l).into_iter().flatten());
+        }
+        let sel = &sel;
         let mut out = Sheet {
             name: self.name.clone(),
             ..Default::default()
@@ -1102,6 +1159,7 @@ impl Sheet {
                 (Some(p), _, _) => parts.get(&p).map(|&n| (Some(n), None, None)),
                 (_, Some(w), _) => wires.get(&w).map(|&n| (None, Some(n), None)),
                 (_, _, Some(t)) => tags.get(&t).map(|&n| (None, None, Some(n))),
+                _ if art.contains(&si) => Some((None, None, None)),
                 _ if sel.shapes.contains(&si) && d.is_graphic(si) => Some((None, None, None)),
                 _ => (dots.iter().any(|&j| is_dot(s, j))
                     || crosses.iter().any(|&m| is_cross(s, m)))
@@ -1128,7 +1186,7 @@ impl Sheet {
                     Some(&n) => Some(n),
                     None => continue,
                 },
-                None if tag_texts.contains(&(i as u32)) => None,
+                None if tag_texts.contains(&(i as u32)) || words.contains(&i) => None,
                 None if sel.texts.contains(&i) && d.is_free_text(i) => None,
                 None => continue,
             };
@@ -1172,6 +1230,9 @@ impl Sheet {
             .signal_harnesses
             .iter()
             .filter_map(|&i| d.signal_harnesses.get(i).cloned())
+            .collect();
+        o.links = (sel.links.iter())
+            .filter_map(|&i| d.links.get(i).cloned())
             .collect();
         o.connect();
         out
@@ -1264,6 +1325,22 @@ impl Sheet {
             max: xf.apply(h.max),
             ..h.clone()
         }));
+        let l0 = dr.links.len();
+        for l in &c.links {
+            let name = dr.free_symbol_name(&l.name);
+            dr.links.push(SheetLink {
+                min: xf.apply(l.min),
+                max: xf.apply(l.max),
+                ..l.clone()
+            });
+            let at = dr.links.len() - 1;
+            if name != l.name.trim() {
+                if let Some(mut s) = dr.sheet_symbol(at) {
+                    s.name = name;
+                    dr.put_sheet_symbol(at, &s);
+                }
+            }
+        }
         // New designators, drawn texts too.
         for k in 0..c.parts.len() {
             let i = p0 as usize + k;
@@ -1275,7 +1352,10 @@ impl Sheet {
         let sel = SchSel {
             parts: (p0 as usize..dr.parts.len()).collect(),
             wires: (w0 as usize..dr.wires.len()).collect(),
-            tags: (t0 as usize..dr.tags.len()).collect(),
+            tags: (t0 as usize..dr.tags.len())
+                .filter(|&t| dr.tags[t].kind != TagKind::SheetEntry)
+                .collect(),
+            links: (l0..dr.links.len()).collect(),
             junctions: (j0..dr.junctions.len()).collect(),
             no_erc: (m0..dr.no_erc.len()).collect(),
             buses: (b0..dr.buses.len()).collect(),

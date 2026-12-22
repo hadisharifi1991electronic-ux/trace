@@ -1528,23 +1528,14 @@ fn sheet_entry(b: &mut Builder, k: usize, p: &Props, min: Pt, max: Pt) {
     let dist = p.int("DISTANCEFROMTOP").unwrap_or(0) as f64 * 100.0
         + p.int("DISTANCEFROMTOP_FRAC1").unwrap_or(0) as f64 / 10000.0;
     let side = p.int("SIDE").unwrap_or(0);
-    // Edge point and the inward direction.
-    let (edge, inward) = match side {
-        1 => ([max[0], max[1] - dist], [-1.0, 0.0]),
-        2 => ([min[0] + dist, max[1]], [0.0, -1.0]),
-        3 => ([min[0] + dist, min[1]], [0.0, 1.0]),
-        _ => ([min[0], max[1] - dist], [1.0, 0.0]),
+    let edge = match side {
+        1 => [max[0], max[1] - dist],
+        2 => [min[0] + dist, max[1]],
+        3 => [min[0] + dist, min[1]],
+        _ => [min[0], max[1] - dist],
     };
+    let (pts, text_at, rot, just) = trace_core::sch_sheet::entry_art(side.clamp(0, 3) as u8, edge);
     let name = p.str("NAME");
-    let n = [-inward[1], inward[0]];
-    let (l, h) = (100.0, 40.0);
-    let pts = vec![
-        add(edge, n, h),
-        add(add(edge, inward, l - h), n, h),
-        add(edge, inward, l),
-        add(add(edge, inward, l - h), n, -h),
-        add(edge, n, -h),
-    ];
     b.d.shapes.push(SchShape {
         geom: SchGeom::Poly(pts),
         width: 0.0,
@@ -1562,17 +1553,11 @@ fn sheet_entry(b: &mut Builder, k: usize, p: &Props, min: Pt, max: Pt) {
         graphic: None,
         params: Vec::new(),
     });
-    let (rot, just) = match side {
-        1 => (0, 5),
-        2 => (1, 5),
-        3 => (1, 3),
-        _ => (0, 3),
-    };
     let font = p.int("TEXTFONTID").unwrap_or(1);
     let tc = color(p, "TEXTCOLOR", 0x80);
     let tag = b.d.tags.len() - 1;
     b.tag_text(tag, |b| {
-        b.text(k, add(edge, inward, l + 30.0), name, font, tc, rot, just)
+        b.text(k, text_at, name, font, tc, rot.into(), just)
     });
 }
 

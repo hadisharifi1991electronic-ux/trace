@@ -20,7 +20,7 @@
 //! drawn on two sheets (a multi-part component) joins the nets of its pins.
 
 use crate::annotate::unannotated;
-use crate::schematic::{bus_members, Drawing, Pt, TagKind};
+use crate::schematic::{bus_members, Drawing, TagKind};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -109,17 +109,19 @@ impl Scope {
     }
 }
 
-const TOL: f64 = 1.0;
-
 /// The file name a sheet symbol names, as the sheet's name: no folder, no
 /// extension, upper case.
 pub fn sheet_key(file: &str) -> String {
+    sheet_stem(file).to_ascii_uppercase()
+}
+
+/// A sheet's file name without its folder and extension.
+pub fn sheet_stem(file: &str) -> &str {
     let base = file.rsplit(['\\', '/']).next().unwrap_or(file).trim();
-    let stem = match base.rfind('.') {
+    match base.rfind('.') {
         Some(i) if i > 0 => &base[..i],
         _ => base,
-    };
-    stem.to_ascii_uppercase()
+    }
 }
 
 /// How the sheets of a project nest.
@@ -168,10 +170,6 @@ impl Tree {
     }
 }
 
-fn on_box(p: Pt, min: Pt, max: Pt) -> bool {
-    p[0] >= min[0] - TOL && p[0] <= max[0] + TOL && p[1] >= min[1] - TOL && p[1] <= max[1] + TOL
-}
-
 /// Builds the sheet tree; `names` are the sheets' file names (or stems).
 pub fn tree(names: &[&str], sheets: &[&Drawing]) -> Tree {
     let n = sheets.len();
@@ -202,28 +200,8 @@ pub fn tree(names: &[&str], sheets: &[&Drawing]) -> Tree {
         t.child.push(kids);
         // An entry sits on the edge of its sheet symbol; the smallest box
         // that holds it wins where boxes touch.
-        t.entry_of.push(
-            d.tags
-                .iter()
-                .map(|tag| {
-                    if tag.kind != TagKind::SheetEntry {
-                        return None;
-                    }
-                    let p = tag.at.first().copied()?;
-                    d.links
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, l)| on_box(p, l.min, l.max))
-                        .min_by(|a, b| {
-                            let area = |l: &crate::schematic::SheetLink| {
-                                (l.max[0] - l.min[0]) * (l.max[1] - l.min[1])
-                            };
-                            area(a.1).total_cmp(&area(b.1))
-                        })
-                        .map(|(i, _)| i)
-                })
-                .collect(),
-        );
+        t.entry_of
+            .push((0..d.tags.len()).map(|t| d.entry_symbol(t)).collect());
     }
     t.roots = (0..n).filter(|&s| t.parent[s].is_none()).collect();
     for (s, d) in t.order() {
@@ -717,7 +695,7 @@ pub fn other_end(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schematic::{NetTag, SchPart, SchPin, SheetLink};
+    use crate::schematic::{NetTag, Pt, SchPart, SchPin, SheetLink};
 
     fn tag(at: Pt, text: &str, kind: TagKind) -> NetTag {
         NetTag {

@@ -20,6 +20,7 @@ use trace_core::{Drawing, SavedSheet, SchFile, SchGeom, Sheet};
 mod erc;
 mod graphic;
 mod params;
+mod sheet_form;
 mod spicewin;
 mod tag_form;
 mod template;
@@ -125,6 +126,29 @@ fn hit_sel(d: &Drawing, boxes: &[[f32; 4]], p: [f64; 2], tol: f64) -> SchSel {
     if let Some(b) = d.buses.iter().position(|w| on_line(w, tol * 1.5)) {
         return SchSel {
             buses: vec![b],
+            ..Default::default()
+        };
+    }
+    // A sheet symbol, anywhere in its box or on its name; where they
+    // overlap the smallest.
+    let area = |i: &usize| {
+        let l = &d.links[*i];
+        (l.max[0] - l.min[0]) * (l.max[1] - l.min[1])
+    };
+    let on_text = |k: usize| {
+        let (a, b) = trace_core::sch_select::text_box(&d.texts[k]);
+        p[0] >= a[0] && p[0] <= b[0] && p[1] >= a[1] && p[1] <= b[1]
+    };
+    let link = (0..d.links.len())
+        .filter(|&i| {
+            let l = &d.links[i];
+            let inside = (0..2).all(|k| p[k] >= l.min[k] - tol && p[k] <= l.max[k] + tol);
+            inside || d.symbol_texts(i).into_iter().flatten().any(on_text)
+        })
+        .min_by(|a, b| area(a).total_cmp(&area(b)));
+    if let Some(l) = link {
+        return SchSel {
+            links: vec![l],
             ..Default::default()
         };
     }
@@ -234,6 +258,8 @@ pub enum SchTool {
     Harness,
     /// Draws signal harnesses between connectors, ports and sheet entries.
     SignalHarness,
+    /// Places sheet symbols: two corners.
+    SheetSymbol,
     /// Places free text, a note that names no net.
     Text,
     /// Draws a graphic line (click each corner, double-click or Esc ends).
@@ -251,6 +277,8 @@ pub enum SchTool {
 
 /// An edit worked out while drawing, made once the drawing is done with.
 enum Act {
+    /// Places a sheet symbol between two corners.
+    SheetSymbol(Pt, Pt),
     /// Shifts the selection (one undo step covers a whole drag).
     Move([f64; 2]),
     /// Turns or mirrors the selection.
@@ -469,6 +497,10 @@ pub struct Schematics {
     handle_drag: Option<(usize, usize, SchGeom)>,
     /// The properties form of drawn lines, boxes and texts.
     graphic: graphic::Form,
+    symbol: sheet_form::SymbolForm,
+    /// The sheet as a drag of the selection found it, and how far it has
+    /// gone since.
+    move_from: Option<(Box<Sheet>, Pt)>,
     /// Bus entry tool: quarter turns of the entry, from up and right.
     entry_turn: u8,
     /// Harness connector tool: its type and entries.
@@ -1568,6 +1600,7 @@ impl Schematics {
 
     /// Brings what is worked out from a sheet up to date after it changed.
     fn after_edit(&mut self, i: usize) {
+        self.move_from = None;
         if let Some(s) = self.slots.get_mut(i) {
             if let Some(sheet) = &s.sheet {
                 if i == self.current {
@@ -1932,6 +1965,11 @@ impl Schematics {
                     "Signal harness",
                     "Draw a signal harness from a connector to a port, sheet entry or another connector (double-click or Esc ends)",
                 ),
+                (
+                    SchTool::SheetSymbol,
+                    "Sheet symbol",
+                    "Place a sheet symbol, which stands for another sheet: click two corners",
+                ),
             ] {
                 if ui
                     .selectable_label(self.tool == t, name)
@@ -2102,6 +2140,7 @@ impl Schematics {
             }
         }
         self.graphic_form(ui, "navigator");
+        self.symbol_form(ui, "navigator");
         // One bus: break it out into named members.
         if self.sel.len() == 1 && self.sel.buses.len() == 1 {
             let b = self.sel.buses[0];
@@ -2743,7 +2782,11 @@ impl Schematics {
         let mut b: Option<B> = None;
         let t = self.tool;
         let any = !self.sel.is_empty();
-        let many = self.sel.parts.len() + self.sel.tags.len() + self.sel.harnesses.len() > 1;
+        let many = self.sel.parts.len()
+            + self.sel.tags.len()
+            + self.sel.harnesses.len()
+            + self.sel.links.len()
+            > 1;
         let breaks = self.move_breaks;
         let mi = |ui: &mut egui::Ui, b: &mut Option<B>, on: bool, label: &str, a: B| {
             if ui.add_enabled(on, egui::Button::new(label)).clicked() {
@@ -2852,6 +2895,7 @@ impl Schematics {
                             }
                             if group(ui, Icon::Port, matches!(t, SchTool::Port), true, "Port: carries a wire, bus or harness to other sheets", |ui| {
                                 tool_mi(ui, b, "Port", SchTool::Port);
+                                tool_mi(ui, b, "Sheet Symbol", SchTool::SheetSymbol);
                                 tool_mi(ui, b, "Net Label (N)", SchTool::Label);
                             }) {
                                 *b = Some(B::Tool(SchTool::Port));
@@ -3540,6 +3584,10 @@ impl Schematics {
         for b in self.sel.buses.iter().filter_map(|&b| d.buses.get(b)) {
             sel_line(b);
         }
+        for l in self.sel.links.iter().filter_map(|&l| d.links.get(l)) {
+            let (a, b) = (l.min, l.max);
+            sel_line(&[a, [b[0], a[1]], b, [a[0], b[1]], a]);
+        }
         for g in self.sel.shapes.iter().filter_map(|&i| d.shapes.get(i)) {
             let mut pts = trace_core::sch_select::geom_points(&g.geom);
             if let (SchGeom::Poly(_), Some(&p)) = (&g.geom, pts.first()) {
@@ -3680,7 +3728,10 @@ impl Schematics {
                 painter.add(Shape::line(pts, Stroke::new(px(w).max(2.0), col)));
             }
         }
-        if matches!(self.tool, SchTool::Line | SchTool::Rect | SchTool::Ellipse) {
+        if matches!(
+            self.tool,
+            SchTool::Line | SchTool::Rect | SchTool::Ellipse | SchTool::SheetSymbol
+        ) {
             if let (Some(&last), Some(c)) = (self.wire_pts.last(), snapped) {
                 let geom = if self.tool == SchTool::Line {
                     let mut pts = self.wire_pts.clone();
@@ -3794,6 +3845,9 @@ impl Schematics {
         }
 
         // Hover and pick.
+        if self.drag.is_none() {
+            self.move_from = None;
+        }
         self.hover = None;
         let mut pick = None;
         let mut act: Option<Act> = None;
@@ -3969,13 +4023,17 @@ impl Schematics {
                         self.wire_pts.push(c);
                     }
                 }
-                SchTool::Rect | SchTool::Ellipse => {
+                SchTool::Rect | SchTool::Ellipse | SchTool::SheetSymbol => {
                     if resp.clicked() {
                         match self.wire_pts.first().copied() {
                             None => self.wire_pts.push(c),
                             Some(a) if a != c => {
                                 self.wire_pts.clear();
-                                act = Some(Act::Graphic(two_click_geom(self.tool, a, c)));
+                                act = Some(if self.tool == SchTool::SheetSymbol {
+                                    Act::SheetSymbol(a, c)
+                                } else {
+                                    Act::Graphic(two_click_geom(self.tool, a, c))
+                                });
                             }
                             _ => {}
                         }
@@ -4077,6 +4135,10 @@ impl Schematics {
                                 self.select_sheet(t);
                                 return None;
                             }
+                            self.note = Some(format!(
+                                "{} is not in the project: Make it, in the symbol's properties, adds it.",
+                                d.links[i].file
+                            ));
                         }
                         // A drawn line, box or text opens its properties.
                         let hit = hit_sel(d, &slot.boxes, p, tol);
@@ -4477,10 +4539,18 @@ impl Schematics {
                 // One undo step covers the whole drag.
                 let sel = self.sel.clone();
                 let keep = self.drag_keeps || self.floating;
+                // Worked again from the sheet as the drag (or its last
+                // turn) found it: step by step, every step left a corner
+                // in the wires that follow.
                 if let Some(s) = self.slots.get_mut(cur).and_then(|s| s.sheet.as_mut()) {
-                    s.drawing.xf_sel_mode(&sel, Xf::Shift(dv), keep);
+                    let (start, by) = (self.move_from.take())
+                        .unwrap_or_else(|| (Box::new(s.clone()), [0.0, 0.0]));
+                    let by = [by[0] + dv[0], by[1] + dv[1]];
+                    *s = (*start).clone();
+                    s.drawing.xf_sel_mode(&sel, Xf::Shift(by), keep);
+                    self.after_edit(cur);
+                    self.move_from = Some((start, by));
                 }
-                self.after_edit(cur);
             }
             Some(Act::DragWire(w, k, corner, dv)) => {
                 // Worked again from the sheet as the drag found it, so a
@@ -4688,6 +4758,13 @@ impl Schematics {
             }
             Some(Act::Text(at, text)) => {
                 self.edit(|s| s.drawing.add_free_text(at, &text));
+            }
+            Some(Act::SheetSymbol(a, b)) => {
+                if (a[0] - b[0]).abs() < 200.0 || (a[1] - b[1]).abs() < 200.0 {
+                    self.note = Some("Too small for a sheet symbol: at least 200 mil.".into());
+                } else {
+                    self.place_symbol(a, b);
+                }
             }
             Some(Act::Graphic(geom)) => {
                 self.edit(|s| s.drawing.add_graphic(geom));

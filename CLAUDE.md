@@ -581,8 +581,17 @@ back) at 661k unknowns dips at 2.4722 GHz -18.5 dB, Zin about 46 - j11
 (HFSS 48.4 - j3.9). The capacitive offset is in the patch itself (the
 inset's 1 mm slots, the open edges' fringing), not in the port.
 
+Sheet symbols (2026-12-22): `sch_sheet.rs` is the one way to change them.
+A `Drawing` holds the box, texts, entry tags and arrows apart, as read;
+`sheet_symbol(i)` gathers them by place, `set_sheet_symbol` redraws and
+drags the wiring, `SchSel::links` selects them; their shapes and texts are
+no longer `is_graphic` / `is_free_text`. The reader draws entries with the
+same `entry_art`, or the writer would not find them again. Form and tool:
+schview/sheet_form.rs. Drags of a selection work from the sheet as the drag
+found it (`Schematics::move_from`), not step by step.
+
 Dip depth settled (2026-12-22): a converged openEMS (built from source,
-grids 1.5M then 3.0M cells (0.5M is too coarse: -29 to -31 dB), edge cells 0.53 / 0.27 / 0.18 mm) puts
+grids 1.5M then 3.0M cells, edge cells 0.27 then 0.18 mm; 0.5M is too coarse, -29 to -31 dB) puts
 patch245 at 2.464 then 2.480 GHz, -19.5 then -19.4 dB, coupling beta 0.82,
 unloaded Q 27: Trace's 2.478-2.482 GHz, -19.5 to -20.1 dB, beta 0.84, Q 27.
 HFSS's public file (2.4725 GHz, -27.5 dB, beta 0.93, Q 28; a 1.5-minute

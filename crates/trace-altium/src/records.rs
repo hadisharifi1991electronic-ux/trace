@@ -12,7 +12,8 @@ pub struct Props {
 impl Props {
     pub fn parse(text: &str) -> Self {
         let mut map = HashMap::new();
-        for field in text.split('|') {
+        // Binary records end the text with a zero byte.
+        for field in text.trim_end_matches('\0').split('|') {
             if let Some((k, v)) = field.split_once('=') {
                 let key = k.trim().to_ascii_uppercase();
                 // `%UTF8%KEY` carries a Unicode copy of KEY; prefer it.

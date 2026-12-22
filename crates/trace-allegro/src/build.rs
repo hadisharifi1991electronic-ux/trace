@@ -844,15 +844,14 @@ impl<'a> Builder<'a> {
         self.board.geometry.outline = self.points(&best);
     }
 
-    /// Route keepouts (class ROUTE KEEPOUT), once each however many copper
-    /// layers they are drawn on, as Trace's keepouts: shown on the Keep-Out
-    /// layer and kept clear by via stitching. Trace keeps no layer with
-    /// them, so one drawn on a few layers counts on all.
+    /// Route keepouts (class ROUTE KEEPOUT) as Trace's: on the copper layer
+    /// their subclass names, or on every one (ALL, or drawn on each).
     fn keepouts(&mut self) {
         const ROUTE_KEEPOUT: u8 = 0x0F;
         let ll = self.db.header.ll_shapes;
         type Ring = Vec<(f64, f64)>;
-        let mut seen: HashMap<Vec<(i64, i64)>, Ring> = HashMap::new();
+        type Corners = Vec<(i64, i64)>;
+        let mut seen: HashMap<Corners, (Ring, Vec<u8>)> = HashMap::new();
         for b in self.db.walk(ll.head, ll.tail) {
             let Data::Shape {
                 layer, first_seg, ..
@@ -871,20 +870,32 @@ impl<'a> Builder<'a> {
                 .iter()
                 .map(|&(x, y)| (x.round() as i64, y.round() as i64))
                 .collect();
-            seen.entry(key).or_insert(pts);
+            let on = &mut seen.entry(key).or_insert((pts, Vec::new())).1;
+            if !on.contains(&layer.sub) {
+                on.push(layer.sub);
+            }
         }
-        let mut rings: Vec<Ring> = seen.into_values().collect();
+        let mut rings: Vec<(Ring, Vec<u8>)> = seen.into_values().collect();
         rings.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        for pts in rings {
-            self.board.geometry.polygons.push(Polygon {
-                teardrop: false,
-                layer: LayerRef::Keepout,
-                net: None,
-                outline: self.points(&pts),
-                holes: Vec::new(),
-                pour: None,
-                component: None,
-            });
+        for (pts, mut on) in rings {
+            on.sort_unstable();
+            let every = on.len() >= self.copper || on.iter().any(|&l| l as usize >= self.copper);
+            let layers: Vec<LayerRef> = if every {
+                vec![LayerRef::Keepout]
+            } else {
+                on.into_iter().map(LayerRef::KeepoutOn).collect()
+            };
+            for layer in layers {
+                self.board.geometry.polygons.push(Polygon {
+                    teardrop: false,
+                    layer,
+                    net: None,
+                    outline: self.points(&pts),
+                    holes: Vec::new(),
+                    pour: None,
+                    component: None,
+                });
+            }
         }
     }
 

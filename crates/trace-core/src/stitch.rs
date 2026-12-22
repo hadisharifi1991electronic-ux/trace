@@ -448,7 +448,6 @@ struct Site {
     blocked: Vec<Area>,
     outline: Option<Area>,
     slots: Vec<Area>,
-    keep_tracks: Vec<(P, P, f64)>,
     /// Vias of the net already there, and those placed, by cell.
     vias: HashMap<(i32, i32), Vec<P>>,
     placed: HashMap<(i32, i32), Vec<P>>,
@@ -478,17 +477,6 @@ impl Site {
                 blocked.extend(Area::new(l, None, &[&p.outline]));
             }
         }
-        for p in g.polygons.iter().chain(&g.areas) {
-            if p.layer == LayerRef::Keepout {
-                blocked.extend(Area::new(None, None, &[&p.outline]));
-            }
-        }
-        let keep_tracks = g
-            .tracks
-            .iter()
-            .filter(|t| t.layer == LayerRef::Keepout)
-            .map(|t| (pt(t.start), pt(t.end), t.width.mil() / 2.0))
-            .collect();
         let mut vias: HashMap<(i32, i32), Vec<P>> = HashMap::new();
         for v in g.vias.iter().filter(|v| v.net == Some(net)) {
             let c = pt(v.at);
@@ -504,7 +492,6 @@ impl Site {
                 .iter()
                 .filter_map(|s| Area::new(None, None, &[s]))
                 .collect(),
-            keep_tracks,
             vias,
             placed: HashMap::new(),
         }
@@ -557,13 +544,6 @@ impl Site {
             .obstacles
             .check_span_via(c, 2.0 * rp, &[], r.clearance, v.from, v.to)
             .is_some()
-        {
-            return Err(Why::Clearance);
-        }
-        if self
-            .keep_tracks
-            .iter()
-            .any(|&(a, b, w)| point_seg(c, a, b) < w + rp)
         {
             return Err(Why::Clearance);
         }

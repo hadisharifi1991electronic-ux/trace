@@ -337,6 +337,8 @@ fn hidden_text(c: &trace_core::Component, words: &str) -> Note {
 
 /// Template records from a board saved by Altium Designer. Offsets of the
 /// fields Trace fills in are named where they are written.
+/// What marks a keepout in a record: the flag, and that it bars everything.
+const KEEPOUT_FLAGS: (u8, u8) = (2, 31);
 const TRACK: [u8; 49] = [
     0x45, 0x0c, 0x00, 0xff, 0xff, 0xff, 0xff, 0x69, 0x00, 0xff, 0xff, 0xff, 0xff, 0xc0, 0x6b, 0xfe,
     0x01, 0x3c, 0x53, 0xa2, 0x01, 0xc0, 0x20, 0x04, 0x02, 0x3c, 0x53, 0xa2, 0x01, 0xca, 0x99, 0x00,
@@ -734,7 +736,7 @@ impl<'a> Writer<'a> {
 
     fn layer(&self, l: &LayerRef) -> Option<AltLayer> {
         Some(match l {
-            LayerRef::Copper(n) => self.copper_layer(*n),
+            LayerRef::Copper(n) | LayerRef::KeepoutOn(n) => self.copper_layer(*n),
             LayerRef::TopSilk => TOP_OVERLAY,
             LayerRef::BottomSilk => BOTTOM_OVERLAY,
             LayerRef::Keepout => KEEPOUT,
@@ -1369,6 +1371,9 @@ impl<'a> Writer<'a> {
         put_i32(&mut r, 25, self.y(t.end.y));
         put_i32(&mut r, 29, unit(t.width));
         put_u32(&mut r, 41, l.v7);
+        if t.layer.keepout().is_some() {
+            (r[2], r[45]) = KEEPOUT_FLAGS;
+        }
         let mut out = Vec::new();
         binary_record(&mut out, 4, &[&r]);
         Some(out)
@@ -1409,6 +1414,9 @@ impl<'a> Writer<'a> {
         put_f64(&mut r, 33, e);
         put_i32(&mut r, 41, unit(a.width));
         put_u32(&mut r, 52, l.v7);
+        if a.layer.keepout().is_some() {
+            (r[2], r[56]) = KEEPOUT_FLAGS;
+        }
         let mut out = Vec::new();
         binary_record(&mut out, 1, &[&r]);
         out
@@ -1491,6 +1499,7 @@ impl<'a> Writer<'a> {
             let custom = pad.outline.len() >= 3 && round_corner(pad).is_none();
             if custom {
                 regions.push(Region {
+                    keepout: false,
                     layer: if l.v6 == MULTI.v6 {
                         self.copper_layer(0)
                     } else {
@@ -1515,6 +1524,7 @@ impl<'a> Writer<'a> {
         let comp = self.component(pad.component);
         let custom = pad.outline.len() >= 3 && round_corner(pad).is_none();
         let region = custom.then(|| Region {
+            keepout: false,
             layer: if l.v6 == MULTI.v6 {
                 self.copper_layer(0)
             } else {
@@ -1533,6 +1543,7 @@ impl<'a> Writer<'a> {
         let l = self.layer(&q.layer)?;
         (q.outline.len() >= 3).then(|| Region {
             layer: l,
+            keepout: q.layer.keepout().is_some(),
             net: self.net(q.net),
             component: self.component(q.component),
             outline: q.outline.clone(),
@@ -1714,6 +1725,7 @@ impl<'a> Writer<'a> {
             }
             all.push(Region {
                 layer: l,
+                keepout: q.layer.keepout().is_some(),
                 net: self.net(q.net),
                 component: u16::MAX,
                 outline: q.outline.clone(),
@@ -1741,25 +1753,29 @@ impl<'a> Writer<'a> {
             let mut h = [0u8; 18];
             h[0] = g.layer.v6;
             h[1] = 0x0c;
+            if g.keepout {
+                h[2] = KEEPOUT_FLAGS.0;
+            }
             put_u16(&mut h, 3, g.net);
             put_u16(&mut h, 5, pour.unwrap_or(u16::MAX));
             put_u16(&mut h, 7, g.component);
             h[9..13].copy_from_slice(&[0xff; 4]);
             put_u16(&mut h, 14, g.holes.len().min(u16::MAX as usize) as u16);
             let mut body = h.to_vec();
-            text_record(
-                &mut body,
-                &[
-                    p("V7_LAYER", g.layer.name),
-                    p("NAME", " "),
-                    p("KIND", "0"),
-                    p("SUBPOLYINDEX", "-1"),
-                    p("UNIONINDEX", "0"),
-                    p("ARCRESOLUTION", "0.5mil"),
-                    p("ISSHAPEBASED", "FALSE"),
-                    p("CAVITYHEIGHT", "0mil"),
-                ],
-            );
+            let mut props = vec![
+                p("V7_LAYER", g.layer.name),
+                p("NAME", " "),
+                p("KIND", "0"),
+                p("SUBPOLYINDEX", "-1"),
+                p("UNIONINDEX", "0"),
+                p("ARCRESOLUTION", "0.5mil"),
+                p("ISSHAPEBASED", "FALSE"),
+                p("CAVITYHEIGHT", "0mil"),
+            ];
+            if g.keepout {
+                props.push(p("KEEPOUTRESTRICTIONS", KEEPOUT_FLAGS.1.to_string()));
+            }
+            text_record(&mut body, &props);
             let ring = |body: &mut Vec<u8>, pts: &[Point]| {
                 let mut pts = pts.to_vec();
                 if pts.len() > 1 && pts.first() == pts.last() {
@@ -1819,6 +1835,7 @@ impl<'a> Writer<'a> {
 #[derive(Clone)]
 pub(crate) struct Region {
     layer: AltLayer,
+    keepout: bool,
     net: u16,
     component: u16,
     outline: Vec<Point>,

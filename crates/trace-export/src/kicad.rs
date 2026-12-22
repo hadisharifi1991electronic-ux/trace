@@ -138,7 +138,7 @@ impl<'a> Writer<'a> {
             LayerRef::Copper(n) => self.cu(*n).1,
             LayerRef::TopSilk => "F.SilkS".into(),
             LayerRef::BottomSilk => "B.SilkS".into(),
-            LayerRef::Keepout => "Cmts.User".into(),
+            LayerRef::Keepout | LayerRef::KeepoutOn(_) => "Cmts.User".into(),
             LayerRef::Mechanical(_) => "Dwgs.User".into(),
             LayerRef::Other(_) => "Eco1.User".into(),
             LayerRef::AllCopper => return None,
@@ -234,6 +234,7 @@ impl<'a> Writer<'a> {
         self.graphics();
         self.copper_items();
         self.zones();
+        self.keepouts();
         self.out.push(')');
         self.out.push('\n');
         self.out
@@ -596,7 +597,7 @@ impl<'a> Writer<'a> {
             }
         }
         for t in &b.geometry.tracks {
-            if matches!(t.layer, LayerRef::Copper(_)) {
+            if matches!(t.layer, LayerRef::Copper(_)) || t.layer.keepout().is_some() {
                 continue;
             }
             let Some(l) = self.layer(&t.layer) else {
@@ -612,7 +613,7 @@ impl<'a> Writer<'a> {
             );
         }
         for a in &b.geometry.arcs {
-            if matches!(a.layer, LayerRef::Copper(_)) {
+            if matches!(a.layer, LayerRef::Copper(_)) || a.layer.keepout().is_some() {
                 continue;
             }
             let Some(l) = self.layer(&a.layer) else {
@@ -628,7 +629,10 @@ impl<'a> Writer<'a> {
             }
         }
         for p in &b.geometry.polygons {
-            if matches!(p.layer, LayerRef::Copper(_)) || p.outline.len() < 3 {
+            if matches!(p.layer, LayerRef::Copper(_))
+                || p.layer.keepout().is_some()
+                || p.outline.len() < 3
+            {
                 continue;
             }
             let Some(l) = self.layer(&p.layer) else {
@@ -640,6 +644,55 @@ impl<'a> Writer<'a> {
             o.push_str("  (gr_poly\n    (pts\n");
             pts_block(o, &pts, "     ");
             let _ = writeln!(o, "    )\n    (stroke (width 0) (type solid)) (fill solid) (layer \"{l}\") (tstamp {id}))");
+        }
+    }
+
+    /// Keepouts, as KiCad's rule areas: no tracks, vias or copper pours.
+    fn keepouts(&mut self) {
+        let g = &self.b.geometry;
+        let mut areas: Vec<(LayerRef, Vec<[f64; 2]>)> = Vec::new();
+        for t in g.tracks.iter().filter(|t| t.layer.keepout().is_some()) {
+            areas.push((t.layer.clone(), stroke(&t.start, &t.end, t.width)));
+        }
+        for a in g.arcs.iter().filter(|a| a.layer.keepout().is_some()) {
+            let turn = (a.end_deg - a.start_deg).rem_euclid(360.0);
+            let turn = if turn == 0.0 { 360.0 } else { turn };
+            let n = (turn / 10.0).ceil().max(1.0) as usize;
+            let at = |i: usize| {
+                let t = (a.start_deg + turn * i as f64 / n as f64).to_radians();
+                Point {
+                    x: Length::from_mm(a.center.x.mm() + a.radius.mm() * t.cos()),
+                    y: Length::from_mm(a.center.y.mm() + a.radius.mm() * t.sin()),
+                }
+            };
+            for i in 0..n {
+                areas.push((a.layer.clone(), stroke(&at(i), &at(i + 1), a.width)));
+            }
+        }
+        for p in g.polygons.iter().chain(&g.areas) {
+            if p.layer.keepout().is_some() && p.outline.len() >= 3 {
+                areas.push((p.layer.clone(), fracture(&p.outline, &p.holes)));
+            }
+        }
+        let n = self.b.stackup.copper_layers().count().max(2) as u8;
+        for (layer, pts) in areas {
+            let on: Vec<String> = match layer.keepout().flatten() {
+                Some(l) => vec![l],
+                None => (0..n).collect(),
+            }
+            .into_iter()
+            .map(|l| format!("\"{}\"", self.cu(l).1))
+            .collect();
+            let key = if on.len() == 1 { "layer" } else { "layers" };
+            let id = self.uuid();
+            let o = &mut self.out;
+            let _ = writeln!(
+                o,
+                "  (zone (net 0) (net_name \"\") ({key} {}) (tstamp {id}) (name \"Keepout\") (hatch edge 0.5)\n    (connect_pads (clearance 0))\n    (min_thickness 0.25) (filled_areas_thickness no)\n    (keepout (tracks not_allowed) (vias not_allowed) (pads not_allowed) (copperpour not_allowed) (footprints allowed))\n    (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))\n    (polygon\n      (pts",
+                on.join(" ")
+            );
+            pts_block(o, &pts, "       ");
+            o.push_str("      )\n    )\n  )\n");
         }
     }
 
@@ -822,6 +875,21 @@ impl<'a> Writer<'a> {
             o.push_str("      )\n    )\n  )\n");
         }
     }
+}
+
+/// The outline of a round-ended line, in board mm.
+fn stroke(a: &Point, b: &Point, width: Length) -> Vec<[f64; 2]> {
+    let (r, dx, dy) = (width.mm() / 2.0, b.x.mm() - a.x.mm(), b.y.mm() - a.y.mm());
+    let turn = dy.atan2(dx);
+    let end = |c: &Point, from: f64| {
+        let (x, y) = (c.x.mm(), c.y.mm());
+        (0..=8).map(move |i| {
+            let t = from + std::f64::consts::PI * i as f64 / 8.0;
+            [x + r * t.cos(), y + r * t.sin()]
+        })
+    };
+    let half = std::f64::consts::FRAC_PI_2;
+    end(b, turn - half).chain(end(a, turn + half)).collect()
 }
 
 /// Outline of a plain pad, counter-clockwise, in board mm (y up).

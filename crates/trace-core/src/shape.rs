@@ -191,7 +191,7 @@ impl ShapeRef {
         match *self {
             ShapeRef::Pour(_) => Kind::Pour,
             ShapeRef::Area(i) => match board.geometry.polygons.get(i).map(|p| &p.layer) {
-                Some(LayerRef::Keepout) => Kind::Keepout,
+                Some(l) if l.keepout().is_some() => Kind::Keepout,
                 _ => Kind::Region,
             },
             ShapeRef::Cutout(_) => Kind::Cutout,
@@ -228,13 +228,13 @@ impl ShapeRef {
             .map(|n| format!(" {}", n.name))
             .unwrap_or_default();
         let layer = match self.layer(board) {
-            Some(LayerRef::Copper(l)) => board
+            Some(LayerRef::Copper(l) | LayerRef::KeepoutOn(l)) => board
                 .stackup
                 .copper_layers()
                 .nth(l as usize)
                 .map(|s| format!(" on {}", s.name))
                 .unwrap_or_default(),
-            Some(LayerRef::AllCopper) => " on every layer".into(),
+            Some(LayerRef::AllCopper | LayerRef::Keepout) => " on every layer".into(),
             _ => String::new(),
         };
         format!("{kind}{net}{layer}")
@@ -262,6 +262,7 @@ pub fn shapes(board: &Board, layer: Option<u8>) -> Vec<ShapeRef> {
         (_, None) => true,
         (LayerRef::Copper(a), Some(b)) => *a == b,
         (LayerRef::AllCopper | LayerRef::Keepout, _) => true,
+        (LayerRef::KeepoutOn(a), Some(b)) => *a == b,
         _ => false,
     };
     let mut out: Vec<ShapeRef> = Vec::new();
@@ -642,6 +643,26 @@ pub fn set_area_net(board: &Board, i: usize, net: Option<u32>) -> Vec<Edit> {
     }
     let area = ShapeRef::Area(i).ring(board).map(|r| bbox(&r));
     swap(board, area, |s| s.polygons[i].net = net)
+}
+
+/// Moves a keepout or a pour cutout to one copper layer, or to every one.
+pub fn set_reach(board: &Board, r: ShapeRef, layer: Option<u8>) -> Vec<Edit> {
+    let to = match (r.kind(board), layer) {
+        (Kind::Keepout, None) => LayerRef::Keepout,
+        (Kind::Keepout, Some(l)) => LayerRef::KeepoutOn(l),
+        (Kind::Cutout, None) => LayerRef::AllCopper,
+        (Kind::Cutout, Some(l)) => LayerRef::Copper(l),
+        _ => return Vec::new(),
+    };
+    if r.layer(board).is_none_or(|l| l == to) {
+        return Vec::new();
+    }
+    let area = r.ring(board).map(|r| bbox(&r));
+    swap(board, area, |s| match r {
+        ShapeRef::Area(i) => s.polygons[i].layer = to,
+        ShapeRef::Cutout(i) => s.cutouts[i].layer = to,
+        _ => {}
+    })
 }
 
 /// The ring with corner `k` moved to `to`.

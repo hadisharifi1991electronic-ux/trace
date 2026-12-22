@@ -88,6 +88,8 @@ pub enum Kind {
     Width,
     /// Copper closer to the board edge than its rule allows.
     BoardEdge,
+    /// Copper in a keepout, or nearer to it than the clearance.
+    Keepout,
     HoleToHole,
     AnnularRing,
     HoleSize,
@@ -138,11 +140,12 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 28] = [
+    pub const ALL: [Kind; 29] = [
         Kind::Short,
         Kind::Clearance,
         Kind::Width,
         Kind::BoardEdge,
+        Kind::Keepout,
         Kind::HoleToHole,
         Kind::AnnularRing,
         Kind::HoleSize,
@@ -174,6 +177,7 @@ impl Kind {
             Kind::Short => "Short circuit",
             Kind::Width => "Width",
             Kind::BoardEdge => "Board edge",
+            Kind::Keepout => "Keepout",
             Kind::HoleToHole => "Hole to hole",
             Kind::AnnularRing => "Annular ring",
             Kind::HoleSize => "Hole size",
@@ -1800,6 +1804,106 @@ pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
         }
     }
 
+    // Copper in or too near a keepout, whatever its net. One report for
+    // each piece of copper, keepout and layer, the worst kept.
+    let mut worst: HashMap<(Item, Item, u8), usize> = HashMap::new();
+    let layers = board.stackup.copper_layers().count().max(1) as u8;
+    for k in crate::keepout::all(board) {
+        let keep = Copper {
+            layer: k.layer,
+            net: None,
+            obj: match k.item {
+                Item::Track(_) => Obj::Track,
+                Item::Arc(_) => Obj::Arc,
+                _ => Obj::Region,
+            },
+            shape: k.shape,
+            item: k.item,
+            component: k.component,
+        };
+        let own = |i: Item| {
+            k.component.is_some()
+                && k.component
+                    == match i {
+                        Item::Polygon(i) => g.polygons[i].component,
+                        _ => owner(i),
+                    }
+        };
+        let b = keep.shape.bbox();
+        let cells = |v: f64| (v / CELL).floor() as i32;
+        let mut found = |a: &Copper, l: u8, gap: f64, need: f64, rule: &str, at: P| {
+            let v = Violation {
+                kind: Kind::Keepout,
+                layer: Some(l),
+                at,
+                nets: [a.net, None],
+                items: [Some(a.item), Some(k.item)],
+                objects: [Some(a.obj), Some(keep.obj)],
+                found: gap.max(0.0),
+                need,
+                rule: rule.to_string(),
+            };
+            match worst.get(&(a.item, k.item, l)) {
+                Some(&i) if out[i].found <= v.found => {}
+                Some(&i) => out[i] = v,
+                None => {
+                    worst.insert((a.item, k.item, l), out.len());
+                    out.push(v);
+                }
+            }
+        };
+        for l in k.layer.map_or(0..=layers - 1, |l| l..=l) {
+            let mut seen = HashSet::new();
+            for gx in cells(b[0] - max_gap)..=cells(b[2] + max_gap) {
+                for gy in cells(b[1] - max_gap)..=cells(b[3] + max_gap) {
+                    for &i in grid.get(&(l, gx, gy)).into_iter().flatten() {
+                        let a = &items[i];
+                        if !seen.insert(i) || own(a.item) {
+                            continue;
+                        }
+                        let gap = shape_gap(&a.shape, &keep.shape);
+                        if gap >= max_gap {
+                            continue;
+                        }
+                        let Some((gap_need, rule)) = need(a, &keep) else {
+                            continue;
+                        };
+                        // As above, for copper flattened into chords.
+                        let slack = if a.obj == Obj::Pour { 0.35 } else { 0.03 };
+                        if gap < gap_need - slack {
+                            let c = center(&a.shape);
+                            found(a, l, gap, gap_need, rule, c);
+                        }
+                    }
+                }
+            }
+            // Copper areas right over it.
+            let at = match &keep.shape {
+                Shape::Capsule { a, .. } => *a,
+                Shape::Poly(v) => v[0],
+            };
+            for (al, i, rings, _) in areas.iter().filter(|a| a.0 == l) {
+                let f = &g.polygons[*i];
+                let on = inside(at, &rings[0]) && !rings[1..].iter().any(|h| inside(at, h));
+                if on && !own(Item::Polygon(*i)) {
+                    let a = Copper {
+                        layer: Some(*al),
+                        net: f.net,
+                        obj: if f.pour.is_some() {
+                            Obj::Pour
+                        } else {
+                            Obj::Region
+                        },
+                        shape: Shape::Poly(Vec::new()),
+                        item: Item::Polygon(*i),
+                        component: f.component,
+                    };
+                    found(&a, l, 0.0, 0.0, "keepout", at);
+                }
+            }
+        }
+    }
+
     // Track widths.
     let mut widths: Vec<&Rule> = board
         .rules
@@ -1995,6 +2099,17 @@ pub fn describe(board: &Board, v: &Violation) -> String {
             } else {
                 "at most"
             },
+            v.need,
+            v.rule
+        ),
+        Kind::Keepout if v.found <= 0.0 => {
+            format!("{} {} in a keepout", net(v.nets[0]), obj(v.objects[0]))
+        }
+        Kind::Keepout => format!(
+            "{} {} {:.2} mil from a keepout, rule asks {:.2} ({})",
+            net(v.nets[0]),
+            obj(v.objects[0]),
+            v.found,
             v.need,
             v.rule
         ),

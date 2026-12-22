@@ -1246,6 +1246,8 @@ struct Obstacle {
     via: Option<usize>,
     /// The board arc it is, for shoving.
     arc: Option<usize>,
+    /// The gap to keep in place of the copper clearance (the board edge).
+    own: Option<f64>,
 }
 
 /// What a piece of copper in the way is, for push-and-shove: tracks,
@@ -1363,6 +1365,7 @@ impl Obstacles {
                     track: Some(ti),
                     via: None,
                     arc: None,
+                    own: None,
                 });
             }
         }
@@ -1392,6 +1395,7 @@ impl Obstacles {
                     track: None,
                     via: None,
                     arc: Some(ai),
+                    own: None,
                 });
             }
         }
@@ -1419,6 +1423,7 @@ impl Obstacles {
                     track: None,
                     via: Some(vi),
                     arc: None,
+                    own: None,
                 });
             }
         }
@@ -1442,6 +1447,7 @@ impl Obstacles {
                     track: None,
                     via: None,
                     arc: None,
+                    own: None,
                 });
             } else {
                 for l in &p.stack {
@@ -1459,6 +1465,7 @@ impl Obstacles {
                         track: None,
                         via: None,
                         arc: None,
+                        own: None,
                     });
                 }
             }
@@ -1475,7 +1482,32 @@ impl Obstacles {
                     track: None,
                     via: None,
                     arc: None,
+                    own: None,
                 });
+            }
+        }
+        // Keepouts, for every net.
+        let bar = |layer, shape, own| Obstacle {
+            layer,
+            net: None,
+            shape,
+            track: None,
+            via: None,
+            arc: None,
+            own,
+        };
+        items.extend((crate::keepout::all(board).into_iter()).map(|k| bar(k.layer, k.shape, None)));
+        // The board's cutouts and its edge, by the edge's own rule.
+        let edge = crate::pour::outline_clearance(board, None);
+        for s in g.slots.iter().filter(|s| s.len() >= 3) {
+            let ring = s.iter().map(|&q| pt(q)).collect();
+            items.push(bar(None, Shape::Poly(ring), Some(edge)));
+        }
+        if g.outline.len() >= 3 {
+            for (i, &q) in g.outline.iter().enumerate() {
+                let z = g.outline[(i + 1) % g.outline.len()];
+                let (a, b) = (pt(q), pt(z));
+                items.push(bar(None, Shape::Capsule { a, b, r: 0.0 }, Some(edge)));
             }
         }
         let mut grid: HashMap<(u8, i32, i32), Vec<usize>> = HashMap::new();
@@ -1508,18 +1540,21 @@ impl Obstacles {
     /// Takes the rules' pair and room gaps into `max_gap`, how far a
     /// check looks.
     fn with_max_gap(mut self) -> Self {
-        self.max_gap = self.max_gap.max(self.pair_gap.max_gap());
+        self.max_gap = self.max_gap.max(self.least_reach());
         self
     }
 
     /// Makes everything keep at least `gap` (mil) from the copper of each
     /// net listed, whatever clearance a check asks for.
     pub fn set_net_gaps(&mut self, gaps: HashMap<u32, f64>) {
-        self.max_gap = gaps
-            .values()
-            .copied()
-            .fold(self.pair_gap.max_gap(), f64::max);
+        self.max_gap = gaps.values().copied().fold(self.least_reach(), f64::max);
         self.net_gap = gaps;
+    }
+
+    /// How far a check looks whatever clearance it asks for.
+    fn least_reach(&self) -> f64 {
+        let own = self.items.iter().filter_map(|o| o.own);
+        own.fold(self.pair_gap.max_gap(), f64::max)
     }
 
     /// Adds copper placed since the board was read: a capsule on `layer`,
@@ -1535,6 +1570,7 @@ impl Obstacles {
             track: None,
             via: None,
             arc: None,
+            own: None,
         });
         self.boxes.push(bb);
         for gx in (bb[0] / CELL).floor() as i32..=(bb[2] / CELL).floor() as i32 {
@@ -1806,6 +1842,12 @@ impl Obstacles {
                             continue;
                         }
                         let gap = o.shape.gap(a, b, r);
+                        if let Some(own) = o.own {
+                            if gap < own - 1e-3 {
+                                f(o, gap);
+                            }
+                            continue;
+                        }
                         let mut need = match o.net.and_then(|n| self.net_gap.get(&n)) {
                             Some(&g) => g.max(clearance),
                             None => clearance,

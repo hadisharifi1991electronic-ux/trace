@@ -1686,7 +1686,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             .geometry
             .polygons
             .iter()
-            .filter(|p| p.layer == trace_core::LayerRef::Keepout && p.outline.len() >= 3)
+            .filter(|p| p.layer.keepout().is_some() && p.outline.len() >= 3)
         {
             let pts: Vec<Pos2> = p
                 .outline

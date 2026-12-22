@@ -82,6 +82,7 @@ pub fn color(kind: Kind) -> Color32 {
         Kind::Clearance => Color32::from_rgb(255, 150, 60),
         Kind::Width => Color32::from_rgb(240, 210, 80),
         Kind::BoardEdge => Color32::from_rgb(255, 120, 200),
+        Kind::Keepout => Color32::from_rgb(255, 60, 255),
         Kind::HoleToHole => Color32::from_rgb(230, 230, 230),
         Kind::AnnularRing => Color32::from_rgb(200, 200, 120),
         Kind::HoleSize => Color32::from_rgb(170, 170, 170),

@@ -54,6 +54,37 @@ impl LayerMap {
     }
 }
 
+/// Whether an area on `l` is one of `Geometry::polygons`: copper and
+/// keepouts are, other layers' areas are kept apart.
+pub(crate) fn in_polygons(l: &LayerRef) -> bool {
+    matches!(l, LayerRef::Copper(_)) || l.keepout().is_some()
+}
+
+/// The layer of a track, arc, fill or region, from its layer byte and the
+/// flag after it that makes it a keepout; the byte at `at` says what the
+/// keepout bars (31 or absent for everything). `None` for one that bars
+/// only vias or pads, which Trace has no keepout for.
+fn layer_at(b: &[u8], at: usize, layers: &LayerMap) -> Option<LayerRef> {
+    let layer = layers.get(*b.first()?);
+    if b.get(2) != Some(&2) {
+        return Some(layer);
+    }
+    keepout(layer, b.get(at).map_or(KEEP_ALL, |&k| k as i64))
+}
+
+/// What a keepout bars: vias 1, tracks 2, copper 4, surface pads 8,
+/// through-hole pads 16.
+const KEEP_ALL: i64 = 31;
+
+/// The layer of a keepout drawn on `layer` that bars `what`.
+pub(crate) fn keepout(layer: LayerRef, what: i64) -> Option<LayerRef> {
+    (what & 6 != 0).then_some(match layer {
+        LayerRef::Copper(l) => LayerRef::KeepoutOn(l),
+        LayerRef::AllCopper => LayerRef::Keepout,
+        other => other,
+    })
+}
+
 fn net(b: &[u8]) -> Option<u32> {
     u16_at(b, 3).filter(|&n| n != u16::MAX).map(u32::from)
 }
@@ -270,7 +301,7 @@ pub(crate) fn no_paste(e: Length) -> bool {
 pub(crate) fn parse_track(b: &[u8], layers: &LayerMap) -> Option<Track> {
     Some(Track {
         component: u16_at(b, 7).filter(|&c| c != u16::MAX).map(u32::from),
-        layer: layers.get(*b.first()?),
+        layer: layer_at(b, 45, layers)?,
         net: net(b),
         start: point(b, 13)?,
         end: point(b, 21)?,
@@ -286,7 +317,7 @@ pub(crate) fn parse_arc(b: &[u8], layers: &LayerMap) -> Option<Arc> {
     }
     Some(Arc {
         component: u16_at(b, 7).filter(|&c| c != u16::MAX).map(u32::from),
-        layer: layers.get(*b.first()?),
+        layer: layer_at(b, 56, layers)?,
         net: net(b),
         center: point(b, 13)?,
         radius: len_at(b, 21)?,
@@ -381,11 +412,11 @@ pub(crate) fn with_removed_pads(
 /// and each hole as a vertex count and (x, y) pairs of doubles.
 /// Fills: layer, net at 3, part at 7, corners at 13 and 21, turn at 29.
 pub(crate) fn parse_fill(b: &[u8], layers: &LayerMap) -> Option<Polygon> {
-    let (Some(&id), Some(a), Some(e)) = (b.first(), point(b, 13), point(b, 21)) else {
+    let (Some(a), Some(e)) = (point(b, 13), point(b, 21)) else {
         return None;
     };
-    let layer = layers.get(id);
-    if matches!(layer, LayerRef::AllCopper | LayerRef::Keepout) || b.get(1) == Some(&2) {
+    let layer = layer_at(b, 46, layers)?;
+    if layer == LayerRef::AllCopper {
         return None;
     }
     let rot = f64_at(b, 29).filter(|r| r.is_finite()).unwrap_or(0.0);
@@ -408,14 +439,16 @@ pub(crate) fn parse_region(b: &[u8], layers: &LayerMap) -> Option<Polygon> {
 
 /// A copper region, or a polygon cutout (`true`): an area pours leave empty.
 pub(crate) fn parse_any_region(b: &[u8], layers: &LayerMap) -> Option<(Polygon, bool)> {
-    let layer = layers.get(*b.first()?);
+    let mut layer = layers.get(*b.first()?);
     let holes = u16_at(b, 14)? as usize;
     let plen = i32_at(b, 18)? as usize;
     let props = Props::parse(&String::from_utf8_lossy(b.get(22..22 + plen)?));
     let cutout = props.int("KIND") == Some(1);
+    if b.get(2) == Some(&2) && !cutout {
+        layer = keepout(layer, props.int("KEEPOUTRESTRICTIONS").unwrap_or(KEEP_ALL))?;
+    }
     if props.bool("ISBOARDCUTOUT")
         || !(cutout || props.int("KIND").unwrap_or(0) == 0)
-        || layer == LayerRef::Keepout
         || (layer == LayerRef::AllCopper && !cutout)
     {
         return None;
@@ -943,7 +976,7 @@ fn read_binary(path: &Path) -> Result<Board> {
                 if matches!(p.layer, LayerRef::Copper(_) | LayerRef::AllCopper) {
                     g.cutouts.push(p);
                 }
-            } else if matches!(p.layer, LayerRef::Copper(_)) {
+            } else if in_polygons(&p.layer) {
                 g.polygons.push(p);
             } else {
                 g.areas.push(p);
@@ -955,7 +988,7 @@ fn read_binary(path: &Path) -> Result<Board> {
             let Some(poly) = parse_fill(r[0], &layers) else {
                 continue;
             };
-            if matches!(poly.layer, LayerRef::Copper(_)) {
+            if in_polygons(&poly.layer) {
                 g.polygons.push(poly);
             } else {
                 g.areas.push(poly);

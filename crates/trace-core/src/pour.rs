@@ -399,7 +399,7 @@ impl<'a> Connect<'a> {
 
 /// Gap between pours and the board edge, from the board outline
 /// clearance rule; 0 when there is none.
-fn outline_clearance(board: &Board, net: Option<u32>) -> f64 {
+pub(crate) fn outline_clearance(board: &Board, net: Option<u32>) -> f64 {
     let name = net
         .and_then(|n| board.nets.get(n as usize))
         .map(|n| n.name.as_str())
@@ -585,8 +585,10 @@ fn pour_among(board: &Board, areas: &[Polygon], index: usize) -> Vec<Polygon> {
         }
     };
     let on = |l: &LayerRef| *l == LayerRef::Copper(layer);
+    // Copper on the layer, and keepouts that count there.
+    let bars = |l: &LayerRef| on(l) || l.keeps_out(layer);
 
-    for t in g.tracks.iter().filter(|t| on(&t.layer)) {
+    for t in g.tracks.iter().filter(|t| bars(&t.layer)) {
         let (a, z) = (mil(t.start), mil(t.end));
         if t.net.is_some() && t.net == net {
             anchors.extend([a, z, [(a[0] + z[0]) / 2.0, (a[1] + z[1]) / 2.0]]);
@@ -594,7 +596,7 @@ fn pour_among(board: &Board, areas: &[Polygon], index: usize) -> Vec<Polygon> {
             add(capsule(a, z, t.width.mil() / 2.0 + gaps.track), &mut cuts);
         }
     }
-    for a in g.arcs.iter().filter(|a| on(&a.layer)) {
+    for a in g.arcs.iter().filter(|a| bars(&a.layer)) {
         let c = mil(a.center);
         let r = a.radius.mil();
         let mut sweep = a.end_deg - a.start_deg;
@@ -748,7 +750,7 @@ fn pour_among(board: &Board, areas: &[Polygon], index: usize) -> Vec<Polygon> {
     // regions, kept clear by growing their outlines.
     for f in areas
         .iter()
-        .filter(|f| on(&f.layer) && f.pour != Some(index as u32))
+        .filter(|f| bars(&f.layer) && f.pour != Some(index as u32))
     {
         let ring: Vec<P> = f.outline.iter().map(|&q| mil(q)).collect();
         if ring.len() < 3 || !overlaps(bbox(&ring), reach) {

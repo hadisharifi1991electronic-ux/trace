@@ -320,6 +320,14 @@ pub(crate) fn read(path: &Path) -> Result<Board> {
 
     let layers = LayerMap::new(&board.stackup);
     let layer = |p: &Props| layers.get(layer_id(&p.str("LAYER")));
+    // As drawn, or as the keepout it is flagged as.
+    let marked = |p: &Props| match p.bool("KEEPOUT") {
+        true => {
+            let what = p.int("KEEPOUTRESTRICTIONS").unwrap_or(31);
+            crate::pcb::keepout(layer(p), what)
+        }
+        false => Some(layer(p)),
+    };
     let copper = |name: &str| match layers.get(layer_id(name)) {
         LayerRef::Copper(i) => Some(i),
         _ => None,
@@ -335,7 +343,7 @@ pub(crate) fn read(path: &Path) -> Result<Board> {
         .filter_map(|p| {
             Some(Track {
                 component: index(p, "COMPONENT"),
-                layer: layer(p),
+                layer: marked(p)?,
                 net: index(p, "NET"),
                 start: pt(p, "X1", "Y1")?,
                 end: pt(p, "X2", "Y2")?,
@@ -348,7 +356,7 @@ pub(crate) fn read(path: &Path) -> Result<Board> {
         .filter_map(|p| {
             Some(Arc {
                 component: index(p, "COMPONENT"),
-                layer: layer(p),
+                layer: marked(p)?,
                 net: index(p, "NET"),
                 center: pt(p, "LOCATION.X", "LOCATION.Y")?,
                 radius: len(p, "RADIUS")?,
@@ -491,12 +499,13 @@ pub(crate) fn read(path: &Path) -> Result<Board> {
     let pad_nets: Vec<Option<u32>> = of("Pad").map(|p| index(p, "NET")).collect();
 
     for p in of("Region") {
-        let layer = layer(p);
         // Polygon cutouts: areas pours leave empty.
         let cutout = p.int("KIND") == Some(1);
+        let Some(layer) = (if cutout { Some(layer(p)) } else { marked(p) }) else {
+            continue;
+        };
         if p.bool("ISBOARDCUTOUT")
             || !(cutout || p.int("KIND").unwrap_or(0) == 0)
-            || layer == LayerRef::Keepout
             || (layer == LayerRef::AllCopper && !cutout)
         {
             continue;
@@ -560,17 +569,19 @@ pub(crate) fn read(path: &Path) -> Result<Board> {
             g.areas
                 .extend(crate::pcb::openings(&poly, ncopper, mask, paste));
             g.polygons.push(poly);
+        } else if layer.keepout().is_some() {
+            g.polygons.push(poly);
         } else {
             g.areas.push(poly);
         }
     }
     // Fills: rectangles, turned about their centre.
     for p in of("Fill") {
-        let layer = layer(p);
-        let (Some(a), Some(b)) = (pt(p, "X1", "Y1"), pt(p, "X2", "Y2")) else {
+        let (Some(layer), Some(a), Some(b)) = (marked(p), pt(p, "X1", "Y1"), pt(p, "X2", "Y2"))
+        else {
             continue;
         };
-        if matches!(layer, LayerRef::AllCopper | LayerRef::Keepout) || p.bool("KEEPOUT") {
+        if layer == LayerRef::AllCopper {
             continue;
         }
         let poly = Polygon {
@@ -586,6 +597,8 @@ pub(crate) fn read(path: &Path) -> Result<Board> {
             let (mask, paste) = expansions(p, &rules);
             g.areas
                 .extend(crate::pcb::openings(&poly, ncopper, mask, paste));
+            g.polygons.push(poly);
+        } else if layer.keepout().is_some() {
             g.polygons.push(poly);
         } else {
             g.areas.push(poly);

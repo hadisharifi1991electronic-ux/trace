@@ -8,7 +8,7 @@ use crate::canvas::View;
 use eframe::egui::{self, Color32, Pos2, RichText, Shape, Stroke};
 use trace_core::edit::Edit;
 use trace_core::shape::{self, Kind, ShapeRef};
-use trace_core::{Board, Join, PourConnect};
+use trace_core::{Board, Join, LayerRef, PourConnect};
 
 type P = [f64; 2];
 
@@ -436,6 +436,40 @@ impl ShapeTool {
                     }
                 }
             });
+        }
+        if matches!(kind, Kind::Keepout | Kind::Cutout) {
+            let now = match r.layer(board) {
+                Some(LayerRef::Copper(l) | LayerRef::KeepoutOn(l)) => Some(l),
+                _ => None,
+            };
+            let names: Vec<&str> = (board.stackup.copper_layers())
+                .map(|l| l.name.as_str())
+                .collect();
+            let name = |l: Option<u8>| match l {
+                None => "Every copper layer",
+                Some(l) => names.get(l as usize).copied().unwrap_or("?"),
+            };
+            let mut to = now;
+            ui.horizontal(|ui| {
+                ui.label("Counts on");
+                egui::ComboBox::from_id_salt("reach")
+                    .selected_text(name(now))
+                    .show_ui(ui, |ui| {
+                        for l in std::iter::once(None).chain((0..names.len() as u8).map(Some)) {
+                            ui.selectable_value(&mut to, l, name(l));
+                        }
+                    });
+            });
+            if to != now {
+                out = Some((
+                    format!(
+                        "{} now on {}",
+                        kind.label(),
+                        to.map_or("every copper layer", |l| name(Some(l)))
+                    ),
+                    shape::set_reach(board, r, to),
+                ));
+            }
         }
         if let ShapeRef::Pour(i) = r {
             if let Some(p) = board.geometry.pours.get(i) {

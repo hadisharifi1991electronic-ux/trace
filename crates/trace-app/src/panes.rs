@@ -772,6 +772,10 @@ impl App {
             LayerRef::BottomSilk => "Bottom silk".into(),
             LayerRef::Mechanical(k) => format!("Mechanical {k}"),
             LayerRef::AllCopper => "All copper".into(),
+            LayerRef::Keepout => "Keep-out".into(),
+            LayerRef::KeepoutOn(l) => {
+                format!("Keep-out, {}", self.layer_name(&LayerRef::Copper(*l)))
+            }
             _ => format!("{l:?}"),
         }
     }

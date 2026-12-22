@@ -2902,6 +2902,79 @@ mod tests {
         assert!((back.components[0].rotation_deg - 90.0).abs() < 1e-9);
     }
 
+    /// Keepouts keep their layer in a new file, and in one written over
+    /// the original.
+    #[test]
+    fn keepouts_stay_keepouts() {
+        let mut b = Board::default();
+        let g = &mut b.geometry;
+        g.outline = vec![pt(0.0, 0.0), pt(900.0, 0.0), pt(900.0, 900.0)];
+        let area = |layer: LayerRef, x: f64| Polygon {
+            layer,
+            net: None,
+            outline: vec![pt(x, 100.0), pt(x + 50.0, 100.0), pt(x + 50.0, 150.0)],
+            holes: Vec::new(),
+            pour: None,
+            component: None,
+            teardrop: false,
+        };
+        g.polygons.push(area(LayerRef::Keepout, 100.0));
+        g.polygons.push(area(LayerRef::KeepoutOn(1), 200.0));
+        g.tracks.push(Track {
+            layer: LayerRef::KeepoutOn(0),
+            net: None,
+            start: pt(300.0, 100.0),
+            end: pt(400.0, 100.0),
+            width: Length::from_mil(8.0),
+            component: None,
+            text: false,
+        });
+        g.arcs.push(Arc {
+            layer: LayerRef::KeepoutOn(1),
+            net: None,
+            center: pt(500.0, 300.0),
+            radius: Length::from_mil(40.0),
+            start_deg: 0.0,
+            end_deg: 90.0,
+            width: Length::from_mil(8.0),
+            component: None,
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let orig = dir.path().join("a.PcbDoc");
+        std::fs::write(&orig, crate::to_altium(&b, "a.PcbDoc").unwrap()).unwrap();
+        let mut back = trace_altium::read_pcbdoc(&orig).unwrap();
+        let layers = |b: &Board| -> Vec<LayerRef> {
+            b.geometry
+                .polygons
+                .iter()
+                .map(|p| p.layer.clone())
+                .collect()
+        };
+        let want = [LayerRef::Keepout, LayerRef::KeepoutOn(1)];
+        assert_eq!(layers(&back), want);
+        assert_eq!(back.geometry.tracks[0].layer, LayerRef::KeepoutOn(0));
+        assert_eq!(back.geometry.arcs[0].layer, LayerRef::KeepoutOn(1));
+        // One more, and one made to count on every layer.
+        back.geometry
+            .polygons
+            .push(area(LayerRef::KeepoutOn(0), 600.0));
+        back.geometry.polygons[1].layer = LayerRef::Keepout;
+        let (bytes, _) = to_altium_over(&orig, &back, "a.PcbDoc").unwrap();
+        let out = dir.path().join("b.PcbDoc");
+        std::fs::write(&out, bytes).unwrap();
+        let again = trace_altium::read_pcbdoc(&out).unwrap();
+        assert_eq!(compare(&back, &again), Vec::<String>::new());
+        let all = layers(&again);
+        let count = |l| all.iter().filter(|x| **x == l).count();
+        assert_eq!(
+            (count(LayerRef::Keepout), count(LayerRef::KeepoutOn(0))),
+            (2, 1)
+        );
+        // KiCad gets rule areas.
+        let k = crate::to_kicad(&back);
+        assert_eq!(k.matches("(keepout (tracks not_allowed)").count(), 4 + 9);
+    }
+
     /// Labels moved, hidden and shown by themselves go to the original's
     /// own text, and each part keeps its record when another is deleted.
     #[test]

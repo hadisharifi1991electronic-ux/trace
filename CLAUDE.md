@@ -626,6 +626,15 @@ new board in (`stamp` puts the constraints and impedance settings in
 `Board.constraints/impedance` before a save); use it, not `self.scene = Some(..)`. Write design files with
 `trace_core::file::write_whole`.
 
+Keepouts (2026-12-22): `LayerRef::Keepout` counts on every copper layer,
+`KeepoutOn(l)` on one; ask `layer.keepout()` / `keeps_out(l)`. `keepout.rs`
+lists them as shapes for `Obstacles::new` and the rule check (`Kind::Keepout`);
+pours cut them with other areas. `Obstacle.own` is the gap of the board edge
+and cutouts, in place of the clearance. Altium marks one with byte 2 == 2 and
+says what it bars in byte 45 (track), 56 (arc), 46 (fill) or
+KEEPOUTRESTRICTIONS (region); ones that bar neither tracks nor copper are not
+read. Allegro's per-keepout "vias allowed" is not read, so such vias report.
+
 Thick lines and harnesses (2026-12-22): `sch_line.rs` reshapes buses and
 signal harnesses (`drag_thick_segment` / `_corner`) and puts a changed
 connector back (`set_harness`, told which entry each one was so wires

@@ -27,9 +27,29 @@ pub enum LayerRef {
     BottomSilk,
     /// Through-hole items present on every copper layer.
     AllCopper,
+    /// Keepouts that count on every copper layer.
     Keepout,
+    /// A keepout on one copper layer.
+    KeepoutOn(u8),
     Mechanical(u8),
     Other(u8),
+}
+
+impl LayerRef {
+    /// Whether this holds keepouts, and the one copper layer they count on
+    /// (every layer for `Some(None)`).
+    pub fn keepout(&self) -> Option<Option<u8>> {
+        match self {
+            LayerRef::Keepout => Some(None),
+            LayerRef::KeepoutOn(l) => Some(Some(*l)),
+            _ => None,
+        }
+    }
+
+    /// Whether this holds keepouts that count on copper layer `l`.
+    pub fn keeps_out(&self, l: u8) -> bool {
+        self.keepout().is_some_and(|k| k.is_none_or(|k| k == l))
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

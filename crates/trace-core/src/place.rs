@@ -117,6 +117,7 @@ impl Move {
         }
         match l {
             LayerRef::Copper(i) => LayerRef::Copper(self.copper(*i)),
+            LayerRef::KeepoutOn(i) => LayerRef::KeepoutOn(self.copper(*i)),
             LayerRef::TopSilk => LayerRef::BottomSilk,
             LayerRef::BottomSilk => LayerRef::TopSilk,
             // Altium's paste (35, 36) and solder mask (37, 38) layers.

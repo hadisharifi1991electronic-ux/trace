@@ -401,7 +401,7 @@ impl Scene {
             LayerRef::TopSilk => Slot::TopSilk,
             LayerRef::BottomSilk => Slot::BottomSilk,
             LayerRef::Mechanical(_) => Slot::Mechanical,
-            LayerRef::Keepout => Slot::Keepout,
+            LayerRef::Keepout | LayerRef::KeepoutOn(_) => Slot::Keepout,
             LayerRef::Other(37) => Slot::TopMask,
             LayerRef::Other(38) => Slot::BottomMask,
             _ => Slot::Other,
@@ -556,8 +556,16 @@ impl Scene {
             count: g
                 .polygons
                 .iter()
-                .filter(|p| p.layer == LayerRef::Keepout)
-                .count(),
+                .filter(|p| p.layer.keepout().is_some())
+                .count()
+                + g.tracks
+                    .iter()
+                    .filter(|t| t.layer.keepout().is_some())
+                    .count()
+                + g.arcs
+                    .iter()
+                    .filter(|a| a.layer.keepout().is_some())
+                    .count(),
         });
         for (slot, id, name, visible) in [
             (Slot::TopMask, 37, "Top Solder", true),

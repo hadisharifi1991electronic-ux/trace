@@ -13,6 +13,7 @@ fn key(l: &LayerRef) -> String {
         LayerRef::BottomSilk => "BS".into(),
         LayerRef::AllCopper => "ALL".into(),
         LayerRef::Keepout => "KO".into(),
+        LayerRef::KeepoutOn(i) => format!("KO{i}"),
         LayerRef::Mechanical(n) => format!("M{n}"),
         LayerRef::Other(id) => format!("L{id}"),
     }
@@ -28,6 +29,9 @@ fn label(l: &LayerRef, copper: &[String]) -> String {
         LayerRef::BottomSilk => "Bottom silk".into(),
         LayerRef::AllCopper => "Through-hole".into(),
         LayerRef::Keepout => "Keepout".into(),
+        LayerRef::KeepoutOn(i) => {
+            format!("Keepout, {}", label(&LayerRef::Copper(*i), copper))
+        }
         LayerRef::Mechanical(n) => format!("Mechanical {n}"),
         LayerRef::Other(id) => format!("Layer {id}"),
     }

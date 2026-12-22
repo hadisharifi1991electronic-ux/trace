@@ -21,6 +21,7 @@ mod erc;
 mod graphic;
 mod params;
 mod spicewin;
+mod tag_form;
 mod template;
 
 /// The one part, tag and wire a selection holds alone, for the side panel.
@@ -439,6 +440,8 @@ pub struct Schematics {
     /// Datasheet searches for selected parts.
     datasheet: crate::datasheet::Lookup,
     edit_tag: String,
+    /// The window of the selected label's or port's properties is open.
+    tag_open: bool,
     /// Changes waiting to go to the board.
     eco: Option<Plan>,
     /// Parts taken off the sheets stay on the board.
@@ -1453,6 +1456,23 @@ impl Schematics {
         set_sel!(self, sel);
     }
 
+    /// What a placing tool puts down before anything was typed for it, with
+    /// or without the Navigator panel in view.
+    fn tool_defaults(&mut self) {
+        if self.tool == SchTool::Harness && self.harness_kind.is_empty() {
+            self.harness_kind = "SPI".into();
+            self.harness_entries = "MOSI, MISO, SCK, CS".into();
+        }
+        if self.tool == SchTool::Port && self.port_name.is_empty() {
+            self.port_name = "PORT".into();
+        }
+        if self.tool == SchTool::Power && self.power_net.is_empty() {
+            self.power_net = "GND".into();
+            self.power_style = 4;
+            self.power_orient = 3;
+        }
+    }
+
     /// New designators for the parts of a clipboard sheet: the next free
     /// ones, gates of one part sharing theirs.
     fn paste_names(&self, clip: &Sheet, scene: Option<&Scene>) -> HashMap<String, String> {
@@ -1925,11 +1945,8 @@ impl Schematics {
         });
         ui.checkbox(&mut self.move_breaks, "Move breaks wires")
             .on_hover_text("Off: dragging parts keeps their wires connected, rubber-banded (Altium's Drag). On: they move alone and the wires stay (Altium's Move). Ctrl at the start of a drag does the other one.");
+        self.tool_defaults();
         if self.tool == SchTool::Harness {
-            if self.harness_kind.is_empty() {
-                self.harness_kind = "SPI".into();
-                self.harness_entries = "MOSI, MISO, SCK, CS".into();
-            }
             ui.horizontal(|ui| {
                 ui.label("Type");
                 ui.add(egui::TextEdit::singleline(&mut self.harness_kind).desired_width(90.0));
@@ -1941,9 +1958,6 @@ impl Schematics {
             });
         }
         if self.tool == SchTool::Port {
-            if self.port_name.is_empty() {
-                self.port_name = "PORT".into();
-            }
             ui.horizontal(|ui| {
                 ui.label("Name");
                 ui.add(egui::TextEdit::singleline(&mut self.port_name).desired_width(120.0));
@@ -1964,11 +1978,6 @@ impl Schematics {
             );
         }
         if self.tool == SchTool::Power {
-            if self.power_net.is_empty() {
-                self.power_net = "GND".into();
-                self.power_style = 4;
-                self.power_orient = 3;
-            }
             ui.horizontal(|ui| {
                 for (net, style, orient) in [
                     ("GND", 4, 3),
@@ -2655,8 +2664,8 @@ impl Schematics {
                 .and_then(|s| s.drawing.tags.get(t))
                 .map(|t| (t.text.clone(), t.kind, t.params.clone()));
             if let Some((text, kind, params)) = found {
-                ui.label(RichText::new(format!("{kind:?} {text}")).strong());
                 if kind == trace_core::TagKind::Directive {
+                    ui.label(RichText::new(format!("{kind:?} {text}")).strong());
                     if self.edit_for != Some((cur, usize::MAX - t)) {
                         self.edit_for = Some((cur, usize::MAX - t));
                         self.directive_fields = fields_of(&text, &params);
@@ -2676,26 +2685,8 @@ impl Schematics {
                             .small(),
                     );
                 }
-                if kind == trace_core::TagKind::Label {
-                    if self.edit_for != Some((cur, usize::MAX - t)) {
-                        self.edit_for = Some((cur, usize::MAX - t));
-                        self.edit_tag = text.clone();
-                    }
-                    let r = ui.text_edit_singleline(&mut self.edit_tag);
-                    if r.lost_focus()
-                        && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                        && !self.edit_tag.trim().is_empty()
-                        && self.edit_tag.trim() != text
-                    {
-                        let new = self.edit_tag.trim().to_string();
-                        self.edit(move |s| s.drawing.rename_tag(t, &new));
-                        self.edit_for = None;
-                    }
-                    ui.label(
-                        RichText::new("Enter renames the label. Delete removes it.")
-                            .weak()
-                            .small(),
-                    );
+                if self.tag_selected().is_some() {
+                    self.tag_form(ui, "navigator");
                 }
             }
         }
@@ -2977,6 +2968,7 @@ impl Schematics {
         board_net: Option<u32>,
         scene: Option<&Scene>,
     ) -> Option<Pick> {
+        self.tool_defaults();
         self.poll();
         if let Some(slot) = self.slots.get_mut(self.current) {
             slot.refresh_junctions();
@@ -4092,6 +4084,11 @@ impl Schematics {
                             set_sel!(self, hit);
                             self.sel_net = None;
                             self.graphic.open = true;
+                        } else if hit.len() == 1 && hit.tags.len() == 1 {
+                            // A label, power port or port: its name and look.
+                            set_sel!(self, hit);
+                            self.sel_net = None;
+                            self.tag_open = true;
                         }
                     } else if resp.clicked()
                         && ui.input(|i| i.modifiers.shift || i.modifiers.command)
@@ -4724,6 +4721,7 @@ impl Schematics {
         self.template_window(ui.ctx());
         self.spice_window(ui.ctx());
         self.graphic_window(ui.ctx());
+        self.tag_window(ui.ctx());
         pick
     }
 }

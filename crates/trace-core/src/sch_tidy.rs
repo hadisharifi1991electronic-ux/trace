@@ -32,7 +32,7 @@ fn on_seg(p: Pt, a: Pt, b: Pt) -> bool {
     (a[0] + t * dx - p[0]).hypot(a[1] + t * dy - p[1]) < 0.5
 }
 
-fn touches(w: &[Pt], p: Pt) -> bool {
+pub(crate) fn touches(w: &[Pt], p: Pt) -> bool {
     w.windows(2).any(|ab| on_seg(p, ab[0], ab[1])) || w.first().is_some_and(|&q| near(q, p))
 }
 
@@ -523,6 +523,11 @@ fn drop_texts(d: &mut Drawing, keep: &[bool]) {
     }
 }
 
+/// The length a port needs for `name` in letters of `size` mil.
+pub fn port_length(name: &str, size: f64) -> f64 {
+    width(name, size) + 1.2 * size
+}
+
 /// Lengthens ports whose box is shorter than their name, away from the
 /// end that connects. Returns how many changed.
 pub fn widen_ports(d: &mut Drawing) -> usize {
@@ -540,7 +545,7 @@ pub fn widen_ports(d: &mut Drawing) -> usize {
             continue;
         };
         let (name, size) = (d.texts[g as usize].text.clone(), d.texts[g as usize].size);
-        let fits = |size: f64| width(&name, size) + 1.2 * size;
+        let fits = |size: f64| port_length(&name, size);
         let have = (b[0] - a[0]).abs();
         if have >= fits(size) - 1.0 {
             continue;

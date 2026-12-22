@@ -360,20 +360,191 @@ pub fn power_port_drawing(at: Pt, text: &str, style: i64, orient: i64) -> Drawin
 /// drawn as Altium draws it, pointing both ways. The drawing holds the
 /// port's tag, outline and name.
 pub fn port_drawing(at: Pt, name: &str, width: f64) -> Drawing {
+    port_as(at, name, width, 100.0, 3, false, 0)
+}
+
+/// A port from `at` (its left or bottom end), with arrows as in
+/// [`TagLook::Port`] and `align` as Altium's ALIGNMENT.
+fn port_as(
+    at: Pt,
+    name: &str,
+    length: f64,
+    height: f64,
+    arrows: i64,
+    vertical: bool,
+    align: i64,
+) -> Drawing {
     let mut r = Rec::new(PORT);
     r.set("OWNERPARTID", "-1")
         .at(at)
         .set("NAME", name.to_string())
-        .len("WIDTH", width)
-        .len("HEIGHT", 100.0)
-        .set("STYLE", "3")
-        .set("ALIGNMENT", "0")
+        .len("WIDTH", length)
+        .len("HEIGHT", height)
+        .set("STYLE", (arrows + if vertical { 4 } else { 0 }).to_string())
+        .set("ALIGNMENT", align.to_string())
         .set("TEXTFONTID", "1")
         .set("COLOR", "128")
         .set("AREACOLOR", "8454143")
         .set("TEXTCOLOR", "128");
     let props = r.props();
     draw(None, |b, k| port(b, k, &props))
+}
+
+/// How a placed port or power port is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TagLook {
+    /// `style` as in [`POWER_STYLES`] (none when it is drawn as no Altium
+    /// style is), `orient` quarter turns from pointing right, and whether
+    /// its name shows.
+    Power {
+        style: Option<i64>,
+        orient: i64,
+        show: bool,
+    },
+    /// `arrows`: 0 none, 1 at the left (or bottom) end, 2 at the right (or
+    /// top) end, 3 at both; `length` and `height` in mil.
+    Port {
+        arrows: i64,
+        length: f64,
+        height: f64,
+    },
+}
+
+/// How tag `t` is drawn, when it is a port or power port with its own
+/// drawing.
+pub fn tag_look(d: &Drawing, t: usize) -> Option<TagLook> {
+    let tag = d.tags.get(t)?;
+    let shapes: Vec<&SchShape> = d
+        .shapes
+        .iter()
+        .filter(|s| s.tag == Some(t as u32))
+        .collect();
+    let pts = shapes.iter().flat_map(|s| match &s.geom {
+        SchGeom::Line(v) | SchGeom::Poly(v) => v.clone(),
+        SchGeom::Rect { min, max, .. } => vec![*min, *max],
+        SchGeom::Arc { c, r, .. } => vec![[c[0] - r[0], c[1] - r[1]], [c[0] + r[0], c[1] + r[1]]],
+    });
+    let (lo, hi) = pts.fold(([f64::MAX; 2], [f64::MIN; 2]), |(lo, hi), p| {
+        (
+            [lo[0].min(p[0]), lo[1].min(p[1])],
+            [hi[0].max(p[0]), hi[1].max(p[1])],
+        )
+    });
+    if shapes.is_empty() {
+        return None;
+    }
+    match tag.kind {
+        TagKind::Power => {
+            let at = *tag.at.first()?;
+            let show = tag.graphic.is_some();
+            for (style, _) in POWER_STYLES {
+                for orient in 0..4 {
+                    let g = power_port_drawing(at, &tag.text, style, orient);
+                    let all = g.shapes.len() == shapes.len()
+                        && g.shapes
+                            .iter()
+                            .all(|a| shapes.iter().any(|b| same_geom(&a.geom, &b.geom)));
+                    if all {
+                        return Some(TagLook::Power {
+                            style: Some(style),
+                            orient,
+                            show,
+                        });
+                    }
+                }
+            }
+            // Some other symbol: it points where most of it lies.
+            let (x, y) = ((lo[0] + hi[0]) / 2.0 - at[0], (lo[1] + hi[1]) / 2.0 - at[1]);
+            let orient = match x.abs() > y.abs() {
+                true => 2 * (x < 0.0) as i64,
+                false => 1 + 2 * (y < 0.0) as i64,
+            };
+            Some(TagLook::Power {
+                style: None,
+                orient,
+                show,
+            })
+        }
+        TagKind::Port if tag.at.len() == 2 => {
+            let (a, b) = (tag.at[0], tag.at[1]);
+            let vertical = (b[0] - a[0]).abs() < (b[1] - a[1]).abs();
+            let length = (b[0] - a[0]).hypot(b[1] - a[1]);
+            let across = if vertical { 0 } else { 1 };
+            // An arrow has a corner on the port's centre line at its end.
+            let tip = |p: Pt| {
+                shapes
+                    .iter()
+                    .any(|s| matches!(&s.geom, SchGeom::Poly(v) if v.iter().any(|&q| close(p, q))))
+            };
+            let (low, high) = if a[1 - across] <= b[1 - across] {
+                (a, b)
+            } else {
+                (b, a)
+            };
+            Some(TagLook::Port {
+                arrows: tip(low) as i64 + 2 * tip(high) as i64,
+                length,
+                height: hi[across] - lo[across],
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Names port or power port `t` `name` and draws it as `look`. A port that
+/// changes length keeps the end that connects. Returns false, changing
+/// nothing, when it can't be drawn so.
+pub fn restyle_tag(d: &mut Drawing, t: usize, name: &str, look: TagLook) -> bool {
+    let Some(tag) = d.tags.get(t) else {
+        return false;
+    };
+    let g = match (tag.kind, look) {
+        (
+            TagKind::Power,
+            TagLook::Power {
+                style,
+                orient,
+                show,
+            },
+        ) => {
+            let Some(style) = style else {
+                return false;
+            };
+            let mut g = power_port_drawing(tag.at[0], name, style, orient);
+            if !show {
+                g.texts.clear();
+                g.tags[0].graphic = None;
+            }
+            g
+        }
+        (
+            TagKind::Port,
+            TagLook::Port {
+                arrows,
+                length,
+                height,
+            },
+        ) if tag.at.len() == 2 && length > 0.0 && height > 0.0 => {
+            let (a, b) = (tag.at[0], tag.at[1]);
+            let vertical = (b[0] - a[0]).abs() < (b[1] - a[1]).abs();
+            let along = vertical as usize;
+            let (low, high) = if a[along] <= b[along] { (a, b) } else { (b, a) };
+            let mut at = low;
+            if d.end_used(t, high) && !d.end_used(t, low) {
+                at[along] = high[along] - length;
+            }
+            // Where its name sits: at an end, or in the middle.
+            let align = match tag.graphic.and_then(|i| d.texts.get(i as usize)) {
+                Some(x) if x.just % 3 == 2 => 1,
+                Some(x) if x.just % 3 == 0 => 2,
+                _ => 0,
+            };
+            port_as(at, name, length, height, arrows, vertical, align)
+        }
+        _ => return false,
+    };
+    d.redraw_tag(t, &g);
+    true
 }
 
 /// Draws one record with the reader's own code.
@@ -2342,6 +2513,67 @@ mod tests {
         let back = crate::read_schdoc(&p).unwrap();
         std::fs::remove_file(&p).ok();
         back
+    }
+
+    /// A placed port and power ports are renamed and drawn another way,
+    /// stay joined to their wire, and save as Altium records.
+    #[test]
+    fn ports_are_restyled_and_saved() {
+        let mut sheet = Sheet::default();
+        sheet.drawing.size = [11000.0, 8500.0];
+        let d = &mut sheet.drawing;
+        d.add_wire(vec![[2000.0, 1000.0], [3000.0, 1000.0]]);
+        // The port's right end is on the wire.
+        let p = d
+            .add_drawn_tag(&port_drawing([1500.0, 1000.0], "CLK", 500.0))
+            .unwrap();
+        let v = d
+            .add_drawn_tag(&power_port_drawing([3000.0, 1000.0], "VCC", 2, 1))
+            .unwrap();
+        let port = TagLook::Port {
+            arrows: 3,
+            length: 500.0,
+            height: 100.0,
+        };
+        assert_eq!(tag_look(d, p), Some(port));
+        for (style, _) in POWER_STYLES {
+            for orient in 0..4 {
+                for show in [false, true] {
+                    let want = TagLook::Power {
+                        style: Some(style),
+                        orient,
+                        show,
+                    };
+                    assert!(restyle_tag(d, v, "3V3", want));
+                    assert_eq!(tag_look(d, v), Some(want));
+                }
+            }
+        }
+        d.texts[d.tags[p].graphic.unwrap() as usize].color = [1, 2, 3];
+        let port = TagLook::Port {
+            arrows: 2,
+            length: 900.0,
+            height: 100.0,
+        };
+        assert!(restyle_tag(d, p, "CLK_100M", port));
+        assert_eq!(tag_look(d, p), Some(port));
+        // It grew to the left; the wire's end kept its hold.
+        assert_eq!(d.tags[p].at, vec![[1100.0, 1000.0], [2000.0, 1000.0]]);
+        assert_eq!(d.tags.len(), 2);
+        assert_eq!((d.texts.len(), d.nets.len()), (2, 1));
+        let back = round_trip(&sheet, "restyled").drawing;
+        let find = |k: TagKind| back.tags.iter().position(|t| t.kind == k).unwrap();
+        let (q, w) = (find(TagKind::Port), find(TagKind::Power));
+        assert_eq!(back.tags[q].text, "CLK_100M");
+        assert_eq!(back.tags[w].text, "3V3");
+        assert_eq!(tag_look(&back, q), Some(port));
+        assert_eq!(tag_look(&back, w), tag_look(&sheet.drawing, v));
+        let t = &back.texts[back.tags[q].graphic.unwrap() as usize];
+        assert_eq!(t.color, [1, 2, 3]);
+        assert_eq!(
+            (back.texts.len(), back.shapes.len()),
+            (2, sheet.drawing.shapes.len())
+        );
     }
 
     #[test]

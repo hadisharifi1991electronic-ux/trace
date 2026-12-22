@@ -5,6 +5,9 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Schematic: placed ports and power ports can be changed. Double-click one (or look in the Properties or Navigator panel) for its net name, a power port's symbol and whether its name shows, a port's arrows and length. A port grows to fit a longer name and keeps the end that is connected. Net labels open the same form.
+- The Port tool placed nothing, and a power port's GND came out as a circle, while the Navigator panel was hidden: they now start as PORT and the ground symbol.
+
 ## 0.124.4 (2026-12-22)
 
 - Stack-up files keep everything: the frequency Er and Df hold at (`at=10GHz`), copper roughness (`rough=0.3um`), etch factor (`etch=2.5`) and the solder mask (`mask` lines). Before, saving and loading a stack-up lost these, and with the mask the outer layers' impedance changed. A file without mask lines leaves the board's mask as it is, and an empty Er or Df no longer moves the material into its place.

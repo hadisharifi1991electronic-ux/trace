@@ -14,6 +14,7 @@
 
 use std::io::{Cursor, Write};
 use trace_core::footprint::{Footprint, Library};
+use trace_core::note::{Note, What};
 use trace_core::{Arc, Board, LayerKind, LayerRef, Length, Pad, PadShape, Point, Side};
 
 /// The board as the bytes of a `.PcbDoc` file. `name` is the file name
@@ -756,16 +757,17 @@ impl<'a> Writer<'a> {
         streams.push(("Regions6", n, regions));
         let (n, rules) = self.rules6();
         streams.push(("Rules6", n, rules));
+        let (n, texts, wide) = self.texts6();
+        streams.push(("Texts6", n, texts));
+        streams.push(("WideStrings6", n, wide));
         for s in [
             "Classes6",
             "Polygons6",
             "Fills6",
-            "Texts6",
             "Dimensions6",
             "ShapeBasedRegions6",
             "ComponentBodies6",
             "DifferentialPairs6",
-            "WideStrings6",
             "Models",
             "Connections6",
             "FromTos6",
@@ -1216,7 +1218,9 @@ impl<'a> Writer<'a> {
     fn tracks6(&mut self) -> (u32, Vec<u8>) {
         let mut out = Vec::new();
         let mut n = 0;
-        for t in &self.b.geometry.tracks {
+        // Text goes as text.
+        let (_, written) = trace_core::note::labels(self.b);
+        for (t, _) in (self.b.geometry.tracks.iter().zip(&written)).filter(|(_, w)| !**w) {
             let Some(r) = self.track_record(t) else {
                 continue;
             };
@@ -1249,6 +1253,46 @@ impl<'a> Writer<'a> {
             }
         }
         (n, out)
+    }
+
+    /// The board's text: `Texts6`, and `WideStrings6` with how many.
+    fn texts6(&self) -> (u32, Vec<u8>, Vec<u8>) {
+        let (mut out, mut wide) = (Vec::new(), Vec::new());
+        let mut n = 0;
+        for l in trace_core::note::labels(self.b).0 {
+            let Some((mut b, text)) = self.text_record(&l) else {
+                continue;
+            };
+            put_u32(&mut b, 115, n);
+            binary_record(&mut out, 5, &[&b, &crate::altium_rt::pascal(&text)]);
+            wide.extend(crate::altium_rt::wide_string(n, &text));
+            n += 1;
+        }
+        (n, out, wide)
+    }
+
+    /// A text's main block and its words, as Altium keeps them.
+    pub(crate) fn text_record(&self, n: &Note) -> Option<(Vec<u8>, String)> {
+        let What::Text {
+            text,
+            at,
+            rotation_deg,
+            ..
+        } = &n.what
+        else {
+            return None;
+        };
+        let l = self.layer(&n.layer)?;
+        let mut b = TEXT.to_vec();
+        b[0] = l.v6;
+        put_i32(&mut b, 13, self.x(at.x));
+        put_i32(&mut b, 17, self.y(at.y));
+        put_i32(&mut b, 21, unit(n.height));
+        put_f64(&mut b, 27, *rotation_deg);
+        b[35] = n.mirror as u8;
+        put_i32(&mut b, 36, unit(n.width));
+        put_u32(&mut b, 226, l.v7);
+        Some((b, text.replace('\n', "\r\n")))
     }
 
     pub(crate) fn track_record(&self, t: &trace_core::Track) -> Option<Vec<u8>> {

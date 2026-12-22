@@ -3,7 +3,9 @@
 //! primitive record decoded the way [`crate::read_pcbdoc`] decodes it.
 
 use crate::pcb::{self, LayerMap};
-use trace_core::{Arc, LayerRef, Pad, Polygon, Stackup, Track, Via};
+use std::collections::HashMap;
+use trace_core::note::Note;
+use trace_core::{Arc, Board, LayerRef, Pad, Polygon, Stackup, Track, Via};
 
 pub use crate::records::{split_binary, split_pcb, Props};
 
@@ -42,4 +44,17 @@ pub fn fill(b: &[u8], l: &Layers) -> Option<Polygon> {
 }
 pub fn region(b: &[u8], l: &Layers) -> Option<Polygon> {
     pcb::parse_region(b, &l.0)
+}
+/// What a text record that no part owns writes, or none when it is not
+/// drawn. `wide` is `WideStrings6`, by index.
+pub fn text(blocks: &[&[u8]], l: &Layers, wide: &HashMap<u32, String>) -> Option<Note> {
+    let t = pcb::parse_text(blocks, &l.0, wide)?;
+    if t.component.is_some() {
+        return None;
+    }
+    let none = pcb::Shown {
+        name: Vec::new(),
+        comment: Vec::new(),
+    };
+    pcb::text_tracks(&t, &Board::default(), &none).1
 }

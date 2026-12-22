@@ -590,6 +590,14 @@ same `entry_art`, or the writer would not find them again. Form and tool:
 schview/sheet_form.rs. Drags of a selection work from the sheet as the drag
 found it (`Schematics::move_from`), not step by step.
 
+Board text and dimensions (2026-12-22): `note.rs`. `geometry.notes` says
+what a set of strokes writes; the strokes stay plain tracks. A note stands
+only while every stroke `Note::strokes()` gives is on the board exactly
+(`note::of`), so code that moves tracks must go through `select::move_by`
+/ `rotate` (they redraw it) or the note becomes loose lines. Exporters
+that hold text as text use `note::labels`. The panel's fields for tracks,
+arcs, vias and notes are in `itemform.rs`.
+
 Thick lines and harnesses (2026-12-22): `sch_line.rs` reshapes buses and
 signal harnesses (`drag_thick_segment` / `_corner`) and puts a changed
 connector back (`set_harness`, told which entry each one was so wires

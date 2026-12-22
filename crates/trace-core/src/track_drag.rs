@@ -193,6 +193,63 @@ pub fn edits(board: &Board, sel: &Sel, dx: f64, dy: f64) -> Option<Vec<Edit>> {
     Some(out)
 }
 
+/// The edits for dragging the selected vias by `dx`, `dy` mil: the ends of
+/// tracks on them follow. None when the selection is not vias alone.
+pub fn vias(board: &Board, sel: &Sel, dx: f64, dy: f64) -> Option<Vec<Edit>> {
+    if sel.vias.is_empty() || sel.len() != sel.vias.len() {
+        return None;
+    }
+    let g = &board.geometry;
+    let shift = |p: Point| Point {
+        x: crate::Length::from_mil(p.x.mil() + dx),
+        y: crate::Length::from_mil(p.y.mil() + dy),
+    };
+    let moved: Vec<&crate::Via> = sel.vias.iter().filter_map(|&i| g.vias.get(i)).collect();
+    // A via's new place, for a track's end that is on it.
+    let follow = |t: &Track, p: Point| {
+        let LayerRef::Copper(l) = t.layer else {
+            return p;
+        };
+        (moved.iter())
+            .find(|w| w.from_layer <= l && l <= w.to_layer && near(v(w.at), v(p)))
+            .map_or(p, |w| shift(w.at))
+    };
+    let mut out = Vec::new();
+    for (i, t) in g.tracks.iter().enumerate().filter(|(_, t)| copper(t)) {
+        let to = Track {
+            start: follow(t, t.start),
+            end: follow(t, t.end),
+            ..t.clone()
+        };
+        if to.start != t.start || to.end != t.end {
+            out.push(Edit::RemoveTrack {
+                index: i,
+                track: t.clone(),
+            });
+            out.push(Edit::InsertTrack {
+                index: i,
+                track: to,
+            });
+        }
+    }
+    for &i in &sel.vias {
+        if let Some(w) = g.vias.get(i) {
+            out.push(Edit::RemoveVia {
+                index: i,
+                via: w.clone(),
+            });
+            out.push(Edit::InsertVia {
+                index: i,
+                via: crate::Via {
+                    at: shift(w.at),
+                    ..w.clone()
+                },
+            });
+        }
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,5 +335,42 @@ mod tests {
         assert_eq!(mil(t[0].start), [0.0, 30.0]);
         assert_eq!(mil(t[1].start), [0.0, 0.0]);
         assert_eq!(mil(t[1].end), [0.0, 30.0]);
+    }
+
+    #[test]
+    fn a_dragged_via_takes_its_tracks() {
+        let mut b = Board::default();
+        b.geometry.tracks = vec![
+            tr([0.0, 0.0], [100.0, 0.0]),
+            Track {
+                layer: LayerRef::Copper(3),
+                ..tr([100.0, 0.0], [100.0, 200.0])
+            },
+            tr([0.0, 50.0], [100.0, 50.0]),
+        ];
+        let at = b.geometry.tracks[0].end;
+        b.geometry.vias.push(crate::Via {
+            net: Some(0),
+            from_layer: 0,
+            to_layer: 1,
+            at,
+            diameter: Length::from_mil(20.0),
+            hole: Length::from_mil(10.0),
+            rings: Vec::new(),
+            fab: Default::default(),
+        });
+        let mut sel = Sel::default();
+        sel.vias.insert(0);
+        for e in vias(&b, &sel, 10.0, 20.0).unwrap() {
+            e.apply(&mut b);
+        }
+        let g = &b.geometry;
+        assert_eq!(g.vias[0].at, g.tracks[0].end);
+        assert_eq!(g.vias[0].at.y, Length::from_mil(20.0));
+        // Not on its layers, and not at its place: they stay.
+        assert_eq!(g.tracks[1].start, at);
+        assert_eq!(g.tracks[2].end.y, Length::from_mil(50.0));
+        sel.tracks.insert(0);
+        assert!(vias(&b, &sel, 10.0, 0.0).is_none());
     }
 }

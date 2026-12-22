@@ -208,6 +208,12 @@ pub enum Edit {
         before: Vec<crate::union::Union>,
         after: Vec<crate::union::Union>,
     },
+    /// Replaces what the board's text and dimensions say; their strokes
+    /// go as tracks.
+    Notes {
+        before: Vec<crate::note::Note>,
+        after: Vec<crate::note::Note>,
+    },
     /// Replaces the board's saved Output Job.
     OutputJob {
         before: Option<Box<crate::outjob::OutputJob>>,
@@ -262,6 +268,7 @@ impl Edit {
             }
             Edit::Mechanical { after, .. } => after.put(board),
             Edit::Unions { after, .. } => board.unions = after.clone(),
+            Edit::Notes { after, .. } => board.geometry.notes = after.clone(),
             Edit::OutputJob { after, .. } => board.output_job = after.as_deref().cloned(),
             Edit::Fab { pads, vias } => {
                 for &(i, _, f) in pads {
@@ -381,6 +388,10 @@ impl Edit {
                 after: before.clone(),
             },
             Edit::Unions { before, after } => Edit::Unions {
+                before: after.clone(),
+                after: before.clone(),
+            },
+            Edit::Notes { before, after } => Edit::Notes {
                 before: after.clone(),
                 after: before.clone(),
             },

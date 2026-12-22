@@ -33,7 +33,9 @@ pub struct PaneState {
     pub filter: String,
     /// Typed values of the Properties fields, by field, until committed;
     /// cleared when the selection changes.
-    fields: HashMap<&'static str, String>,
+    pub(crate) fields: HashMap<&'static str, String>,
+    /// A text was double clicked: its words take the cursor.
+    pub(crate) focus_text: bool,
     fields_for: String,
     /// PCB Filter: the query, its error or result, recent queries.
     pub query: String,
@@ -79,7 +81,7 @@ fn caption(ui: &mut egui::Ui, text: &str) {
     );
 }
 
-fn row(ui: &mut egui::Ui, k: &str, v: impl Into<egui::WidgetText>) {
+pub(crate) fn row(ui: &mut egui::Ui, k: &str, v: impl Into<egui::WidgetText>) {
     ui.label(RichText::new(k).weak());
     ui.label(v);
     ui.end_row();
@@ -754,19 +756,30 @@ impl App {
     }
 
     /// The name of a board layer.
-    fn layer_name(&self, l: &LayerRef) -> String {
+    pub(crate) fn layer_name(&self, l: &LayerRef) -> String {
         if let (LayerRef::Copper(i), Some(s)) = (l, &self.scene) {
             let i = *i;
             if let Some(x) = s.layers.iter().find(|x| x.slot == Slot::Copper(i)) {
                 return x.name.clone();
             }
         }
-        format!("{l:?}")
+        match l {
+            LayerRef::TopSilk => "Top silk".into(),
+            LayerRef::BottomSilk => "Bottom silk".into(),
+            LayerRef::Mechanical(k) => format!("Mechanical {k}"),
+            LayerRef::AllCopper => "All copper".into(),
+            _ => format!("{l:?}"),
+        }
     }
 
     /// A length field in the chosen units: shows `mil`, and gives the new
     /// value in mil once typed and committed with Enter or by leaving it.
-    fn len_field(&mut self, ui: &mut egui::Ui, key: &'static str, mil: f64) -> Option<f64> {
+    pub(crate) fn len_field(
+        &mut self,
+        ui: &mut egui::Ui,
+        key: &'static str,
+        mil: f64,
+    ) -> Option<f64> {
         let mm = self.studio.mm;
         let shown = if mm {
             format!("{:.4}", mil * 0.0254)
@@ -795,7 +808,7 @@ impl App {
     }
 
     /// A plain number field (degrees).
-    fn num_field(
+    pub(crate) fn num_field(
         &mut self,
         ui: &mut egui::Ui,
         key: &'static str,
@@ -883,8 +896,8 @@ impl App {
             ui.horizontal_wrapped(|ui| match self.tool {
                 Tool::Route => self.route_bar(ui),
                 Tool::Tune => self.tune_bar(ui),
-                Tool::Text => self.edit.text_bar(ui),
-                Tool::Dimension => self.edit.dim_bar(ui),
+                Tool::Text => self.edit.text_bar(ui, true),
+                Tool::Dimension => self.edit.dim_bar(ui, true),
                 Tool::Shape => self.shape.bar(ui),
                 _ => {}
             });
@@ -920,7 +933,6 @@ impl App {
             self.panes.fields.clear();
             self.panes.fields_for = sig;
         }
-        let g = &b.geometry;
         let mut edits: Vec<Edit> = Vec::new();
         let mut label = String::new();
         if sel.is_empty() {
@@ -962,8 +974,8 @@ impl App {
                     row(ui, "Parts", b.components.len().to_string());
                     row(ui, "Nets", format!("{} ({} open)", b.nets.len(), open));
                     row(ui, "Pairs", b.diff_pairs.len().to_string());
-                    row(ui, "Tracks", g.tracks.len().to_string());
-                    row(ui, "Vias", g.vias.len().to_string());
+                    row(ui, "Tracks", b.geometry.tracks.len().to_string());
+                    row(ui, "Vias", b.geometry.vias.len().to_string());
                     row(ui, "Rules", b.rules.len().to_string());
                 });
             ui.add_space(6.0);
@@ -1096,205 +1108,13 @@ impl App {
                     label = format!("Changed {}", c.designator);
                 }
             }
-        } else if one && sel.tracks.len() == 1 {
-            let i = *sel.tracks.iter().next().unwrap();
-            let Some(t) = g.tracks.get(i).cloned() else {
-                return;
-            };
-            caption(ui, "Track");
-            let net = t
-                .net
-                .and_then(|n| b.nets.get(n as usize))
-                .map(|n| n.name.clone());
-            let len = ((t.end.x.mil() - t.start.x.mil()).powi(2)
-                + (t.end.y.mil() - t.start.y.mil()).powi(2))
-            .sqrt();
-            egui::Grid::new("prop_track")
-                .num_columns(2)
-                .spacing([10.0, 4.0])
-                .show(ui, |ui| {
-                    row(ui, "Net", net.unwrap_or_else(|| "No net".into()));
-                    row(ui, "Layer", self.layer_name(&t.layer));
-                    row(
-                        ui,
-                        "Start",
-                        format!(
-                            "{}, {}",
-                            self.studio.len(t.start.x.mil()),
-                            self.studio.len(t.start.y.mil())
-                        ),
-                    );
-                    row(
-                        ui,
-                        "End",
-                        format!(
-                            "{}, {}",
-                            self.studio.len(t.end.x.mil()),
-                            self.studio.len(t.end.y.mil())
-                        ),
-                    );
-                    row(ui, "Length", self.studio.len(len));
-                    ui.label(RichText::new("Width").weak());
-                    ui.horizontal(|ui| {
-                        if let Some(w) = self.len_field(ui, "track_w", t.width.mil()) {
-                            if w > 0.0 {
-                                let mut n = t.clone();
-                                n.width = Length::from_mil(w);
-                                edits.push(Edit::RemoveTrack {
-                                    index: i,
-                                    track: t.clone(),
-                                });
-                                edits.push(Edit::InsertTrack { index: i, track: n });
-                                label = "Changed a track's width".into();
-                            }
-                        }
-                    });
-                    ui.end_row();
-                });
-        } else if one && sel.vias.len() == 1 {
-            let i = *sel.vias.iter().next().unwrap();
-            let Some(v) = g.vias.get(i).cloned() else {
-                return;
-            };
-            caption(ui, "Via");
-            let net = v
-                .net
-                .and_then(|n| b.nets.get(n as usize))
-                .map(|n| n.name.clone());
-            egui::Grid::new("prop_via")
-                .num_columns(2)
-                .spacing([10.0, 4.0])
-                .show(ui, |ui| {
-                    row(ui, "Net", net.unwrap_or_else(|| "No net".into()));
-                    row(
-                        ui,
-                        "Location",
-                        format!(
-                            "{}, {}",
-                            self.studio.len(v.at.x.mil()),
-                            self.studio.len(v.at.y.mil())
-                        ),
-                    );
-                    row(
-                        ui,
-                        "Span",
-                        format!(
-                            "{} to {}",
-                            self.layer_name(&LayerRef::Copper(v.from_layer)),
-                            self.layer_name(&LayerRef::Copper(v.to_layer))
-                        ),
-                    );
-                    let mut n = v.clone();
-                    let mut changed = false;
-                    ui.label(RichText::new("Diameter").weak());
-                    ui.horizontal(|ui| {
-                        if let Some(d) = self.len_field(ui, "via_d", v.diameter.mil()) {
-                            if d > v.hole.mil() {
-                                n.diameter = Length::from_mil(d);
-                                n.rings.clear();
-                                changed = true;
-                            }
-                        }
-                    });
-                    ui.end_row();
-                    ui.label(RichText::new("Hole").weak());
-                    ui.horizontal(|ui| {
-                        if let Some(h) = self.len_field(ui, "via_h", v.hole.mil()) {
-                            if h > 0.0 && h < n.diameter.mil() {
-                                n.hole = Length::from_mil(h);
-                                changed = true;
-                            }
-                        }
-                    });
-                    ui.end_row();
-                    if changed {
-                        edits.push(Edit::RemoveVia {
-                            index: i,
-                            via: v.clone(),
-                        });
-                        edits.push(Edit::InsertVia { index: i, via: n });
-                        label = "Changed a via".into();
-                    }
-                });
-        } else if one && sel.arcs.len() == 1 {
-            let i = *sel.arcs.iter().next().unwrap();
-            let Some(a) = g.arcs.get(i).cloned() else {
-                return;
-            };
-            caption(ui, "Arc");
-            let net = a
-                .net
-                .and_then(|n| b.nets.get(n as usize))
-                .map(|n| n.name.clone());
-            egui::Grid::new("prop_arc")
-                .num_columns(2)
-                .spacing([10.0, 4.0])
-                .show(ui, |ui| {
-                    row(ui, "Net", net.unwrap_or_else(|| "No net".into()));
-                    row(ui, "Layer", self.layer_name(&a.layer));
-                    row(ui, "Radius", self.studio.len(a.radius.mil()));
-                    row(
-                        ui,
-                        "Angles",
-                        format!("{:.1}° to {:.1}°", a.start_deg, a.end_deg),
-                    );
-                    row(ui, "Width", self.studio.len(a.width.mil()));
-                });
         } else {
-            caption(ui, "Selection");
-            egui::Grid::new("prop_many")
-                .num_columns(2)
-                .spacing([10.0, 4.0])
-                .show(ui, |ui| {
-                    for (k, n) in [
-                        ("Parts", sel.parts.len()),
-                        ("Tracks", sel.tracks.len()),
-                        ("Arcs", sel.arcs.len()),
-                        ("Vias", sel.vias.len()),
-                    ] {
-                        if n > 0 {
-                            row(ui, k, n.to_string());
-                        }
-                    }
-                });
-            if !sel.tracks.is_empty() {
-                let tracks: Vec<(usize, trace_core::Track)> = sel
-                    .tracks
-                    .iter()
-                    .filter_map(|&i| g.tracks.get(i).map(|t| (i, t.clone())))
-                    .collect();
-                let widths: Vec<f64> = tracks.iter().map(|(_, t)| t.width.mil()).collect();
-                let w0 = widths.first().copied().unwrap_or(0.0);
-                let same = widths.iter().all(|w| (w - w0).abs() < 1e-6);
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(if same {
-                            "Track width"
-                        } else {
-                            "Track width (mixed)"
-                        })
-                        .weak(),
-                    );
-                    if let Some(w) = self.len_field(ui, "many_w", w0) {
-                        if w > 0.0 {
-                            for (i, t) in &tracks {
-                                let mut n = t.clone();
-                                n.width = Length::from_mil(w);
-                                edits.push(Edit::RemoveTrack {
-                                    index: *i,
-                                    track: t.clone(),
-                                });
-                                edits.push(Edit::InsertTrack {
-                                    index: *i,
-                                    track: n,
-                                });
-                            }
-                            label = format!("Changed the width of {} tracks", sel.tracks.len());
-                        }
-                    }
-                });
+            if !sel.parts.is_empty() {
+                caption(ui, "Selection");
+                row(ui, "Parts", sel.parts.len().to_string());
             }
+            self.item_fields(ui, &sel);
+            return;
         }
         if !edits.is_empty() {
             self.apply_edits(&label, edits);

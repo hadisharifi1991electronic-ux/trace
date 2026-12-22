@@ -29,6 +29,7 @@ use std::collections::HashMap;
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
 use trace_altium::pcb_raw::{self, Layers};
+use trace_core::note::{self, Note, What};
 use trace_core::place::{Move, Placement};
 use trace_core::*;
 
@@ -354,6 +355,44 @@ fn f64_at(b: &[u8], at: usize) -> Option<f64> {
 }
 
 /// Altium's 32-bit layer id of a layer byte.
+/// Puts a new text record's place, size, turn and layer into one of the
+/// board's own, which keeps its font.
+fn retext(b: &mut [u8], new: &[u8]) {
+    if let (Some(a), Some(z)) = (v7_of(b[0]), v7_of(new[0])) {
+        for k in 41..b.len().saturating_sub(3) {
+            if u32_at(b, k) == Some(a) {
+                put_u32(b, k, z);
+            }
+        }
+    }
+    b[0] = new[0];
+    b[13..40].copy_from_slice(&new[13..40]);
+    if b.len() < 123 || b[43] != 1 {
+        return;
+    }
+    // TrueType: the size is the font's, and the reader draws its capitals
+    // at 0.7 of it, a little up and in.
+    let int = |b: &[u8], k: usize| i32::from_le_bytes(b[k..k + 4].try_into().unwrap()) as f64;
+    let h = int(new, 21) / 0.7;
+    let w = h * if b[44] != 0 { 0.13 } else { 0.09 };
+    let deg = f64::from_le_bytes(new[27..35].try_into().unwrap());
+    let (s, c) = deg.to_radians().sin_cos();
+    let ox = if new[35] != 0 { -1.0 } else { 1.0 } * w / 2.0;
+    let up = h * 0.1;
+    put_i32(b, 13, (int(new, 13) - (ox * c - up * s)).round() as i32);
+    put_i32(b, 17, (int(new, 17) - (ox * s + up * c)).round() as i32);
+    put_i32(b, 21, h.round() as i32);
+}
+
+fn wide_str(units: &[u8]) -> String {
+    let u: Vec<u16> = units
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .take_while(|&u| u != 0)
+        .collect();
+    String::from_utf16_lossy(&u)
+}
+
 fn v7_of(id: u8) -> Option<u32> {
     Some(match id {
         1..=31 => 0x0100_0000 + id as u32,
@@ -1092,11 +1131,13 @@ impl<'a> Merge<'a> {
             })
             .map(|r| r.blocks[0].clone());
         let mut skipped_text = 0;
-        for (t, u) in ed.iter().zip(&used) {
-            if *u {
+        let (_, written) = note::labels(self.ed);
+        for ((t, u), w) in ed.iter().zip(&used).zip(&written) {
+            // Text goes as text (see `texts`).
+            if *u || *w {
                 continue;
             }
-            if t.text {
+            if t.text && t.component.is_some() {
                 skipped_text += 1;
                 continue;
             }
@@ -1564,7 +1605,35 @@ impl<'a> Merge<'a> {
         let mut renum = vec![None; recs.len()];
         let mut designator_tpl: Option<Rec> = None;
         let mut comment_tpl: Option<Rec> = None;
+        // The board's own text that is no longer there: its records make
+        // way, and lend their font to the same words elsewhere.
+        let strings: HashMap<u32, String> = wide.iter().map(|(k, u)| (*k, wide_str(u))).collect();
+        let layers = Layers::new(&self.base.stackup);
+        let (at, free): (Vec<usize>, Vec<Note>) = recs
+            .iter()
+            .enumerate()
+            .filter_map(|(i, r)| {
+                let b: Vec<&[u8]> = r.blocks.iter().map(|b| b.as_slice()).collect();
+                Some((i, pcb_raw::text(&b, &layers, &strings)?))
+            })
+            .unzip();
+        let mut kept = vec![false; self.ed.geometry.tracks.len()];
+        let mut gone: HashMap<usize, Note> = HashMap::new();
+        let now = note::held(&free, &self.ed.geometry.tracks);
+        for ((i, n), m) in at.into_iter().zip(free).zip(now) {
+            match m {
+                Some(m) => m.into_iter().for_each(|k| kept[k] = true),
+                None => {
+                    gone.insert(i, n);
+                }
+            }
+        }
+        let mut spare: Vec<(Note, Rec)> = Vec::new();
         for (i, mut r) in recs.into_iter().enumerate() {
+            if let Some(n) = gone.remove(&i) {
+                spare.push((n, r));
+                continue;
+            }
             let b = &mut r.blocks[0];
             let long = b.len() >= 123;
             if long && b[41] != 0 && designator_tpl.is_none() {
@@ -1619,6 +1688,54 @@ impl<'a> Merge<'a> {
             out.push(r);
         }
         self.renumber.insert("Texts6", renum);
+
+        // The board's own text that is new, or changed.
+        let eg = &self.ed.geometry;
+        for (m, n) in note::of(self.ed).into_iter().zip(&eg.notes) {
+            let Some(m) = m else { continue };
+            let mut own = m.iter().filter(|&&i| eg.tracks[i].text);
+            if own.all(|&i| kept[i]) {
+                continue;
+            }
+            let Some((b, words)) = n.label().and_then(|l| self.w.text_record(&l)) else {
+                continue;
+            };
+            let same = |o: &Note, whole: bool| match (&o.what, &n.what) {
+                (What::Text { text: a, at: p, .. }, What::Text { text: b, at: q, .. }) => {
+                    if whole {
+                        a == b
+                    } else {
+                        p == q
+                    }
+                }
+                _ => false,
+            };
+            let k = (spare.iter().position(|s| same(&s.0, true)))
+                .or_else(|| spare.iter().position(|s| same(&s.0, false)));
+            let mut r = match k {
+                Some(k) => {
+                    self.count(true);
+                    let mut r = spare.remove(k).1;
+                    retext(&mut r.blocks[0], &b);
+                    r
+                }
+                None => {
+                    self.report.added += 1;
+                    Rec {
+                        kind: 5,
+                        blocks: vec![b, Vec::new()],
+                    }
+                }
+            };
+            if r.blocks[0].len() >= 123 {
+                let k = wide.iter().map(|w| w.0 + 1).max().unwrap_or(0);
+                put_u32(&mut r.blocks[0], 115, k);
+                set_wide(&mut wide, k, &words);
+            }
+            r.blocks[1] = pascal(&words);
+            out.push(r);
+        }
+        self.report.removed += spare.len();
 
         // Designators and comments of new parts.
         let first_new = self.comp_map.iter().flatten().count();
@@ -2271,7 +2388,7 @@ impl<'a> Merge<'a> {
     }
 }
 
-fn pascal(s: &str) -> Vec<u8> {
+pub(crate) fn pascal(s: &str) -> Vec<u8> {
     let b: Vec<u8> = s
         .chars()
         .take(255)
@@ -2317,6 +2434,13 @@ fn set_wide(w: &mut Vec<(u32, Vec<u8>)>, k: u32, s: &str) {
         Some(e) => e.1 = units,
         None => w.push((k, units)),
     }
+}
+
+/// One entry of a new `WideStrings6`.
+pub(crate) fn wide_string(k: u32, s: &str) -> Vec<u8> {
+    let mut w = Vec::new();
+    set_wide(&mut w, k, s);
+    write_wide(&w)
 }
 
 fn write_wide(w: &[(u32, Vec<u8>)]) -> Vec<u8> {
@@ -2631,5 +2755,92 @@ mod tests {
         let back = trace_altium::read_pcbdoc(&out).unwrap();
         assert_eq!(compare(&b, &back), Vec::<String>::new());
         assert!((back.components[0].rotation_deg - 90.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn text_goes_as_text() {
+        use trace_core::select::{self, TextStyle, Units};
+        let style = |l| TextStyle::on(l);
+        let mut b = Board::default();
+        for n in ["Top", "Bottom"] {
+            b.stackup.layers.push(StackLayer {
+                name: n.into(),
+                altium_id: None,
+                kind: LayerKind::Copper,
+                thickness: Length(0),
+                dielectric_constant: None,
+                loss_tangent: None,
+                roughness_um: None,
+                material: Default::default(),
+                etch_factor: Default::default(),
+                spec_ghz: Default::default(),
+            });
+        }
+        let put = |b: &mut Board, e: Vec<trace_core::edit::Edit>| e.iter().for_each(|e| e.apply(b));
+        let e = note::add(
+            &b,
+            vec![
+                Note::text("REV A\nµ Trace", [500.0, 500.0], &style(LayerRef::TopSilk)),
+                Note::text("OLD", [500.0, 900.0], &style(LayerRef::BottomSilk)),
+                Note::dimension(
+                    [0.0, 0.0],
+                    [1000.0, 0.0],
+                    200.0,
+                    &style(LayerRef::Mechanical(2)),
+                    Units::Mil,
+                ),
+            ],
+        );
+        put(&mut b, e.0);
+        let dir = tempfile::tempdir().unwrap();
+        let orig = dir.path().join("a.PcbDoc");
+        std::fs::write(&orig, crate::to_altium(&b, "a.PcbDoc").unwrap()).unwrap();
+        let mut b = trace_altium::read_pcbdoc(&orig).unwrap();
+        let words = |b: &Board| -> Vec<String> {
+            let g = &b.geometry;
+            assert!(note::of(b).iter().all(Option::is_some));
+            let mut v: Vec<String> = (g.notes.iter())
+                .map(|n| match &n.what {
+                    What::Text { text, .. } => text.clone(),
+                    What::Dim { .. } => unreachable!(),
+                })
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(words(&b), ["1000.0 mil", "OLD", "REV A\nµ Trace"]);
+
+        // Nothing changed: nothing written.
+        let (_, r) = to_altium_over(&orig, &b, "a.PcbDoc").unwrap();
+        assert_eq!((r.changed, r.added, r.removed), (0, 0, 0));
+
+        // Move one, delete one, add one.
+        let find = |b: &Board, w: &str| {
+            let k = (b.geometry.notes.iter())
+                .position(|n| matches!(&n.what, What::Text { text, .. } if text.starts_with(w)))
+                .unwrap();
+            select::Sel {
+                tracks: note::of(b)[k].clone().unwrap().into_iter().collect(),
+                ..Default::default()
+            }
+        };
+        let e = select::move_by(&b, &find(&b, "REV"), 300.0, 0.0);
+        put(&mut b, e);
+        let e = select::delete(&b, &find(&b, "OLD"));
+        put(&mut b, e);
+        let e = note::add(
+            &b,
+            vec![Note::text("NEW", [0.0, 900.0], &style(LayerRef::TopSilk))],
+        );
+        put(&mut b, e.0);
+        let (bytes, r) = to_altium_over(&orig, &b, "a.PcbDoc").unwrap();
+        assert_eq!((r.changed, r.added, r.removed), (1, 1, 1), "{r:?}");
+        let out = dir.path().join("b.PcbDoc");
+        std::fs::write(&out, bytes).unwrap();
+        let back = trace_altium::read_pcbdoc(&out).unwrap();
+        assert_eq!(words(&back), ["1000.0 mil", "NEW", "REV A\nµ Trace"]);
+        let near = |a: &Track, b: &Track| (a.start.x.0 - b.start.x.0).abs() < 10;
+        let get = |b: &Board| b.geometry.tracks[*find(b, "REV").tracks.first().unwrap()].clone();
+        assert!(near(&get(&b), &get(&back)));
     }
 }

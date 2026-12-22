@@ -775,7 +775,8 @@ impl Scene {
 
     /// The primitive under a board point, on the active layer only or on
     /// any other visible layer. Copper the point is inside of beats copper
-    /// merely near it; part pads win ties so a click can select the part.
+    /// merely near it; part pads win ties so a click can select the part,
+    /// and vias over the tracks that end on them.
     pub fn pick(
         &self,
         x: f32,
@@ -798,10 +799,10 @@ impl Scene {
             // Inside counts the same however deep, so a narrow track is
             // not lost to a wide one or a pad it runs into.
             let score = d.max(0.0)
-                - if p.component.is_some() && d <= 0.0 {
-                    0.01
-                } else {
-                    0.0
+                - match (p.component, p.source) {
+                    (Some(_), _) if d <= 0.0 => 0.02,
+                    (_, Source::Via(_)) if d <= 0.0 => 0.01,
+                    _ => 0.0,
                 };
             if best.is_none_or(|(s, _)| score < s) {
                 best = Some((score, i));

@@ -239,7 +239,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             let [x, y] = app.view.to_board(o);
             let tol = 3.0 / app.view.scale;
             let hit = scene.pick_for_edit(x, y, tol, app.active);
-            let item = hit.map(|i| crate::editing::item_of(&scene.prims[i]));
+            let item = hit.map(|i| crate::editing::pick_of(scene, i));
             let in_sel = item.as_ref().is_some_and(|s| {
                 !s.is_empty() && {
                     let mut both = app.edit.sel.clone();
@@ -252,11 +252,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 app.edit.boxing = Some([x, y]);
             } else if in_sel && !single_part {
                 app.edit.dragging = Some([x, y]);
-            } else if let Some(t) = item
-                .clone()
-                .filter(|s| s.parts.is_empty() && s.tracks.len() == 1 && s.len() == 1)
-            {
-                // A track pressed and dragged: Altium's drag of a segment.
+            } else if let Some(t) = item.clone().filter(|s| s.parts.is_empty() && !s.is_empty()) {
+                // Pressed and dragged: a track slides as Altium's drag of a
+                // segment, a via takes its tracks along, text moves whole.
                 app.edit.sel = t;
                 app.edit.dragging = Some([x, y]);
             } else if let Some(u) = hit
@@ -373,7 +371,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     app.edit.sel = found;
                 }
                 app.picked = None;
-                app.message = Some((select_hint(&app.edit.sel), false));
+                app.message = Some((select_hint(&scene.board, &app.edit.sel), false));
             }
             if let (Some(a), Some(b)) = (app.edit.dragging.take(), end) {
                 let (dx, dy) = ((b[0] - a[0]) as f64, (b[1] - a[1]) as f64);
@@ -382,12 +380,21 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     Vec::new()
                 } else {
                     trace_core::track_drag::edits(&scene.board, &app.edit.sel, dx, dy)
+                        .or_else(|| {
+                            trace_core::track_drag::vias(&scene.board, &app.edit.sel, dx, dy)
+                        })
                         .unwrap_or_else(|| {
                             trace_core::select::move_by(&scene.board, &app.edit.sel, dx, dy)
                         })
                 };
                 if !edits.is_empty() {
-                    placed = Some((format!("Moved {}", app.edit.sel.describe()), edits));
+                    placed = Some((
+                        format!(
+                            "Moved {}",
+                            trace_core::note::describe(&scene.board, &app.edit.sel)
+                        ),
+                        edits,
+                    ));
                 }
             }
             app.edit.boxing = None;
@@ -549,6 +556,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let mut pending: Option<Vec<trace_core::edit::Edit>> = None;
     // A shape drawn to its end, to put on the board.
     let mut shape_ring: Option<Vec<[f64; 2]>> = None;
+    let mut want_text = false;
     let mut pending_label = "Routed a track".to_string();
     // Done, Oops and Cancel from the right-click menu.
     match route_act {
@@ -725,13 +733,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     }
                 }
                 Tool::Text => {
-                    let t =
-                        app.edit
-                            .text_tracks([x as f64, y as f64], app.active, scene.copper_count);
-                    if !t.is_empty() {
+                    let t = app
+                        .edit
+                        .text_note(app.on_grid([x, y]), app.active, scene.copper_count);
+                    if let Some(t) = t {
                         pending_label =
                             format!("Placed text \u{201c}{}\u{201d}", app.edit.text.trim());
-                        pending = Some(trace_core::select::add_tracks(&scene.board, t).0);
+                        pending = Some(trace_core::note::add(&scene.board, vec![t]).0);
                     }
                 }
                 Tool::Dimension => {
@@ -740,11 +748,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         app.active,
                         scene.copper_count,
                     ) {
-                        if !t.is_empty() {
-                            pending_label = "Placed a dimension".into();
-                            pending = Some(trace_core::select::add_tracks(&scene.board, t).0);
-                            app.show_mechanical = true;
-                        }
+                        pending_label = "Placed a dimension".into();
+                        pending = Some(trace_core::note::add(&scene.board, vec![t]).0);
+                        app.show_mechanical = true;
                     }
                 }
                 Tool::Select => {
@@ -777,19 +783,24 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         ));
                     } else {
                         let item = hit
-                            .map(|i| crate::editing::item_of(&scene.prims[i]))
+                            .map(|i| crate::editing::pick_of(scene, i))
                             .unwrap_or_default();
                         if ui.input(|i| i.modifiers.command) {
                             // Ctrl+click adds to the selection or takes away.
                             app.edit.sel.toggle(&item);
-                            app.message = Some((select_hint(&app.edit.sel), false));
+                            app.message = Some((select_hint(&scene.board, &app.edit.sel), false));
                             app.picked = None;
                             app.edit.boxing = None;
                         } else {
                             app.edit.sel = item;
                         }
                         app.picked = hit.map(|i| scene.prims[i].source);
-                        match net_at(x, y).0 {
+                        let what = trace_core::note::only(&scene.board, &app.edit.sel);
+                        if what.is_some() {
+                            app.picked = None;
+                        }
+                        // Text over a pour is not on the pour's net.
+                        match net_at(x, y).0.filter(|_| what.is_none()) {
                             Some(n) => {
                                 app.selected = Some(n);
                                 app.message = matches!(
@@ -804,6 +815,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             });
                             }
                             None => app.selected = None,
+                        }
+                        if what.is_some() {
+                            app.message = Some((select_hint(&scene.board, &app.edit.sel), false));
                         }
                     }
                 }
@@ -1104,16 +1118,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             if let Some([x, y]) = pointer {
                 let t = app
                     .edit
-                    .text_tracks([x as f64, y as f64], app.active, scene.copper_count);
+                    .text_note(app.on_grid([x, y]), app.active, scene.copper_count)
+                    .map(|n| n.strokes())
+                    .unwrap_or_default();
                 crate::editing::Editing::draw_preview(&mut shapes, &view, &t);
             }
         }
         Tool::Dimension => {
-            let t = app.edit.dim_tracks(
-                snapped.map(|p| [p[0] as f64, p[1] as f64]),
-                app.active,
-                scene.copper_count,
-            );
+            let t = app
+                .edit
+                .dim_note(
+                    snapped.map(|p| [p[0] as f64, p[1] as f64]),
+                    app.active,
+                    scene.copper_count,
+                )
+                .map(|n| n.strokes())
+                .unwrap_or_default();
             crate::editing::Editing::draw_preview(&mut shapes, &view, &t);
             app.edit.draw_dim_points(&mut shapes, &view);
         }
@@ -1207,6 +1227,34 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 
     if app.tool == Tool::Measure || app.tool == Tool::Dimension || app.measure.is_some() {
         draw_measure(ui, &mut shapes, &view, app.measure, snapped);
+    }
+    // A double click on text edits its words; inside a pour, a region or a
+    // keepout, it opens that for editing.
+    if resp.double_clicked() && app.tool == Tool::Select {
+        if let Some([x, y]) = pointer {
+            let text = trace_core::note::only(&scene.board, &app.edit.sel);
+            let layer = crate::shapetool::layer_of(app.active);
+            if text.is_some() {
+                want_text = true;
+            } else if app.edit.sel.is_empty() && layer.is_some() {
+                let tol = 6.0 / view.scale as f64;
+                let p = [x as f64, y as f64];
+                if let Some(r) = trace_core::shape::pick(&scene.board, p, tol, layer) {
+                    app.tool = Tool::Shape;
+                    app.measure = None;
+                    app.shape.reset();
+                    app.shape.mode = crate::shapetool::Mode::Edit;
+                    app.shape.picked = Some(r);
+                    app.message = Some((
+                        format!(
+                            "{} picked: drag it, a corner or an edge's middle; its settings are in the Shape window. Esc goes back to Select.",
+                            r.describe(&scene.board)
+                        ),
+                        false,
+                    ));
+                }
+            }
+        }
     }
     if resp.double_clicked() && app.tool == Tool::Shape && shape_ring.is_none() {
         shape_ring = app.shape.finish();
@@ -1574,6 +1622,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     app.overlays.legend(ui, rect);
     if let Some(ring) = shape_ring {
         app.add_shape(ring);
+    }
+    if want_text {
+        app.edit_text();
     }
     if let Some(edits) = pending {
         if app.tool == Tool::Route {
@@ -2916,13 +2967,13 @@ fn draw_clearance(
 }
 
 /// What the selection holds, and what can be done with it.
-pub fn select_hint(sel: &trace_core::select::Sel) -> String {
+pub fn select_hint(board: &trace_core::Board, sel: &trace_core::select::Sel) -> String {
     if sel.is_empty() {
         return "Nothing selected.".into();
     }
     format!(
         "Selected {}. Drag to move, arrows nudge, Ctrl+R turns, Delete removes, Ctrl+C copies; Edit > Align lines them up.",
-        sel.describe()
+        trace_core::note::describe(board, sel)
     )
 }
 

@@ -5,6 +5,11 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Board: text and dimensions are whole objects. A click picks all of it; it drags, turns, copies and deletes as one. Properties changes its words (several lines too), layer, height, stroke, place, angle and a dimension's units; double-click a text to reword it. Before, each was a heap of loose lines. Text read from Altium boards works the same way.
+- Altium export: board text goes as real text, also over an original file, where text moved, reworded, added or deleted in Trace used to be lost. Text on mechanical layers is read too.
+- Board: Properties for one or many tracks, arcs and vias: net, layer, width, ends, diameter, hole, layer span and place.
+- Board: dragging a via takes its tracks along, and a click where a via and a track meet takes the via.
+- Board: double-click a pour, region or keepout to edit it from the Select tool. Space turns text being placed, which now keeps to the snap grid.
 - Schematic: buses and signal harnesses reshape like wires. Drag an end or corner to stretch them (squares show where), or a segment to shift it: its bus entries, their wires and its labels follow, and an end on a port, sheet entry or connector keeps hold.
 - Schematic: a harness connector's form changes its type, size, side and each entry's name and place, and the wires follow. Before, any change rebuilt it, losing the places and the wires. It is in the Properties panel too.
 - Schematic: several net labels, ports or power ports are changed together: one name for all, or D[0..7] on eight for D0 to D7 from the top down; the same symbol, arrow or length.

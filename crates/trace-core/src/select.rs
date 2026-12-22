@@ -5,13 +5,13 @@
 //! Every operation returns edits for the undo history; the board itself is
 //! never changed here.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::edit::{Edit, Prims};
 use crate::font::{self, Placing};
 use crate::place::Placement;
 use crate::{
-    Arc, Board, Body3d, Component, LayerRef, Length, Pad, Point, Polygon, Side, Track, Via,
+    note, Arc, Board, Body3d, Component, LayerRef, Length, Pad, Point, Polygon, Side, Track, Via,
 };
 
 /// What is selected, by index into the board's lists. Tracks and arcs here
@@ -192,7 +192,7 @@ impl Sel {
     }
 
     /// What lies in a box (mil): wholly inside it, or, with `touching`, any
-    /// part of it. Free text is picked up stroke by stroke.
+    /// part of it.
     pub fn in_box(board: &Board, b: Bounds, touching: bool) -> Sel {
         let ok = |x: Bounds| {
             if touching {
@@ -203,7 +203,7 @@ impl Sel {
         };
         let g = &board.geometry;
         let parts = all_part_bounds(board);
-        Sel {
+        let mut sel = Sel {
             parts: (0..board.components.len())
                 .filter(|&i| parts[i].is_some_and(ok))
                 .collect(),
@@ -216,7 +216,9 @@ impl Sel {
             vias: (0..g.vias.len())
                 .filter(|&i| ok(via_bounds(&g.vias[i])))
                 .collect(),
-        }
+        };
+        note::whole(board, &mut sel, !touching);
+        sel
     }
 
     /// Adds what `other` holds, or takes it away where both hold it
@@ -368,13 +370,36 @@ fn transform(
             edits.push(Edit::PlaceComponent { index: i, from, to });
         }
     }
+    // Text and dimensions are drawn anew where they go, so that they are
+    // still known by their strokes.
+    let mut drawn: HashMap<usize, Track> = HashMap::new();
+    if !sel.tracks.is_empty() && !g.notes.is_empty() {
+        let mut after = Vec::new();
+        for (m, n) in note::of(board).into_iter().zip(&g.notes) {
+            let Some(m) = m else { continue };
+            let x = f(m[0]).filter(|_| m.iter().all(|i| sel.tracks.contains(i)));
+            let Some(x) = x else {
+                after.push(n.clone());
+                continue;
+            };
+            let to = n.moved(|p| x.point(p), x.deg());
+            let new = to.strokes();
+            if new.len() == m.len() {
+                drawn.extend(m.into_iter().zip(new));
+                after.push(to);
+            }
+        }
+        edits.extend(note::set(board, after));
+    }
     for &i in &sel.tracks {
         let (Some(t), Some(x)) = (g.tracks.get(i), f(i)) else {
             continue;
         };
-        let mut n = t.clone();
-        n.start = x.point(t.start);
-        n.end = x.point(t.end);
+        let n = drawn.remove(&i).unwrap_or_else(|| Track {
+            start: x.point(t.start),
+            end: x.point(t.end),
+            ..t.clone()
+        });
         if n.start != t.start || n.end != t.end {
             edits.push(Edit::RemoveTrack {
                 index: i,
@@ -690,7 +715,7 @@ fn grown(b: Option<Bounds>, by: f64) -> Option<Bounds> {
 /// Deletes the selection.
 pub fn delete(board: &Board, sel: &Sel) -> Vec<Edit> {
     let g = &board.geometry;
-    let mut edits = Vec::new();
+    let mut edits: Vec<Edit> = note::without(board, &sel.tracks).into_iter().collect();
     if sel.parts.is_empty() {
         for &i in sel.tracks.iter().rev() {
             if let Some(t) = g.tracks.get(i) {
@@ -760,6 +785,9 @@ pub struct Clip {
     pub tracks: Vec<Track>,
     pub arcs: Vec<Arc>,
     pub vias: Vec<Via>,
+    /// Text and dimensions wholly among the tracks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<note::Note>,
     /// The centre of what was copied (mil); Paste puts it at the cursor.
     pub origin: [f64; 2],
 }
@@ -854,6 +882,15 @@ pub fn copy(board: &Board, sel: &Sel) -> Clip {
             .iter()
             .filter_map(|&i| g.vias.get(i).cloned())
             .collect(),
+        notes: note::of(board)
+            .into_iter()
+            .zip(&g.notes)
+            .filter(|(m, _)| {
+                m.as_ref()
+                    .is_some_and(|m| m.iter().all(|i| sel.tracks.contains(i)))
+            })
+            .map(|(_, n)| n.clone())
+            .collect(),
         origin,
     }
 }
@@ -910,6 +947,30 @@ pub fn paste(board: &Board, clip: &Clip, at: [f64; 2], keep_nets: bool) -> Paste
         n.end = x.point(t.end);
         n
     };
+    // The board's own tracks, with text and dimensions drawn anew.
+    let mut own: Vec<Track> = clip
+        .tracks
+        .iter()
+        .map(|t| Track {
+            net: net(t.net),
+            ..shift_track(t)
+        })
+        .collect();
+    let mut notes = g.notes.clone();
+    for (m, n) in note::held(&clip.notes, &clip.tracks)
+        .into_iter()
+        .zip(&clip.notes)
+    {
+        let to = n.moved(|p| x.point(p), 0.0);
+        let new = to.strokes();
+        if let Some(m) = m.filter(|m| m.len() == new.len()) {
+            for (i, t) in m.into_iter().zip(new) {
+                own[i] = t;
+            }
+            notes.push(to);
+        }
+    }
+    edits.extend(note::set(board, notes));
     let shift_arc = |a: &Arc| {
         let mut n = a.clone();
         n.center = x.point(a.center);
@@ -924,9 +985,7 @@ pub fn paste(board: &Board, clip: &Clip, at: [f64; 2], keep_nets: bool) -> Paste
     };
     let mut renamed = Vec::new();
     if clip.parts.is_empty() {
-        for (k, t) in clip.tracks.iter().enumerate() {
-            let mut n = shift_track(t);
-            n.net = net(t.net);
+        for (k, n) in own.into_iter().enumerate() {
             let index = g.tracks.len() + k;
             sel.tracks.insert(index);
             edits.push(Edit::InsertTrack { index, track: n });
@@ -1005,9 +1064,7 @@ pub fn paste(board: &Board, clip: &Clip, at: [f64; 2], keep_nets: bool) -> Paste
                 bg.bodies.push(n);
             }
         }
-        for t in &clip.tracks {
-            let mut n = shift_track(t);
-            n.net = net(t.net);
+        for n in own {
             sel.tracks.insert(b.geometry.tracks.len());
             b.geometry.tracks.push(n);
         }
@@ -1083,16 +1140,22 @@ pub fn text_length(text: &str, h: f64) -> f64 {
     }
 }
 
+/// Where text centred on `at` starts.
+fn centred_start(s: &str, at: [f64; 2], style: &TextStyle) -> [f64; 2] {
+    let half = text_length(s, style.height) / 2.0;
+    let (sn, cs) = style.rotation_deg.to_radians().sin_cos();
+    let k = if style.mirror { -1.0 } else { 1.0 };
+    [at[0] - k * half * cs, at[1] - k * half * sn]
+}
+
 /// Text as strokes, its baseline starting at `at` (mil), or centred on
 /// `at` along the baseline when `centred`.
 pub fn text(s: &str, at: [f64; 2], style: &TextStyle, centred: bool) -> Vec<Track> {
-    let mut start = at;
-    if centred {
-        let half = text_length(s, style.height) / 2.0;
-        let (sn, cs) = style.rotation_deg.to_radians().sin_cos();
-        let k = if style.mirror { -1.0 } else { 1.0 };
-        start = [at[0] - k * half * cs, at[1] - k * half * sn];
-    }
+    let start = if centred {
+        centred_start(s, at, style)
+    } else {
+        at
+    };
     let p = Placing {
         at: pt(start),
         height: Length::from_mil(style.height),
@@ -1123,7 +1186,7 @@ pub fn add_tracks(board: &Board, tracks: Vec<Track>) -> (Vec<Edit>, Sel) {
 }
 
 /// Units a dimension reads in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Units {
     Mil,
     Mm,
@@ -1139,10 +1202,25 @@ pub fn dimension(
     style: &TextStyle,
     units: Units,
 ) -> Vec<Track> {
+    let Some((mut out, label)) = dimension_parts(a, b, offset, style, units) else {
+        return Vec::new();
+    };
+    out.extend(label.strokes());
+    out
+}
+
+/// A dimension's lines, and its length as text.
+pub(crate) fn dimension_parts(
+    a: [f64; 2],
+    b: [f64; 2],
+    offset: f64,
+    style: &TextStyle,
+    units: Units,
+) -> Option<(Vec<Track>, note::Note)> {
     let d = [b[0] - a[0], b[1] - a[1]];
     let len = d[0].hypot(d[1]);
     if len < 1e-6 {
-        return Vec::new();
+        return None;
     }
     let u = [d[0] / len, d[1] / len];
     let n = [-u[1], u[0]];
@@ -1204,8 +1282,10 @@ pub fn dimension(
         rotation_deg: turn(deg, 0.0),
         ..style.clone()
     };
-    out.extend(text(&value, base, &ts, true));
-    out
+    Some((
+        out,
+        note::Note::text(&value, centred_start(&value, base, &ts), &ts),
+    ))
 }
 
 #[cfg(test)]

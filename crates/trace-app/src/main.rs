@@ -23,6 +23,7 @@ mod flexwin;
 mod fpview;
 mod fpwizwin;
 mod imp;
+mod itemform;
 mod jobs;
 mod jobwin;
 mod mbwin;
@@ -1869,7 +1870,7 @@ impl App {
     }
 
     /// Applies an edit made from the selection, keeping it selected.
-    fn sel_edit(&mut self, label: String, edits: Vec<trace_core::edit::Edit>) {
+    pub(crate) fn sel_edit(&mut self, label: String, edits: Vec<trace_core::edit::Edit>) {
         if edits.is_empty() {
             return;
         }
@@ -1881,11 +1882,24 @@ impl App {
         }
     }
 
+    /// A point on the snap grid, when there is one.
+    pub(crate) fn on_grid(&self, p: [f32; 2]) -> [f64; 2] {
+        let g = self.grid_snap as f64;
+        p.map(|v| {
+            let v = v as f64;
+            if g > 0.0 {
+                (v / g).round() * g
+            } else {
+                v
+            }
+        })
+    }
+
     fn select_all(&mut self) {
         if let Some(s) = &self.scene {
             self.edit.sel = trace_core::select::Sel::all(&s.board);
             self.picked = None;
-            self.message = Some((canvas::select_hint(&self.edit.sel), false));
+            self.message = Some((canvas::select_hint(&s.board, &self.edit.sel), false));
         }
     }
 
@@ -1899,7 +1913,7 @@ impl App {
             return;
         }
         let clip = trace_core::select::copy(&s.board, &self.edit.sel);
-        let what = self.edit.sel.describe();
+        let what = trace_core::note::describe(&s.board, &self.edit.sel);
         // Something on the system clipboard, or Ctrl+V sends no paste.
         self.ctx.copy_text(format!("Trace: {what}"));
         self.edit.clip = Some(clip);
@@ -1952,7 +1966,7 @@ impl App {
 
     fn delete_sel(&mut self) {
         let Some(s) = &self.scene else { return };
-        let what = self.edit.sel.describe();
+        let what = trace_core::note::describe(&s.board, &self.edit.sel);
         let edits = trace_core::select::delete(&s.board, &self.edit.sel);
         self.edit.sel.clear();
         self.apply_edits(&format!("Deleted {what}"), edits);
@@ -1961,7 +1975,7 @@ impl App {
     fn nudge_sel(&mut self, dx: f64, dy: f64) {
         let Some(s) = &self.scene else { return };
         let edits = trace_core::select::move_by(&s.board, &self.edit.sel, dx, dy);
-        let what = self.edit.sel.describe();
+        let what = trace_core::note::describe(&s.board, &self.edit.sel);
         self.sel_edit(format!("Moved {what}"), edits);
     }
 
@@ -2074,7 +2088,7 @@ impl App {
     fn rotate_sel(&mut self, deg: f64) {
         let Some(s) = &self.scene else { return };
         let edits = trace_core::select::rotate(&s.board, &self.edit.sel, deg, None);
-        let what = self.edit.sel.describe();
+        let what = trace_core::note::describe(&s.board, &self.edit.sel);
         self.sel_edit(format!("Turned {what} {deg}°"), edits);
     }
 
@@ -2576,11 +2590,11 @@ impl App {
                 return;
             }
             if self.tool == Tool::Text {
-                self.edit.text_bar(ui);
+                self.edit.text_bar(ui, false);
                 return;
             }
             if self.tool == Tool::Dimension {
-                self.edit.dim_bar(ui);
+                self.edit.dim_bar(ui, false);
                 return;
             }
             if self.tool == Tool::Shape {
@@ -4297,6 +4311,9 @@ impl eframe::App for App {
                 } else {
                     Tool::Tune
                 });
+            }
+            if corner && self.tool == Tool::Text {
+                self.edit.rotation = (self.edit.rotation + 90.0).rem_euclid(360.0);
             }
             if corner && self.tool == Tool::Tune {
                 self.router.tune.flip = !self.router.tune.flip;

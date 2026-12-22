@@ -433,6 +433,9 @@ pub struct Geometry {
     /// Where each part's 3D model sits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bodies: Vec<Body3d>,
+    /// What the strokes of placed text and dimensions say (see `note`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<crate::note::Note>,
 }
 
 /// A part's 3D model file.

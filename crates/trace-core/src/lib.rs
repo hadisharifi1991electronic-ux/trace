@@ -54,6 +54,7 @@ pub mod launch;
 pub mod lcparts;
 pub mod multiboard;
 pub mod nettie;
+pub mod note;
 pub mod openems;
 pub mod openems3d;
 pub mod optimize;

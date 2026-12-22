@@ -2,6 +2,7 @@ use crate::records::{f64_at, i32_at, split_binary, split_pcb, u16_at, Props};
 use crate::{Container, Error, Result};
 use std::collections::BTreeMap;
 use std::path::Path;
+use trace_core::note::{Note, What};
 use trace_core::*;
 
 /// Altium stores coordinates in units of 1/10,000 mil.
@@ -68,12 +69,16 @@ fn len_at(b: &[u8], at: usize) -> Option<Length> {
     Some(Length::from_mil(internal(i32_at(b, at)?)))
 }
 
-/// Layers whose text is drawn as strokes: copper, silkscreen, paste and
-/// solder mask (what goes to manufacture).
+/// Layers whose text is drawn as strokes: copper, silkscreen, paste,
+/// solder mask and mechanical.
 pub(crate) fn text_layer(l: &LayerRef) -> bool {
     matches!(
         l,
-        LayerRef::Copper(_) | LayerRef::TopSilk | LayerRef::BottomSilk | LayerRef::Other(35..=38)
+        LayerRef::Copper(_)
+            | LayerRef::TopSilk
+            | LayerRef::BottomSilk
+            | LayerRef::Mechanical(_)
+            | LayerRef::Other(35..=38)
     )
 }
 
@@ -101,17 +106,18 @@ pub(crate) struct Shown {
     pub comment: Vec<bool>,
 }
 
-/// The text drawn in the stroke font as tracks, or nothing when it is a
+/// The text drawn in the stroke font as tracks, with what they write when
+/// no part owns them, or nothing when it is a
 /// hidden designator or comment, or a special string that cannot be
 /// filled in.
-pub(crate) fn text_tracks(t: &AltText, board: &Board, shown: &Shown) -> Vec<Track> {
+pub(crate) fn text_tracks(t: &AltText, board: &Board, shown: &Shown) -> (Vec<Track>, Option<Note>) {
     if !text_layer(&t.layer) || t.height.0 <= 0 {
-        return Vec::new();
+        return (Vec::new(), None);
     }
     let part = t.component.map(|c| c as usize);
     let on = |v: &Vec<bool>| part.and_then(|c| v.get(c)).copied().unwrap_or(true);
     if t.designator && !on(&shown.name) || t.comment && !on(&shown.comment) {
-        return Vec::new();
+        return (Vec::new(), None);
     }
     let mut text = t.text.replace("\r\n", "\n");
     if let Some(c) = part.and_then(|c| board.components.get(c)) {
@@ -124,9 +130,9 @@ pub(crate) fn text_tracks(t: &AltText, board: &Board, shown: &Shown) -> Vec<Trac
         }
     }
     if text.starts_with('.') || text.trim().is_empty() {
-        return Vec::new();
+        return (Vec::new(), None);
     }
-    let lines: Vec<&str> = text.lines().collect();
+    let single = text.lines().count() == 1;
     let (height, width, at) = if t.truetype {
         // TrueType: the height is the font size; draw caps at about 70 %
         // of it, with a stroke to match the weight.
@@ -148,35 +154,29 @@ pub(crate) fn text_tracks(t: &AltText, board: &Board, shown: &Shown) -> Vec<Trac
     };
     // The room the text takes in Altium, from its box (in the text's own
     // frame, before turning), so text lands the same length.
-    let length = t.bbox.filter(|_| lines.len() == 1).and_then(|(a, b)| {
+    let length = t.bbox.filter(|_| single).and_then(|(a, b)| {
         let span = (b.x.0 - a.x.0).abs();
         let pad = if t.truetype { width.0 } else { 2 * width.0 };
         (span - pad > 0).then(|| Length(span - pad))
     });
-    let (s, c) = t.rotation_deg.to_radians().sin_cos();
-    let mut out = Vec::new();
-    for (i, line) in lines.iter().enumerate() {
-        // Further lines go down the page.
-        let down = i as f64 * height.0 as f64 * 1.6;
-        let p = trace_core::font::Placing {
-            at: Point {
-                x: Length(at.x.0 + (down * s) as i64),
-                y: Length(at.y.0 - (down * c) as i64),
-            },
-            height,
-            width,
+    let note = Note {
+        what: What::Text {
+            text,
+            at,
             rotation_deg: t.rotation_deg,
-            mirror: t.mirror,
             length,
-        };
-        out.extend(trace_core::font::text_tracks(
-            line,
-            &p,
-            t.layer.clone(),
-            t.component,
-        ));
+        },
+        layer: t.layer.clone(),
+        height,
+        width,
+        mirror: t.mirror,
+    };
+    let mut out = note.strokes();
+    if t.component.is_some() {
+        out.iter_mut().for_each(|s| s.component = t.component);
+        return (out, None);
     }
-    out
+    (out, Some(note))
 }
 
 /// Fills: rectangles turned about their centre.
@@ -1032,8 +1032,9 @@ fn read_binary(path: &Path) -> Result<Board> {
     if let Some(d) = c.stream("/Texts6/Data")? {
         for r in split_binary(&d, 2) {
             if let Some(t) = parse_text(&r, &layers, &wide) {
-                let tracks = text_tracks(&t, &board, &shown);
+                let (tracks, note) = text_tracks(&t, &board, &shown);
                 board.geometry.tracks.extend(tracks);
+                board.geometry.notes.extend(note);
             }
         }
     }

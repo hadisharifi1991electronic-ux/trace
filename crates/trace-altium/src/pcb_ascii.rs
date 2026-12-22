@@ -635,8 +635,9 @@ pub(crate) fn read(path: &Path) -> Result<Board> {
     }
     g.outline = parse_outline(&board_props);
     for t in &text_tracks {
-        let tracks = crate::pcb::text_tracks(t, &board, &shown);
+        let (tracks, note) = crate::pcb::text_tracks(t, &board, &shown);
         board.geometry.tracks.extend(tracks);
+        board.geometry.notes.extend(note);
     }
     let g = &mut board.geometry;
     board.stats.tracks = g.tracks.len();

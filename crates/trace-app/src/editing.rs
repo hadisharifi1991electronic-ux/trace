@@ -5,7 +5,8 @@
 use crate::canvas::{draw, grow, View};
 use crate::scene::{Geom, Prim, Scene, Slot, Source};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Shape, Stroke};
-use trace_core::select::{self, Clip, Sel, TextStyle, Units};
+use trace_core::note::Note;
+use trace_core::select::{Clip, Sel, TextStyle, Units};
 use trace_core::{LayerRef, Track};
 
 /// Where placed text and dimensions go.
@@ -102,6 +103,14 @@ pub fn item_of(p: &Prim) -> Sel {
     s
 }
 
+/// What a click on primitive `i` picks: `item_of` it, and all of a text or
+/// dimension it is a stroke of.
+pub fn pick_of(scene: &Scene, i: usize) -> Sel {
+    let mut s = item_of(&scene.prims[i]);
+    trace_core::note::whole(&scene.board, &mut s, false);
+    s
+}
+
 fn holds(sel: &Sel, p: &Prim) -> bool {
     match (p.component, p.source) {
         (Some(c), _) => sel.parts.contains(&(c as usize)),
@@ -177,24 +186,20 @@ impl Editing {
         }
     }
 
-    pub fn text_tracks(&self, at: [f64; 2], active: Slot, copper: u8) -> Vec<Track> {
+    pub fn text_note(&self, at: [f64; 2], active: Slot, copper: u8) -> Option<Note> {
         if self.text.trim().is_empty() {
-            return Vec::new();
+            return None;
         }
-        select::text(
-            &self.text,
-            at,
-            &self.style(self.text_on, active, copper),
-            false,
-        )
+        let style = self.style(self.text_on, active, copper);
+        Some(Note::text(self.text.trim_end(), at, &style))
     }
 
     /// The dimension so far, with the cursor standing in for the next point.
-    pub fn dim_tracks(&self, cursor: Option<[f64; 2]>, active: Slot, copper: u8) -> Vec<Track> {
+    pub fn dim_note(&self, cursor: Option<[f64; 2]>, active: Slot, copper: u8) -> Option<Note> {
         let mut pts = self.dim.clone();
         pts.extend(cursor);
-        if pts.len() < 2 {
-            return Vec::new();
+        if pts.len() < 2 || pts[0] == pts[1] {
+            return None;
         }
         let (a, b) = (pts[0], pts[1]);
         let offset = match pts.get(2) {
@@ -206,19 +211,13 @@ impl Editing {
             }
             None => 0.0,
         };
-        let offset = if offset.abs() < 1e-6 { 1e-6 } else { offset };
-        select::dimension(
-            a,
-            b,
-            offset,
-            &self.style(self.dim_on, active, copper),
-            self.units,
-        )
+        let style = self.style(self.dim_on, active, copper);
+        Some(Note::dimension(a, b, offset, &style, self.units))
     }
 
     /// A click of the Dimension tool: the dimension once it has three
     /// points.
-    pub fn dim_click(&mut self, p: [f64; 2], active: Slot, copper: u8) -> Option<Vec<Track>> {
+    pub fn dim_click(&mut self, p: [f64; 2], active: Slot, copper: u8) -> Option<Note> {
         if self.dim.len() == 1 && (self.dim[0][0] - p[0]).hypot(self.dim[0][1] - p[1]) < 1e-3 {
             return None;
         }
@@ -226,9 +225,9 @@ impl Editing {
             self.dim.push(p);
             return None;
         }
-        let t = self.dim_tracks(Some(p), active, copper);
+        let n = self.dim_note(Some(p), active, copper);
         self.dim.clear();
-        Some(t)
+        n
     }
 
     /// The selection, highlighted, and shifted by `offset` while dragged.
@@ -296,7 +295,7 @@ impl Editing {
         }
         // A dashed frame round each selected part.
         if offset.is_none() && !self.sel.parts.is_empty() {
-            let all = select::all_part_bounds(&scene.board);
+            let all = trace_core::select::all_part_bounds(&scene.board);
             for &i in &self.sel.parts {
                 if let Some(b) = all.get(i).copied().flatten() {
                     let r = Rect::from_two_pos(
@@ -399,12 +398,25 @@ impl Editing {
         );
     }
 
-    /// Options of the Text tool, in the tool bar.
-    pub fn text_bar(&mut self, ui: &mut egui::Ui) {
+    /// Options of the Text tool, in the tool bar or, `narrow`, in a panel.
+    pub fn text_bar(&mut self, ui: &mut egui::Ui, narrow: bool) {
         ui.label("Text");
-        ui.add(egui::TextEdit::singleline(&mut self.text).desired_width(160.0));
+        ui.add(
+            egui::TextEdit::multiline(&mut self.text)
+                .desired_rows(1)
+                .desired_width(160.0),
+        );
+        if narrow {
+            ui.end_row();
+        }
         self.layer_picker(ui, false);
+        if narrow {
+            ui.end_row();
+        }
         self.sizes(ui);
+        if narrow {
+            ui.end_row();
+        }
         ui.label("Angle");
         egui::ComboBox::from_id_salt("text_rot")
             .selected_text(format!("{}°", self.rotation))
@@ -414,13 +426,19 @@ impl Editing {
                     ui.selectable_value(&mut self.rotation, a, format!("{a}°"));
                 }
             });
-        ui.label(RichText::new("Click to place. Esc ends.").weak());
+        ui.label(RichText::new("Click to place, Space turns it. Esc ends.").weak());
     }
 
     /// Options of the Dimension tool, in the tool bar.
-    pub fn dim_bar(&mut self, ui: &mut egui::Ui) {
+    pub fn dim_bar(&mut self, ui: &mut egui::Ui, narrow: bool) {
         self.layer_picker(ui, true);
+        if narrow {
+            ui.end_row();
+        }
         self.sizes(ui);
+        if narrow {
+            ui.end_row();
+        }
         egui::ComboBox::from_id_salt("dim_units")
             .selected_text(match self.units {
                 Units::Mil => "mil",

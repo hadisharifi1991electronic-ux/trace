@@ -15,7 +15,8 @@ use crate::{
 };
 
 /// What is selected, by index into the board's lists. Tracks and arcs here
-/// are the board's own (no part owns them); a part's drawing goes with it.
+/// are the board's own (no part owns them), or a part's label by itself
+/// (`part_text`); the rest of a part's drawing goes with it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Sel {
     pub parts: BTreeSet<usize>,
@@ -248,8 +249,11 @@ impl Sel {
     pub fn keep_valid(&mut self, board: &Board) {
         let g = &board.geometry;
         self.parts.retain(|&i| i < board.components.len());
-        self.tracks
-            .retain(|&i| g.tracks.get(i).is_some_and(|t| t.component.is_none()));
+        self.tracks.retain(|&i| {
+            g.tracks
+                .get(i)
+                .is_some_and(|t| t.component.is_none() || t.text)
+        });
         self.arcs
             .retain(|&i| g.arcs.get(i).is_some_and(|a| a.component.is_none()));
         self.vias.retain(|&i| i < g.vias.len());
@@ -395,6 +399,12 @@ fn transform(
         let (Some(t), Some(x)) = (g.tracks.get(i), f(i)) else {
             continue;
         };
+        // A part's label goes with the part.
+        if t.component
+            .is_some_and(|c| sel.parts.contains(&(c as usize)))
+        {
+            continue;
+        }
         let n = drawn.remove(&i).unwrap_or_else(|| Track {
             start: x.point(t.start),
             end: x.point(t.end),
@@ -953,6 +963,7 @@ pub fn paste(board: &Board, clip: &Clip, at: [f64; 2], keep_nets: bool) -> Paste
         .iter()
         .map(|t| Track {
             net: net(t.net),
+            component: None,
             ..shift_track(t)
         })
         .collect();
@@ -1011,8 +1022,9 @@ pub fn paste(board: &Board, clip: &Clip, at: [f64; 2], keep_nets: bool) -> Paste
             let mut c = p.part.clone();
             let name = next_designator(&taken, &c.designator);
             taken.insert(name.to_ascii_uppercase());
-            renamed.push((c.designator.clone(), name.clone()));
-            c.designator = name;
+            let old = c.designator.clone();
+            renamed.push((old.clone(), name.clone()));
+            c.designator = name.clone();
             let o = x.xy([c.x.mil(), c.y.mil()]);
             c.x = Length::from_mil(o[0]);
             c.y = Length::from_mil(o[1]);
@@ -1063,6 +1075,10 @@ pub fn paste(board: &Board, clip: &Clip, at: [f64; 2], keep_nets: bool) -> Paste
                 n.component = me;
                 bg.bodies.push(n);
             }
+            // The copy's label says its new name.
+            let index = b.components.len() - 1;
+            let label = crate::part_text::relabel(&b, &[(index, old, name)]);
+            crate::edit::apply_all(&mut b, &label);
         }
         for n in own {
             sel.tracks.insert(b.geometry.tracks.len());

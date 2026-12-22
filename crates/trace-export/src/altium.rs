@@ -15,6 +15,7 @@
 use std::io::{Cursor, Write};
 use trace_core::footprint::{Footprint, Library};
 use trace_core::note::{Note, What};
+use trace_core::part_text;
 use trace_core::{Arc, Board, LayerKind, LayerRef, Length, Pad, PadShape, Point, Side};
 
 /// The board as the bytes of a `.PcbDoc` file. `name` is the file name
@@ -307,6 +308,31 @@ fn footprint_records(f: &Footprint) -> (u32, Vec<u8>, Vec<String>) {
         texts += 1;
     }
     (a + n + t + r + texts, out, wide)
+}
+
+/// A part's designator and its comment.
+pub(crate) fn part_words(c: &trace_core::Component) -> [String; 2] {
+    let comment = c.param(&["Comment", "Value"]).unwrap_or(&c.footprint);
+    [c.designator.clone(), comment.to_string()]
+}
+
+/// Where a part's text that does not show is kept: at the part.
+fn hidden_text(c: &trace_core::Component, words: &str) -> Note {
+    let bottom = c.side == Side::Bottom;
+    let layer = if bottom {
+        LayerRef::BottomSilk
+    } else {
+        LayerRef::TopSilk
+    };
+    let style = trace_core::select::TextStyle {
+        height: 40.0,
+        width: 6.0,
+        ..trace_core::select::TextStyle::on(layer)
+    };
+    Note {
+        mirror: bottom,
+        ..Note::text(words, [c.x.mil(), c.y.mil()], &style)
+    }
 }
 
 /// Template records from a board saved by Altium Designer. Offsets of the
@@ -1153,15 +1179,24 @@ impl<'a> Writer<'a> {
 
     fn components6(&mut self) -> (u32, Vec<u8>) {
         let mut out = Vec::new();
-        for c in &self.b.components {
+        let on = part_text::Shown::of(self.b);
+        for (i, c) in self.b.components.iter().enumerate() {
             let id = self.unique_id();
-            out.extend(self.component_record(c, &id));
+            let on = [on.names[i].is_some(), on.values[i].is_some()];
+            out.extend(self.component_record(c, &id, on));
         }
         (self.b.components.len() as u32, out)
     }
 
-    /// A part's record, with `id` as its unique id.
-    pub(crate) fn component_record(&self, c: &trace_core::Component, id: &str) -> Vec<u8> {
+    /// A part's record, with `id` as its unique id, and whether its
+    /// designator and its comment show.
+    pub(crate) fn component_record(
+        &self,
+        c: &trace_core::Component,
+        id: &str,
+        shown: [bool; 2],
+    ) -> Vec<u8> {
+        let yes = |b: bool| if b { "TRUE" } else { "FALSE" };
         let mut out = Vec::new();
         {
             let pattern = if c.footprint.is_empty() {
@@ -1187,14 +1222,15 @@ impl<'a> Writer<'a> {
                 p("X", self.xmil(c.x)),
                 p("Y", self.ymil(c.y)),
                 p("PATTERN", pattern),
-                p("NAMEON", "TRUE"),
-                p("COMMENTON", "FALSE"),
+                p("NAMEON", yes(shown[0])),
+                p("COMMENTON", yes(shown[1])),
                 p("GROUPNUM", "0"),
                 p("COUNT", "0"),
                 p("ROTATION", delphi(c.rotation_deg.rem_euclid(360.0))),
                 p("HEIGHT", "0mil"),
-                p("NAMEAUTOPOSITION", "1"),
-                p("COMMENTAUTOPOSITION", "3"),
+                // Where they are put, not where Altium would put them.
+                p("NAMEAUTOPOSITION", "0"),
+                p("COMMENTAUTOPOSITION", "0"),
                 p("UNIONINDEX", "0"),
                 p("SOURCEDESIGNATOR", c.designator.clone()),
                 p(
@@ -1219,7 +1255,10 @@ impl<'a> Writer<'a> {
         let mut out = Vec::new();
         let mut n = 0;
         // Text goes as text.
-        let (_, written) = trace_core::note::labels(self.b);
+        let (_, mut written) = trace_core::note::labels(self.b);
+        for i in part_text::Shown::of(self.b).tracks() {
+            written[i] = true;
+        }
         for (t, _) in (self.b.geometry.tracks.iter().zip(&written)).filter(|(_, w)| !**w) {
             let Some(r) = self.track_record(t) else {
                 continue;
@@ -1259,10 +1298,32 @@ impl<'a> Writer<'a> {
     fn texts6(&self) -> (u32, Vec<u8>, Vec<u8>) {
         let (mut out, mut wide) = (Vec::new(), Vec::new());
         let mut n = 0;
+        let mut all: Vec<Vec<u8>> = Vec::new();
+        let mut words = Vec::new();
         for l in trace_core::note::labels(self.b).0 {
-            let Some((mut b, text)) = self.text_record(&l) else {
-                continue;
-            };
+            if let Some((b, text)) = self.text_record(&l) {
+                all.push(b);
+                words.push(text);
+            }
+        }
+        // Each part has a designator and a comment, shown or not.
+        let on = part_text::Shown::of(self.b);
+        for (i, c) in self.b.components.iter().enumerate() {
+            let label = [&on.names[i], &on.values[i]];
+            for (k, (l, text)) in label.into_iter().zip(part_words(c)).enumerate() {
+                let note = match l {
+                    Some(l) => l.note.clone(),
+                    None => hidden_text(c, &text),
+                };
+                if let Some((mut b, text)) = self.text_record(&note) {
+                    put_u16(&mut b, 7, self.component(Some(i as u32)));
+                    b[41 - k] = 1;
+                    all.push(b);
+                    words.push(text);
+                }
+            }
+        }
+        for (mut b, text) in all.into_iter().zip(words) {
             put_u32(&mut b, 115, n);
             binary_record(&mut out, 5, &[&b, &crate::altium_rt::pascal(&text)]);
             wide.extend(crate::altium_rt::wide_string(n, &text));

@@ -7,6 +7,7 @@ use crate::App;
 use eframe::egui::{self, RichText};
 use trace_core::edit::Edit;
 use trace_core::note::{self, Note, What};
+use trace_core::part_text;
 use trace_core::select::{Sel, Units};
 use trace_core::{Arc, LayerRef, Length, Track, Via};
 
@@ -151,7 +152,21 @@ impl App {
         let g = &scene.board.geometry;
         if let Some(k) = note::only(&scene.board, sel) {
             let n = g.notes[k].clone();
-            self.note_fields(ui, k, n);
+            self.note_fields(ui, Whose::Board(k), n);
+            return;
+        }
+        if let Some((part, label)) = part_text::only(&scene.board, sel) {
+            match label {
+                Some(l) => self.note_fields(ui, Whose::Part(part, l.tracks), l.note),
+                None => {
+                    ui.label(RichText::new("Part text").strong());
+                    ui.label(
+                        RichText::new("Drag it, turn it with Ctrl+R, or delete it.")
+                            .weak()
+                            .small(),
+                    );
+                }
+            }
             return;
         }
         let tracks: Vec<(usize, Track)> = (sel.tracks.iter())
@@ -379,11 +394,18 @@ impl App {
         self.sel_edit(changed_what(all.len(), "a via", "vias", what), edits);
     }
 
-    fn note_fields(&mut self, ui: &mut egui::Ui, k: usize, was: Note) {
+    fn note_fields(&mut self, ui: &mut egui::Ui, whose: Whose, was: Note) {
         let mut n = was.clone();
         let dim = matches!(n.what, What::Dim { .. });
-        ui.label(RichText::new(if dim { "Dimension" } else { "Text" }).strong());
-        if let What::Text { text, .. } = &mut n.what {
+        let title = match (&whose, &n.what) {
+            (Whose::Part(..), What::Text { text, .. }) => format!("Part label {text}"),
+            (_, What::Dim { .. }) => "Dimension".into(),
+            _ => "Text".into(),
+        };
+        ui.label(RichText::new(title).strong());
+        // A part's label says what the part is called.
+        let own = matches!(whose, Whose::Board(_));
+        if let (What::Text { text, .. }, true) = (&mut n.what, own) {
             let buf = (self.panes.fields)
                 .entry("note_text")
                 .or_insert_with(|| text.clone());
@@ -505,9 +527,11 @@ impl App {
             }
         }
         let Some(scene) = &self.scene else { return };
-        let Some((edits, sel)) = note::change(&scene.board, k, n) else {
-            return;
+        let made = match &whose {
+            Whose::Board(k) => note::change(&scene.board, *k, n),
+            Whose::Part(p, old) => Some(part_text::put(&scene.board, *p, old, Some(&n))),
         };
+        let Some((edits, sel)) = made else { return };
         let label = if dim {
             "Changed a dimension".into()
         } else {
@@ -518,11 +542,50 @@ impl App {
         self.edit.sel = sel;
     }
 
+    /// Shows or hides a part's designator, and selects it to be moved.
+    pub(crate) fn label_buttons(&mut self, ui: &mut egui::Ui, part: usize) {
+        let Some(scene) = &self.scene else { return };
+        let b = &scene.board;
+        let name = b.components[part].designator.clone();
+        match part_text::designator(b, part) {
+            Some(l) => {
+                if ui
+                    .button("Select")
+                    .on_hover_text("To move, turn or size it by itself")
+                    .clicked()
+                {
+                    self.edit.sel = Sel {
+                        tracks: l.tracks.into_iter().collect(),
+                        ..Sel::default()
+                    };
+                    self.picked = None;
+                } else if ui.button("Hide").clicked() {
+                    let e = part_text::put(b, part, &l.tracks, None).0;
+                    self.sel_edit(format!("Hid {name}'s label"), e);
+                }
+            }
+            None => {
+                if ui.button("Show").clicked() {
+                    if let Some(n) = part_text::fresh(b, part) {
+                        let e = part_text::put(b, part, &[], Some(&n)).0;
+                        self.sel_edit(format!("Showed {name}'s label"), e);
+                    }
+                }
+            }
+        }
+    }
+
     /// Shows the Properties panel, with the cursor in the text's words.
     pub(crate) fn edit_text(&mut self) {
         self.studio.show(Pane::Properties);
         self.panes.focus_text = true;
     }
+}
+
+/// What a text belongs to: the board's note, or a part's strokes.
+enum Whose {
+    Board(usize),
+    Part(usize, Vec<usize>),
 }
 
 trait LowerFirst {

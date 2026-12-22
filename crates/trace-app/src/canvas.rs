@@ -238,8 +238,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if let Some(o) = ui.input(|i| i.pointer.press_origin()) {
             let [x, y] = app.view.to_board(o);
             let tol = 3.0 / app.view.scale;
-            let hit = scene.pick_for_edit(x, y, tol, app.active);
-            let item = hit.map(|i| crate::editing::pick_of(scene, i));
+            let hit = scene.pick_for_edit(x, y, tol, app.active, &app.edit.sel.tracks);
+            let item = hit.map(|i| crate::editing::pick_of(scene, &app.edit.sel, i, [x, y]));
             let in_sel = item.as_ref().is_some_and(|s| {
                 !s.is_empty() && {
                     let mut both = app.edit.sel.clone();
@@ -755,7 +755,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 }
                 Tool::Select => {
                     app.marker = None;
-                    let hit = scene.pick_for_edit(x, y, tol, app.active);
+                    let hit = scene.pick_for_edit(x, y, tol, app.active, &app.edit.sel.tracks);
                     // Nothing else there: the board's edge or a board
                     // cutout opens for editing (drag corners, Delete).
                     let edge = if hit.is_none() && !ui.input(|i| i.modifiers.command) {
@@ -783,7 +783,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         ));
                     } else {
                         let item = hit
-                            .map(|i| crate::editing::pick_of(scene, i))
+                            .map(|i| crate::editing::pick_of(scene, &app.edit.sel, i, [x, y]))
                             .unwrap_or_default();
                         if ui.input(|i| i.modifiers.command) {
                             // Ctrl+click adds to the selection or takes away.
@@ -795,12 +795,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             app.edit.sel = item;
                         }
                         app.picked = hit.map(|i| scene.prims[i].source);
-                        let what = trace_core::note::only(&scene.board, &app.edit.sel);
-                        if what.is_some() {
+                        let what = trace_core::note::is_text(&scene.board, &app.edit.sel);
+                        if what {
                             app.picked = None;
                         }
                         // Text over a pour is not on the pour's net.
-                        match net_at(x, y).0.filter(|_| what.is_none()) {
+                        match net_at(x, y).0.filter(|_| !what) {
                             Some(n) => {
                                 app.selected = Some(n);
                                 app.message = matches!(
@@ -816,7 +816,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             }
                             None => app.selected = None,
                         }
-                        if what.is_some() {
+                        if what {
                             app.message = Some((select_hint(&scene.board, &app.edit.sel), false));
                         }
                     }

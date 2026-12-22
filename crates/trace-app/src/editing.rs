@@ -103,16 +103,39 @@ pub fn item_of(p: &Prim) -> Sel {
     s
 }
 
-/// What a click on primitive `i` picks: `item_of` it, and all of a text or
-/// dimension it is a stroke of.
-pub fn pick_of(scene: &Scene, i: usize) -> Sel {
-    let mut s = item_of(&scene.prims[i]);
-    trace_core::note::whole(&scene.board, &mut s, false);
+/// What a click at `at` on primitive `i` picks: `item_of` it, and all of a
+/// text or dimension it is a stroke of. A part's label is picked by itself,
+/// but over a part's body only once it is in `sel`: there the part is meant.
+pub fn pick_of(scene: &Scene, sel: &Sel, i: usize, at: [f32; 2]) -> Sel {
+    let b = &scene.board;
+    let p = &scene.prims[i];
+    let text = |k: usize| b.geometry.tracks.get(k).is_some_and(|t| t.text);
+    if let (Some(_), Source::Track(k)) = (p.component, p.source) {
+        let over = |r: [f64; 4]| {
+            let (x, y) = (at[0] as f64, at[1] as f64);
+            x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3]
+        };
+        let body = || {
+            let all = trace_core::select::all_part_bounds(b);
+            all.into_iter().flatten().any(over)
+        };
+        if text(k) && (sel.tracks.contains(&k) || !body()) {
+            if let Some(l) = trace_core::part_text::label_at(b, k) {
+                return Sel {
+                    tracks: l.into_iter().collect(),
+                    ..Sel::default()
+                };
+            }
+        }
+    }
+    let mut s = item_of(p);
+    trace_core::note::whole(b, &mut s, false);
     s
 }
 
 fn holds(sel: &Sel, p: &Prim) -> bool {
     match (p.component, p.source) {
+        (Some(c), Source::Track(i)) => sel.parts.contains(&(c as usize)) || sel.tracks.contains(&i),
         (Some(c), _) => sel.parts.contains(&(c as usize)),
         (None, Source::Track(i)) => sel.tracks.contains(&i),
         (None, Source::Arc(i)) => sel.arcs.contains(&i),

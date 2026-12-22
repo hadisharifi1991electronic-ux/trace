@@ -87,18 +87,24 @@ pub fn rename_board(board: &Board, renames: &BTreeMap<String, String>) -> Option
     if renames.is_empty() {
         return None;
     }
-    let before = Prims::of(board);
-    let mut after = before.clone();
-    let mut n = 0;
-    for c in &mut after.components {
-        if let Some(to) = renames.get(&c.designator) {
-            c.designator = to.clone();
-            n += 1;
-        }
+    let names: Vec<(usize, String, String)> = board
+        .components
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| Some((i, c.designator.clone(), renames.get(&c.designator)?.clone())))
+        .collect();
+    if names.is_empty() {
+        return None;
     }
-    (n > 0).then(|| Edit::Parts {
-        before: Box::new(before),
-        after: Box::new(after),
+    // Their labels are written anew.
+    let mut b = board.clone();
+    crate::edit::apply_all(&mut b, &crate::part_text::relabel(board, &names));
+    for (i, _, to) in names {
+        b.components[i].designator = to;
+    }
+    Some(Edit::Parts {
+        before: Box::new(Prims::of(board)),
+        after: Box::new(Prims::of(&b)),
         area: None,
     })
 }

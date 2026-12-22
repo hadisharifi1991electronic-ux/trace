@@ -598,6 +598,18 @@ only while every stroke `Note::strokes()` gives is on the board exactly
 that hold text as text use `note::labels`. The panel's fields for tracks,
 arcs, vias and notes are in `itemform.rs`.
 
+Part labels (2026-12-22): `part_text.rs` finds a part's designator and
+value among its `text` strokes by fitting the letters' shape; nothing is
+stored. A label alone is a `Sel` of its tracks (component set, `text`).
+Anything that renames parts must add `part_text::relabel` edits. The
+Altium writers use `part_text::Shown`; `same_parts` (altium_rt) pairs a
+board's parts with the original's.
+
+Lists of edits go through `edit::apply_all`, never a loop of `apply`: runs
+of track, arc and via edits take one pass. Make them in order (removals
+from the back, then insertions from the front, or remove and insert at one
+place) so they stay runs.
+
 Thick lines and harnesses (2026-12-22): `sch_line.rs` reshapes buses and
 signal harnesses (`drag_thick_segment` / `_corner`) and puts a changed
 connector back (`set_harness`, told which entry each one was so wires

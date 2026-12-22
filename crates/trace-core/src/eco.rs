@@ -703,6 +703,7 @@ pub fn plan_with(
     names.sort();
     let renamed_net = nets.iter().zip(&board.nets).any(|(a, b)| a.name != b.name);
     let mut edits = Vec::new();
+    let renamed = names.clone();
     if !moves.is_empty() || !names.is_empty() || renamed_net || nets.len() != board.nets.len() {
         edits.push(Edit::Netlist {
             nets_before: board.nets.clone(),
@@ -759,12 +760,16 @@ pub fn plan_with(
             after: Box::new(after),
         });
     }
+    if !renamed.is_empty() {
+        // Their labels are written anew, on the nets as they are by now.
+        let mut b = board.clone();
+        crate::edit::apply_all(&mut b, &edits);
+        edits.extend(crate::part_text::relabel(&b, &renamed));
+    }
     if !adding.is_empty() {
         // New parts go in after the net list changes, beside the board.
         let mut b = board.clone();
-        for e in &edits {
-            e.apply(&mut b);
-        }
+        crate::edit::apply_all(&mut b, &edits);
         let sizes: Vec<[f64; 4]> = adding.iter().map(|p| p.footprint.bounds()).collect();
         for (p, at) in adding.iter_mut().zip(spots_beside(&b, &sizes)) {
             p.at = at;
@@ -774,9 +779,7 @@ pub fn plan_with(
     if !removing.is_empty() {
         // Parts come off last: taking one renumbers the parts after it.
         let mut b = board.clone();
-        for e in &edits {
-            e.apply(&mut b);
-        }
+        crate::edit::apply_all(&mut b, &edits);
         let sel = crate::select::Sel {
             parts: removing,
             ..Default::default()
@@ -785,9 +788,7 @@ pub fn plan_with(
     }
     // Directives: net classes and rules for the nets they sit on.
     let mut b = board.clone();
-    for e in &edits {
-        e.apply(&mut b);
-    }
+    crate::edit::apply_all(&mut b, &edits);
     let on = directives_on(&b, &new, &on_board);
     if !on.is_empty() {
         let (said, cls, rules) = crate::directive::apply(&b.net_classes, &b.rules, &on);

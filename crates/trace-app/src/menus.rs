@@ -245,6 +245,15 @@ impl App {
                 }
             });
         });
+        if item(
+            ui,
+            has,
+            "Part labels…",
+            "",
+            "Puts designators beside their parts, clear of pads and one another",
+        ) {
+            self.labels.open = true;
+        }
         ui.separator();
         if item(
             ui,

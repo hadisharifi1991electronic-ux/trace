@@ -26,6 +26,7 @@ mod imp;
 mod itemform;
 mod jobs;
 mod jobwin;
+mod labelwin;
 mod mbwin;
 mod mechwin;
 mod menus;
@@ -261,6 +262,7 @@ pub struct App {
     pairs: pairwin::PairWindow,
     stitch: stitchwin::StitchWindow,
     tidy: tidywin::TidyWindow,
+    labels: labelwin::LabelWindow,
     tests: testwin::TestWindow,
     polys: polywin::PolyWindow,
     jobs: jobwin::JobWindow,
@@ -401,6 +403,7 @@ impl App {
             pairs: pairwin::PairWindow::default(),
             stitch: stitchwin::StitchWindow::default(),
             tidy: tidywin::TidyWindow::default(),
+            labels: Default::default(),
             tests: testwin::TestWindow::default(),
             polys: polywin::PolyWindow::default(),
             jobs: jobwin::JobWindow::default(),
@@ -1575,9 +1578,7 @@ impl App {
         self.after_edit();
         self.message = Some((format!("{label}. Ctrl+Z undoes it."), false));
         let mut copy = before;
-        for e in &edits {
-            e.apply(&mut copy);
-        }
+        trace_core::edit::apply_all(&mut copy, &edits);
         let generation = self.generation;
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = self.ctx.clone();
@@ -4862,6 +4863,15 @@ impl eframe::App for App {
             .and_then(|scene| self.tidy.show(ctx, &scene.board, self.selected));
         if let Some((label, edits)) = tidied {
             self.apply_edits(&label, edits);
+        }
+        if self.labels.open {
+            let laid = self
+                .scene
+                .as_ref()
+                .and_then(|scene| self.labels.show(ctx, &scene.board, &self.edit.sel.parts));
+            if let Some((label, edits)) = laid {
+                self.sel_edit(label, edits);
+            }
         }
         let bommed = self
             .scene

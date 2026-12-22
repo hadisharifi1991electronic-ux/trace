@@ -5,6 +5,12 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Board: a part's label is a thing of its own. Click its designator to move, turn, size or delete it; the part's Properties hide it, show it or select it. Text is picked anywhere in its box, not only on a letter's stroke.
+- Board: Edit > Part labels puts designators beside their parts, clear of pads, silkscreen and one another, at one size if wanted, and says how many had no clear room.
+- Board: renaming parts (from the schematic, back annotation, paste) redraws their labels. They used to keep the old name.
+- Altium export: part labels go as Altium's own designator and comment text. Over an original file, labels moved, turned, sized, hidden or shown in Trace are kept.
+- Altium export over the original: deleting a part gave every later part its neighbour's record, and so the wrong link to the schematic. Parts are now told apart by name, place and kind.
+- Large edits are fast: moving or deleting many tracks, and undoing it, takes one pass (40 s became 0.01 s for 130,000 strokes).
 - Board: text and dimensions are whole objects. A click picks all of it; it drags, turns, copies and deletes as one. Properties changes its words (several lines too), layer, height, stroke, place, angle and a dimension's units; double-click a text to reword it. Before, each was a heap of loose lines. Text read from Altium boards works the same way.
 - Altium export: board text goes as real text, also over an original file, where text moved, reworded, added or deleted in Trace used to be lost. Text on mechanical layers is read too.
 - Board: Properties for one or many tracks, arcs and vias: net, layer, width, ends, diameter, hole, layer span and place.

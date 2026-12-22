@@ -1032,6 +1032,16 @@ fn read_binary(path: &Path) -> Result<Board> {
     if let Some(d) = c.stream("/Texts6/Data")? {
         for r in split_binary(&d, 2) {
             if let Some(t) = parse_text(&r, &layers, &wide) {
+                // The part's comment, when its parameters don't give it.
+                let part = t.component.filter(|_| t.comment);
+                if let Some(c) = part.and_then(|c| board.components.get_mut(c as usize)) {
+                    let said = !t.text.trim().is_empty()
+                        && !t.text.starts_with('.')
+                        && t.text != c.footprint;
+                    if said && c.param(&["Comment", "Value"]).is_none() {
+                        c.params.insert("Comment".into(), t.text.clone());
+                    }
+                }
                 let (tracks, note) = text_tracks(&t, &board, &shown);
                 board.geometry.tracks.extend(tracks);
                 board.geometry.notes.extend(note);

@@ -23,13 +23,15 @@
 //! must match the board saved.
 
 use crate::altium::{
-    binary_record, delphi, put_f64, put_i32, put_u16, put_u32, trim, Region, Writer, TEXT,
+    binary_record, delphi, part_words, put_f64, put_i32, put_u16, put_u32, trim, Region, Writer,
+    TEXT,
 };
 use std::collections::HashMap;
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
 use trace_altium::pcb_raw::{self, Layers};
 use trace_core::note::{self, Note, What};
+use trace_core::part_text::{same_place, Shown};
 use trace_core::place::{Move, Placement};
 use trace_core::*;
 
@@ -612,6 +614,74 @@ struct Merge<'a> {
     pad_regions: Vec<Region>,
 }
 
+/// Which part of `new` each part of `old` is now. Parts keep their order
+/// when others go, and new ones come after them, but may be renamed, moved
+/// and changed: the pairing in order that agrees best.
+fn same_parts(old: &[Component], new: &[Component]) -> Vec<Option<u32>> {
+    let score = |a: &Component, b: &Component| -> u32 {
+        let name = a.designator == b.designator;
+        let place = a.x == b.x && a.y == b.y && a.side == b.side;
+        let kind = [
+            a.footprint == b.footprint,
+            a.library_ref == b.library_ref,
+            a.sheet == b.sheet,
+            a.params == b.params,
+        ];
+        let kind = kind.into_iter().filter(|k| *k).count() as u32;
+        // The one that moved and got another name is still known by all
+        // the rest.
+        if name || place || kind == 4 {
+            6 * u32::from(name) + 6 * u32::from(place) + kind
+        } else {
+            0
+        }
+    };
+    let mut out = vec![None; old.len()];
+    // The parts before the first change, and those after the last.
+    let alike = |a: &Component, b: &Component| score(a, b) >= 12;
+    let short = old.len().min(new.len());
+    let head = (0..short).take_while(|&i| alike(&old[i], &new[i])).count();
+    let tail = (0..short - head)
+        .take_while(|&k| alike(&old[old.len() - 1 - k], &new[new.len() - 1 - k]))
+        .count();
+    for (i, o) in out.iter_mut().enumerate() {
+        if i < head {
+            *o = Some(i as u32);
+        } else if i >= old.len() - tail {
+            *o = Some((i + new.len() - old.len()) as u32);
+        }
+    }
+    let (a, b) = (&old[head..old.len() - tail], &new[head..new.len() - tail]);
+    // best[i][j]: the most `a[i..]` and `b[j..]` agree.
+    let w = b.len() + 1;
+    let mut best = vec![0u32; (a.len() + 1) * w];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            let s = score(&a[i], &b[j]);
+            let pair = if s > 0 {
+                s + best[(i + 1) * w + j + 1]
+            } else {
+                0
+            };
+            best[i * w + j] = pair.max(best[(i + 1) * w + j]).max(best[i * w + j + 1]);
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        let s = score(&a[i], &b[j]);
+        if s > 0 && best[i * w + j] == s + best[(i + 1) * w + j + 1] {
+            out[head + i] = Some((head + j) as u32);
+            i += 1;
+            j += 1;
+        } else if best[i * w + j] == best[(i + 1) * w + j] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    out
+}
+
 impl<'a> Merge<'a> {
     fn new(file: Cfb, base: &'a Board, ed: &'a Board, name: &str) -> Self {
         let layers = Layers::new(&base.stackup);
@@ -624,9 +694,7 @@ impl<'a> Merge<'a> {
             + ed.components.len() as u64;
         w.seed(seed ^ 0x5DEE_CE66_D1CE);
 
-        let comp_map: Vec<Option<u32>> = (0..base.components.len())
-            .map(|i| (i < ed.components.len()).then_some(i as u32))
-            .collect();
+        let comp_map = same_parts(&base.components, &ed.components);
         let moves = (0..base.components.len())
             .map(|i| {
                 let j = comp_map[i]? as usize;
@@ -664,6 +732,15 @@ impl<'a> Merge<'a> {
             name: name.to_string(),
             pad_regions: Vec::new(),
         }
+    }
+
+    /// The parts the original has not.
+    fn new_parts(&self) -> Vec<usize> {
+        let mut new = vec![true; self.ed.components.len()];
+        for n in self.comp_map.iter().flatten() {
+            new[*n as usize] = false;
+        }
+        (0..new.len()).filter(|&j| new[j]).collect()
     }
 
     fn old_comp(&self, c: Option<u32>) -> Result<Option<u32>, ()> {
@@ -917,12 +994,29 @@ impl<'a> Merge<'a> {
         };
         let old = split_text(data, 0);
         let mut out = Vec::new();
+        let (was, now) = (Shown::of(self.base), Shown::of(self.ed));
+        // The part each was, before others left the list.
+        let mut from = vec![None; self.ed.components.len()];
+        for (i, n) in self.comp_map.iter().enumerate() {
+            if let Some(f) = n.and_then(|n| from.get_mut(n as usize)) {
+                *f = Some(i);
+            }
+        }
         for (j, c) in self.ed.components.iter().enumerate() {
-            let i = j; // parts keep their place in the list
-            match (old.get(i), self.base.components.get(i)) {
-                (Some((pre, t)), Some(b)) => {
+            let kept = from[j].and_then(|i| Some((i, old.get(i)?, self.base.components.get(i)?)));
+            match kept {
+                Some((i, (pre, t), b)) => {
                     let mut t = t.clone();
                     let mut changed = false;
+                    for (key, was, now) in [
+                        ("NAMEON", &was.names[i], &now.names[j]),
+                        ("COMMENTON", &was.values[i], &now.values[j]),
+                    ] {
+                        if was.is_some() != now.is_some() {
+                            t.set(key, if now.is_some() { "TRUE" } else { "FALSE" });
+                            changed = true;
+                        }
+                    }
                     if b.x != c.x || b.y != c.y {
                         t.set("X", format!("{}mil", trim(c.x.mil(), 4)));
                         t.set("Y", format!("{}mil", trim(c.y.mil(), 4)));
@@ -962,7 +1056,8 @@ impl<'a> Merge<'a> {
                 }
                 _ => {
                     let id = self.w.unique_id();
-                    let rec = self.w.component_record(c, &id);
+                    let on = [now.names[j].is_some(), now.values[j].is_some()];
+                    let rec = self.w.component_record(c, &id, on);
                     out.extend(split_text(&rec, 0));
                     self.report.added += 1;
                 }
@@ -1131,7 +1226,10 @@ impl<'a> Merge<'a> {
             })
             .map(|r| r.blocks[0].clone());
         let mut skipped_text = 0;
-        let (_, written) = note::labels(self.ed);
+        let (_, mut written) = note::labels(self.ed);
+        for i in Shown::of(self.ed).tracks() {
+            written[i] = true;
+        }
         for ((t, u), w) in ed.iter().zip(&used).zip(&written) {
             // Text goes as text (see `texts`).
             if *u || *w {
@@ -1161,7 +1259,7 @@ impl<'a> Merge<'a> {
         }
         if skipped_text > 0 {
             self.report.notes.push(format!(
-                "{skipped_text} strokes of new text left out (new parts get designator texts)"
+                "{skipped_text} strokes of parts' other text left out (designators and values go)"
             ));
         }
         self.file.set_records("Tracks6", out.len(), join(&out));
@@ -1629,6 +1727,10 @@ impl<'a> Merge<'a> {
             }
         }
         let mut spare: Vec<(Note, Rec)> = Vec::new();
+        // Labels put somewhere by themselves: part, and whether it is the
+        // comment.
+        let shown = Shown::of(self.ed);
+        let mut own: Vec<(usize, bool)> = Vec::new();
         for (i, mut r) in recs.into_iter().enumerate() {
             if let Some(n) = gone.remove(&i) {
                 spare.push((n, r));
@@ -1683,11 +1785,36 @@ impl<'a> Merge<'a> {
                     }
                 }
             }
+            // A label moved, turned or sized by itself.
+            let b = &r.blocks[0];
+            let kind = (b.len() >= 123)
+                .then(|| [41usize, 40].iter().position(|&k| b[k] != 0))
+                .flatten();
+            let part = comp.and_then(|c| self.comp_map[c as usize]);
+            if let (Some(kind), Some(n)) = (kind, part.map(|n| n as usize)) {
+                let labels = [&shown.names, &shown.values][kind];
+                if let Some(l) = labels.get(n).and_then(|l| l.as_ref()) {
+                    let blocks: Vec<&[u8]> = r.blocks.iter().map(|b| b.as_slice()).collect();
+                    let words = match &l.note.what {
+                        What::Text { text, .. } => text.as_str(),
+                        What::Dim { .. } => "",
+                    };
+                    let at = pcb_raw::part_text(&blocks, &layers, words);
+                    if !at.is_some_and(|a| same_place(&a, &l.note)) {
+                        if let Some((new, _)) = self.w.text_record(&l.note) {
+                            retext(&mut r.blocks[0], &new);
+                            own.push((n, kind == 1));
+                            changed = true;
+                        }
+                    }
+                }
+            }
             self.count(changed);
             renum[i] = Some(out.len() as u32);
             out.push(r);
         }
         self.renumber.insert("Texts6", renum);
+        self.by_hand(&own);
 
         // The board's own text that is new, or changed.
         let eg = &self.ed.geometry;
@@ -1738,16 +1865,12 @@ impl<'a> Merge<'a> {
         self.report.removed += spare.len();
 
         // Designators and comments of new parts.
-        let first_new = self.comp_map.iter().flatten().count();
-        for j in first_new..self.ed.components.len() {
+        for j in self.new_parts() {
             let c = &self.ed.components[j];
-            let comment = c
-                .param(&["Comment", "Value"])
-                .map(str::to_string)
-                .unwrap_or_else(|| c.footprint.clone());
-            for (tpl, text, flag) in [
-                (&designator_tpl, c.designator.clone(), 41usize),
-                (&comment_tpl, comment, 40),
+            let [name, comment] = part_words(c);
+            for (tpl, text, flag, label) in [
+                (&designator_tpl, name, 41usize, &shown.names[j]),
+                (&comment_tpl, comment, 40, &shown.values[j]),
             ] {
                 let mut r = match tpl {
                     Some(t) => t.clone(),
@@ -1780,6 +1903,9 @@ impl<'a> Merge<'a> {
                 put_i32(b, 17, (c.y.0 as f64 / 2.54).round() as i32);
                 put_f64(b, 27, c.rotation_deg.rem_euclid(360.0));
                 b[35] = u8::from(c.side == Side::Bottom);
+                if let Some((new, _)) = label.as_ref().and_then(|l| self.w.text_record(&l.note)) {
+                    retext(b, &new);
+                }
                 if b.len() >= 123 {
                     let k = wide.iter().map(|w| w.0 + 1).max().unwrap_or(0);
                     put_u32(b, 115, k);
@@ -1795,6 +1921,29 @@ impl<'a> Merge<'a> {
             let n = wide.len();
             self.file.set_records("WideStrings6", n, write_wide(&wide));
         }
+    }
+
+    /// Tells Altium to leave these parts' labels where they are.
+    fn by_hand(&mut self, labels: &[(usize, bool)]) {
+        let Some(data) = self.file.get("/Components6/Data") else {
+            return;
+        };
+        if labels.is_empty() {
+            return;
+        }
+        let mut recs = split_text(data, 0);
+        for &(part, comment) in labels {
+            if let Some((_, t)) = recs.get_mut(part) {
+                let key = if comment {
+                    "COMMENTAUTOPOSITION"
+                } else {
+                    "NAMEAUTOPOSITION"
+                };
+                t.set(key, "0");
+            }
+        }
+        self.file
+            .set_records("Components6", recs.len(), join_text(&recs));
     }
 
     // --- 3D bodies -------------------------------------------------------------
@@ -1845,15 +1994,11 @@ impl<'a> Merge<'a> {
                 self.count(changed);
                 out.push(r);
             }
-            let first_new = self.comp_map.iter().flatten().count();
-            if self.ed.components.len() > first_new
-                && self
-                    .ed
-                    .geometry
-                    .bodies
-                    .iter()
-                    .any(|b| b.component.is_some_and(|c| c as usize >= first_new))
+            let new = self.new_parts();
+            if !new.is_empty()
                 && !shape
+                && (self.ed.geometry.bodies.iter())
+                    .any(|b| b.component.is_some_and(|c| new.contains(&(c as usize))))
             {
                 self.report
                     .notes
@@ -2755,6 +2900,119 @@ mod tests {
         let back = trace_altium::read_pcbdoc(&out).unwrap();
         assert_eq!(compare(&b, &back), Vec::<String>::new());
         assert!((back.components[0].rotation_deg - 90.0).abs() < 1e-9);
+    }
+
+    /// Labels moved, hidden and shown by themselves go to the original's
+    /// own text, and each part keeps its record when another is deleted.
+    #[test]
+    fn part_labels_and_records_follow_their_parts() {
+        use trace_core::edit::{apply_all, Edit};
+        use trace_core::part_text::{designator, put};
+        use trace_core::select::{self, Sel, TextStyle};
+        let mut b = Board::default();
+        for (i, d) in ["R1", "R2", "R3", "R4"].into_iter().enumerate() {
+            let x = 500.0 * (i + 1) as f64;
+            b.components.push(Component {
+                designator: d.into(),
+                footprint: "R0603".into(),
+                library_ref: None,
+                x: Length::from_mil(x),
+                y: Length::from_mil(1000.0),
+                rotation_deg: 0.0,
+                side: Side::Top,
+                sheet: None,
+                params: [("Comment".to_string(), format!("{i}k"))].into(),
+            });
+            b.geometry.pads.push(Pad {
+                layer: LayerRef::Copper(0),
+                net: None,
+                component: Some(i as u32),
+                name: "1".into(),
+                at: pt(x, 1000.0),
+                size_x: Length::from_mil(30.0),
+                size_y: Length::from_mil(30.0),
+                hole: Length(0),
+                shape: PadShape::Rect,
+                rotation_deg: 0.0,
+                outline: Vec::new(),
+                stack: Vec::new(),
+                fab: Fab::default(),
+            });
+            let style = TextStyle::on(LayerRef::TopSilk);
+            let words = if d == "R4" {
+                vec![]
+            } else {
+                vec![d.to_string(), format!("{i}k")]
+            };
+            for (k, w) in words.into_iter().enumerate() {
+                let n = Note::text(&w, [x, 1040.0 - 140.0 * k as f64], &style);
+                let (e, _) = put(&b, i, &[], Some(&n));
+                apply_all(&mut b, &e);
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let save = |name: &str, bytes: Vec<u8>| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, bytes).unwrap();
+            p
+        };
+        let orig = save("a.PcbDoc", crate::to_altium(&b, "a.PcbDoc").unwrap());
+        let mut b = trace_altium::read_pcbdoc(&orig).unwrap();
+        let labels = |b: &Board| -> Vec<Option<Note>> {
+            let s = Shown::of(b);
+            let all = s.names.into_iter().chain(s.values);
+            all.map(|l| l.map(|l| l.note)).collect()
+        };
+        let on: Vec<bool> = labels(&b).iter().map(Option::is_some).collect();
+        assert_eq!(on, [true, true, true, false, true, true, true, false]);
+        let (_, r) = to_altium_over(&orig, &b, "a.PcbDoc").unwrap();
+        assert_eq!((r.changed, r.added, r.removed), (0, 0, 0), "{:?}", r.notes);
+
+        // R1 goes; R2's label moves; R3 moves with its label turned and its
+        // value hidden; R4's label shows.
+        let edit = |b: &mut Board, e: Vec<Edit>| apply_all(b, &e);
+        let part = |i: usize| Sel {
+            parts: [i].into(),
+            ..Sel::default()
+        };
+        let e = select::delete(&b, &part(0));
+        edit(&mut b, e);
+        let label = |b: &Board, i: usize| Sel {
+            tracks: designator(b, i).unwrap().tracks.into_iter().collect(),
+            ..Sel::default()
+        };
+        let e = select::move_by(&b, &label(&b, 0), 40.0, 25.0);
+        edit(&mut b, e);
+        let e = select::move_by(&b, &part(1), 0.0, 300.0);
+        edit(&mut b, e);
+        let e = select::rotate(&b, &label(&b, 1), 90.0, None);
+        edit(&mut b, e);
+        let v = Shown::of(&b).values[1].clone().unwrap();
+        let e = put(&b, 1, &v.tracks, None).0;
+        edit(&mut b, e);
+        let n = trace_core::part_text::fresh(&b, 2).unwrap();
+        let e = put(&b, 2, &[], Some(&n)).0;
+        edit(&mut b, e);
+
+        let (bytes, _) = to_altium_over(&orig, &b, "a.PcbDoc").unwrap();
+        let out = save("b.PcbDoc", bytes);
+        let back = trace_altium::read_pcbdoc(&out).unwrap();
+        assert_eq!(compare(&b, &back), Vec::<String>::new());
+        for (a, z) in labels(&b).iter().zip(&labels(&back)) {
+            match (a, z) {
+                (Some(a), Some(z)) => assert!(same_place(a, z), "{a:?} {z:?}"),
+                (None, None) => {}
+                x => panic!("{x:?}"),
+            }
+        }
+        let ids = |p: &Path| -> Vec<String> {
+            let f = Cfb::read(std::fs::read(p).unwrap()).unwrap();
+            split_text(f.get("/Components6/Data").unwrap(), 0)
+                .iter()
+                .map(|(_, t)| t.get("UNIQUEID").unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(ids(&out), ids(&orig)[1..]);
     }
 
     #[test]

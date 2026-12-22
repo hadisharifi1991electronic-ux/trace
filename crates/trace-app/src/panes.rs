@@ -1019,6 +1019,9 @@ impl App {
                 .spacing([10.0, 4.0])
                 .show(ui, |ui| {
                     row(ui, "Designator", RichText::new(&c.designator).strong());
+                    ui.label(RichText::new("Label").weak());
+                    ui.horizontal(|ui| self.label_buttons(ui, i));
+                    ui.end_row();
                     row(ui, "Footprint", c.footprint.clone());
                     if let Some(v) = c.param(&["Value", "Comment"]) {
                         row(ui, "Value", v.to_string());

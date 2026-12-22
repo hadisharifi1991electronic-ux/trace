@@ -1,7 +1,7 @@
 //! A loaded board turned into drawable primitives (in mil, y up), with an
 //! index per net and a grid for picking.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use trace_core::{Board, LayerRef, PadShape};
 
@@ -814,16 +814,92 @@ impl Scene {
     /// What a click or drag in the Select tool takes: the usual pick, but
     /// a part's body wins (as in Altium) over anything not right under
     /// the pointer, so a part can be grabbed anywhere inside its outline,
-    /// between its pads or over a pour, not only on a pad.
-    pub fn pick_for_edit(&self, x: f32, y: f32, tolerance: f32, active: Slot) -> Option<usize> {
+    /// between its pads or over a pour, not only on a pad. Text is taken
+    /// anywhere in its box, and before the part under it once it is `held`
+    /// (the selected tracks).
+    pub fn pick_for_edit(
+        &self,
+        x: f32,
+        y: f32,
+        tolerance: f32,
+        active: Slot,
+        held: &BTreeSet<usize>,
+    ) -> Option<usize> {
+        let text = self.text_at(x, y);
+        if let Some(i) = text {
+            if matches!(self.prims[i].source, Source::Track(k) if held.contains(&k)) {
+                return Some(i);
+            }
+        }
         let hit = self
             .pick(x, y, tolerance, active, true)
             .or_else(|| self.pick(x, y, tolerance, active, false));
         match hit {
             Some(i) if self.prims[i].component.is_some() => Some(i),
             Some(i) if self.prims[i].geom.distance(x, y) <= 0.0 => Some(i),
-            _ => self.part_at(x, y, active).or(hit),
+            _ => self.part_at(x, y, active).or(text).or(hit),
         }
+    }
+
+    /// The text (a part's label or the board's own) whose box holds a board
+    /// point, as one of its strokes: the smallest, when several do.
+    fn text_at(&self, x: f32, y: f32) -> Option<usize> {
+        // No further from a letter's stroke than this, inside any text.
+        const REACH: f32 = 150.0;
+        let g = &self.board.geometry;
+        let near: Vec<(usize, usize)> = self
+            .near([x - REACH, y - REACH, x + REACH, y + REACH])
+            .into_iter()
+            .filter(|&i| self.shows(&self.prims[i]) && self.find.takes(&self.prims[i]))
+            .filter_map(|i| match self.prims[i].source {
+                Source::Track(k) => Some((i, k)),
+                _ => None,
+            })
+            .collect();
+        let mut best: Option<(f32, usize)> = None;
+        let mut look = |strokes: &[usize], i: usize| {
+            let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+            for t in strokes.iter().filter_map(|&k| g.tracks.get(k)) {
+                let w = t.width.mil() as f32 / 2.0;
+                for p in [t.start, t.end] {
+                    let (px, py) = (p.x.mil() as f32, p.y.mil() as f32);
+                    b = [
+                        b[0].min(px - w),
+                        b[1].min(py - w),
+                        b[2].max(px + w),
+                        b[3].max(py + w),
+                    ];
+                }
+            }
+            let area = (b[2] - b[0]) * (b[3] - b[1]);
+            if x >= b[0]
+                && x <= b[2]
+                && y >= b[1]
+                && y <= b[3]
+                && best.is_none_or(|(a, _)| area < a)
+            {
+                best = Some((area, i));
+            }
+        };
+        let mut seen: BTreeSet<usize> = BTreeSet::new();
+        for &(i, k) in &near {
+            if g.tracks[k].text && g.tracks[k].component.is_some() && !seen.contains(&k) {
+                let label = trace_core::part_text::label_at(&self.board, k).unwrap_or_default();
+                look(&label, i);
+                seen.extend(label);
+            }
+        }
+        if !g.notes.is_empty() {
+            for (n, m) in g.notes.iter().zip(trace_core::note::of(&self.board)) {
+                let (trace_core::note::What::Text { .. }, Some(m)) = (&n.what, m) else {
+                    continue;
+                };
+                if let Some(&(i, _)) = near.iter().find(|(_, k)| m.contains(k)) {
+                    look(&m, i);
+                }
+            }
+        }
+        best.map(|(_, i)| i)
     }
 
     /// The part whose outline (the box round its pads and silk) holds a
@@ -839,7 +915,10 @@ impl Scene {
         let mut parts: HashMap<u32, ([f32; 4], Option<usize>, bool)> = HashMap::new();
         for (i, p) in self.prims.iter().enumerate() {
             let Some(c) = p.component else { continue };
-            if !self.shows(p) {
+            // Its label is not its body.
+            let text = matches!(p.source, Source::Track(k)
+                if self.board.geometry.tracks.get(k).is_some_and(|t| t.text));
+            if text || !self.shows(p) {
                 continue;
             }
             let b = p.geom.bbox();

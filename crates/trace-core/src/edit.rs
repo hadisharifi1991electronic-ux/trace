@@ -231,6 +231,107 @@ fn remove<T>(list: &mut Vec<T>, index: usize) {
     }
 }
 
+/// Insertions (`Some`) and removals at places in a list, one after another.
+type Op<'a, T> = (usize, Option<&'a T>);
+
+/// Does `ops` in order. Runs in the order edits are made in (removals from
+/// the back, then insertions from the front; or each item replaced where it
+/// is) take one pass, not one shift of the list per item.
+fn splice<T: Clone>(list: &mut Vec<T>, ops: &[Op<T>]) {
+    const FEW: usize = 8;
+    let mut rest = ops;
+    while let Some(&(i, what)) = rest.first() {
+        let run = 1 + rest
+            .windows(2)
+            .take_while(|w| match (w[0], w[1]) {
+                ((a, None), (b, None)) => b < a,
+                ((a, Some(_)), (b, Some(_))) => b > a,
+                _ => false,
+            })
+            .count();
+        let (now, later) = rest.split_at(run);
+        rest = later;
+        match what {
+            None => {
+                if let (1, Some(&(j, Some(item)))) = (run, later.first()) {
+                    if i == j && i < list.len() {
+                        list[i] = item.clone();
+                        rest = &later[1..];
+                        continue;
+                    }
+                }
+                if run <= FEW {
+                    now.iter().for_each(|&(i, _)| remove(list, i));
+                    continue;
+                }
+                let mut gone = now.iter().rev().map(|&(i, _)| i).peekable();
+                let mut k = 0;
+                list.retain(|_| {
+                    k += 1;
+                    gone.next_if_eq(&(k - 1)).is_none()
+                });
+            }
+            Some(_) if run <= FEW => {
+                for &(i, item) in now {
+                    insert(list, i, item.expect("a run of insertions"));
+                }
+            }
+            Some(_) => {
+                let mut old = std::mem::take(list).into_iter();
+                list.reserve(old.len() + run);
+                for &(i, item) in now {
+                    let n = i.saturating_sub(list.len());
+                    list.extend(old.by_ref().take(n));
+                    list.push(item.expect("a run of insertions").clone());
+                }
+                list.extend(old);
+            }
+        }
+    }
+}
+
+/// Applies `edits` one after another. The same as `apply` on each, but
+/// thousands of tracks, arcs or vias go in one pass.
+pub fn apply_all(board: &mut Board, edits: &[Edit]) {
+    fn track(e: &Edit) -> Option<Op<'_, Track>> {
+        match e {
+            Edit::InsertTrack { index, track } => Some((*index, Some(track))),
+            Edit::RemoveTrack { index, .. } => Some((*index, None)),
+            _ => None,
+        }
+    }
+    fn arc(e: &Edit) -> Option<Op<'_, crate::Arc>> {
+        match e {
+            Edit::InsertArc { index, arc } => Some((*index, Some(arc))),
+            Edit::RemoveArc { index, .. } => Some((*index, None)),
+            _ => None,
+        }
+    }
+    fn via(e: &Edit) -> Option<Op<'_, Via>> {
+        match e {
+            Edit::InsertVia { index, via } => Some((*index, Some(via))),
+            Edit::RemoveVia { index, .. } => Some((*index, None)),
+            _ => None,
+        }
+    }
+    let mut k = 0;
+    while k < edits.len() {
+        let g = &mut board.geometry;
+        let t: Vec<_> = edits[k..].iter().map_while(track).collect();
+        let a: Vec<_> = edits[k..].iter().map_while(arc).collect();
+        let v: Vec<_> = edits[k..].iter().map_while(via).collect();
+        splice(&mut g.tracks, &t);
+        splice(&mut g.arcs, &a);
+        splice(&mut g.vias, &v);
+        // Only one of them can hold any.
+        let n = t.len() + a.len() + v.len();
+        if n == 0 {
+            edits[k].apply(board);
+        }
+        k += n.max(1);
+    }
+}
+
 impl Edit {
     pub fn apply(&self, board: &mut Board) {
         match self {
@@ -434,9 +535,7 @@ impl History {
         if edits.is_empty() {
             return;
         }
-        for e in &edits {
-            e.apply(board);
-        }
+        apply_all(board, &edits);
         self.undo.push((label.into(), edits));
         self.redo.clear();
     }
@@ -462,18 +561,15 @@ impl History {
 
     pub fn undo(&mut self, board: &mut Board) -> Option<String> {
         let (label, edits) = self.undo.pop()?;
-        for e in edits.iter().rev() {
-            e.inverse().apply(board);
-        }
+        let back: Vec<Edit> = edits.iter().rev().map(Edit::inverse).collect();
+        apply_all(board, &back);
         self.redo.push((label.clone(), edits));
         Some(label)
     }
 
     pub fn redo(&mut self, board: &mut Board) -> Option<String> {
         let (label, edits) = self.redo.pop()?;
-        for e in &edits {
-            e.apply(board);
-        }
+        apply_all(board, &edits);
         self.undo.push((label.clone(), edits));
         Some(label)
     }
@@ -490,6 +586,46 @@ impl History {
 mod tests {
     use super::*;
     use crate::*;
+
+    /// Runs of edits done in one pass give what one by one gives.
+    #[test]
+    fn edits_in_one_pass_are_the_same() {
+        let line = |k: usize| Track {
+            start: Point::mil(k as f64, 0.0),
+            end: Point::mil(k as f64, 10.0),
+            ..crate::note::Note::text(
+                "I",
+                [0.0, 0.0],
+                &crate::select::TextStyle::on(LayerRef::TopSilk),
+            )
+            .strokes()[0]
+                .clone()
+        };
+        let mut b = Board::default();
+        b.geometry.tracks = (0..200).map(line).collect();
+        let rem = |i: usize| Edit::RemoveTrack {
+            index: i,
+            track: line(i),
+        };
+        let ins = |i: usize| Edit::InsertTrack {
+            index: i,
+            track: line(1000 + i),
+        };
+        let mut edits: Vec<Edit> = (0..60).rev().map(|i| rem(i * 3)).collect();
+        edits.extend((0..50).map(|i| ins(i * 4)));
+        // Each in its place, and past the end.
+        edits.extend((0..40).flat_map(|i| [rem(i * 2), ins(i * 2)]));
+        edits.extend((0..20).map(|i| ins(185 + i)));
+        // In no order.
+        edits.extend([rem(5), rem(9), ins(7), ins(3), rem(400), rem(2)]);
+        let mut one = b.clone();
+        edits.iter().for_each(|e| e.apply(&mut one));
+        let mut all = b.clone();
+        apply_all(&mut all, &edits);
+        let at = |b: &Board| -> Vec<Point> { b.geometry.tracks.iter().map(|t| t.start).collect() };
+        assert_eq!(at(&one), at(&all));
+        assert_ne!(at(&b), at(&all));
+    }
 
     /// Edge plating, coins and the enclosure change as one step and undo
     /// and redo whole.

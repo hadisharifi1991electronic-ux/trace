@@ -278,10 +278,18 @@ pub fn count(board: &Board, sel: &Sel) -> (usize, usize) {
     (n, left)
 }
 
+/// Whether the selection is one text, dimension or part's label.
+pub fn is_text(board: &Board, sel: &Sel) -> bool {
+    only(board, sel).is_some() || crate::part_text::only(board, sel).is_some()
+}
+
 /// What is selected, in a few words: "Text “REV A”", "2 texts, 1 via".
 pub fn describe(board: &Board, sel: &Sel) -> String {
     if let Some(k) = only(board, sel) {
         return board.geometry.notes[k].describe();
+    }
+    if let Some((p, _)) = crate::part_text::only(board, sel) {
+        return format!("{}'s label", board.components[p].designator);
     }
     let (n, left) = count(board, sel);
     if n == 0 {

@@ -52,6 +52,21 @@ pub fn text(blocks: &[&[u8]], l: &Layers, wide: &HashMap<u32, String>) -> Option
     if t.component.is_some() {
         return None;
     }
+    note(t)
+}
+
+/// What a part's text record writes when its words are `words`.
+pub fn part_text(blocks: &[&[u8]], l: &Layers, words: &str) -> Option<Note> {
+    note(pcb::AltText {
+        text: words.to_string(),
+        component: None,
+        designator: false,
+        comment: false,
+        ..pcb::parse_text(blocks, &l.0, &HashMap::new())?
+    })
+}
+
+fn note(t: pcb::AltText) -> Option<Note> {
     let none = pcb::Shown {
         name: Vec::new(),
         comment: Vec::new(),

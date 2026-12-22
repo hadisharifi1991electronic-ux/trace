@@ -460,7 +460,8 @@ USAGE:
                                                 --variant <name> to make its BOM, pick and place, assembly
                                                 drawing or STEP for that variant
     trace stackup <board> [out.txt]             Print the board's stack-up as a stack-up file (name, kind,
-                                                thickness, Er, Df); edit it and give it back with --stackup
+                                                thickness, Er, Df, material; at=GHz, rough=um, etch=);
+                                                edit it and give it back with --stackup
     trace validate [--quick] [out.txt]          Accuracy checks: the field, IR drop and 3D via solvers against
                                                 exact answers, the 2D solver and finer grids (--quick: no 3D)
     trace stubs <board> [out.tracepcb]          Via stubs on nets with a stub rule (default: pair nets, 10 mil);

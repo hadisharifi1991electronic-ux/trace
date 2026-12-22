@@ -5,16 +5,19 @@
 //!
 //! ```text
 //! # name, kind, thickness, Er, Df
-//! L1,      copper,     2.15mil
-//! Rogers,  dielectric, 8mil,  3.55, 0.0027
+//! Mask,    mask,       0.4mil, 3.5
+//! L1,      copper,     2.15mil, rough=0.3um, etch=2.5
+//! Rogers,  dielectric, 8mil,  3.55, 0.0027, RO4003C, at=10GHz
 //! L2,      copper,     0.6mil
 //! core,    dielectric, 4mil,  3.6,  0.0035
 //! ```
 //!
-//! `kind` is copper (also conductor, plane, signal) or dielectric (also
-//! core, prepreg). Thickness takes mil, mm, um, in or oz (copper); a bare
+//! `kind` is copper (also conductor, plane, signal), dielectric (also
+//! core, prepreg, laminate) or mask (solder mask). Thickness takes mil, mm, um, in or oz (copper); a bare
 //! number is mil. Er and Df may be left out; copper may end with a
-//! material name. Blank lines and lines from `#` are skipped.
+//! material name. After the thickness, `at=` gives the frequency Er and Df
+//! hold at (they then follow the wideband model), `rough=` a copper's RMS
+//! roughness and `etch=` its etch factor. Blank lines and lines from `#` are skipped.
 
 use crate::{LayerKind, Length, StackLayer, Stackup};
 
@@ -25,25 +28,52 @@ pub fn parse(text: &str) -> Result<Stackup, String> {
         if line.is_empty() {
             continue;
         }
-        let f: Vec<&str> = line
-            .split([',', '\t', ';'])
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .collect();
         let err = |m: &str| format!("line {}: {m}: {line}", n + 1);
+        // An empty field between commas holds its place (no Er, but a
+        // material); a run of tabs only lines columns up.
+        let mut f: Vec<&str> = Vec::new();
+        let (mut spec_ghz, mut roughness_um, mut etch_factor) = (None, None, None);
+        for part in line.split([',', ';']) {
+            let mut any = false;
+            for x in part.split('\t').map(str::trim).filter(|x| !x.is_empty()) {
+                any = true;
+                let opt = x.split_once('=').map(|(k, v)| (k.trim(), v.trim()));
+                match opt {
+                    Some((k, v)) if f.len() >= 3 => {
+                        let (to, unit) = match k.to_ascii_lowercase().as_str() {
+                            "at" => (&mut spec_ghz, "ghz"),
+                            "rough" => (&mut roughness_um, "um"),
+                            "etch" => (&mut etch_factor, ""),
+                            _ => return Err(err(&format!("unknown setting {k}"))),
+                        };
+                        let v = v.to_ascii_lowercase();
+                        let x = v.strip_suffix(unit).unwrap_or(&v).trim().parse::<f64>();
+                        match x {
+                            Ok(x) if x.is_finite() && x > 0.0 => *to = Some(x),
+                            _ => return Err(err(&format!("{k} needs a number above 0"))),
+                        }
+                    }
+                    _ => f.push(x),
+                }
+            }
+            if !any {
+                f.push("");
+            }
+        }
         if f.len() < 3 {
             return Err(err("needs name, kind and thickness"));
         }
         let kind = match f[1].to_ascii_lowercase().as_str() {
             "copper" | "conductor" | "plane" | "signal" | "cu" => LayerKind::Copper,
-            "dielectric" | "core" | "prepreg" | "laminate" | "mask" => LayerKind::Dielectric,
+            "dielectric" | "core" | "prepreg" | "laminate" => LayerKind::Dielectric,
+            "mask" | "soldermask" | "solder mask" => LayerKind::SolderMask,
             k => return Err(err(&format!("unknown kind {k}"))),
         };
         let thickness = thickness(f[2]).ok_or_else(|| err("not a thickness"))?;
         let num = |i: usize| f.get(i).and_then(|v| v.parse::<f64>().ok());
         let (er, df) = match kind {
-            LayerKind::Dielectric => (num(3), num(4)),
-            _ => (None, None),
+            LayerKind::Copper => (None, None),
+            _ => (num(3), num(4)),
         };
         if let Some(e) = er {
             if !(1.0..=20.0).contains(&e) {
@@ -56,9 +86,10 @@ pub fn parse(text: &str) -> Result<Stackup, String> {
             }
         }
         let material = match kind {
-            LayerKind::Dielectric => f.get(5),
-            _ => f.get(3),
+            LayerKind::Copper => f.get(3),
+            _ => f.get(5),
         }
+        .filter(|s| !s.is_empty())
         .map(|s| s.to_string());
         st.layers.push(StackLayer {
             name: f[0].to_string(),
@@ -67,10 +98,10 @@ pub fn parse(text: &str) -> Result<Stackup, String> {
             thickness,
             dielectric_constant: er,
             loss_tangent: df,
-            roughness_um: None,
+            roughness_um,
             material,
-            spec_ghz: None,
-            etch_factor: None,
+            spec_ghz,
+            etch_factor,
         });
     }
     if !st.layers.iter().any(|l| l.kind == LayerKind::Copper) {
@@ -93,6 +124,7 @@ fn thickness(v: &str) -> Option<Length> {
 
 /// Puts `file`'s stack-up on `board`. With as many copper layers as the
 /// board, the board keeps its own copper names; otherwise it is refused.
+/// A file that names no solder mask leaves the board's as it is.
 pub fn apply(board: &mut crate::Board, file: &Stackup) -> Result<(), String> {
     apply_to(&mut board.stackup, file)
 }
@@ -125,36 +157,60 @@ pub fn apply_to(current: &mut Stackup, file: &Stackup) -> Result<(), String> {
             }
         }
     }
+    let mask = |l: &StackLayer| l.kind == LayerKind::SolderMask;
+    if !st.layers.iter().any(mask) {
+        let cu = |l: &StackLayer| l.kind == LayerKind::Copper;
+        let first = current.layers.iter().position(cu).unwrap_or(0);
+        let (top, rest) = current.layers.split_at(first);
+        let top: Vec<_> = top.iter().filter(|l| mask(l)).cloned().collect();
+        let bottom: Vec<_> = rest.iter().filter(|l| mask(l)).cloned().collect();
+        st.layers.splice(0..0, top);
+        st.layers.extend(bottom);
+    }
     *current = st;
     Ok(())
 }
 
 /// The board's stack-up as a stack-up file.
 pub fn write(st: &Stackup) -> String {
-    let mut o = String::from("# name, kind, thickness, Er, Df, material\n");
+    // What splits fields, or starts a comment, can't be in a name.
+    let plain = |s: &str| s.replace([',', ';', '\t', '#', '=', '\n'], " ");
+    let num = |v: Option<f64>| v.map_or(String::new(), |x| x.to_string());
+    let mut o = String::from(
+        "# name, kind, thickness, Er, Df, material, at=GHz Er and Df hold at\n\
+         # copper: name, copper, thickness, material, rough=um, etch=factor\n",
+    );
     for l in &st.layers {
-        match l.kind {
-            LayerKind::Copper => {
-                o += &format!("{}, copper, {:.3}mil", l.name, l.thickness.mil());
-                if let Some(m) = &l.material {
-                    o += &format!(", {m}");
-                }
-            }
-            LayerKind::Dielectric => {
-                o += &format!(
-                    "{}, dielectric, {:.3}mil, {}, {}",
-                    l.name,
-                    l.thickness.mil(),
-                    l.dielectric_constant
-                        .map_or(String::new(), |e| e.to_string()),
-                    l.loss_tangent.map_or(String::new(), |d| d.to_string())
-                );
-                if let Some(m) = &l.material {
-                    o += &format!(", {m}");
-                }
-            }
+        let kind = match l.kind {
+            LayerKind::Copper => "copper",
+            LayerKind::Dielectric => "dielectric",
+            LayerKind::SolderMask => "mask",
             _ => continue,
+        };
+        // To the nanometre, as the board keeps it.
+        let mut f = vec![
+            plain(&l.name),
+            kind.to_string(),
+            format!("{:.5}mil", l.thickness.mil()),
+        ];
+        if l.kind != LayerKind::Copper {
+            f.push(num(l.dielectric_constant));
+            f.push(num(l.loss_tangent));
         }
+        f.push(l.material.as_deref().map_or(String::new(), plain));
+        while f.last().is_some_and(|x| x.trim().is_empty()) {
+            f.pop();
+        }
+        for (k, v, unit) in [
+            ("at", l.spec_ghz, "GHz"),
+            ("rough", l.roughness_um, "um"),
+            ("etch", l.etch_factor, ""),
+        ] {
+            if let Some(v) = v {
+                f.push(format!("{k}={v}{unit}"));
+            }
+        }
+        o += &f.join(", ");
         o.push('\n');
     }
     o
@@ -180,6 +236,31 @@ mod tests {
         let again = parse(&write(&st)).unwrap();
         assert_eq!(again.layers.len(), 5);
         assert_eq!(again.layers[1].dielectric_constant, Some(3.55));
+        // Everything a layer holds comes back.
+        let full = parse(
+            "Mask, mask, 0.4mil, 3.5, 0.02\nTop, copper, 1.41mil, RA, rough=0.3um, etch=2.5\n\
+             Core, core, 4.123mil, 3.55, 0.0027, RO4003C, at=10GHz\n\
+             Pp, prepreg, 3mil, , , FR4\nBot, copper, 1oz, etch=3\nMask2, mask, 0.4mil\n",
+        )
+        .unwrap();
+        assert_eq!(full.layers[0].kind, LayerKind::SolderMask);
+        assert_eq!(full.layers[1].roughness_um, Some(0.3));
+        assert_eq!(full.layers[1].material.as_deref(), Some("RA"));
+        assert_eq!(full.layers[2].spec_ghz, Some(10.0));
+        assert_eq!(full.layers[3].dielectric_constant, None);
+        assert_eq!(full.layers[3].material.as_deref(), Some("FR4"));
+        let back = parse(&write(&full)).unwrap();
+        assert_eq!(format!("{back:?}"), format!("{full:?}"));
+        for bad in ["etch=0", "at=x", "speed=3"] {
+            assert!(parse(&format!("a, copper, 1mil, {bad}")).is_err());
+        }
+        // A file without mask lines keeps the board's.
+        let mut kept = full.clone();
+        apply_to(&mut kept, &parse("a,cu,1\nb,core,4\nc,cu,1").unwrap()).unwrap();
+        let kinds: Vec<_> = kept.layers.iter().map(|l| l.kind).collect();
+        assert_eq!(kinds[0], LayerKind::SolderMask);
+        assert_eq!(kinds[4], LayerKind::SolderMask);
+        assert_eq!(kinds.len(), 5);
         let mut b = crate::Board::default();
         for n in ["TOP", "L2", "BOTTOM"] {
             b.stackup.layers.push(StackLayer {

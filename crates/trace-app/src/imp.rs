@@ -467,7 +467,7 @@ impl Imp {
             }
             if ui
                 .button("Load stack-up…")
-                .on_hover_text("A stack-up file: one layer per line, top first: name, copper or dielectric, thickness, Er, Df")
+                .on_hover_text("A stack-up file: one layer per line, top first: name, copper, dielectric or mask, thickness, Er, Df; then at=10GHz, rough=0.3um or etch=2.5")
                 .clicked()
             {
                 if let Some(p) = rfd::FileDialog::new()

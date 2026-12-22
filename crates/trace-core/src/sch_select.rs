@@ -271,10 +271,7 @@ pub fn geom_points(g: &SchGeom) -> Vec<Pt> {
         SchGeom::Rect { min, max, .. } => {
             vec![*min, [max[0], min[1]], *max, [min[0], max[1]], *min]
         }
-        SchGeom::Arc { c, r, .. } => {
-            let (lo, hi) = ([c[0] - r[0], c[1] - r[1]], [c[0] + r[0], c[1] + r[1]]);
-            vec![lo, [hi[0], lo[1]], hi, [lo[0], hi[1]], lo]
-        }
+        SchGeom::Arc { c, r, start, end } => crate::sch_graphic::arc_points(*c, *r, *start, *end),
     }
 }
 
@@ -297,11 +294,13 @@ pub fn text_box(t: &SchText) -> (Pt, Pt) {
         t.wrap.unwrap_or(n * t.size * 0.6).max(t.size * 0.5),
         t.size * lines,
     );
+    let mut fx = [0.0, 0.5, 1.0][(t.just % 3) as usize];
+    let mut fy = [0.0, 0.5, 1.0][(t.just / 3).min(2) as usize];
+    // Turned, its lines run up the sheet and its top faces left.
     if t.rot % 2 == 1 {
         std::mem::swap(&mut w, &mut h);
+        (fx, fy) = (1.0 - fy, fx);
     }
-    let fx = [0.0, 0.5, 1.0][(t.just % 3) as usize];
-    let fy = [0.0, 0.5, 1.0][(t.just / 3).min(2) as usize];
     let lo = [t.at[0] - w * fx, t.at[1] - h * fy];
     (lo, [lo[0] + w, lo[1] + h])
 }

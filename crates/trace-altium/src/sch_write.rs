@@ -2383,6 +2383,36 @@ mod tests {
     }
 
     #[test]
+    fn edited_graphics_and_texts_save_as_altium_records() {
+        let mut sheet = Sheet::default();
+        sheet.drawing.size = [11000.0, 8500.0];
+        let d = &mut sheet.drawing;
+        d.add_graphic(SchGeom::Rect {
+            min: [1000.0, 1000.0],
+            max: [3000.0, 2000.0],
+            r: [0.0, 0.0],
+        });
+        d.add_free_text([1000.0, 5000.0], "note");
+        let s = &mut d.shapes[0];
+        s.geom = trace_core::sch_graphic::drag_handle(&s.geom, 2, [4000.0, 2500.0]).unwrap();
+        (s.width, s.stroke, s.fill) = (30.0, Some([255, 0, 0]), Some([1, 2, 3]));
+        s.dashed = true;
+        let t = &mut d.texts[0];
+        trace_core::sch_graphic::set_words(t, "first\nsecond");
+        (t.size, t.color, t.bold, t.italic) = (240.0, [0, 128, 0], true, true);
+        let (want, words) = (d.shapes[0].clone(), d.texts[0].clone());
+        let back = round_trip(&sheet, "graphics").drawing;
+        let s = &back.shapes[0];
+        assert_eq!(format!("{s:?}"), format!("{want:?}"));
+        let t = back.texts.iter().find(|t| t.text == words.text).unwrap();
+        assert_eq!((t.at, t.just, t.size), (words.at, words.just, words.size));
+        assert_eq!(
+            (t.color, t.bold, t.italic),
+            (words.color, words.bold, words.italic)
+        );
+    }
+
+    #[test]
     fn placed_power_ports_and_no_erc_markers_save_as_altium_records() {
         let mut sheet = Sheet::default();
         sheet.drawing.size = [11000.0, 8500.0];

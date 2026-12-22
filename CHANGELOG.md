@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Schematic: drawn lines, boxes, ellipses and free texts can be edited after they are placed. Double-click one (or look in the Properties or Navigator panel) for its line width, colours, dashes and fill, or its words (several lines too), size, colour, bold, italic and anchor; with several selected, a change goes to all of them. A selected line, box, ellipse or arc has square handles to reshape it. Bold and italic texts are drawn so. Ellipses and arcs are picked on their curve, not their box, and turned texts on their own place.
+
 ## 0.124.3 (2026-12-18)
 
 - Schematic: free drawn lines, boxes, arcs and free texts (sheet frames, notes, titles) can be selected: click on a line or a text, or draw a selection box over them. Selected, they move, turn, copy, paste and delete like the rest (Ctrl+Z undoes). Before, a box selection passed them by.

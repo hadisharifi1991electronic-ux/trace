@@ -836,6 +836,10 @@ impl App {
     }
 
     fn properties_pane(&mut self, ui: &mut egui::Ui) {
+        if self.mode_sch && !self.studio.home && self.schem.graphics_selected() {
+            self.schem.graphic_form(ui, "pane");
+            return;
+        }
         if self.mode_sch || self.mode_fp || self.studio.home {
             let what = if self.studio.home {
                 "the Home page"

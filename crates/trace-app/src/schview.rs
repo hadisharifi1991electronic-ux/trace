@@ -18,6 +18,7 @@ use trace_core::schematic::{Pt, TagKind};
 use trace_core::{Drawing, SavedSheet, SchFile, SchGeom, Sheet};
 
 mod erc;
+mod graphic;
 mod params;
 mod spicewin;
 mod template;
@@ -269,6 +270,8 @@ enum Act {
     BusEntry([f64; 2]),
     Harness([f64; 2]),
     Port([f64; 2]),
+    /// Drags a drawn shape's handle: the shape, and what it becomes.
+    Reshape(usize, SchGeom),
     /// Drags a wire's segment (or corner, when true) by the whole drag so
     /// far, from the sheet as it was when the drag began.
     DragWire(usize, usize, bool, [f64; 2]),
@@ -458,6 +461,11 @@ pub struct Schematics {
     /// A wire segment (or corner) being dragged: wire, segment or point,
     /// corner, where the drag began.
     wire_drag: Option<(usize, usize, bool, [f64; 2])>,
+    /// A handle of a drawn line or box being dragged: the shape, the
+    /// handle, and the shape as the drag found it.
+    handle_drag: Option<(usize, usize, SchGeom)>,
+    /// The properties form of drawn lines, boxes and texts.
+    graphic: graphic::Form,
     /// Bus entry tool: quarter turns of the entry, from up and right.
     entry_turn: u8,
     /// Harness connector tool: its type and entries.
@@ -2084,6 +2092,7 @@ impl Schematics {
                 self.pick_sel(SchSel::default());
             }
         }
+        self.graphic_form(ui, "navigator");
         // One bus: break it out into named members.
         if self.sel.len() == 1 && self.sel.buses.len() == 1 {
             let b = self.sel.buses[0];
@@ -3044,7 +3053,23 @@ impl Schematics {
                 let lone_wire = hit.wires.len() == 1
                     && hit.len() == 1
                     && (self.sel.is_empty() || self.sel == hit);
-                if hit.is_empty() {
+                // The one selected shape reshapes by its handles.
+                let handle = match (self.sel.shapes.as_slice(), self.sel.len()) {
+                    (&[i], 1) => sheet.drawing.shapes.get(i).and_then(|s| {
+                        trace_core::sch_graphic::handles(&s.geom)
+                            .iter()
+                            .position(|q| (q[0] - p[0]).hypot(q[1] - p[1]) < tol * 1.5)
+                            .map(|k| (i, k, s.geom.clone()))
+                    }),
+                    _ => None,
+                };
+                if handle.is_some() {
+                    self.handle_drag = handle;
+                    self.undo.push(vec![(cur, sheet.clone())]);
+                    self.redo.clear();
+                    self.drag = Some(snap(p, GRID));
+                    self.sel_net = None;
+                } else if hit.is_empty() {
                     self.boxing = Some(p);
                 } else if lone_wire {
                     let w = hit.wires[0];
@@ -3094,6 +3119,7 @@ impl Schematics {
         if !resp.dragged() && !resp.drag_started() && !self.floating {
             self.drag = None;
             self.wire_drag = None;
+            self.handle_drag = None;
         }
         let (ctrl_f, f3, shift_f3) = ui.input_mut(|i| {
             (
@@ -3445,12 +3471,17 @@ impl Schematics {
                 continue;
             }
             let font = FontId::proportional(size * 0.92);
-            let galley = match t.wrap {
-                Some(w) => {
-                    painter.layout(t.text.clone(), font, rgb(t.color), w as f32 * view.scale)
-                }
-                None => painter.layout_no_wrap(t.text.clone(), font, rgb(t.color)),
-            };
+            let wrap = t.wrap.map_or(f32::INFINITY, |w| w as f32 * view.scale);
+            let galley = painter.layout_job(egui::text::LayoutJob {
+                wrap: egui::text::TextWrapping::wrap_at_width(wrap),
+                ..egui::text::LayoutJob::single_section(
+                    t.text.clone(),
+                    egui::TextFormat {
+                        italics: t.italic,
+                        ..egui::TextFormat::simple(font, rgb(t.color))
+                    },
+                )
+            });
             let (w, h) = (galley.size().x, galley.size().y);
             let fx = [0.0, 0.5, 1.0][(t.just % 3) as usize];
             let fy = [1.0, 0.5, 0.0][(t.just / 3).min(2) as usize];
@@ -3459,6 +3490,18 @@ impl Schematics {
             let (s, c) = angle.sin_cos();
             let anchor = view.to_screen(ax, ay);
             let pos = anchor + egui::vec2(ox * c - oy * s, ox * s + oy * c);
+            // No bold face is loaded: the text drawn again a hair aside.
+            if t.bold {
+                let d = size * 0.035;
+                shapes.push(Shape::Text(
+                    egui::epaint::TextShape::new(
+                        pos + egui::vec2(d * c, d * s),
+                        galley.clone(),
+                        rgb(t.color),
+                    )
+                    .with_angle(angle),
+                ));
+            }
             shapes.push(Shape::Text(
                 egui::epaint::TextShape::new(pos, galley, rgb(t.color)).with_angle(angle),
             ));
@@ -3506,7 +3549,18 @@ impl Schematics {
             sel_line(b);
         }
         for g in self.sel.shapes.iter().filter_map(|&i| d.shapes.get(i)) {
-            sel_line(&trace_core::sch_select::geom_points(&g.geom));
+            let mut pts = trace_core::sch_select::geom_points(&g.geom);
+            if let (SchGeom::Poly(_), Some(&p)) = (&g.geom, pts.first()) {
+                pts.push(p);
+            }
+            sel_line(&pts);
+            if self.sel.len() == 1 {
+                for h in trace_core::sch_graphic::handles(&g.geom) {
+                    let at = view.to_screen(h[0] as f32, h[1] as f32);
+                    let r = Rect::from_center_size(at, egui::vec2(8.0, 8.0));
+                    painter.rect(r, 0.0, Color32::WHITE, Stroke::new(1.5_f32, HIGHLIGHT));
+                }
+            }
         }
         for t in self.sel.texts.iter().filter_map(|&i| d.texts.get(i)) {
             let (a, b) = trace_core::sch_select::text_box(t);
@@ -3957,7 +4011,14 @@ impl Schematics {
                     }
                 }
                 SchTool::Select => {
-                    if let Some((w, k, corner, from)) = self.wire_drag {
+                    if let Some((i, k, from)) = &self.handle_drag {
+                        let g = snap(p, GRID);
+                        if Some(g) != self.drag {
+                            act = trace_core::sch_graphic::drag_handle(from, *k, g)
+                                .map(|geom| Act::Reshape(*i, geom));
+                            self.drag = Some(g);
+                        }
+                    } else if let Some((w, k, corner, from)) = self.wire_drag {
                         let g = snap(p, GRID);
                         if Some(g) != self.drag {
                             act = Some(Act::DragWire(
@@ -4024,6 +4085,13 @@ impl Schematics {
                                 self.select_sheet(t);
                                 return None;
                             }
+                        }
+                        // A drawn line, box or text opens its properties.
+                        let hit = hit_sel(d, &slot.boxes, p, tol);
+                        if hit.len() == 1 && hit.shapes.len() + hit.texts.len() == 1 {
+                            set_sel!(self, hit);
+                            self.sel_net = None;
+                            self.graphic.open = true;
                         }
                     } else if resp.clicked()
                         && ui.input(|i| i.modifiers.shift || i.modifiers.command)
@@ -4435,6 +4503,18 @@ impl Schematics {
                 }
                 self.after_edit(cur);
             }
+            Some(Act::Reshape(i, geom)) => {
+                // Part of the undo step the drag began with.
+                if let Some(s) = self
+                    .slots
+                    .get_mut(cur)
+                    .and_then(|s| s.sheet.as_mut())
+                    .and_then(|s| s.drawing.shapes.get_mut(i))
+                {
+                    s.geom = geom;
+                }
+                self.after_edit(cur);
+            }
             Some(Act::Bus(pts)) => {
                 self.edit(|s| {
                     s.drawing.add_bus(pts);
@@ -4643,6 +4723,7 @@ impl Schematics {
         self.params_window(ui.ctx());
         self.template_window(ui.ctx());
         self.spice_window(ui.ctx());
+        self.graphic_window(ui.ctx());
         pick
     }
 }

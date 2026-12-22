@@ -770,6 +770,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         pending = Some(trace_core::note::add(&scene.board, vec![t]).0);
                     }
                 }
+                Tool::Line => {
+                    let at = at.map(|v| v as f64);
+                    if let Some((l, e)) = app.lines.click(&scene.board, at) {
+                        pending_label = l;
+                        pending = Some(e);
+                        app.show_slots
+                            .push(crate::linetool::slot_of(&app.lines.layer));
+                    }
+                }
                 Tool::Via | Tool::Pad => {
                     let (at, found) = drop_at([x, y], at);
                     let made = app
@@ -1186,6 +1195,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 crate::editing::Editing::draw_preview(&mut shapes, &view, &t);
             }
         }
+        Tool::Line => {
+            if let Some(s) = snapped {
+                let gold = Color32::from_rgb(255, 220, 120);
+                let w = (app.lines.width as f32 * view.scale).max(1.2);
+                for i in app.lines.shown(s.map(|v| v as f64)) {
+                    let pts = i.points(0.3 / view.scale as f64);
+                    let pts = pts
+                        .iter()
+                        .map(|q| view.to_screen(q[0] as f32, q[1] as f32))
+                        .collect();
+                    shapes.push(Shape::line(pts, Stroke::new(w, gold)));
+                }
+            }
+        }
         Tool::Via | Tool::Pad => {
             if let Some((p, s)) = pointer.zip(snapped) {
                 let [x, y] = drop_at(p, s).0.map(|v| v as f32);
@@ -1326,7 +1349,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         lifted_part,
     );
 
-    if app.tool == Tool::Measure || app.tool == Tool::Dimension || app.measure.is_some() {
+    if matches!(app.tool, Tool::Measure | Tool::Dimension | Tool::Line) || app.measure.is_some() {
         draw_measure(ui, &mut shapes, &view, app.measure, snapped);
     }
     // A double click on text edits its words; inside a pour, a region or a
@@ -1756,6 +1779,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if std::mem::take(&mut app.join_next) {
             app.router.history.merge_last();
         }
+        app.show_wanted();
         if std::mem::take(&mut app.show_mechanical) {
             if let Some(scene) = app.scene.as_mut() {
                 for l in scene

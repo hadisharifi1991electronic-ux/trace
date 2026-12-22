@@ -5,6 +5,15 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **DXF import** (File > Import > DXF, or drop the file on the board): a
+  mechanical drawing becomes the board's shape with its cutouts, or lines
+  on a layer. Lines, arcs, circles, polylines, ellipses, splines and blocks
+  are read; pick the layers, the unit and the place, with a preview.
+- **Lines, rectangles, circles and arcs** (Place > Line, arc, circle; P then
+  L; the Active Bar) on the overlay, mechanical, solder mask and keep-out
+  layers.
+- KiCad export keeps lines and areas on the mask and paste layers there.
+- Drawing or removing a keepout line or arc refills the pours it crosses.
 - Keepouts count: pours, the router and the autorouter keep clear of them,
   and the rule check reports copper inside one or too near it.
 - A keepout or pour cutout can count on one copper layer or on every one

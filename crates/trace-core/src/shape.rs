@@ -649,6 +649,19 @@ pub fn set_area_net(board: &Board, i: usize, net: Option<u32>) -> Vec<Edit> {
     swap(board, area, |s| s.polygons[i].net = net)
 }
 
+/// Gives the board a new outline and new cutouts (mil), in place of its own.
+pub fn set_board(board: &Board, outline: &[P], cutouts: &[Vec<P>]) -> Vec<Edit> {
+    let points = |r: &[P]| r.iter().map(|&q| pt(q)).collect::<Vec<Point>>();
+    let mut area = bbox(outline);
+    if let Some(old) = ShapeRef::Outline.ring(board) {
+        area = join(area, bbox(&old));
+    }
+    swap(board, Some(area), |s| {
+        s.outline = points(outline);
+        s.slots = cutouts.iter().map(|r| points(r)).collect();
+    })
+}
+
 /// Changes what keepout `i` bars (bits of `geometry::bars`).
 pub fn set_bars(board: &Board, i: usize, what: u8) -> Vec<Edit> {
     let Some(p) = board.geometry.polygons.get(i) else {

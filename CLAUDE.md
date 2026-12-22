@@ -635,6 +635,13 @@ and cutouts, in place of the clearance. Altium marks one with byte 2 == 2 and
 says what it bars in byte 45 (track), 56 (arc), 46 (fill) or
 KEEPOUTRESTRICTIONS (region). Allegro's per-keepout "vias allowed" is not read, so such vias report.
 
+DXF import and the Line tool (2026-12-22): `trace-core/src/dxf.rs` reads text
+DXF into `Drawing` (pieces as `Item::Line`/`Item::Arc`, blocks placed by
+`Map`), joins pieces into rings (`rings`, 1 mil), and makes the edits
+(`board_shape`, `drawn`). `trace-app/src/dxfwin.rs` is the window;
+`App::open` sends any .dxf there. `linetool.rs` is `Tool::Line`; its layers
+are `linetool::layers()`. `pour::touched` counts keepout lines and arcs.
+
 Thick lines and harnesses (2026-12-22): `sch_line.rs` reshapes buses and
 signal harnesses (`drag_thick_segment` / `_corner`) and puts a changed
 connector back (`set_harness`, told which entry each one was so wires

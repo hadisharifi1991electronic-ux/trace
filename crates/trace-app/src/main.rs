@@ -15,6 +15,7 @@ mod comparewin;
 mod datasheet;
 mod drc;
 mod dropping;
+mod dxfwin;
 mod editing;
 mod emiwin;
 mod fabwin;
@@ -29,6 +30,7 @@ mod jobs;
 mod jobwin;
 mod keep;
 mod labelwin;
+mod linetool;
 mod mbwin;
 mod mechwin;
 mod menus;
@@ -144,6 +146,8 @@ pub enum Tool {
     Tune,
     Text,
     Dimension,
+    /// Lines, boxes, circles and arcs off copper.
+    Line,
     Shape,
     /// Single vias.
     Via,
@@ -276,6 +280,10 @@ pub struct App {
     tidy: tidywin::TidyWindow,
     labels: labelwin::LabelWindow,
     drop: dropping::Dropping,
+    lines: linetool::LineTool,
+    dxf: dxfwin::DxfWin,
+    /// Layers to show once the pending edits are made.
+    pub show_slots: Vec<Slot>,
     tests: testwin::TestWindow,
     polys: polywin::PolyWindow,
     jobs: jobwin::JobWindow,
@@ -421,6 +429,9 @@ impl App {
             tidy: tidywin::TidyWindow::default(),
             labels: Default::default(),
             drop: Default::default(),
+            lines: Default::default(),
+            dxf: Default::default(),
+            show_slots: Vec::new(),
             tests: testwin::TestWindow::default(),
             polys: polywin::PolyWindow::default(),
             jobs: jobwin::JobWindow::default(),
@@ -649,6 +660,11 @@ impl App {
     }
 
     fn open(&mut self, path: PathBuf) {
+        // A drawing goes onto the open board.
+        if (path.extension()).is_some_and(|e| e.eq_ignore_ascii_case("dxf")) {
+            self.open_dxf(&path);
+            return;
+        }
         if self.hold_open(&path) {
             return;
         }
@@ -855,6 +871,15 @@ impl App {
             if let Some(p) = paths.pop() {
                 self.open(p);
             }
+            return;
+        }
+        let is_dxf = |p: &PathBuf| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dxf"));
+        if let Some(i) = paths.iter().position(is_dxf) {
+            // The board first, then the drawing for it.
+            let drawing = paths.remove(i);
+            paths.retain(|p| !is_dxf(p));
+            self.open_many(paths);
+            self.open_dxf(&drawing);
             return;
         }
         let ext = |p: &PathBuf| {
@@ -2222,6 +2247,29 @@ impl App {
         ));
     }
 
+    /// The Line tool, drawing `k`.
+    fn draw_line(&mut self, k: linetool::Kind) {
+        self.go_board();
+        self.lines.kind = k;
+        self.set_tool(Tool::Line);
+    }
+
+    fn import_dxf(&mut self) {
+        let ask = rfd::FileDialog::new().add_filter("DXF drawing", &["dxf"]);
+        if let Some(p) = ask.pick_file() {
+            self.open_dxf(&p);
+        }
+    }
+
+    fn open_dxf(&mut self, path: &std::path::Path) {
+        self.go_board();
+        if let Err(why) = self.dxf.load(path) {
+            self.message = Some((why, true));
+        } else if self.scene.is_none() {
+            self.message = Some(("Open a board first; the DXF goes onto it.".into(), true));
+        }
+    }
+
     /// The Shape tool, drawing a shape of kind `k`.
     fn draw_shape(&mut self, k: trace_core::shape::Kind) {
         self.go_board();
@@ -2301,6 +2349,16 @@ impl App {
         self.apply_edits("Board shape from the selected lines", edits);
     }
 
+    /// Turns on the layers just drawn on.
+    pub(crate) fn show_wanted(&mut self) {
+        let want = std::mem::take(&mut self.show_slots);
+        if let Some(scene) = self.scene.as_mut() {
+            for l in scene.layers.iter_mut().filter(|l| want.contains(&l.slot)) {
+                l.visible = true;
+            }
+        }
+    }
+
     /// Options of the Via and Pad tools.
     pub(crate) fn drop_bar(&mut self, ui: &mut egui::Ui, narrow: bool) {
         let Some(scene) = &self.scene else { return };
@@ -2321,6 +2379,7 @@ impl App {
         self.measure = None;
         self.bond_from = None;
         self.edit.dim.clear();
+        self.lines.pts.clear();
         self.shape.reset();
         if tool != Tool::Shape {
             self.shape.picked = None;
@@ -2587,6 +2646,7 @@ impl App {
                         | Tool::Tune
                         | Tool::Text
                         | Tool::Dimension
+                        | Tool::Line
                         | Tool::Shape
                         | Tool::Via
                         | Tool::Pad
@@ -2609,6 +2669,10 @@ impl App {
             }
             if self.tool == Tool::Dimension {
                 self.edit.dim_bar(ui, false);
+                return;
+            }
+            if self.tool == Tool::Line {
+                self.lines.bar(ui, false);
                 return;
             }
             if matches!(self.tool, Tool::Via | Tool::Pad) {
@@ -2649,6 +2713,7 @@ impl App {
         use trace_core::shape::Kind;
         #[derive(Clone, Copy)]
         enum Act {
+            Line(linetool::Kind),
             Tool(Tool),
             Filter,
             Similar,
@@ -2833,6 +2898,14 @@ impl App {
                             }) {
                                 *a = Some(Act::Tool(Tool::Text));
                             }
+                            // Lines off copper.
+                            if group(ui, Icon::Drawing, t == Tool::Line, true, "Draw lines, rectangles, circles and arcs on the overlay, mechanical, mask or keep-out layers", |ui| {
+                                for k in linetool::Kind::ALL {
+                                    mi(ui, a, true, k.label(), Act::Line(k));
+                                }
+                            }) {
+                                *a = Some(Act::Tool(Tool::Line));
+                            }
                             // 14. Measure and bond wires.
                             if group(ui, Icon::Measure, matches!(t, Tool::Measure | Tool::Bond), true, "Measure distance (M)", |ui| {
                                 mi(ui, a, true, "Measure distance", Act::Tool(Tool::Measure));
@@ -2894,6 +2967,7 @@ impl App {
             Act::Via => self.place_via(false),
             Act::Unroute => self.unroute_selected(),
             Act::Stitch => self.stitch.open = true,
+            Act::Line(k) => self.draw_line(k),
             Act::Teardrops => self.tidy.open = true,
             Act::Tests => self.tests.open = true,
             Act::Autoroute => self.autoroute.open = true,
@@ -4429,13 +4503,15 @@ impl eframe::App for App {
                 self.set_tool(Tool::Select);
             } else if self.tool == Tool::Dimension && !self.edit.dim.is_empty() {
                 self.edit.dim.clear();
+            } else if self.tool == Tool::Line && !self.lines.pts.is_empty() {
+                self.lines.pts.clear();
             } else if self.tool == Tool::Shape && !self.shape.pts.is_empty() {
                 self.shape.pts.clear();
             } else if self.tool == Tool::Shape && self.shape.picked.is_some() {
                 self.shape.picked = None;
             } else if matches!(
                 self.tool,
-                Tool::Text | Tool::Dimension | Tool::Shape | Tool::Via | Tool::Pad
+                Tool::Text | Tool::Dimension | Tool::Line | Tool::Shape | Tool::Via | Tool::Pad
             ) {
                 self.set_tool(Tool::Select);
             } else {
@@ -4855,6 +4931,19 @@ impl eframe::App for App {
             self.needs_fit = false;
             self.marker = Some(p);
             self.message = Some((text, false));
+        }
+        let drawn = (self.scene.as_ref()).and_then(|s| self.dxf.show(ctx, &s.board));
+        match drawn {
+            Some((why, e)) if e.is_empty() => self.message = Some((why, true)),
+            Some((label, e)) => {
+                self.show_slots
+                    .extend(self.dxf.drawn_on().map(|l| linetool::slot_of(&l)));
+                let shaped = self.dxf.drawn_on().is_none();
+                self.apply_edits(&label, e);
+                self.needs_fit |= shaped;
+                self.show_wanted();
+            }
+            None => {}
         }
         let placed = self
             .scene

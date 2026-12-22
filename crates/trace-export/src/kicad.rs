@@ -142,6 +142,10 @@ impl<'a> Writer<'a> {
                 "Cmts.User".into()
             }
             LayerRef::Mechanical(_) => "Dwgs.User".into(),
+            LayerRef::Other(35) => "F.Paste".into(),
+            LayerRef::Other(36) => "B.Paste".into(),
+            LayerRef::Other(37) => "F.Mask".into(),
+            LayerRef::Other(38) => "B.Mask".into(),
             LayerRef::Other(_) => "Eco1.User".into(),
             LayerRef::AllCopper => return None,
         })

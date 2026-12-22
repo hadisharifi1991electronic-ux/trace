@@ -956,7 +956,8 @@ fn touched(board: &Board, e: &Edit) -> Option<([f64; 4], Vec<u8>)> {
     let one = |l: &LayerRef| match l {
         LayerRef::Copper(i) => vec![*i],
         LayerRef::AllCopper => (0..n).collect(),
-        _ => Vec::new(),
+        // A keepout line or arc cuts the pours it counts on.
+        l => (0..n).filter(|&i| l.keeps_out(i)).collect(),
     };
     match e {
         Edit::InsertTrack { track: t, .. } | Edit::RemoveTrack { track: t, .. } => {
@@ -1409,5 +1410,21 @@ mod tests {
         // Only the surface pad, which has no hole, keeps its relief.
         let one = relief(&b);
         assert!(one > 1000.0 && both - one > 2000.0, "{both} {one}");
+    }
+
+    #[test]
+    fn a_keepout_line_refills_the_pour_under_it() {
+        let mut b = board();
+        for layer in [LayerRef::TopSilk, LayerRef::Keepout] {
+            let e = crate::dxf::drawn(
+                &b,
+                &[crate::dxf::Item::Line([200.0, 500.0], [800.0, 500.0])],
+                &layer,
+                10.0,
+            );
+            crate::edit::apply_all(&mut b, &e);
+            let cut = repour_after(&b, &e);
+            assert_eq!(cut.is_some(), layer == LayerRef::Keepout, "{layer:?}");
+        }
     }
 }

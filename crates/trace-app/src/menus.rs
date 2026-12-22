@@ -132,6 +132,11 @@ impl App {
                     self.jobs.open_for(&scene.board);
                 }
             }
+            ui.menu_button("Import", |ui| {
+                if item(ui, true, "DXF…", "", "A mechanical drawing: the board's shape and cutouts, or lines on a layer") {
+                    self.import_dxf();
+                }
+            });
             ui.menu_button("Export", |ui| {
                 if item(ui, true, "STEP (3D)…", "", "The board solid with its holes and the parts, for mechanical CAD") {
                     self.export_file(ExportKind::Step);
@@ -524,6 +529,21 @@ impl App {
         if item(ui, has, "String (text)", "P, S", "") {
             self.set_tool(Tool::Text);
         }
+        ui.add_enabled_ui(has, |ui| {
+            ui.menu_button("Line, arc, circle", |ui| {
+                for k in crate::linetool::Kind::ALL {
+                    let key = if k == crate::linetool::Kind::Line {
+                        "P, L"
+                    } else {
+                        ""
+                    };
+                    let tip = "On the overlay, mechanical, mask or keep-out layers";
+                    if item(ui, true, k.label(), key, tip) {
+                        self.draw_line(k);
+                    }
+                }
+            });
+        });
         if item(ui, has, "Dimension", "P, D", "") {
             self.set_tool(Tool::Dimension);
         }

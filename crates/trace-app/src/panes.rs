@@ -772,6 +772,8 @@ impl App {
             LayerRef::BottomSilk => "Bottom silk".into(),
             LayerRef::Mechanical(k) => format!("Mechanical {k}"),
             LayerRef::AllCopper => "All copper".into(),
+            LayerRef::Other(37) => "Top solder mask".into(),
+            LayerRef::Other(38) => "Bottom solder mask".into(),
             LayerRef::Keepout | LayerRef::KeepoutFor(None, _) => "Keep-out".into(),
             LayerRef::KeepoutOn(l) | LayerRef::KeepoutFor(Some(l), _) => {
                 format!("Keep-out, {}", self.layer_name(&LayerRef::Copper(*l)))
@@ -941,6 +943,7 @@ impl App {
             Tool::Tune => Some("Length Tuning"),
             Tool::Text => Some("Text"),
             Tool::Dimension => Some("Dimension"),
+            Tool::Line => Some("Line"),
             Tool::Via => Some("Via"),
             Tool::Pad => Some("Pad"),
             Tool::Shape => Some("Shapes and Pours"),
@@ -954,6 +957,7 @@ impl App {
                 Tool::Tune => self.tune_bar(ui),
                 Tool::Text => self.edit.text_bar(ui, true),
                 Tool::Dimension => self.edit.dim_bar(ui, true),
+                Tool::Line => self.lines.bar(ui, true),
                 Tool::Via | Tool::Pad => self.drop_bar(ui, true),
                 Tool::Shape => self.shape.bar(ui),
                 _ => {}

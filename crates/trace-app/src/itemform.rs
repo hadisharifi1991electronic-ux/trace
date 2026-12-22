@@ -87,6 +87,7 @@ impl App {
         let mut all: Vec<LayerRef> = (0..n).map(LayerRef::Copper).collect();
         if !copper {
             all.extend([LayerRef::TopSilk, LayerRef::BottomSilk, LayerRef::Keepout]);
+            all.extend([LayerRef::Other(37), LayerRef::Other(38)]);
             all.extend((1..=16).map(LayerRef::Mechanical));
         }
         let shown = on.map_or("several".into(), |l| self.layer_name(l));

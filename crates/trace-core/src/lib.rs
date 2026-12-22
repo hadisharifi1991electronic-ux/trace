@@ -27,6 +27,7 @@ pub mod cutout;
 pub mod dielectric;
 pub mod directive;
 pub mod drc;
+pub mod dxf;
 pub mod eco;
 pub mod edit;
 pub mod emfield;

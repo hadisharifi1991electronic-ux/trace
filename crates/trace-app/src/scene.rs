@@ -576,6 +576,7 @@ impl Scene {
                 .iter()
                 .filter(|p| p.layer == LayerRef::Other(id))
                 .count();
+            let count = count.max(prims.iter().filter(|p| p.slot == slot).count());
             if count > 0 {
                 layers.push(Layer {
                     slot,

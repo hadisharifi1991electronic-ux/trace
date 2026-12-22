@@ -1,5 +1,5 @@
-//! Editing many things at once: a selection of parts, tracks, arcs and
-//! vias, and what can be done to it (move, turn, align and distribute,
+//! Editing many things at once: a selection of parts, tracks, arcs, vias
+//! and free pads, and what can be done to it (move, turn, align and distribute,
 //! delete, copy and paste), plus placed text and linear dimensions.
 //!
 //! Every operation returns edits for the undo history; the board itself is
@@ -23,6 +23,8 @@ pub struct Sel {
     pub tracks: BTreeSet<usize>,
     pub arcs: BTreeSet<usize>,
     pub vias: BTreeSet<usize>,
+    /// Pads that no part owns.
+    pub pads: BTreeSet<usize>,
 }
 
 fn mil(p: Point) -> [f64; 2] {
@@ -160,16 +162,29 @@ fn via_bounds(v: &Via) -> Bounds {
     [c[0] - r, c[1] - r, c[0] + r, c[1] + r]
 }
 
+fn pad_bounds(p: &Pad) -> Bounds {
+    let (s, k) = p.rotation_deg.to_radians().sin_cos();
+    let (w, h) = (p.size_x.mil() / 2.0, p.size_y.mil() / 2.0);
+    let hole = p.hole.mil() / 2.0;
+    let r = [
+        (w * k.abs() + h * s.abs()).max(hole),
+        (w * s.abs() + h * k.abs()).max(hole),
+    ];
+    let c = mil(p.at);
+    [c[0] - r[0], c[1] - r[1], c[0] + r[0], c[1] + r[1]]
+}
+
 impl Sel {
     pub fn is_empty(&self) -> bool {
         self.parts.is_empty()
             && self.tracks.is_empty()
             && self.arcs.is_empty()
             && self.vias.is_empty()
+            && self.pads.is_empty()
     }
 
     pub fn len(&self) -> usize {
-        self.parts.len() + self.tracks.len() + self.arcs.len() + self.vias.len()
+        self.parts.len() + self.tracks.len() + self.arcs.len() + self.vias.len() + self.pads.len()
     }
 
     pub fn clear(&mut self) {
@@ -189,6 +204,9 @@ impl Sel {
                 .filter(|&i| g.arcs[i].component.is_none())
                 .collect(),
             vias: (0..g.vias.len()).collect(),
+            pads: (0..g.pads.len())
+                .filter(|&i| g.pads[i].component.is_none())
+                .collect(),
         }
     }
 
@@ -217,6 +235,9 @@ impl Sel {
             vias: (0..g.vias.len())
                 .filter(|&i| ok(via_bounds(&g.vias[i])))
                 .collect(),
+            pads: (0..g.pads.len())
+                .filter(|&i| g.pads[i].component.is_none() && ok(pad_bounds(&g.pads[i])))
+                .collect(),
         };
         note::whole(board, &mut sel, !touching);
         sel
@@ -236,6 +257,7 @@ impl Sel {
         flip(&mut self.tracks, &other.tracks);
         flip(&mut self.arcs, &other.arcs);
         flip(&mut self.vias, &other.vias);
+        flip(&mut self.pads, &other.pads);
     }
 
     pub fn add(&mut self, other: &Sel) {
@@ -243,6 +265,7 @@ impl Sel {
         self.tracks.extend(&other.tracks);
         self.arcs.extend(&other.arcs);
         self.vias.extend(&other.vias);
+        self.pads.extend(&other.pads);
     }
 
     /// Drops indices the board no longer has (after an undo).
@@ -257,6 +280,8 @@ impl Sel {
         self.arcs
             .retain(|&i| g.arcs.get(i).is_some_and(|a| a.component.is_none()));
         self.vias.retain(|&i| i < g.vias.len());
+        self.pads
+            .retain(|&i| g.pads.get(i).is_some_and(|p| p.component.is_none()));
     }
 
     /// The selection's extent (mil).
@@ -282,6 +307,9 @@ impl Sel {
         for v in self.vias.iter().filter_map(|&i| g.vias.get(i)) {
             b = join(b, Some(via_bounds(v)));
         }
+        for p in self.pads.iter().filter_map(|&i| g.pads.get(i)) {
+            b = join(b, Some(pad_bounds(p)));
+        }
         b
     }
 
@@ -293,6 +321,7 @@ impl Sel {
             (self.tracks.len(), "track", "tracks"),
             (self.arcs.len(), "arc", "arcs"),
             (self.vias.len(), "via", "vias"),
+            (self.pads.len(), "pad", "pads"),
         ] {
             if n > 0 {
                 out.push(format!("{n} {}", if n == 1 { one } else { many }));
@@ -336,6 +365,24 @@ impl Xf {
             Xf::Turn { deg, .. } => deg,
         }
     }
+}
+
+/// A pad where `x` puts it.
+fn pad_at(p: &Pad, x: &Xf) -> Pad {
+    let mut n = p.clone();
+    n.at = x.point(p.at);
+    let outlines = n.stack.iter_mut().map(|l| &mut l.outline);
+    for q in n.outline.iter_mut().chain(outlines.flatten()) {
+        *q = x.point(*q);
+    }
+    if x.deg() != 0.0 {
+        n.rotation_deg = turn(p.rotation_deg, x.deg());
+        for l in &mut n.stack {
+            l.rotation_deg = turn(l.rotation_deg, x.deg());
+        }
+        n.fab.slot_deg = turn(p.fab.slot_deg, x.deg());
+    }
+    n
 }
 
 fn turn(a: f64, d: f64) -> f64 {
@@ -445,6 +492,19 @@ fn transform(
             });
             edits.push(Edit::InsertVia { index: i, via: n });
         }
+    }
+    for &i in &sel.pads {
+        let (Some(p), Some(x)) = (g.pads.get(i), f(i)) else {
+            continue;
+        };
+        edits.push(Edit::RemovePad {
+            index: i,
+            pad: p.clone(),
+        });
+        edits.push(Edit::InsertPad {
+            index: i,
+            pad: pad_at(p, &x),
+        });
     }
     edits
 }
@@ -727,6 +787,14 @@ pub fn delete(board: &Board, sel: &Sel) -> Vec<Edit> {
     let g = &board.geometry;
     let mut edits: Vec<Edit> = note::without(board, &sel.tracks).into_iter().collect();
     if sel.parts.is_empty() {
+        for &i in sel.pads.iter().rev() {
+            if let Some(p) = g.pads.get(i) {
+                edits.push(Edit::RemovePad {
+                    index: i,
+                    pad: p.clone(),
+                });
+            }
+        }
         for &i in sel.tracks.iter().rev() {
             if let Some(t) = g.tracks.get(i) {
                 edits.push(Edit::RemoveTrack {
@@ -747,6 +815,11 @@ pub fn delete(board: &Board, sel: &Sel) -> Vec<Edit> {
         // Parts renumber what follows them, so this goes as one swap of
         // every list.
         let mut b = board.clone();
+        for &i in sel.pads.iter().rev() {
+            if i < b.geometry.pads.len() {
+                b.geometry.pads.remove(i);
+            }
+        }
         for &i in sel.tracks.iter().rev() {
             if i < b.geometry.tracks.len() {
                 b.geometry.tracks.remove(i);
@@ -795,6 +868,8 @@ pub struct Clip {
     pub tracks: Vec<Track>,
     pub arcs: Vec<Arc>,
     pub vias: Vec<Via>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pads: Vec<Pad>,
     /// Text and dimensions wholly among the tracks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<note::Note>,
@@ -808,6 +883,7 @@ impl Clip {
             && self.tracks.is_empty()
             && self.arcs.is_empty()
             && self.vias.is_empty()
+            && self.pads.is_empty()
     }
 }
 
@@ -891,6 +967,11 @@ pub fn copy(board: &Board, sel: &Sel) -> Clip {
             .vias
             .iter()
             .filter_map(|&i| g.vias.get(i).cloned())
+            .collect(),
+        pads: sel
+            .pads
+            .iter()
+            .filter_map(|&i| g.pads.get(i).cloned())
             .collect(),
         notes: note::of(board)
             .into_iter()
@@ -1031,16 +1112,7 @@ pub fn paste(board: &Board, clip: &Clip, at: [f64; 2], keep_nets: bool) -> Paste
             b.components.push(c);
             let bg = &mut b.geometry;
             for pad in &p.pads {
-                let mut n = pad.clone();
-                n.at = x.point(pad.at);
-                for q in &mut n.outline {
-                    *q = x.point(*q);
-                }
-                for l in &mut n.stack {
-                    for q in &mut l.outline {
-                        *q = x.point(*q);
-                    }
-                }
+                let mut n = pad_at(pad, &x);
                 n.net = None;
                 n.component = me;
                 bg.pads.push(n);
@@ -1108,6 +1180,18 @@ pub fn paste(board: &Board, clip: &Clip, at: [f64; 2], keep_nets: bool) -> Paste
         let index = g.vias.len() + k;
         sel.vias.insert(index);
         edits.push(Edit::InsertVia { index, via: n });
+    }
+    // After the pads of pasted parts.
+    let first = g.pads.len() + clip.parts.iter().map(|p| p.pads.len()).sum::<usize>();
+    for (k, p) in clip.pads.iter().enumerate() {
+        let index = first + k;
+        sel.pads.insert(index);
+        let pad = Pad {
+            net: net(p.net),
+            component: None,
+            ..pad_at(p, &x)
+        };
+        edits.push(Edit::InsertPad { index, pad });
     }
     Pasted {
         edits,

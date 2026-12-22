@@ -966,6 +966,16 @@ fn touched(board: &Board, e: &Edit) -> Option<([f64; 4], Vec<u8>)> {
                 (lo..=hi).collect(),
             ))
         }
+        Edit::InsertPad { pad: p, .. } | Edit::RemovePad { pad: p, .. } => {
+            let c = mil(p.at);
+            let r = p.size_x.mil().max(p.size_y.mil()).max(p.hole.mil());
+            let on = if p.hole.0 > 0 {
+                (0..n).collect()
+            } else {
+                one(&p.layer)
+            };
+            Some(([c[0] - r, c[1] - r, c[0] + r, c[1] + r], on))
+        }
         Edit::PlaceComponent { index, from, to } => {
             let b = crate::place::area(board, *index, *from, *to)?;
             Some((b, (0..n).collect()))

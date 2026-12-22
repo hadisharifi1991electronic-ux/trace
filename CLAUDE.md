@@ -610,6 +610,12 @@ of track, arc and via edits take one pass. Make them in order (removals
 from the back, then insertions from the front, or remove and insert at one
 place) so they stay runs.
 
+Free pads and single vias (2026-12-22): `dropping.rs` (Tool::Via, Tool::Pad;
+`Dropping::place` finds the spot, `net_for` the net). A free pad is a Pad with
+`component: None`, in `Sel.pads`; `Edit::InsertPad/RemovePad`; its fields are
+`itemform.rs` `pad_fields`. A mounting hole is `fab.unplated` with size = hole.
+`ShapeTool.pulling` is a rectangle being dragged out.
+
 Thick lines and harnesses (2026-12-22): `sch_line.rs` reshapes buses and
 signal harnesses (`drag_thick_segment` / `_corner`) and puts a changed
 connector back (`set_harness`, told which entry each one was so wires

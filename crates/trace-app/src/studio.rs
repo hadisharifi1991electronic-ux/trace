@@ -616,6 +616,7 @@ impl Accel {
                 (T, "T", "Track (interactive routing)"),
                 (I, "I", "Differential pair routing"),
                 (V, "V", "Via"),
+                (P, "P", "Pad or mounting hole"),
                 (S, "S", "String (text)"),
                 (D, "D", "Dimension"),
                 (G, "G", "Polygon pour and shapes"),
@@ -1074,12 +1075,10 @@ impl App {
                 if self.router.active.is_some() {
                     self.place_via(false);
                 } else {
-                    self.message = Some((
-                        "Start a track first (P then T), then press V where the via goes.".into(),
-                        false,
-                    ));
+                    self.set_tool(Tool::Via);
                 }
             }
+            "Pad or mounting hole" => self.set_tool(Tool::Pad),
             "String (text)" => self.set_tool(Tool::Text),
             "Dimension" => self.set_tool(Tool::Dimension),
             "Polygon pour and shapes" => self.set_tool(Tool::Shape),

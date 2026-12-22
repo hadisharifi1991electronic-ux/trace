@@ -98,7 +98,9 @@ pub fn item_of(p: &Prim) -> Sel {
         (None, Source::Via(i)) => {
             s.vias.insert(i);
         }
-        (None, Source::Pad(_)) => {}
+        (None, Source::Pad(i)) => {
+            s.pads.insert(i);
+        }
     }
     s
 }
@@ -140,7 +142,7 @@ fn holds(sel: &Sel, p: &Prim) -> bool {
         (None, Source::Track(i)) => sel.tracks.contains(&i),
         (None, Source::Arc(i)) => sel.arcs.contains(&i),
         (None, Source::Via(i)) => sel.vias.contains(&i),
-        (None, Source::Pad(_)) => false,
+        (None, Source::Pad(i)) => sel.pads.contains(&i),
     }
 }
 

@@ -550,6 +550,7 @@ impl App {
                     (sel.tracks.len(), "tracks"),
                     (sel.arcs.len(), "arcs"),
                     (sel.vias.len(), "vias"),
+                    (sel.pads.len(), "pads"),
                 ] {
                     if n > 0 {
                         parts.push(format!("{n} {k}"));
@@ -601,6 +602,9 @@ impl App {
             }
             if let Some(&i) = s.vias.iter().next() {
                 return Some(Obj::Via(i));
+            }
+            if let Some(&i) = s.pads.iter().next() {
+                return Some(Obj::Pad(i));
             }
         }
         if s.is_empty() {
@@ -887,6 +891,8 @@ impl App {
             Tool::Tune => Some("Length Tuning"),
             Tool::Text => Some("Text"),
             Tool::Dimension => Some("Dimension"),
+            Tool::Via => Some("Via"),
+            Tool::Pad => Some("Pad"),
             Tool::Shape => Some("Shapes and Pours"),
             Tool::Bond => Some("Bond Wires"),
             _ => None,
@@ -898,6 +904,7 @@ impl App {
                 Tool::Tune => self.tune_bar(ui),
                 Tool::Text => self.edit.text_bar(ui, true),
                 Tool::Dimension => self.edit.dim_bar(ui, true),
+                Tool::Via | Tool::Pad => self.drop_bar(ui, true),
                 Tool::Shape => self.shape.bar(ui),
                 _ => {}
             });
@@ -922,7 +929,8 @@ impl App {
             }
         }
         let sig = format!(
-            "{:?}{:?}{:?}{:?}{}",
+            "{:?}{:?}{:?}{:?}{:?}{}",
+            sel.pads,
             sel.parts,
             sel.tracks,
             sel.vias,
@@ -1005,7 +1013,7 @@ impl App {
             ui.label(RichText::new("Click a part, track or via, or Shift+drag a box, to see and change its settings here.").weak());
             return;
         }
-        let one = sel.parts.len() + sel.tracks.len() + sel.vias.len() + sel.arcs.len() == 1;
+        let one = sel.len() == 1;
         if one && sel.parts.len() == 1 {
             let i = *sel.parts.iter().next().unwrap();
             let Some(c) = b.components.get(i).cloned() else {

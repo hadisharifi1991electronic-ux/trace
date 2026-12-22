@@ -5,6 +5,12 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Place > Via (P, V) puts single vias on the board, on the net of the copper
+  under the click, with their own size and layers. Place > Pad or mounting
+  hole (P, P) puts surface pads, through-hole pads and bare screw holes
+  (M2 to M4 at a click). Such pads are picked, dragged with their tracks,
+  turned, copied, deleted and changed in Properties; IsPad finds them.
+- Pours, keepouts and cutouts: drag to draw a rectangle.
 - Board: a part's label is a thing of its own. Click its designator to move, turn, size or delete it; the part's Properties hide it, show it or select it. Text is picked anywhere in its box, not only on a letter's stroke.
 - Board: Edit > Part labels puts designators beside their parts, clear of pads, silkscreen and one another, at one size if wanted, and says how many had no clear room.
 - Board: renaming parts (from the schematic, back annotation, paste) redraws their labels. They used to keep the old name.

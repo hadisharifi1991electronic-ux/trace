@@ -486,12 +486,21 @@ impl App {
         }
         if item(
             ui,
-            self.router.active.is_some(),
+            has,
             "Via",
-            "V",
-            "While routing: a via, carrying on one layer down (Shift+V up)",
+            "P, V",
+            "Click to place vias. While routing: a via, carrying on one layer down (V; Shift+V up)",
         ) {
-            self.place_via(false);
+            self.run_command("Via");
+        }
+        if item(
+            ui,
+            has,
+            "Pad or mounting hole",
+            "P, P",
+            "A pad of no part: a test pad, a wire's hole, a screw's hole",
+        ) {
+            self.set_tool(Tool::Pad);
         }
         ui.separator();
         if item(

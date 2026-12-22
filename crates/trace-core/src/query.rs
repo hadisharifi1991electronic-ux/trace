@@ -320,6 +320,8 @@ pub enum Obj {
     Track(usize),
     Arc(usize),
     Via(usize),
+    /// A pad of no part.
+    Pad(usize),
     Part(usize),
 }
 
@@ -386,6 +388,7 @@ impl Ctx<'_> {
             Obj::Track(i) => g.tracks[i].net,
             Obj::Arc(i) => g.arcs[i].net,
             Obj::Via(i) => g.vias[i].net,
+            Obj::Pad(i) => g.pads[i].net,
             Obj::Part(_) => None,
         }?;
         self.b.nets.get(n as usize).map(|n| n.name.as_str())
@@ -397,6 +400,10 @@ impl Ctx<'_> {
         match o {
             Obj::Track(i) => vec![self.layer_name(&g.tracks[i].layer)],
             Obj::Arc(i) => vec![self.layer_name(&g.arcs[i].layer)],
+            Obj::Pad(i) => match g.pads[i].layer {
+                LayerRef::AllCopper => self.copper.clone(),
+                ref l => vec![self.layer_name(l)],
+            },
             Obj::Via(i) => {
                 let v = &g.vias[i];
                 (v.from_layer..=v.to_layer)
@@ -430,6 +437,7 @@ impl Ctx<'_> {
             "istrack" => Val::B(matches!(o, Obj::Track(_))),
             "isarc" => Val::B(matches!(o, Obj::Arc(_))),
             "isvia" => Val::B(matches!(o, Obj::Via(_))),
+            "ispad" => Val::B(matches!(o, Obj::Pad(_))),
             "iscomponent" => Val::B(matches!(o, Obj::Part(_))),
             "hasnet" => Val::B(self.net_of(o).is_some()),
             "isfree" => Val::B(!matches!(o, Obj::Part(_)) && self.net_of(o).is_none()),
@@ -440,6 +448,11 @@ impl Ctx<'_> {
                         g.tracks[i].layer == LayerRef::Copper(if top { 0 } else { last })
                     }
                     Obj::Arc(i) => g.arcs[i].layer == LayerRef::Copper(if top { 0 } else { last }),
+                    Obj::Pad(i) => {
+                        let l = &g.pads[i].layer;
+                        *l == LayerRef::AllCopper
+                            || *l == LayerRef::Copper(if top { 0 } else { last })
+                    }
                     Obj::Via(i) => {
                         let v = &g.vias[i];
                         if top {
@@ -454,7 +467,10 @@ impl Ctx<'_> {
             "net" => self.net_of(o).map(s).unwrap_or(Val::None),
             "layer" => match o {
                 Obj::Track(_) | Obj::Arc(_) | Obj::Part(_) => Val::S(self.layers(o).remove(0)),
-                Obj::Via(_) => Val::None,
+                Obj::Pad(i) if g.pads[i].layer != LayerRef::AllCopper => {
+                    Val::S(self.layers(o).remove(0))
+                }
+                Obj::Via(_) | Obj::Pad(_) => Val::None,
             },
             "width" => match o {
                 Obj::Track(i) => Val::N(g.tracks[i].width.mil()),
@@ -463,6 +479,7 @@ impl Ctx<'_> {
             },
             "holesize" => match o {
                 Obj::Via(i) => Val::N(g.vias[i].hole.mil()),
+                Obj::Pad(i) => Val::N(g.pads[i].hole.mil()),
                 _ => Val::None,
             },
             "diameter" => match o {
@@ -495,6 +512,7 @@ impl Ctx<'_> {
                     }
                     Obj::Arc(i) => (g.arcs[i].center.x.mil(), g.arcs[i].center.y.mil()),
                     Obj::Via(i) => (g.vias[i].at.x.mil(), g.vias[i].at.y.mil()),
+                    Obj::Pad(i) => (g.pads[i].at.x.mil(), g.pads[i].at.y.mil()),
                     Obj::Part(i) => (self.b.components[i].x.mil(), self.b.components[i].y.mil()),
                 };
                 Val::N(if w == "x" { x } else { y })
@@ -635,6 +653,11 @@ pub fn run(board: &Board, e: &Expr) -> Sel {
             sel.vias.insert(i);
         }
     }
+    for (i, p) in g.pads.iter().enumerate() {
+        if p.component.is_none() && cx.truth(e, Obj::Pad(i)) {
+            sel.pads.insert(i);
+        }
+    }
     for i in 0..board.components.len() {
         if cx.truth(e, Obj::Part(i)) {
             sel.parts.insert(i);
@@ -664,6 +687,7 @@ pub fn attributes(board: &Board, o: Obj) -> Vec<(&'static str, String, String)> 
         Obj::Track(_) => ("Kind", "Track", "IsTrack"),
         Obj::Arc(_) => ("Kind", "Arc", "IsArc"),
         Obj::Via(_) => ("Kind", "Via", "IsVia"),
+        Obj::Pad(_) => ("Kind", "Pad", "IsPad"),
         Obj::Part(_) => ("Kind", "Component", "IsComponent"),
     };
     out.push((kind.0, kind.1.to_string(), kind.2.to_string()));
@@ -713,6 +737,14 @@ pub fn attributes(board: &Board, o: Obj) -> Vec<(&'static str, String, String)> 
                 "Span",
                 format!("{} to {}", v.from_layer + 1, v.to_layer + 1),
                 span,
+            ));
+        }
+        Obj::Pad(i) => {
+            let p = &g.pads[i];
+            out.push((
+                "Hole",
+                format!("{:.2} mil", p.hole.mil()),
+                format!("HoleSize = {}", mil(p.hole.mil())),
             ));
         }
         Obj::Part(i) => {

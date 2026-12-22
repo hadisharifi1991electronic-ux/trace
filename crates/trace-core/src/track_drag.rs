@@ -76,11 +76,7 @@ fn pad_or_via_at(board: &Board, l: u8, p: V) -> bool {
 /// changed tracks by index, and new joining tracks. None when the
 /// selection is not tracks alone.
 pub fn dragged(board: &Board, sel: &Sel, d: V) -> Option<Dragged> {
-    if sel.tracks.is_empty()
-        || !sel.parts.is_empty()
-        || !sel.vias.is_empty()
-        || !sel.arcs.is_empty()
-    {
+    if sel.tracks.is_empty() || sel.len() != sel.tracks.len() {
         return None;
     }
     let tracks = &board.geometry.tracks;
@@ -193,10 +189,10 @@ pub fn edits(board: &Board, sel: &Sel, dx: f64, dy: f64) -> Option<Vec<Edit>> {
     Some(out)
 }
 
-/// The edits for dragging the selected vias by `dx`, `dy` mil: the ends of
-/// tracks on them follow. None when the selection is not vias alone.
+/// The edits for dragging the selected vias and pads by `dx`, `dy` mil: the
+/// ends of tracks on them follow. None when anything else is selected.
 pub fn vias(board: &Board, sel: &Sel, dx: f64, dy: f64) -> Option<Vec<Edit>> {
-    if sel.vias.is_empty() || sel.len() != sel.vias.len() {
+    if sel.is_empty() || sel.len() != sel.vias.len() + sel.pads.len() {
         return None;
     }
     let g = &board.geometry;
@@ -204,15 +200,27 @@ pub fn vias(board: &Board, sel: &Sel, dx: f64, dy: f64) -> Option<Vec<Edit>> {
         x: crate::Length::from_mil(p.x.mil() + dx),
         y: crate::Length::from_mil(p.y.mil() + dy),
     };
-    let moved: Vec<&crate::Via> = sel.vias.iter().filter_map(|&i| g.vias.get(i)).collect();
-    // A via's new place, for a track's end that is on it.
+    // Each one's place and the copper layers it is on.
+    let vias = (sel.vias.iter().filter_map(|&i| g.vias.get(i))).map(|w| {
+        (
+            w.at,
+            w.from_layer.min(w.to_layer),
+            w.from_layer.max(w.to_layer),
+        )
+    });
+    let pads = (sel.pads.iter().filter_map(|&i| g.pads.get(i))).map(|p| match p.layer {
+        LayerRef::Copper(l) if p.hole.0 == 0 => (p.at, l, l),
+        _ => (p.at, 0, u8::MAX),
+    });
+    let moved: Vec<(Point, u8, u8)> = vias.chain(pads).collect();
+    // The new place of a track's end that is on one of them.
     let follow = |t: &Track, p: Point| {
         let LayerRef::Copper(l) = t.layer else {
             return p;
         };
         (moved.iter())
-            .find(|w| w.from_layer <= l && l <= w.to_layer && near(v(w.at), v(p)))
-            .map_or(p, |w| shift(w.at))
+            .find(|w| w.1 <= l && l <= w.2 && near(v(w.0), v(p)))
+            .map_or(p, |w| shift(w.0))
     };
     let mut out = Vec::new();
     for (i, t) in g.tracks.iter().enumerate().filter(|(_, t)| copper(t)) {
@@ -232,21 +240,7 @@ pub fn vias(board: &Board, sel: &Sel, dx: f64, dy: f64) -> Option<Vec<Edit>> {
             });
         }
     }
-    for &i in &sel.vias {
-        if let Some(w) = g.vias.get(i) {
-            out.push(Edit::RemoveVia {
-                index: i,
-                via: w.clone(),
-            });
-            out.push(Edit::InsertVia {
-                index: i,
-                via: crate::Via {
-                    at: shift(w.at),
-                    ..w.clone()
-                },
-            });
-        }
-    }
+    out.extend(crate::select::move_by(board, sel, dx, dy));
     Some(out)
 }
 
@@ -372,5 +366,48 @@ mod tests {
         assert_eq!(g.tracks[2].end.y, Length::from_mil(50.0));
         sel.tracks.insert(0);
         assert!(vias(&b, &sel, 10.0, 0.0).is_none());
+    }
+
+    /// A free pad is dragged with its tracks, turned, copied and deleted.
+    #[test]
+    fn a_free_pad_is_edited_as_a_via_is() {
+        use crate::edit::apply_all;
+        use crate::select;
+        let mut b = Board::default();
+        b.geometry.tracks = vec![tr([0.0, 0.0], [100.0, 0.0])];
+        b.geometry.pads.push(crate::Pad {
+            layer: LayerRef::Copper(0),
+            net: Some(0),
+            component: None,
+            name: "1".into(),
+            at: Point::mil(100.0, 0.0),
+            size_x: Length::from_mil(60.0),
+            size_y: Length::from_mil(20.0),
+            hole: Length(0),
+            shape: crate::PadShape::Rect,
+            rotation_deg: 0.0,
+            outline: Vec::new(),
+            stack: Vec::new(),
+            fab: Default::default(),
+        });
+        let sel = Sel::in_box(&b, [60.0, -20.0, 140.0, 20.0], false);
+        assert_eq!((sel.pads.len(), sel.len()), (1, 1));
+        let e = vias(&b, &sel, 0.0, 50.0).unwrap();
+        apply_all(&mut b, &e);
+        assert_eq!(mil(b.geometry.tracks[0].end), [100.0, 50.0]);
+        assert_eq!(mil(b.geometry.pads[0].at), [100.0, 50.0]);
+        let e = select::rotate(&b, &sel, 90.0, None);
+        apply_all(&mut b, &e);
+        assert_eq!(b.geometry.pads[0].rotation_deg, 90.0);
+        let p = select::paste(&b, &select::copy(&b, &sel), [300.0, 300.0], true);
+        apply_all(&mut b, &p.edits);
+        assert_eq!(b.geometry.pads.len(), 2);
+        assert_eq!(mil(b.geometry.pads[1].at), [300.0, 300.0]);
+        let e = select::delete(&b, &p.sel);
+        let back: Vec<Edit> = e.iter().rev().map(Edit::inverse).collect();
+        apply_all(&mut b, &e);
+        assert_eq!(b.geometry.pads.len(), 1);
+        apply_all(&mut b, &back);
+        assert_eq!(b.geometry.pads.len(), 2);
     }
 }

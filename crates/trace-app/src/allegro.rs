@@ -468,6 +468,8 @@ impl App {
             Tool::Tune => "Delay tune",
             Tool::Text => "Add text",
             Tool::Dimension => "Dimension",
+            Tool::Via => "Add via",
+            Tool::Pad => "Add pad",
             Tool::Shape => "Shape",
             Tool::Bond => "Bond wire",
         };

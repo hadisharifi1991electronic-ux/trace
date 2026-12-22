@@ -14,6 +14,7 @@ mod cm;
 mod comparewin;
 mod datasheet;
 mod drc;
+mod dropping;
 mod editing;
 mod emiwin;
 mod fabwin;
@@ -143,6 +144,10 @@ pub enum Tool {
     Text,
     Dimension,
     Shape,
+    /// Single vias.
+    Via,
+    /// Pads of no part, and mounting holes.
+    Pad,
     /// Bond wires: click the die's pad, then the board's.
     Bond,
 }
@@ -263,6 +268,7 @@ pub struct App {
     stitch: stitchwin::StitchWindow,
     tidy: tidywin::TidyWindow,
     labels: labelwin::LabelWindow,
+    drop: dropping::Dropping,
     tests: testwin::TestWindow,
     polys: polywin::PolyWindow,
     jobs: jobwin::JobWindow,
@@ -404,6 +410,7 @@ impl App {
             stitch: stitchwin::StitchWindow::default(),
             tidy: tidywin::TidyWindow::default(),
             labels: Default::default(),
+            drop: Default::default(),
             tests: testwin::TestWindow::default(),
             polys: polywin::PolyWindow::default(),
             jobs: jobwin::JobWindow::default(),
@@ -2309,6 +2316,21 @@ impl App {
         self.apply_edits("Board shape from the selected lines", edits);
     }
 
+    /// Options of the Via and Pad tools.
+    pub(crate) fn drop_bar(&mut self, ui: &mut egui::Ui, narrow: bool) {
+        let Some(scene) = &self.scene else { return };
+        if self.tool == Tool::Pad {
+            self.drop.pad_bar(ui, narrow);
+            return;
+        }
+        let layers: Vec<String> = (scene.board.stackup.copper_layers())
+            .map(|l| l.name.clone())
+            .collect();
+        let r = &mut self.router;
+        self.drop
+            .via_bar(ui, &layers, &mut r.via_d, &mut r.via_hole, narrow);
+    }
+
     fn set_tool(&mut self, tool: Tool) {
         self.tool = tool;
         self.measure = None;
@@ -2576,7 +2598,13 @@ impl App {
             if self.props_visible()
                 && matches!(
                     self.tool,
-                    Tool::Route | Tool::Tune | Tool::Text | Tool::Dimension | Tool::Shape
+                    Tool::Route
+                        | Tool::Tune
+                        | Tool::Text
+                        | Tool::Dimension
+                        | Tool::Shape
+                        | Tool::Via
+                        | Tool::Pad
                 )
             {
                 ui.label(RichText::new("The tool's options are in the Properties panel.").weak());
@@ -2596,6 +2624,10 @@ impl App {
             }
             if self.tool == Tool::Dimension {
                 self.edit.dim_bar(ui, false);
+                return;
+            }
+            if matches!(self.tool, Tool::Via | Tool::Pad) {
+                self.drop_bar(ui, false);
                 return;
             }
             if self.tool == Tool::Shape {
@@ -2769,12 +2801,14 @@ impl App {
                                 *a = Some(Act::Tune(TuneMode::Single));
                             }
                             // 8. Pad and via.
-                            if group(ui, Icon::Via, false, true, "Via: while routing, a via and on one layer down (V; Shift+V up)", |ui| {
+                            if group(ui, Icon::Via, matches!(t, Tool::Via | Tool::Pad), true, "Place a via; while routing, a via and on one layer down (V; Shift+V up)", |ui| {
+                                mi(ui, a, true, "Via", Act::Tool(Tool::Via));
+                                mi(ui, a, true, "Pad or mounting hole", Act::Tool(Tool::Pad));
                                 mi(ui, a, routing, "Via (while routing)", Act::Via);
                                 mi(ui, a, true, "Via stitching and fences…", Act::Stitch);
                                 mi(ui, a, true, "Teardrops…", Act::Teardrops);
                             }) {
-                                *a = Some(if routing { Act::Via } else { Act::Stitch });
+                                *a = Some(if routing { Act::Via } else { Act::Tool(Tool::Via) });
                             }
                             divider(ui);
                             // 9. Fill, polygon pour, region.
@@ -4316,6 +4350,9 @@ impl eframe::App for App {
             if corner && self.tool == Tool::Text {
                 self.edit.rotation = (self.edit.rotation + 90.0).rem_euclid(360.0);
             }
+            if corner && self.tool == Tool::Pad {
+                self.drop.rotation = (self.drop.rotation + 90.0).rem_euclid(360.0);
+            }
             if corner && self.tool == Tool::Tune {
                 self.router.tune.flip = !self.router.tune.flip;
             }
@@ -4430,7 +4467,10 @@ impl eframe::App for App {
                 self.shape.pts.clear();
             } else if self.tool == Tool::Shape && self.shape.picked.is_some() {
                 self.shape.picked = None;
-            } else if matches!(self.tool, Tool::Text | Tool::Dimension | Tool::Shape) {
+            } else if matches!(
+                self.tool,
+                Tool::Text | Tool::Dimension | Tool::Shape | Tool::Via | Tool::Pad
+            ) {
                 self.set_tool(Tool::Select);
             } else {
                 self.selected = None;

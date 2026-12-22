@@ -32,6 +32,8 @@ pub struct ShapeTool {
     pub kind: Kind,
     /// Draw a rectangle from two corners.
     pub rect: bool,
+    /// A rectangle is being dragged out, from its first corner.
+    pub pulling: bool,
     /// Keep drawn edges to 45°.
     pub snap45: bool,
     /// Corners drawn so far.
@@ -52,6 +54,7 @@ impl Default for ShapeTool {
             mode: Mode::Draw,
             kind: Kind::Pour,
             rect: false,
+            pulling: false,
             snap45: true,
             pts: Vec::new(),
             net: String::new(),
@@ -84,6 +87,7 @@ fn mid(a: P, b: P) -> P {
 impl ShapeTool {
     pub fn reset(&mut self) {
         self.pts.clear();
+        self.pulling = false;
         self.grab = None;
     }
 
@@ -97,7 +101,7 @@ impl ShapeTool {
     /// Where the next corner goes for a pointer at `p`.
     pub fn next_point(&self, p: P) -> P {
         match self.pts.last() {
-            Some(&last) if self.snap45 && !self.rect => shape::snap45(last, p),
+            Some(&last) if self.snap45 && !self.rect && !self.pulling => shape::snap45(last, p),
             _ => p,
         }
     }
@@ -111,7 +115,7 @@ impl ShapeTool {
                 pts.push(c);
             }
         }
-        if self.rect && pts.len() >= 2 {
+        if (self.rect || self.pulling) && pts.len() >= 2 {
             return shape::rect_ring(pts[0], pts[1]);
         }
         pts
@@ -139,6 +143,15 @@ impl ShapeTool {
             self.pts.push(p);
         }
         None
+    }
+
+    /// Lets go of a rectangle dragged out to `p`: its ring, unless it has
+    /// no size.
+    pub fn let_go(&mut self, p: P) -> Option<Vec<P>> {
+        self.pulling = false;
+        let a = std::mem::take(&mut self.pts).first().copied()?;
+        let some = (a[0] - p[0]).abs() > 1.0 && (a[1] - p[1]).abs() > 1.0;
+        some.then(|| shape::rect_ring(a, p))
     }
 
     /// Closes the shape being drawn (Enter, double-click).
@@ -308,9 +321,9 @@ impl ShapeTool {
                 ui.checkbox(&mut self.snap45, "45°");
             }
             let hint = if self.rect {
-                "Click two opposite corners."
+                "Click two opposite corners, or drag."
             } else if self.pts.len() < 3 {
-                "Click each corner on the current layer."
+                "Drag a rectangle, or click each corner, on the current layer."
             } else {
                 "Click the first corner, double-click or Enter to close; Backspace takes the last corner back."
             };

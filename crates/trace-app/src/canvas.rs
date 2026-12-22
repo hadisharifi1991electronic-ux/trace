@@ -228,6 +228,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         }
     }
+    // Drawing: a drag from bare board pulls out a rectangle.
+    if resp.drag_started_by(egui::PointerButton::Primary)
+        && app.tool == Tool::Shape
+        && app.shape.mode == crate::shapetool::Mode::Draw
+        && app.shape.pts.is_empty()
+    {
+        if let Some(o) = ui.input(|i| i.pointer.press_origin()) {
+            let [x, y] = app.view.to_board(o);
+            let p = scene
+                .snap(x, y, 8.0 / app.view.scale, None)
+                .map(|(p, _)| [p[0] as f64, p[1] as f64])
+                .unwrap_or_else(|| app.on_grid([x, y]));
+            app.shape.pts = vec![p];
+            app.shape.pulling = true;
+        }
+    }
     // Shift+drag draws a box to select with; pressing on a selection of
     // more than one part drags all of it.
     if resp.drag_started_by(egui::PointerButton::Primary)
@@ -407,7 +423,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if let Some(p) = resp.interact_pointer_pos() {
             app.stroke.get_or_insert_with(Vec::new).push([p.x, p.y]);
         }
-    } else if resp.dragged() {
+    } else if resp.dragged() && !app.shape.pulling {
         let d = resp.drag_delta();
         app.view.tx += d.x;
         app.view.ty += d.y;
@@ -526,6 +542,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 [g[0] as f32, g[1] as f32]
             })
     });
+    // Where a placed via or pad lands, and the net of the copper there.
+    let drop_at = |p: [f32; 2], snapped: [f32; 2]| {
+        let hit = (scene.pick(p[0], p[1], tol, app.active, true))
+            .or_else(|| scene.pick(p[0], p[1], tol, app.active, false));
+        let at = crate::dropping::Dropping::place(scene, p, snapped, hit);
+        (at, net_at(at[0] as f32, at[1] as f32).0)
+    };
+    // The bottom copper layer, when it is the current one.
+    let last = scene.copper_count.saturating_sub(1);
+    let bottom = (app.active == Slot::Copper(last) && last > 0).then_some(last);
     // Routing follows the cursor, landing on copper of its own net.
     let route_snap = |x: f32, y: f32, layer: u8| -> Option<([f64; 2], Option<u32>)> {
         let slot = Slot::Copper(layer);
@@ -740,6 +766,40 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         pending_label =
                             format!("Placed text \u{201c}{}\u{201d}", app.edit.text.trim());
                         pending = Some(trace_core::note::add(&scene.board, vec![t]).0);
+                    }
+                }
+                Tool::Via | Tool::Pad => {
+                    let (at, found) = drop_at([x, y], at);
+                    let made = app
+                        .drop
+                        .net_for(scene, found.or(app.selected))
+                        .and_then(|net| {
+                            let named = net
+                                .and_then(|n| scene.board.nets.get(n as usize))
+                                .map_or("no net", |n| n.name.as_str());
+                            if app.tool == Tool::Via {
+                                let (d, h) = (app.router.via_d, app.router.via_hole);
+                                let e = app.drop.via(scene, at, net, d, h)?;
+                                return Ok((format!("Placed a via on {named}"), e));
+                            }
+                            let pad = app.drop.pad(at, net, bottom)?;
+                            let index = scene.board.geometry.pads.len();
+                            let kind = app.drop.kind.label().to_lowercase();
+                            let said = match app.drop.kind {
+                                crate::dropping::PadKind::Hole => format!("Placed a {kind}"),
+                                _ => format!("Placed a {kind} on {named}"),
+                            };
+                            Ok((said, trace_core::edit::Edit::InsertPad { index, pad }))
+                        });
+                    match made {
+                        Ok((l, e)) => {
+                            if app.tool == Tool::Pad {
+                                app.drop.placed_pad();
+                            }
+                            pending_label = l;
+                            pending = Some(vec![e]);
+                        }
+                        Err(e) => app.message = Some((e, true)),
                     }
                 }
                 Tool::Dimension => {
@@ -1124,6 +1184,45 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 crate::editing::Editing::draw_preview(&mut shapes, &view, &t);
             }
         }
+        Tool::Via | Tool::Pad => {
+            if let Some((p, s)) = pointer.zip(snapped) {
+                let [x, y] = drop_at(p, s).0.map(|v| v as f32);
+                let gold = Color32::from_rgb(255, 220, 120);
+                let round = |d: f64| Geom::Circle {
+                    x,
+                    y,
+                    r: d as f32 / 2.0,
+                };
+                let (g, hole) = if app.tool == Tool::Via {
+                    (round(app.router.via_d), app.router.via_hole)
+                } else {
+                    use crate::dropping::PadKind;
+                    let d = &app.drop;
+                    let [w, h] = d.size;
+                    let g = match d.kind {
+                        PadKind::Hole => round(d.mount),
+                        _ if w == h && d.shape == trace_core::PadShape::Round => round(w),
+                        _ => Geom::Rect {
+                            x,
+                            y,
+                            sx: w as f32,
+                            sy: h as f32,
+                            rot: d.rotation as f32,
+                        },
+                    };
+                    let hole = match d.kind {
+                        PadKind::Hole => d.mount * 0.9,
+                        PadKind::Through => d.hole,
+                        PadKind::Surface => 0.0,
+                    };
+                    (g, hole)
+                };
+                draw(&mut shapes, &view, &g, gold.gamma_multiply(0.8));
+                if hole > 0.0 {
+                    draw(&mut shapes, &view, &round(hole), Color32::from_gray(20));
+                }
+            }
+        }
         Tool::Dimension => {
             let t = app
                 .edit
@@ -1252,6 +1351,25 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         ),
                         false,
                     ));
+                }
+            }
+        }
+    }
+    if app.shape.pulling && !ui.input(|i| i.pointer.primary_down()) {
+        let end = snapped.map(|p| [p[0] as f64, p[1] as f64]);
+        let on_layer = crate::shapetool::layer_of(app.active).is_some()
+            || !matches!(
+                app.shape.kind,
+                trace_core::shape::Kind::Pour
+                    | trace_core::shape::Kind::Region
+                    | trace_core::shape::Kind::Cutout
+            );
+        match end {
+            Some(p) if on_layer => shape_ring = app.shape.let_go(p),
+            _ => {
+                app.shape.reset();
+                if !on_layer {
+                    app.message = Some(("Choose a copper layer to draw on.".into(), true));
                 }
             }
         }

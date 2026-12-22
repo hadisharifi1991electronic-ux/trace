@@ -1,6 +1,7 @@
 //! The Properties panel's fields for tracks, arcs, vias, text and
 //! dimensions on the board: one of them, or many at once.
 
+use crate::dropping::{shape_name, SHAPES};
 use crate::panes::row;
 use crate::studio::Pane;
 use crate::App;
@@ -9,7 +10,7 @@ use trace_core::edit::Edit;
 use trace_core::note::{self, Note, What};
 use trace_core::part_text;
 use trace_core::select::{Sel, Units};
-use trace_core::{Arc, LayerRef, Length, Track, Via};
+use trace_core::{Arc, LayerRef, Length, Pad, Track, Via};
 
 /// The value all of `v` share.
 fn shared<T: PartialEq>(mut v: impl Iterator<Item = T>) -> Option<T> {
@@ -178,6 +179,9 @@ impl App {
         let vias: Vec<(usize, Via)> = (sel.vias.iter())
             .filter_map(|&i| Some((i, g.vias.get(i)?.clone())))
             .collect();
+        let pads: Vec<(usize, Pad)> = (sel.pads.iter())
+            .filter_map(|&i| Some((i, g.pads.get(i)?.clone())))
+            .collect();
         if !tracks.is_empty() {
             self.track_fields(ui, &tracks);
         }
@@ -186,6 +190,9 @@ impl App {
         }
         if !vias.is_empty() {
             self.via_fields(ui, &vias);
+        }
+        if !pads.is_empty() {
+            self.pad_fields(ui, &pads);
         }
     }
 
@@ -392,6 +399,172 @@ impl App {
             })
             .collect();
         self.sel_edit(changed_what(all.len(), "a via", "vias", what), edits);
+    }
+
+    fn pad_fields(&mut self, ui: &mut egui::Ui, all: &[(usize, Pad)]) {
+        let last = self.scene.as_ref().map_or(1, |s| s.copper_count).max(1) - 1;
+        let mut new: Vec<(usize, Pad)> = all.to_vec();
+        let (mut what, mut changed) = ("", false);
+        // A new size or shape is the same on every layer.
+        let plain = |p: &mut Pad| {
+            p.outline.clear();
+            p.stack.clear();
+        };
+        ui.label(RichText::new(count(all.len(), "Pad", "pads")).strong());
+        grid("prop_pad", ui, |ui| {
+            if let [(_, p)] = &mut new[..] {
+                name(ui, "Name", true);
+                let buf = (self.panes.fields)
+                    .entry("pad_name")
+                    .or_insert_with(|| p.name.clone());
+                let r = ui.add(egui::TextEdit::singleline(buf).desired_width(80.0));
+                if r.lost_focus() && *buf != p.name {
+                    p.name = buf.trim().to_string();
+                    (what, changed) = ("name", true);
+                }
+                ui.end_row();
+            }
+            name(ui, "Net", true);
+            let net = shared(all.iter().map(|t| t.1.net));
+            if let Some(n) = self.net_field(ui, "pad_net", net) {
+                new.iter_mut().for_each(|t| t.1.net = n);
+                (what, changed) = ("net", true);
+            }
+            ui.end_row();
+            let hole: Vec<Length> = all.iter().map(|t| t.1.hole).collect();
+            let through = shared(all.iter().map(|t| t.1.hole.0 > 0));
+            name(ui, "Kind", through.is_some());
+            let on = match (through, shared(all.iter().map(|t| &t.1.layer))) {
+                (Some(true), _) => "Through-hole".to_string(),
+                (Some(false), Some(l)) => self.layer_name(l),
+                _ => "several".into(),
+            };
+            let mut to = None;
+            egui::ComboBox::from_id_salt("pad_kind")
+                .selected_text(on)
+                .show_ui(ui, |ui| {
+                    for (label, l) in [
+                        ("Top surface", LayerRef::Copper(0)),
+                        ("Bottom surface", LayerRef::Copper(last)),
+                        ("Through-hole", LayerRef::AllCopper),
+                    ] {
+                        if ui.selectable_label(false, label).clicked() {
+                            to = Some(l);
+                        }
+                    }
+                });
+            if let Some(l) = to {
+                for (_, p) in &mut new {
+                    if l != LayerRef::AllCopper {
+                        p.hole = Length(0);
+                        p.fab.unplated = false;
+                    } else if p.hole.0 == 0 {
+                        p.hole = Length(p.size_x.0.min(p.size_y.0) * 3 / 5);
+                    }
+                    p.stack.clear();
+                    p.layer = l.clone();
+                }
+                (what, changed) = ("kind", true);
+            }
+            ui.end_row();
+            for (key, label, x) in [("pad_sx", "X size", true), ("pad_sy", "Y size", false)] {
+                let v: Vec<Length> = (all.iter())
+                    .map(|t| if x { t.1.size_x } else { t.1.size_y })
+                    .collect();
+                if let Some(v) = self.size_field(ui, key, label, &v) {
+                    for (_, p) in &mut new {
+                        *(if x { &mut p.size_x } else { &mut p.size_y }) = v;
+                        plain(p);
+                    }
+                    (what, changed) = ("size", true);
+                }
+            }
+            if through != Some(false) {
+                if let Some(h) = self.size_field(ui, "pad_h", "Hole", &hole) {
+                    for (_, p) in new.iter_mut().filter(|t| t.1.hole.0 > 0) {
+                        // A bare hole's size is its hole.
+                        if p.fab.unplated && p.size_x == p.hole && p.size_y == p.hole {
+                            (p.size_x, p.size_y) = (h, h);
+                        }
+                        p.hole = h;
+                    }
+                    (what, changed) = ("hole", true);
+                }
+                name(ui, "Plated", true);
+                let mut plated = !all[0].1.fab.unplated;
+                if ui.checkbox(&mut plated, "").changed() {
+                    new.iter_mut().for_each(|t| t.1.fab.unplated = !plated);
+                    (what, changed) = ("plating", true);
+                }
+                ui.end_row();
+            }
+            name(ui, "Shape", true);
+            let shape = shared(all.iter().map(|t| t.1.shape));
+            egui::ComboBox::from_id_salt("pad_shape")
+                .selected_text(shape.map_or("several", shape_name))
+                .show_ui(ui, |ui| {
+                    for s in SHAPES {
+                        if ui
+                            .selectable_label(shape == Some(s), shape_name(s))
+                            .clicked()
+                        {
+                            for (_, p) in &mut new {
+                                p.shape = s;
+                                plain(p);
+                            }
+                            (what, changed) = ("shape", true);
+                        }
+                    }
+                });
+            ui.end_row();
+            if let [(_, p)] = &mut new[..] {
+                name(ui, "Rotation", true);
+                ui.horizontal(|ui| {
+                    if let Some(d) = self.num_field(ui, "pad_r", p.rotation_deg, "°") {
+                        p.rotation_deg = d.rem_euclid(360.0);
+                        plain(p);
+                        (what, changed) = ("rotation", true);
+                    }
+                });
+                ui.end_row();
+                let was = p.at;
+                if self.place_fields(ui, ["pad_x", "pad_y"], "", &mut p.at) {
+                    let (dx, dy) = (p.at.x.0 - was.x.0, p.at.y.0 - was.y.0);
+                    let lands = p.stack.iter_mut().flat_map(|l| &mut l.outline);
+                    for q in p.outline.iter_mut().chain(lands) {
+                        q.x.0 += dx;
+                        q.y.0 += dy;
+                    }
+                    (what, changed) = ("place", true);
+                }
+            }
+        });
+        if !changed {
+            return;
+        }
+        let bad = |p: &Pad| {
+            let small = p.size_x.0.min(p.size_y.0);
+            p.hole.0 > small || (p.hole.0 == small && !p.fab.unplated)
+        };
+        if new.iter().any(|(_, p)| bad(p)) {
+            self.message = Some(("A pad's hole must be smaller than the pad.".into(), true));
+            return;
+        }
+        let edits = (all.iter().zip(&new))
+            .flat_map(|((i, a), (_, b))| {
+                [
+                    Edit::RemovePad {
+                        index: *i,
+                        pad: a.clone(),
+                    },
+                    Edit::InsertPad {
+                        index: *i,
+                        pad: b.clone(),
+                    },
+                ]
+            })
+            .collect();
+        self.sel_edit(changed_what(all.len(), "a pad", "pads", what), edits);
     }
 
     fn note_fields(&mut self, ui: &mut egui::Ui, whose: Whose, was: Note) {

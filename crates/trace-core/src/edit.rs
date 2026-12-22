@@ -112,6 +112,15 @@ impl Mechanical {
 
 #[derive(Clone, Debug)]
 pub enum Edit {
+    /// A pad that no part owns: a mounting hole, a test pad.
+    InsertPad {
+        index: usize,
+        pad: Pad,
+    },
+    RemovePad {
+        index: usize,
+        pad: Pad,
+    },
     /// Moves a part and its pads. Tracks stay where they are.
     MoveComponent {
         index: usize,
@@ -359,6 +368,8 @@ impl Edit {
             Edit::RemoveArc { index, .. } => remove(&mut board.geometry.arcs, *index),
             Edit::InsertVia { index, via } => insert(&mut board.geometry.vias, *index, via),
             Edit::RemoveVia { index, .. } => remove(&mut board.geometry.vias, *index),
+            Edit::InsertPad { index, pad } => insert(&mut board.geometry.pads, *index, pad),
+            Edit::RemovePad { index, .. } => remove(&mut board.geometry.pads, *index),
             Edit::SetPolygons { after, .. } => board.geometry.polygons = after.clone(),
             Edit::Parts { after, .. } => after.put(board),
             Edit::Rules { after, .. } => board.rules = after.clone(),
@@ -445,6 +456,14 @@ impl Edit {
             Edit::InsertVia { index, via } => Edit::RemoveVia {
                 index: *index,
                 via: via.clone(),
+            },
+            Edit::InsertPad { index, pad } => Edit::RemovePad {
+                index: *index,
+                pad: pad.clone(),
+            },
+            Edit::RemovePad { index, pad } => Edit::InsertPad {
+                index: *index,
+                pad: pad.clone(),
             },
             Edit::RemoveVia { index, via } => Edit::InsertVia {
                 index: *index,

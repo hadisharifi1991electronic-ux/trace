@@ -376,11 +376,13 @@ impl Ctx<'_> {
             LayerRef::TopSilk => "Top Overlay".into(),
             LayerRef::BottomSilk => "Bottom Overlay".into(),
             LayerRef::AllCopper => "Multi-Layer".into(),
-            LayerRef::Keepout => "Keep-Out".into(),
-            LayerRef::KeepoutOn(i) => match self.copper.get(*i as usize) {
-                Some(name) => format!("Keep-Out ({name})"),
-                None => format!("Keep-Out ({})", i + 1),
-            },
+            LayerRef::Keepout | LayerRef::KeepoutFor(None, _) => "Keep-Out".into(),
+            LayerRef::KeepoutOn(i) | LayerRef::KeepoutFor(Some(i), _) => {
+                match self.copper.get(*i as usize) {
+                    Some(name) => format!("Keep-Out ({name})"),
+                    None => format!("Keep-Out ({})", i + 1),
+                }
+            }
             LayerRef::Mechanical(i) => format!("Mechanical {i}"),
             LayerRef::Other(i) => format!("Other {i}"),
         }

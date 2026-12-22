@@ -63,7 +63,7 @@ pub(crate) fn in_polygons(l: &LayerRef) -> bool {
 /// The layer of a track, arc, fill or region, from its layer byte and the
 /// flag after it that makes it a keepout; the byte at `at` says what the
 /// keepout bars (31 or absent for everything). `None` for one that bars
-/// only vias or pads, which Trace has no keepout for.
+/// nothing.
 fn layer_at(b: &[u8], at: usize, layers: &LayerMap) -> Option<LayerRef> {
     let layer = layers.get(*b.first()?);
     if b.get(2) != Some(&2) {
@@ -72,17 +72,18 @@ fn layer_at(b: &[u8], at: usize, layers: &LayerMap) -> Option<LayerRef> {
     keepout(layer, b.get(at).map_or(KEEP_ALL, |&k| k as i64))
 }
 
-/// What a keepout bars: vias 1, tracks 2, copper 4, surface pads 8,
-/// through-hole pads 16.
-const KEEP_ALL: i64 = 31;
+/// A keepout that bars everything.
+const KEEP_ALL: i64 = trace_core::geometry::bars::ALL as i64;
 
 /// The layer of a keepout drawn on `layer` that bars `what`.
 pub(crate) fn keepout(layer: LayerRef, what: i64) -> Option<LayerRef> {
-    (what & 6 != 0).then_some(match layer {
-        LayerRef::Copper(l) => LayerRef::KeepoutOn(l),
-        LayerRef::AllCopper => LayerRef::Keepout,
-        other => other,
-    })
+    let what = (what & KEEP_ALL) as u8;
+    let on = match layer {
+        LayerRef::Copper(l) => Some(l),
+        LayerRef::AllCopper | LayerRef::Keepout => None,
+        other => return Some(other),
+    };
+    (what != 0).then(|| LayerRef::keep(on, what))
 }
 
 fn net(b: &[u8]) -> Option<u32> {

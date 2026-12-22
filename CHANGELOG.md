@@ -9,11 +9,12 @@ is moved to the Recycle Bin.
   and the rule check reports copper inside one or too near it.
 - A keepout or pour cutout can count on one copper layer or on every one
   (Counts on, in Properties).
+- A keepout can bar only some things: vias, tracks, pours, surface pads or
+  through-hole pads (Keeps out, in Properties), as in Altium.
 - The router keeps off board cutouts and the board edge, by the board edge
   clearance rule.
 - Altium files: keepouts are read and written as keepouts, on their own
   layer. Lines and areas marked as keepouts used to be read as copper.
-  One that bars only vias or pads is left out, and stays in the original.
 - Allegro route keepouts count on the layers they are drawn on, not on all.
 - KiCad export writes keepouts as rule areas.
 - Pours stop at board cutouts, with the board edge clearance rule round

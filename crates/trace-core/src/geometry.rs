@@ -31,24 +31,58 @@ pub enum LayerRef {
     Keepout,
     /// A keepout on one copper layer.
     KeepoutOn(u8),
+    /// A keepout on one copper layer or every one that bars only some
+    /// things (`bars`); made by [`LayerRef::keep`].
+    KeepoutFor(Option<u8>, u8),
     Mechanical(u8),
     Other(u8),
 }
 
+/// What a keepout bars, as bits (Altium's own numbers).
+pub mod bars {
+    pub const VIA: u8 = 1;
+    pub const TRACK: u8 = 2;
+    /// Pours and copper areas.
+    pub const COPPER: u8 = 4;
+    pub const SMD_PAD: u8 = 8;
+    pub const TH_PAD: u8 = 16;
+    pub const ALL: u8 = 31;
+}
+
 impl LayerRef {
+    /// The layer of a keepout on copper layer `on` (every one for `None`)
+    /// that bars `what` (bits of `bars`).
+    pub fn keep(on: Option<u8>, what: u8) -> LayerRef {
+        match (on, what & bars::ALL) {
+            (None, bars::ALL) => LayerRef::Keepout,
+            (Some(l), bars::ALL) => LayerRef::KeepoutOn(l),
+            (on, what) => LayerRef::KeepoutFor(on, what),
+        }
+    }
+
+    /// What this bars, if it holds keepouts; nothing otherwise.
+    pub fn bars(&self) -> u8 {
+        match self {
+            LayerRef::Keepout | LayerRef::KeepoutOn(_) => bars::ALL,
+            LayerRef::KeepoutFor(_, what) => *what,
+            _ => 0,
+        }
+    }
+
     /// Whether this holds keepouts, and the one copper layer they count on
     /// (every layer for `Some(None)`).
     pub fn keepout(&self) -> Option<Option<u8>> {
         match self {
             LayerRef::Keepout => Some(None),
             LayerRef::KeepoutOn(l) => Some(Some(*l)),
+            LayerRef::KeepoutFor(on, _) => Some(*on),
             _ => None,
         }
     }
 
-    /// Whether this holds keepouts that count on copper layer `l`.
+    /// Whether this holds keepouts that keep pours off copper layer `l`.
     pub fn keeps_out(&self, l: u8) -> bool {
-        self.keepout().is_some_and(|k| k.is_none_or(|k| k == l))
+        self.bars() & bars::COPPER != 0 && self.keepout().is_some_and(|k| k.is_none_or(|k| k == l))
     }
 }
 

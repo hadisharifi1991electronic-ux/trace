@@ -228,13 +228,17 @@ impl ShapeRef {
             .map(|n| format!(" {}", n.name))
             .unwrap_or_default();
         let layer = match self.layer(board) {
-            Some(LayerRef::Copper(l) | LayerRef::KeepoutOn(l)) => board
+            Some(
+                LayerRef::Copper(l) | LayerRef::KeepoutOn(l) | LayerRef::KeepoutFor(Some(l), _),
+            ) => board
                 .stackup
                 .copper_layers()
                 .nth(l as usize)
                 .map(|s| format!(" on {}", s.name))
                 .unwrap_or_default(),
-            Some(LayerRef::AllCopper | LayerRef::Keepout) => " on every layer".into(),
+            Some(LayerRef::AllCopper | LayerRef::Keepout | LayerRef::KeepoutFor(None, _)) => {
+                " on every layer".into()
+            }
             _ => String::new(),
         };
         format!("{kind}{net}{layer}")
@@ -262,7 +266,7 @@ pub fn shapes(board: &Board, layer: Option<u8>) -> Vec<ShapeRef> {
         (_, None) => true,
         (LayerRef::Copper(a), Some(b)) => *a == b,
         (LayerRef::AllCopper | LayerRef::Keepout, _) => true,
-        (LayerRef::KeepoutOn(a), Some(b)) => *a == b,
+        (l, Some(b)) if l.keepout().is_some() => l.keepout().flatten().is_none_or(|a| a == b),
         _ => false,
     };
     let mut out: Vec<ShapeRef> = Vec::new();
@@ -645,11 +649,24 @@ pub fn set_area_net(board: &Board, i: usize, net: Option<u32>) -> Vec<Edit> {
     swap(board, area, |s| s.polygons[i].net = net)
 }
 
+/// Changes what keepout `i` bars (bits of `geometry::bars`).
+pub fn set_bars(board: &Board, i: usize, what: u8) -> Vec<Edit> {
+    let Some(p) = board.geometry.polygons.get(i) else {
+        return Vec::new();
+    };
+    let Some(on) = p.layer.keepout().filter(|_| p.layer.bars() != what) else {
+        return Vec::new();
+    };
+    let area = ShapeRef::Area(i).ring(board).map(|r| bbox(&r));
+    swap(board, area, |s| {
+        s.polygons[i].layer = LayerRef::keep(on, what)
+    })
+}
+
 /// Moves a keepout or a pour cutout to one copper layer, or to every one.
 pub fn set_reach(board: &Board, r: ShapeRef, layer: Option<u8>) -> Vec<Edit> {
     let to = match (r.kind(board), layer) {
-        (Kind::Keepout, None) => LayerRef::Keepout,
-        (Kind::Keepout, Some(l)) => LayerRef::KeepoutOn(l),
+        (Kind::Keepout, on) => LayerRef::keep(on, r.layer(board).map_or(0, |l| l.bars())),
         (Kind::Cutout, None) => LayerRef::AllCopper,
         (Kind::Cutout, Some(l)) => LayerRef::Copper(l),
         _ => return Vec::new(),

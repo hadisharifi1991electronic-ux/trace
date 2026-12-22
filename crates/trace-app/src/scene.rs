@@ -401,7 +401,7 @@ impl Scene {
             LayerRef::TopSilk => Slot::TopSilk,
             LayerRef::BottomSilk => Slot::BottomSilk,
             LayerRef::Mechanical(_) => Slot::Mechanical,
-            LayerRef::Keepout | LayerRef::KeepoutOn(_) => Slot::Keepout,
+            LayerRef::Keepout | LayerRef::KeepoutOn(_) | LayerRef::KeepoutFor(..) => Slot::Keepout,
             LayerRef::Other(37) => Slot::TopMask,
             LayerRef::Other(38) => Slot::BottomMask,
             _ => Slot::Other,

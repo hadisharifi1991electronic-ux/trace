@@ -7,6 +7,7 @@
 use crate::canvas::View;
 use eframe::egui::{self, Color32, Pos2, RichText, Shape, Stroke};
 use trace_core::edit::Edit;
+use trace_core::geometry::bars;
 use trace_core::shape::{self, Kind, ShapeRef};
 use trace_core::{Board, Join, LayerRef, PourConnect};
 
@@ -439,8 +440,8 @@ impl ShapeTool {
         }
         if matches!(kind, Kind::Keepout | Kind::Cutout) {
             let now = match r.layer(board) {
-                Some(LayerRef::Copper(l) | LayerRef::KeepoutOn(l)) => Some(l),
-                _ => None,
+                Some(LayerRef::Copper(l)) => Some(l),
+                l => l.and_then(|l| l.keepout().flatten()),
             };
             let names: Vec<&str> = (board.stackup.copper_layers())
                 .map(|l| l.name.as_str())
@@ -469,6 +470,30 @@ impl ShapeTool {
                     ),
                     shape::set_reach(board, r, to),
                 ));
+            }
+        }
+        if let (Kind::Keepout, ShapeRef::Area(i)) = (kind, r) {
+            let now = r.layer(board).map_or(0, |l| l.bars());
+            let mut to = now;
+            ui.label("Keeps out");
+            for (name, bit) in [
+                ("Vias", bars::VIA),
+                ("Tracks", bars::TRACK),
+                ("Pours and copper areas", bars::COPPER),
+                ("Surface pads", bars::SMD_PAD),
+                ("Through-hole pads", bars::TH_PAD),
+            ] {
+                let mut on = now & bit != 0;
+                if ui.checkbox(&mut on, name).changed() {
+                    to ^= bit;
+                }
+            }
+            if to == 0 && now != 0 {
+                let why = "A keepout must bar something: delete it instead";
+                out = Some((why.into(), Vec::new()));
+            } else if to != now {
+                let what = "Changed what a keepout bars";
+                out = Some((what.into(), shape::set_bars(board, i, to)));
             }
         }
         if let ShapeRef::Pour(i) = r {

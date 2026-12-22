@@ -337,8 +337,8 @@ fn hidden_text(c: &trace_core::Component, words: &str) -> Note {
 
 /// Template records from a board saved by Altium Designer. Offsets of the
 /// fields Trace fills in are named where they are written.
-/// What marks a keepout in a record: the flag, and that it bars everything.
-const KEEPOUT_FLAGS: (u8, u8) = (2, 31);
+/// The byte that marks a keepout in a record.
+const KEEPOUT_FLAG: u8 = 2;
 const TRACK: [u8; 49] = [
     0x45, 0x0c, 0x00, 0xff, 0xff, 0xff, 0xff, 0x69, 0x00, 0xff, 0xff, 0xff, 0xff, 0xc0, 0x6b, 0xfe,
     0x01, 0x3c, 0x53, 0xa2, 0x01, 0xc0, 0x20, 0x04, 0x02, 0x3c, 0x53, 0xa2, 0x01, 0xca, 0x99, 0x00,
@@ -736,10 +736,12 @@ impl<'a> Writer<'a> {
 
     fn layer(&self, l: &LayerRef) -> Option<AltLayer> {
         Some(match l {
-            LayerRef::Copper(n) | LayerRef::KeepoutOn(n) => self.copper_layer(*n),
+            LayerRef::Copper(n) | LayerRef::KeepoutOn(n) | LayerRef::KeepoutFor(Some(n), _) => {
+                self.copper_layer(*n)
+            }
             LayerRef::TopSilk => TOP_OVERLAY,
             LayerRef::BottomSilk => BOTTOM_OVERLAY,
-            LayerRef::Keepout => KEEPOUT,
+            LayerRef::Keepout | LayerRef::KeepoutFor(None, _) => KEEPOUT,
             LayerRef::AllCopper => MULTI,
             LayerRef::Mechanical(k) => {
                 let k = (*k).clamp(1, 16);
@@ -1372,7 +1374,7 @@ impl<'a> Writer<'a> {
         put_i32(&mut r, 29, unit(t.width));
         put_u32(&mut r, 41, l.v7);
         if t.layer.keepout().is_some() {
-            (r[2], r[45]) = KEEPOUT_FLAGS;
+            (r[2], r[45]) = (KEEPOUT_FLAG, t.layer.bars());
         }
         let mut out = Vec::new();
         binary_record(&mut out, 4, &[&r]);
@@ -1415,7 +1417,7 @@ impl<'a> Writer<'a> {
         put_i32(&mut r, 41, unit(a.width));
         put_u32(&mut r, 52, l.v7);
         if a.layer.keepout().is_some() {
-            (r[2], r[56]) = KEEPOUT_FLAGS;
+            (r[2], r[56]) = (KEEPOUT_FLAG, a.layer.bars());
         }
         let mut out = Vec::new();
         binary_record(&mut out, 1, &[&r]);
@@ -1499,7 +1501,7 @@ impl<'a> Writer<'a> {
             let custom = pad.outline.len() >= 3 && round_corner(pad).is_none();
             if custom {
                 regions.push(Region {
-                    keepout: false,
+                    bars: 0,
                     layer: if l.v6 == MULTI.v6 {
                         self.copper_layer(0)
                     } else {
@@ -1524,7 +1526,7 @@ impl<'a> Writer<'a> {
         let comp = self.component(pad.component);
         let custom = pad.outline.len() >= 3 && round_corner(pad).is_none();
         let region = custom.then(|| Region {
-            keepout: false,
+            bars: 0,
             layer: if l.v6 == MULTI.v6 {
                 self.copper_layer(0)
             } else {
@@ -1543,7 +1545,7 @@ impl<'a> Writer<'a> {
         let l = self.layer(&q.layer)?;
         (q.outline.len() >= 3).then(|| Region {
             layer: l,
-            keepout: q.layer.keepout().is_some(),
+            bars: q.layer.bars(),
             net: self.net(q.net),
             component: self.component(q.component),
             outline: q.outline.clone(),
@@ -1725,7 +1727,7 @@ impl<'a> Writer<'a> {
             }
             all.push(Region {
                 layer: l,
-                keepout: q.layer.keepout().is_some(),
+                bars: q.layer.bars(),
                 net: self.net(q.net),
                 component: u16::MAX,
                 outline: q.outline.clone(),
@@ -1753,8 +1755,8 @@ impl<'a> Writer<'a> {
             let mut h = [0u8; 18];
             h[0] = g.layer.v6;
             h[1] = 0x0c;
-            if g.keepout {
-                h[2] = KEEPOUT_FLAGS.0;
+            if g.bars != 0 {
+                h[2] = KEEPOUT_FLAG;
             }
             put_u16(&mut h, 3, g.net);
             put_u16(&mut h, 5, pour.unwrap_or(u16::MAX));
@@ -1772,8 +1774,8 @@ impl<'a> Writer<'a> {
                 p("ISSHAPEBASED", "FALSE"),
                 p("CAVITYHEIGHT", "0mil"),
             ];
-            if g.keepout {
-                props.push(p("KEEPOUTRESTRICTIONS", KEEPOUT_FLAGS.1.to_string()));
+            if g.bars != 0 {
+                props.push(p("KEEPOUTRESTRICTIONS", g.bars.to_string()));
             }
             text_record(&mut body, &props);
             let ring = |body: &mut Vec<u8>, pts: &[Point]| {
@@ -1835,7 +1837,8 @@ impl<'a> Writer<'a> {
 #[derive(Clone)]
 pub(crate) struct Region {
     layer: AltLayer,
-    keepout: bool,
+    /// What it bars, for a keepout.
+    bars: u8,
     net: u16,
     component: u16,
     outline: Vec<Point>,

@@ -2920,8 +2920,9 @@ mod tests {
         };
         g.polygons.push(area(LayerRef::Keepout, 100.0));
         g.polygons.push(area(LayerRef::KeepoutOn(1), 200.0));
+        g.polygons.push(area(LayerRef::KeepoutFor(None, 17), 700.0));
         g.tracks.push(Track {
-            layer: LayerRef::KeepoutOn(0),
+            layer: LayerRef::KeepoutFor(Some(0), 3),
             net: None,
             start: pt(300.0, 100.0),
             end: pt(400.0, 100.0),
@@ -2950,9 +2951,16 @@ mod tests {
                 .map(|p| p.layer.clone())
                 .collect()
         };
-        let want = [LayerRef::Keepout, LayerRef::KeepoutOn(1)];
+        let want = [
+            LayerRef::Keepout,
+            LayerRef::KeepoutOn(1),
+            LayerRef::KeepoutFor(None, 17),
+        ];
         assert_eq!(layers(&back), want);
-        assert_eq!(back.geometry.tracks[0].layer, LayerRef::KeepoutOn(0));
+        assert_eq!(
+            back.geometry.tracks[0].layer,
+            LayerRef::KeepoutFor(Some(0), 3)
+        );
         assert_eq!(back.geometry.arcs[0].layer, LayerRef::KeepoutOn(1));
         // One more, and one made to count on every layer.
         back.geometry
@@ -2973,6 +2981,7 @@ mod tests {
         // KiCad gets rule areas.
         let k = crate::to_kicad(&back);
         assert_eq!(k.matches("(keepout (tracks not_allowed)").count(), 4 + 9);
+        assert_eq!(k.matches("(tracks allowed) (vias not_allowed)").count(), 1);
     }
 
     /// Labels moved, hidden and shown by themselves go to the original's

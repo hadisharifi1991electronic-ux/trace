@@ -117,6 +117,9 @@ impl Move {
         }
         match l {
             LayerRef::Copper(i) => LayerRef::Copper(self.copper(*i)),
+            LayerRef::KeepoutFor(Some(i), what) => {
+                LayerRef::KeepoutFor(Some(self.copper(*i)), *what)
+            }
             LayerRef::KeepoutOn(i) => LayerRef::KeepoutOn(self.copper(*i)),
             LayerRef::TopSilk => LayerRef::BottomSilk,
             LayerRef::BottomSilk => LayerRef::TopSilk,

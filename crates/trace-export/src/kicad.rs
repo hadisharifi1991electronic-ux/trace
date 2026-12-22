@@ -138,7 +138,9 @@ impl<'a> Writer<'a> {
             LayerRef::Copper(n) => self.cu(*n).1,
             LayerRef::TopSilk => "F.SilkS".into(),
             LayerRef::BottomSilk => "B.SilkS".into(),
-            LayerRef::Keepout | LayerRef::KeepoutOn(_) => "Cmts.User".into(),
+            LayerRef::Keepout | LayerRef::KeepoutOn(_) | LayerRef::KeepoutFor(..) => {
+                "Cmts.User".into()
+            }
             LayerRef::Mechanical(_) => "Dwgs.User".into(),
             LayerRef::Other(_) => "Eco1.User".into(),
             LayerRef::AllCopper => return None,
@@ -649,6 +651,7 @@ impl<'a> Writer<'a> {
 
     /// Keepouts, as KiCad's rule areas: no tracks, vias or copper pours.
     fn keepouts(&mut self) {
+        use trace_core::geometry::bars;
         let g = &self.b.geometry;
         let mut areas: Vec<(LayerRef, Vec<[f64; 2]>)> = Vec::new();
         for t in g.tracks.iter().filter(|t| t.layer.keepout().is_some()) {
@@ -683,13 +686,21 @@ impl<'a> Writer<'a> {
             .into_iter()
             .map(|l| format!("\"{}\"", self.cu(l).1))
             .collect();
+            let may = |b: u8| match layer.bars() & b {
+                0 => "allowed",
+                _ => "not_allowed",
+            };
             let key = if on.len() == 1 { "layer" } else { "layers" };
             let id = self.uuid();
             let o = &mut self.out;
             let _ = writeln!(
                 o,
-                "  (zone (net 0) (net_name \"\") ({key} {}) (tstamp {id}) (name \"Keepout\") (hatch edge 0.5)\n    (connect_pads (clearance 0))\n    (min_thickness 0.25) (filled_areas_thickness no)\n    (keepout (tracks not_allowed) (vias not_allowed) (pads not_allowed) (copperpour not_allowed) (footprints allowed))\n    (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))\n    (polygon\n      (pts",
-                on.join(" ")
+                "  (zone (net 0) (net_name \"\") ({key} {}) (tstamp {id}) (name \"Keepout\") (hatch edge 0.5)\n    (connect_pads (clearance 0))\n    (min_thickness 0.25) (filled_areas_thickness no)\n    (keepout (tracks {}) (vias {}) (pads {}) (copperpour {}) (footprints allowed))\n    (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))\n    (polygon\n      (pts",
+                on.join(" "),
+                may(bars::TRACK),
+                may(bars::VIA),
+                may(bars::SMD_PAD | bars::TH_PAD),
+                may(bars::COPPER)
             );
             pts_block(o, &pts, "       ");
             o.push_str("      )\n    )\n  )\n");

@@ -1,7 +1,8 @@
 //! Keepouts: areas, lines and arcs that pours, the router and via stitching
 //! keep clear of, and that the rule check reports copper in. One counts on
 //! every copper layer (`LayerRef::Keepout`) or on a single one
-//! (`LayerRef::KeepoutOn`).
+//! (`LayerRef::KeepoutOn`), and may bar only some things
+//! (`LayerRef::KeepoutFor`).
 
 use crate::drc::Item;
 use crate::route::{pt, Shape, P};
@@ -11,6 +12,8 @@ use crate::{Arc, Board, Polygon};
 pub(crate) struct Keep {
     /// The copper layer it counts on; every one for `None`.
     pub layer: Option<u8>,
+    /// What it bars (`geometry::bars`).
+    pub bars: u8,
     pub shape: Shape,
     pub item: Item,
     /// The part it belongs to: its own pads may lie in it.
@@ -70,6 +73,7 @@ pub(crate) fn all(board: &Board) -> Vec<Keep> {
         if let Some(layer) = t.layer.keepout() {
             out.push(Keep {
                 layer,
+                bars: t.layer.bars(),
                 shape: Shape::Capsule {
                     a: pt(t.start),
                     b: pt(t.end),
@@ -85,6 +89,7 @@ pub(crate) fn all(board: &Board) -> Vec<Keep> {
             for w in arc_points(a, 5.0).windows(2) {
                 out.push(Keep {
                     layer,
+                    bars: a.layer.bars(),
                     shape: Shape::Capsule {
                         a: w[0],
                         b: w[1],
@@ -103,6 +108,7 @@ pub(crate) fn all(board: &Board) -> Vec<Keep> {
         if let (Some(layer), true) = (p.layer.keepout(), p.outline.len() >= 3) {
             out.push(Keep {
                 layer,
+                bars: p.layer.bars(),
                 shape: Shape::Poly(ring(p)),
                 item,
                 component: p.component,
@@ -269,6 +275,30 @@ mod tests {
         }
         assert_eq!(pour::pour(&b, 0)[0].holes.len(), 1);
         assert!(pour::pour(&b, 1)[0].holes.is_empty());
+    }
+
+    #[test]
+    fn a_keepout_may_bar_only_some_things() {
+        let mut b = board(LayerRef::keep(None, geometry::bars::VIA));
+        let mut far = track(0, p(100.0, 500.0), p(900.0, 500.0));
+        b.geometry.tracks.push(far.clone());
+        assert!(found(&b).is_empty());
+        let (mid, z) = ([500.0, 500.0], [900.0, 500.0]);
+        let o = route::Obstacles::new(&b);
+        assert!(o.check_via(mid, 20.0, Some(0), 8.0).is_some());
+        assert!(o.check_track(1, mid, z, 10.0, Some(0), 8.0).is_none());
+        // No tracks, but vias and pours may.
+        b.geometry.polygons[0].layer = LayerRef::keep(Some(0), geometry::bars::TRACK);
+        assert!(!b.geometry.polygons[0].layer.keeps_out(0));
+        assert_eq!(found(&b).len(), 1);
+        far.layer = LayerRef::Copper(1);
+        b.geometry.tracks[0] = far;
+        assert!(found(&b).is_empty());
+        let o = route::Obstacles::new(&b);
+        assert!(o.check_via(mid, 20.0, Some(0), 8.0).is_none());
+        assert!(o.check_track(0, mid, z, 10.0, Some(0), 8.0).is_some());
+        assert!(o.check_track(1, mid, z, 10.0, Some(0), 8.0).is_none());
+        assert_eq!(LayerRef::keep(Some(1), 31), LayerRef::KeepoutOn(1));
     }
 
     #[test]

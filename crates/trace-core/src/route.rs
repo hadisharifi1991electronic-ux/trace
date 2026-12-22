@@ -1248,6 +1248,8 @@ struct Obstacle {
     arc: Option<usize>,
     /// The gap to keep in place of the copper clearance (the board edge).
     own: Option<f64>,
+    /// What it is in the way of (`geometry::bars`), for a keepout.
+    bars: u8,
 }
 
 /// What a piece of copper in the way is, for push-and-shove: tracks,
@@ -1279,6 +1281,7 @@ impl Obstacle {
 }
 
 const CELL: f64 = 100.0;
+const ALL_BARS: u8 = crate::geometry::bars::ALL;
 
 /// Other copper a route must keep clear of, indexed for quick lookups.
 pub struct Obstacles {
@@ -1366,6 +1369,7 @@ impl Obstacles {
                     via: None,
                     arc: None,
                     own: None,
+                    bars: ALL_BARS,
                 });
             }
         }
@@ -1396,6 +1400,7 @@ impl Obstacles {
                     via: None,
                     arc: Some(ai),
                     own: None,
+                    bars: ALL_BARS,
                 });
             }
         }
@@ -1424,6 +1429,7 @@ impl Obstacles {
                     via: Some(vi),
                     arc: None,
                     own: None,
+                    bars: ALL_BARS,
                 });
             }
         }
@@ -1448,6 +1454,7 @@ impl Obstacles {
                     via: None,
                     arc: None,
                     own: None,
+                    bars: ALL_BARS,
                 });
             } else {
                 for l in &p.stack {
@@ -1466,6 +1473,7 @@ impl Obstacles {
                         via: None,
                         arc: None,
                         own: None,
+                        bars: ALL_BARS,
                     });
                 }
             }
@@ -1483,11 +1491,12 @@ impl Obstacles {
                     via: None,
                     arc: None,
                     own: None,
+                    bars: ALL_BARS,
                 });
             }
         }
         // Keepouts, for every net.
-        let bar = |layer, shape, own| Obstacle {
+        let bar = |layer, shape, own, bars| Obstacle {
             layer,
             net: None,
             shape,
@@ -1495,19 +1504,27 @@ impl Obstacles {
             via: None,
             arc: None,
             own,
+            bars,
         };
-        items.extend((crate::keepout::all(board).into_iter()).map(|k| bar(k.layer, k.shape, None)));
+        items.extend(
+            (crate::keepout::all(board).into_iter()).map(|k| bar(k.layer, k.shape, None, k.bars)),
+        );
         // The board's cutouts and its edge, by the edge's own rule.
         let edge = crate::pour::outline_clearance(board, None);
         for s in g.slots.iter().filter(|s| s.len() >= 3) {
             let ring = s.iter().map(|&q| pt(q)).collect();
-            items.push(bar(None, Shape::Poly(ring), Some(edge)));
+            items.push(bar(None, Shape::Poly(ring), Some(edge), ALL_BARS));
         }
         if g.outline.len() >= 3 {
             for (i, &q) in g.outline.iter().enumerate() {
                 let z = g.outline[(i + 1) % g.outline.len()];
                 let (a, b) = (pt(q), pt(z));
-                items.push(bar(None, Shape::Capsule { a, b, r: 0.0 }, Some(edge)));
+                items.push(bar(
+                    None,
+                    Shape::Capsule { a, b, r: 0.0 },
+                    Some(edge),
+                    ALL_BARS,
+                ));
             }
         }
         let mut grid: HashMap<(u8, i32, i32), Vec<usize>> = HashMap::new();
@@ -1571,6 +1588,7 @@ impl Obstacles {
             via: None,
             arc: None,
             own: None,
+            bars: ALL_BARS,
         });
         self.boxes.push(bb);
         for gx in (bb[0] / CELL).floor() as i32..=(bb[2] / CELL).floor() as i32 {
@@ -1805,6 +1823,11 @@ impl Obstacles {
         clearance: f64,
         f: &mut dyn FnMut(&Obstacle, f64),
     ) {
+        // A capsule of no length is a via.
+        let kind = match a == b {
+            true => crate::geometry::bars::VIA,
+            false => crate::geometry::bars::TRACK,
+        };
         let reach = r + clearance.max(self.max_gap);
         let (x0, y0) = (a[0].min(b[0]) - reach, a[1].min(b[1]) - reach);
         let (x1, y1) = (a[0].max(b[0]) + reach, a[1].max(b[1]) + reach);
@@ -1829,6 +1852,9 @@ impl Obstacles {
                             continue;
                         }
                         let o = &self.items[i];
+                        if o.bars & kind == 0 {
+                            continue;
+                        }
                         if o.net.is_some() && nets.contains(&o.net) {
                             continue;
                         }

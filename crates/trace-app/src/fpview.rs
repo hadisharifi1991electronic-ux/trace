@@ -277,9 +277,9 @@ fn layer_name(l: &LayerRef) -> String {
         LayerRef::TopSilk => "Top silk".into(),
         LayerRef::BottomSilk => "Bottom silk".into(),
         LayerRef::Mechanical(n) => format!("Mechanical {n}"),
-        LayerRef::Keepout => "Keep-out".into(),
-        LayerRef::KeepoutOn(0) => "Keep-out, top".into(),
-        LayerRef::KeepoutOn(_) => "Keep-out, bottom".into(),
+        LayerRef::Keepout | LayerRef::KeepoutFor(None, _) => "Keep-out".into(),
+        LayerRef::KeepoutOn(0) | LayerRef::KeepoutFor(Some(0), _) => "Keep-out, top".into(),
+        LayerRef::KeepoutOn(_) | LayerRef::KeepoutFor(..) => "Keep-out, bottom".into(),
         LayerRef::Other(35) => "Top paste".into(),
         LayerRef::Other(36) => "Bottom paste".into(),
         LayerRef::Other(37) => "Top solder mask".into(),
@@ -1453,7 +1453,8 @@ impl FpEditor {
             LayerRef::Mechanical(_)
             | LayerRef::Other(_)
             | LayerRef::Keepout
-            | LayerRef::KeepoutOn(_) => 0,
+            | LayerRef::KeepoutOn(_)
+            | LayerRef::KeepoutFor(..) => 0,
             LayerRef::BottomSilk => 1,
             LayerRef::Copper(n) if *n > 0 => 2,
             LayerRef::Copper(_) | LayerRef::AllCopper => 3,

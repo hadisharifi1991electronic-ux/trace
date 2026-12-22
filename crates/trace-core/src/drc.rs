@@ -1806,6 +1806,7 @@ pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
 
     // Copper in or too near a keepout, whatever its net. One report for
     // each piece of copper, keepout and layer, the worst kept.
+    use crate::geometry::bars;
     let mut worst: HashMap<(Item, Item, u8), usize> = HashMap::new();
     let layers = board.stackup.copper_layers().count().max(1) as u8;
     for k in crate::keepout::all(board) {
@@ -1828,6 +1829,18 @@ pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
                         Item::Polygon(i) => g.polygons[i].component,
                         _ => owner(i),
                     }
+        };
+        // What this keepout lets by.
+        let barred = |a: &Copper| {
+            k.bars
+                & match (a.item, a.obj) {
+                    (Item::Via(_), _) => bars::VIA,
+                    (_, Obj::Track | Obj::Arc) => bars::TRACK,
+                    (_, Obj::Pour | Obj::Region) => bars::COPPER,
+                    (_, Obj::SmdPad) => bars::SMD_PAD,
+                    _ => bars::TH_PAD,
+                }
+                != 0
         };
         let b = keep.shape.bbox();
         let cells = |v: f64| (v / CELL).floor() as i32;
@@ -1858,7 +1871,7 @@ pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
                 for gy in cells(b[1] - max_gap)..=cells(b[3] + max_gap) {
                     for &i in grid.get(&(l, gx, gy)).into_iter().flatten() {
                         let a = &items[i];
-                        if !seen.insert(i) || own(a.item) {
+                        if !seen.insert(i) || own(a.item) || !barred(a) {
                             continue;
                         }
                         let gap = shape_gap(&a.shape, &keep.shape);
@@ -1878,6 +1891,9 @@ pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
                 }
             }
             // Copper areas right over it.
+            if k.bars & bars::COPPER == 0 {
+                continue;
+            }
             let at = match &keep.shape {
                 Shape::Capsule { a, .. } => *a,
                 Shape::Poly(v) => v[0],

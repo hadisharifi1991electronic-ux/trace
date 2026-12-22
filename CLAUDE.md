@@ -616,6 +616,15 @@ Free pads and single vias (2026-12-22): `dropping.rs` (Tool::Via, Tool::Pad;
 `itemform.rs` `pad_fields`. A mounting hole is `fab.unplated` with size = hole.
 `ShapeTool.pulling` is a rectangle being dragged out.
 
+Keeping work (2026-12-22): `keep.rs` has Save (`save_board`, `board_file`;
+`scene.path` stays the design file it was read from, which the Altium
+export writes over), the question before edits are lost (`Leave`,
+`hold_open` at the top of `App::open`) and copies of unsaved work in
+`<storage>/recovery/<session>/` (a locked `lock` file means the session
+lives; `TRACE_KEEP_SECS` sets the interval for tests). `take_scene` puts a
+new board in; use it, not `self.scene = Some(..)`. Write design files with
+`trace_core::file::write_whole`.
+
 Thick lines and harnesses (2026-12-22): `sch_line.rs` reshapes buses and
 signal harnesses (`drag_thick_segment` / `_corner`) and puts a changed
 connector back (`set_harness`, told which entry each one was so wires

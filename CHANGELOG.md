@@ -5,6 +5,18 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Save the board with Ctrl+S (also File > Save board and the toolbar). It
+  saves to its Trace board file and asks where the first time; the Altium or
+  Allegro file it came from is never written over. Constraints and stack-up
+  settings now follow a board saved under a new name.
+- Unsaved work is not lost: closing Trace, or opening a file in the place of
+  an edited one, asks about the board, schematic, symbol library and
+  footprint library, and can save them all. Opening another board used to
+  drop edits without a word, and closing asked about the board alone.
+- After a crash or power cut, Trace offers the unsaved board, sheets and
+  footprints again. It keeps a copy every minute while there are edits.
+- Files are written whole or not at all, so a crash while saving leaves the
+  old file.
 - Place > Via (P, V) puts single vias on the board, on the net of the copper
   under the click, with their own size and layers. Place > Pad or mounting
   hole (P, P) puts surface pads, through-hole pads and bare screw holes

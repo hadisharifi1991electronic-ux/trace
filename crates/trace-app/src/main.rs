@@ -27,6 +27,7 @@ mod imp;
 mod itemform;
 mod jobs;
 mod jobwin;
+mod keep;
 mod labelwin;
 mod mbwin;
 mod mechwin;
@@ -170,7 +171,13 @@ pub struct App {
     pub picked: Option<scene::Source>,
     /// The board has edits not yet saved.
     pub dirty: bool,
-    ask_close: bool,
+    /// The Trace file the board saves to; none until it is saved as one.
+    board_file: Option<PathBuf>,
+    /// Closing or opening, waiting for the answer about unsaved edits.
+    leaving: Option<keep::Leave>,
+    /// That question has been answered for the next file opened.
+    let_open: bool,
+    keeper: keep::Keeper,
     /// The Move Selection by X, Y dialog's fields, while it is open.
     move_by: Option<[String; 2]>,
     /// The Rotate Selection dialog's angle, while it is open.
@@ -334,10 +341,13 @@ impl App {
             router: router::Router::new(),
             picked: None,
             dirty: false,
-            ask_close: false,
             move_by: None,
             rotate_by: None,
             allow_close: false,
+            board_file: None,
+            leaving: None,
+            let_open: false,
+            keeper: Default::default(),
             title_dirty: false,
             view: canvas::View::default(),
             active: Slot::Copper(0),
@@ -639,6 +649,9 @@ impl App {
     }
 
     fn open(&mut self, path: PathBuf) {
+        if self.hold_open(&path) {
+            return;
+        }
         self.studio.home = false;
         let ext = path
             .extension()
@@ -730,19 +743,7 @@ impl App {
         });
         match loaded {
             Ok(scene) => {
-                self.scene = Some(scene);
-                self.overlays = overlay::Overlays::default();
-                self.drc.reset();
-                self.moving = None;
-                self.view3d.reset();
-                self.load_constraints();
-                self.selected = None;
-                self.marker = None;
-                self.measure = None;
-                self.bond_from = None;
-                self.active = Slot::Copper(0);
-                self.single = None;
-                self.needs_fit = true;
+                self.take_scene(scene);
                 self.message = None;
                 true
             }
@@ -751,6 +752,27 @@ impl App {
                 false
             }
         }
+    }
+
+    /// Puts a board just read in the place of the open one.
+    fn take_scene(&mut self, scene: Scene) {
+        self.board_file = Some(scene.path.clone()).filter(|p| {
+            p.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case(trace_core::file::EXTENSION))
+        });
+        self.scene = Some(scene);
+        self.overlays = overlay::Overlays::default();
+        self.drc.reset();
+        self.moving = None;
+        self.view3d.reset();
+        self.load_constraints();
+        self.selected = None;
+        self.marker = None;
+        self.measure = None;
+        self.bond_from = None;
+        self.active = Slot::Copper(0);
+        self.single = None;
+        self.needs_fit = true;
     }
 
     /// Selects a part on the board by designator, optionally zooming to it.
@@ -888,18 +910,13 @@ impl App {
     }
 
     fn open_files(&mut self, paths: Vec<PathBuf>) {
+        if self.dirty && !std::mem::take(&mut self.let_open) {
+            self.leaving = Some(keep::Leave::Files(paths));
+            return;
+        }
         match Scene::load_files(paths) {
             Ok(scene) => {
-                self.scene = Some(scene);
-                self.overlays = overlay::Overlays::default();
-                self.view3d.reset();
-                self.load_constraints();
-                self.selected = None;
-                self.marker = None;
-                self.measure = None;
-                self.active = Slot::Copper(0);
-                self.single = None;
-                self.needs_fit = true;
+                self.take_scene(scene);
                 self.message = None;
             }
             Err(e) => self.message = Some((format!("Could not open these files: {e}"), true)),
@@ -926,21 +943,13 @@ impl App {
                 let path = scene
                     .path
                     .with_file_name(format!("{stem}-panel.{}", trace_core::file::EXTENSION));
-                self.scene = Some(Scene::from_board(path, board));
-                self.overlays = overlay::Overlays::default();
-                self.drc.reset();
-                self.moving = None;
-                self.view3d.reset();
-                self.selected = None;
-                self.marker = None;
-                self.measure = None;
-                self.single = None;
-                self.needs_fit = true;
+                self.take_scene(Scene::from_board(path, board));
+                self.board_file = None;
                 self.dirty = true;
                 self.title_dirty = true;
                 self.message = Some((
                     format!(
-                        "Panel {} × {}, {:.1} × {:.1} mm: {} tabs, {} mouse bite holes{}. Save it with File > Save as Trace board.",
+                        "Panel {} × {}, {:.1} × {:.1} mm: {} tabs, {} mouse bite holes{}. Ctrl+S saves it.",
                         spec.cols,
                         spec.rows,
                         made.size[0] * 0.0254,
@@ -956,30 +965,6 @@ impl App {
             }
             Err(e) => self.message = Some((format!("Could not panelize: {e}"), true)),
         }
-    }
-
-    fn save_as(&mut self) {
-        let Some(scene) = &self.scene else { return };
-        let stem = scene
-            .path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "board".into());
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("Trace board", &[trace_core::file::EXTENSION])
-            .set_file_name(format!("{stem}.{}", trace_core::file::EXTENSION))
-            .save_file()
-        else {
-            return;
-        };
-        let result = trace_core::file::save(&scene.board, &path);
-        if result.is_ok() {
-            self.dirty = false;
-        }
-        self.message = Some(match result {
-            Ok(()) => (format!("Saved {}", path.display()), false),
-            Err(e) => (format!("Could not save: {e}"), true),
-        });
     }
 
     fn save_kicad(&mut self) {
@@ -2462,8 +2447,8 @@ impl App {
                 if button(ui, Icon::Save, false, true, "Save the schematic (Ctrl+S)").clicked() {
                     self.schem.command(schview::SchCmd::Save);
                 }
-            } else if button(ui, Icon::Save, false, has_board, "Save as a Trace board").clicked() {
-                self.save_as();
+            } else if button(ui, Icon::Save, false, has_board, "Save the board (Ctrl+S)").clicked() {
+                self.save_board();
             }
             divider(ui);
             if sch {
@@ -3991,8 +3976,7 @@ impl eframe::App for App {
             let name = self
                 .scene
                 .as_ref()
-                .and_then(|s| s.path.file_name())
-                .map(|n| n.to_string_lossy().into_owned())
+                .and_then(|_| self.board_name())
                 .unwrap_or_default();
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(if self.dirty {
                 format!(
@@ -4003,32 +3987,8 @@ impl eframe::App for App {
                 concat!("Trace Studio ", env!("CARGO_PKG_VERSION")).to_string()
             }));
         }
-        if ctx.input(|i| i.viewport().close_requested()) && self.dirty && !self.allow_close {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.ask_close = true;
-        }
-        if self.ask_close {
-            egui::Window::new("Unsaved changes")
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .show(ctx, |ui| {
-                    ui.label("This board has edits that are not saved. The original design file is never changed; save the edits as a new file.");
-                    ui.horizontal(|ui| {
-                        if ui.button("Save as Trace board…").clicked() {
-                            self.ask_close = false;
-                            self.save_as();
-                        }
-                        if ui.button("Close without saving").clicked() {
-                            self.allow_close = true;
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                        if ui.button("Cancel").clicked() {
-                            self.ask_close = false;
-                        }
-                    });
-                });
-        }
+        self.keep_windows(ctx);
+        self.keep_tick(ctx);
         self.move_by_dialog(ctx);
         self.script_window(ctx);
         self.rotate_by_dialog(ctx);
@@ -4041,6 +4001,12 @@ impl eframe::App for App {
             self.selection_memory(ctx);
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F)) {
                 self.find_similar();
+            }
+        }
+        if !self.mode_sch && !self.mode_fp && self.scene.is_some() && !self.schem.symedit.open {
+            let k = egui::Key::S;
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, k)) {
+                self.save_board();
             }
         }
         if !typing {
@@ -5073,6 +5039,7 @@ impl eframe::App for App {
         if let (Some(a), Some(scene)) = (var_act, self.scene.as_mut()) {
             let msg = a.apply(&mut scene.board);
             self.dirty = true;
+            self.generation += 1;
             self.view3d.rebuild();
             if !msg.is_empty() {
                 self.message = Some((msg, false));
@@ -5111,6 +5078,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        self.keeper.end();
         if let Some(gl) = gl {
             self.view3d.destroy(gl);
         }

@@ -1110,8 +1110,8 @@ pub struct SavedSheet {
 
 impl SchFile {
     pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let f = std::io::BufWriter::new(std::fs::File::create(path)?);
-        serde_json::to_writer(f, self).map_err(std::io::Error::other)
+        let text = serde_json::to_vec(self).map_err(std::io::Error::other)?;
+        crate::file::write_whole(path, &text).map_err(std::io::Error::other)
     }
 
     pub fn load(path: &std::path::Path) -> std::io::Result<SchFile> {

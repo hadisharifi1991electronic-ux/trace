@@ -15,14 +15,31 @@ struct FileV1 {
     board: Board,
 }
 
+/// Writes a file whole or not at all: beside it first, then into its place,
+/// so a crash or a full disk leaves the old one.
+pub fn write_whole(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut part = path.as_os_str().to_owned();
+    part.push(".part");
+    let part = std::path::PathBuf::from(part);
+    let r = std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, path));
+    r.map_err(|e| {
+        let _ = std::fs::remove_file(&part);
+        format!("cannot write {}: {e}", path.display())
+    })
+}
+
 pub fn save(board: &Board, path: &Path) -> Result<(), String> {
+    write_whole(path, to_text(board)?.as_bytes())
+}
+
+/// The board as the text of a Trace board file.
+pub fn to_text(board: &Board) -> Result<String, String> {
     let file = FileV1 {
         format: FORMAT.into(),
         version: VERSION,
         board: board.clone(),
     };
-    let text = serde_json::to_string(&file).map_err(|e| e.to_string())?;
-    std::fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    serde_json::to_string(&file).map_err(|e| e.to_string())
 }
 
 pub fn load(path: &Path) -> Result<Board, String> {

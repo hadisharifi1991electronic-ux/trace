@@ -805,12 +805,7 @@ impl App {
                             self.studio.home = false;
                         }
                     }
-                    let name = self
-                        .scene
-                        .as_ref()
-                        .and_then(|s| s.path.file_name())
-                        .map(|n| n.to_string_lossy().into_owned());
-                    if let Some(name) = name {
+                    if let Some(name) = self.board_name() {
                         let on = !home && !self.mode_sch && !self.mode_fp;
                         let (icon, label) = if self.mode3d {
                             (Icon::View3d, format!("{name} (3D)"))

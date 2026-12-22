@@ -1182,7 +1182,7 @@ impl Schematics {
 
     /// Where the sheets save to: the file they came from, else next to the
     /// project or first sheet.
-    fn save_path(&self) -> Option<PathBuf> {
+    pub fn save_path(&self) -> Option<PathBuf> {
         self.saved_to
             .clone()
             .or_else(|| self.project.as_ref().map(|p| p.with_extension("tracesch")))
@@ -1287,6 +1287,21 @@ impl Schematics {
     }
 
     /// Every sheet as one Trace schematic file, as saved.
+    /// All sheets as a file, once every one has been read.
+    pub fn whole_file(&self) -> Option<SchFile> {
+        self.loader.is_none().then(|| self.as_file())
+    }
+
+    /// Opened from a kept copy: unsaved edits of `file`, whose sheets came
+    /// from `sheets`.
+    pub fn kept(&mut self, file: Option<PathBuf>, sheets: Vec<PathBuf>) {
+        for (s, p) in self.slots.iter_mut().zip(sheets) {
+            s.path = p;
+        }
+        self.saved_to = file;
+        self.dirty = true;
+    }
+
     fn as_file(&self) -> SchFile {
         SchFile {
             version: env!("CARGO_PKG_VERSION").to_string(),

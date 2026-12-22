@@ -295,7 +295,11 @@ impl SymEditor {
         &self.cache.as_ref().unwrap().2
     }
 
-    fn save(&mut self, ask: bool) -> Option<PathBuf> {
+    pub fn name(&self) -> String {
+        self.lib.name.clone()
+    }
+
+    pub fn save(&mut self, ask: bool) -> Option<PathBuf> {
         let path = match (&self.path, ask) {
             (Some(p), false) => p.clone(),
             _ => rfd::FileDialog::new()

@@ -85,6 +85,15 @@ impl App {
             }
         });
         ui.separator();
+        if item(
+            ui,
+            has,
+            "Save board",
+            "Ctrl+S",
+            "In its Trace board file; asks where the first time",
+        ) {
+            self.save_board();
+        }
         if item(ui, has, "Save as Trace board…", "", "") {
             self.save_as();
         }

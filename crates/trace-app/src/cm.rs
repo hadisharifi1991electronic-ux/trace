@@ -101,6 +101,14 @@ impl Cm {
         self.expanded = vec![false; self.set.groups.len()];
     }
 
+    /// The board is now the file `key`: its constraints go with it.
+    pub fn also_for(&mut self, key: String) {
+        if let Some(s) = self.saved.get(&self.board_key).cloned() {
+            self.saved.insert(key.clone(), s);
+        }
+        self.board_key = key;
+    }
+
     fn changed(&mut self) {
         self.results = None;
         self.expanded.resize(self.set.groups.len(), false);

@@ -259,6 +259,14 @@ impl Imp {
         self.changed(false);
     }
 
+    /// The board is now the file `key`: its settings go with it.
+    pub fn also_for(&mut self, key: String) {
+        if let Some(s) = self.saved.get(&self.key).cloned() {
+            self.saved.insert(key.clone(), s);
+        }
+        self.key = key;
+    }
+
     fn changed(&mut self, keep: bool) {
         self.geo = layer_geometry(&self.stackup);
         self.rows = None;

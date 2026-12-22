@@ -64,7 +64,7 @@ pub struct FpEditor {
     /// Name of each footprint when it was read: on the board, parts use it.
     orig: Vec<String>,
     /// Where Save writes; `None` asks.
-    path: Option<PathBuf>,
+    pub path: Option<PathBuf>,
     /// What the library is, for the panel.
     pub source: String,
     pub from_board: bool,
@@ -364,6 +364,17 @@ impl FpEditor {
         };
     }
 
+    /// Opened from a kept copy: unsaved edits of `file`.
+    pub fn kept(&mut self, file: Option<PathBuf>) {
+        self.source = file
+            .as_ref()
+            .and_then(|f| f.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Footprints".into());
+        self.path = file;
+        self.dirty = true;
+    }
+
     /// Opens a `.PcbLib`, `.IntLib` (its footprints) or `.tracelib`.
     pub fn open_file(&mut self, path: &Path) -> Result<(), String> {
         let ext = path
@@ -499,7 +510,7 @@ impl FpEditor {
         })
     }
 
-    fn save(&mut self, ask: bool) -> Option<Pick> {
+    pub fn save(&mut self, ask: bool) -> Option<Pick> {
         let path = match (&self.path, ask) {
             (Some(p), false) => p.clone(),
             _ => {

@@ -581,6 +581,21 @@ back) at 661k unknowns dips at 2.4722 GHz -18.5 dB, Zin about 46 - j11
 (HFSS 48.4 - j3.9). The capacitive offset is in the patch itself (the
 inset's 1 mm slots, the open edges' fringing), not in the port.
 
+Dip depth settled (2026-12-22): a converged openEMS (built from source,
+grids 1.5M then 3.0M cells (0.5M is too coarse: -29 to -31 dB), edge cells 0.53 / 0.27 / 0.18 mm) puts
+patch245 at 2.464 then 2.480 GHz, -19.5 then -19.4 dB, coupling beta 0.82,
+unloaded Q 27: Trace's 2.478-2.482 GHz, -19.5 to -20.1 dB, beta 0.84, Q 27.
+HFSS's public file (2.4725 GHz, -27.5 dB, beta 0.93, Q 28; a 1.5-minute
+Student Edition solve) is the odd one out by 0.06 in S11. Judge a null by
+beta and Q (or |dS11|), not dB: 0.06 is -20 or -27.5 dB there, and
+references tuned to a deep null in HFSS always look deeper there. Not the
+cause either: a hard (PEC for other modes) port face, a second-order wall
+(each about 0.01 or less). Found on the way: the sweep's Floater-Hormann
+interpolation lost nulls and rippled; now AAA (`fem3d::Interp`, one
+denominator for all of S, its leftover through Floater-Hormann;
+INTERP_MIN 7 points a band). `interp=0` solves every point,
+TRACE_FEM_DIRECT=1 the direct solver at any size.
+
 SDR card step 8 (2026-12-12, new board and first placement, no routing):
 `trace newboard`, `trace fpwizard`, `trace arrange` (`arrange.rs`, plan
 commands outline/from/put/move/clear/pack/chain/hug/unclash; TRACE_ARRANGE_DEBUG=1 prints chain rows) and schedit `footprint`. The

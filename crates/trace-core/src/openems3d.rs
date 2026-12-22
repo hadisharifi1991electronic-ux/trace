@@ -222,7 +222,9 @@ pub fn script(model: &Model, setup: &Setup, title: &str, stem: &str) -> Result<E
         }
     }
     // Sheets: zero-thickness polygons; lines on their outlines, and either
-    // side of them a third of the gap to the next sheet (the fringe).
+    // side of them a sixth of the gap to the next sheet (the fringe; a
+    // third read patch245 at 2.455 GHz -31 dB, a sixth and a ninth at 2.464
+    // and 2.480 GHz -19.4 dB).
     for (k, s) in model.sheets.iter().enumerate() {
         let outer: Vec<[f64; 2]> = match s.disc {
             Some((c, r)) => capsule(c, c, r),
@@ -247,7 +249,7 @@ pub fn script(model: &Model, setup: &Setup, title: &str, stem: &str) -> Result<E
             .filter(|o| o.axis == s.axis && (o.at - s.at).abs() > tol)
             .map(|o| (o.at - s.at).abs())
             .fold(f64::MAX, f64::min);
-        let edge = if gap < f64::MAX { gap / 3.0 } else { 0.0 };
+        let edge = if gap < f64::MAX { gap / 6.0 } else { 0.0 };
         for p in s.poly.iter() {
             for (k2, a) in [u, v].into_iter().enumerate() {
                 lines[a].push(p[k2]);
@@ -510,9 +512,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BC_RAD = 'PML_8'
 # Grid: cells per wavelength at F_HI, finest cell. (At 20, openEMS's
 # usual, a 2.45 GHz patch's S11 never rose above -13 dB off its dip.)
-PER_LAMBDA = 40
+PER_LAMBDA = 65
 MIN_CELL = 0.1  # mm
-END_DB = -40    # stop when the energy falls this far
+END_DB = -50    # stop when the energy falls this far
 unit = 1e-3
 f0 = 0.5 * (F_LO + F_HI)
 # A pulse wider than the sweep (a narrow one runs for tens of thousands
@@ -548,7 +550,7 @@ res_diel = res_air / np.sqrt(ER_MAX)
         lo, hi = L[0], L[-1]
         for (ax, d0, d1) in DENSE:
             if ax == a and d1 > d0:
-                n = max(4, int(np.ceil((d1 - d0) / res_diel)))
+                n = max(8, int(np.ceil((d1 - d0) / res_diel)))
                 L += list(np.linspace(d0, d1, n + 1))
         L = sorted(x for x in L if lo - 1e-9 <= x <= hi + 1e-9)
         out = [L[0]]

@@ -650,9 +650,10 @@ impl Solution {
         let lo = self.f[i.saturating_sub(1)];
         let hi = self.f[(i + 1).min(self.f.len() - 1)];
         let mut out = (self.f[i], best);
+        let curve = Interp::new(&solved);
         for j in 0..=400 {
             let f = lo + (hi - lo) * j as f64 / 400.0;
-            let v = interp_s(&solved, f)[k].norm();
+            let v = curve.at(f)[k].norm();
             if v < out.1 {
                 out = (f, v);
             }
@@ -4077,7 +4078,9 @@ fn build_at(
     };
     let nb = if order >= 2 { 20 } else { 6 };
     let pmg = order >= 2 && std::env::var("TRACE_FEM_PRE").as_deref() != Ok("full");
-    let iter = iterative.unwrap_or(n > if pmg { PMG_MIN } else { ITER_MIN });
+    // TRACE_FEM_DIRECT=1 (debug): the direct solver at any size.
+    let direct = std::env::var_os("TRACE_FEM_DIRECT").is_some();
+    let iter = !direct && iterative.unwrap_or(n > if pmg { PMG_MIN } else { ITER_MIN });
     // Straight into the matrix's own pattern (every pair of unknowns that
     // share a tetrahedron), not a list of entries: a fifth of the memory.
     let mut trip = Csr::pattern(n, &asm.dof);
@@ -5634,6 +5637,16 @@ const PORT_SHARE: f64 = 0.5;
 /// stays well under it).
 const PASSIVE_TOL: f64 = 1.02;
 
+/// An interpolating sweep solves at least this many points of a band
+/// before it trusts two good guesses in a row.
+const INTERP_MIN: usize = 7;
+
+/// The solved points from `lo` to `hi` GHz.
+fn band_points(solved: &[(f64, Vec<c64>, Vec<PortInfo>)], lo: f64, hi: f64) -> usize {
+    let inside = |f: f64| f >= lo - 1e-9 && f <= hi + 1e-9;
+    solved.iter().filter(|p| inside(p.0)).count()
+}
+
 /// Floater-Hormann rational interpolation (degree up to 3) of y over the
 /// sorted nodes x, at t.
 fn fh_weights(x: &[f64]) -> Vec<f64> {
@@ -5660,25 +5673,124 @@ fn fh_weights(x: &[f64]) -> Vec<f64> {
         .collect()
 }
 
-/// S at `f` from the solved points (rational interpolation; exact at a
-/// solved point).
-fn interp_s(solved: &[(f64, Vec<c64>, Vec<PortInfo>)], f: f64) -> Vec<c64> {
-    if let Some(p) = solved.iter().find(|p| (p.0 - f).abs() < 1e-12) {
-        return p.1.clone();
-    }
-    let x: Vec<f64> = solved.iter().map(|p| p.0).collect();
-    let w = fh_weights(&x);
-    let m = solved[0].1.len();
-    let mut num = vec![czero(); m];
-    let mut den = 0.0;
-    for ((xk, sk, _), wk) in solved.iter().zip(&w) {
-        let c = wk / (f - xk);
-        den += c;
-        for (o, v) in num.iter_mut().zip(sk) {
-            *o += v * c;
+/// S over the solved points: a rational function with one denominator for
+/// all of S (AAA, Nakatsukasa, Sète and Trefethen 2018), so a resonance is
+/// a pole of its own, plus what that leaves at the solved points through
+/// Floater-Hormann. Floater-Hormann alone, whose denominator knows nothing
+/// of the poles, read a -27.5 dB patch null as -23 dB from 20 exact points
+/// and rippled 0.01-0.02 across the band; this needs 9 for 0.0004.
+struct Interp {
+    x: Vec<f64>,
+    y: Vec<Vec<c64>>,
+    /// The points the rational function goes through, and their weights.
+    support: Vec<usize>,
+    w: Vec<c64>,
+    /// Floater-Hormann weights, and what the rational function misses by.
+    fh: Vec<f64>,
+    left: Vec<Vec<c64>>,
+}
+
+impl Interp {
+    fn new(solved: &[(f64, Vec<c64>, Vec<PortInfo>)]) -> Interp {
+        /// Close enough: well over the solver's noise, well under what a
+        /// sweep is asked for.
+        const FIT: f64 = 1e-5;
+        let x: Vec<f64> = solved.iter().map(|p| p.0).collect();
+        let y: Vec<Vec<c64>> = solved.iter().map(|p| p.1.clone()).collect();
+        let (n, m) = (x.len(), y[0].len());
+        let mut out = Interp {
+            fh: fh_weights(&x),
+            left: Vec::new(),
+            support: Vec::new(),
+            w: Vec::new(),
+            x,
+            y,
+        };
+        let mean: Vec<c64> = (0..m)
+            .map(|k| out.y.iter().map(|v| v[k]).sum::<c64>() / n as f64)
+            .collect();
+        let mut fit = vec![mean; n];
+        for _ in 0..(n / 2).max(1) {
+            // The next support point: where the fit is worst.
+            let miss = |i: usize| -> f64 {
+                let d = |k: usize| (out.y[i][k] - fit[i][k]).norm();
+                (0..m).map(d).fold(0.0, f64::max)
+            };
+            let Some(worst) = (0..n)
+                .filter(|i| !out.support.contains(i))
+                .max_by(|&a, &b| miss(a).total_cmp(&miss(b)))
+            else {
+                break;
+            };
+            if !out.support.is_empty() && miss(worst) < FIT {
+                break;
+            }
+            out.support.push(worst);
+            let rest: Vec<usize> = (0..n).filter(|i| !out.support.contains(i)).collect();
+            let sup = &out.support;
+            if sup.len() == 1 || rest.is_empty() {
+                out.w = vec![c64::new(1.0, 0.0); sup.len()];
+            } else {
+                // Least squares over the other points: the last right
+                // singular vector of the Loewner matrix.
+                let l = faer::Mat::<c64>::from_fn(rest.len() * m, sup.len(), |r, c| {
+                    let (i, k) = (rest[r / m], r % m);
+                    (out.y[i][k] - out.y[sup[c]][k]) / (out.x[i] - out.x[sup[c]])
+                });
+                let Ok(svd) = l.svd() else { break };
+                let v = svd.V();
+                out.w = (0..sup.len()).map(|c| v[(c, sup.len() - 1)]).collect();
+            }
+            for i in 0..n {
+                fit[i] = out.rational(out.x[i]);
+            }
         }
+        out.left = (0..n)
+            .map(|i| (0..m).map(|k| out.y[i][k] - fit[i][k]).collect())
+            .collect();
+        out
     }
-    num.iter().map(|v| v / den).collect()
+
+    fn rational(&self, f: f64) -> Vec<c64> {
+        if let Some(&i) = self
+            .support
+            .iter()
+            .find(|&&i| (self.x[i] - f).abs() < 1e-12)
+        {
+            return self.y[i].clone();
+        }
+        let mut num = vec![czero(); self.y[0].len()];
+        let mut den = czero();
+        for (&i, w) in self.support.iter().zip(&self.w) {
+            let c = *w / (f - self.x[i]);
+            den += c;
+            for (o, v) in num.iter_mut().zip(&self.y[i]) {
+                *o += *v * c;
+            }
+        }
+        num.iter().map(|v| *v / den).collect()
+    }
+
+    /// S at `f`; at a solved point, the solved S.
+    fn at(&self, f: f64) -> Vec<c64> {
+        if let Some(i) = self.x.iter().position(|x| (x - f).abs() < 1e-12) {
+            return self.y[i].clone();
+        }
+        let mut num = vec![czero(); self.y[0].len()];
+        let mut den = 0.0;
+        for ((x, v), w) in self.x.iter().zip(&self.left).zip(&self.fh) {
+            let c = w / (f - x);
+            den += c;
+            for (o, v) in num.iter_mut().zip(v) {
+                *o += v * c;
+            }
+        }
+        self.rational(f)
+            .iter()
+            .zip(&num)
+            .map(|(a, b)| a + b / den)
+            .collect()
+    }
 }
 
 /// Port modes at `f`: linear between the solved points.
@@ -7197,7 +7309,9 @@ pub fn solve(
             }
             let mut good = 0;
             let mut last_f = 0.5 * (f0 + f1);
-            while good < 2 && solved.len() < setup.interp_max {
+            while (good < 2 || band_points(&solved, f0, f1) < INTERP_MIN)
+                && solved.len() < setup.interp_max
+            {
                 let inb: Vec<f64> = solved
                     .iter()
                     .map(|p| p.0)
@@ -7225,7 +7339,7 @@ pub fn solve(
                 };
                 let f = 0.5 * (ga + gb);
                 last_f = f;
-                let guess = interp_s(&solved, f);
+                let guess = Interp::new(&solved).at(f);
                 solve_f(f, &mut solved, &mut progress)?;
                 let got = &solved.iter().find(|p| (p.0 - f).abs() < 1e-12).unwrap().1;
                 let err = guess
@@ -7248,10 +7362,11 @@ pub fn solve(
     // a dozen times.
     if setup.interp_tol > 0.0 {
         for _ in 0..12 {
+            let curve = Interp::new(&solved);
             let bad = sweep
                 .iter()
                 .filter(|&&f| !solved.iter().any(|p| (p.0 - f).abs() < 1e-9))
-                .map(|&f| (f, max_column_power(&interp_s(&solved, f))))
+                .map(|&f| (f, max_column_power(&curve.at(f))))
                 .filter(|&(_, w)| w > PASSIVE_TOL)
                 .max_by(|a, b| a.1.total_cmp(&b.1));
             let Some((f, w)) = bad else { break };
@@ -7261,7 +7376,8 @@ pub fn solve(
             solve_f(f, &mut solved, &mut progress)?;
         }
     }
-    let out_s: Vec<Vec<c64>> = sweep.iter().map(|&f| interp_s(&solved, f)).collect();
+    let curve = Interp::new(&solved);
+    let out_s: Vec<Vec<c64>> = sweep.iter().map(|&f| curve.at(f)).collect();
     let info: Vec<Vec<PortInfo>> = sweep.iter().map(|&f| interp_info(&solved, f)).collect();
     let solved_f: Vec<f64> = solved.iter().map(|p| p.0).collect();
     let names: Vec<String> = model
@@ -8084,21 +8200,59 @@ mod tests {
         }
     }
 
+    /// A patch-like null (one resonance, Q 15, a line in front of it) comes
+    /// back from ten even points between them; the solved points stay.
     #[test]
-    fn sweep_interpolation_is_exact_for_cubics() {
-        let f = |x: f64| c64::new(1.0 + x - 0.3 * x * x + 0.02 * x * x * x, 0.5 * x);
+    fn sweep_interpolation_finds_a_resonance() {
         let info = PortInfo {
             z0: 50.0,
             eeff: 1.0,
             beta: 1.0,
         };
-        let solved: Vec<(f64, Vec<c64>, Vec<PortInfo>)> = [0.5, 1.0, 2.5, 4.0, 7.0, 9.0]
-            .iter()
-            .map(|&x| (x, vec![f(x)], vec![info]))
+        let s = |f: f64| {
+            let x = c64::new(0.0, 30.0 * (f / 2.47 - 2.47 / f));
+            // Coupled to a reflection of 0.04 at resonance.
+            let g = (c64::new(0.08, 0.0) - x) / (c64::new(2.0, 0.0) + x);
+            g * c64::from_polar(1.0, -1.5 * f)
+        };
+        let solved: Vec<(f64, Vec<c64>, Vec<PortInfo>)> = (0..10)
+            .map(|k| 2.0 + k as f64 / 9.0)
+            .map(|x| (x, vec![s(x), s(x) * 0.5 + 0.1], vec![info]))
             .collect();
+        let c = Interp::new(&solved);
+        for (x, y, _) in &solved {
+            assert!((c.at(*x)[0] - y[0]).norm() < 1e-12);
+        }
+        for k in 0..=500 {
+            let f = 2.0 + k as f64 / 500.0;
+            let g = c.at(f);
+            assert!((g[0] - s(f)).norm() < 1e-4, "{f}: {} vs {}", g[0], s(f));
+            assert!((g[1] - (s(f) * 0.5 + 0.1)).norm() < 1e-4);
+        }
+    }
+
+    /// A smooth curve, few uneven points, one point and a constant.
+    #[test]
+    fn sweep_interpolation_of_smooth_curves() {
+        let f = |x: f64| c64::new(1.0 + x - 0.3 * x * x, 0.5 * x);
+        let info = PortInfo {
+            z0: 50.0,
+            eeff: 1.0,
+            beta: 1.0,
+        };
+        let put = |xs: &[f64], y: &dyn Fn(f64) -> c64| {
+            let v: Vec<_> = xs.iter().map(|&x| (x, vec![y(x)], vec![info])).collect();
+            Interp::new(&v)
+        };
+        let c = put(&[0.5, 1.0, 2.5, 4.0, 7.0, 9.0], &f);
         for t in [0.7, 3.3, 5.0, 8.9] {
-            let g = interp_s(&solved, t)[0];
-            assert!((g - f(t)).norm() < 1e-9, "{t}: {g} vs {}", f(t));
+            let g = c.at(t)[0];
+            assert!((g - f(t)).norm() < 1e-6, "{t}: {g} vs {}", f(t));
+        }
+        let one = c64::new(0.3, -0.1);
+        for xs in [&[1.0][..], &[1.0, 2.0], &[1.0, 2.0, 3.0, 4.0, 5.0]] {
+            let g = put(xs, &|_| one).at(1.7)[0];
+            assert!((g - one).norm() < 1e-9, "{g}");
         }
     }
 

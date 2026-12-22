@@ -1984,10 +1984,11 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
         "crossover" => {
             // An X2AS-class SMT crossover on its test board; dimensions in
             // mm by name (trace_core::crossover::Crossover::KEYS).
-            const GENERIC: [&str; 27] = [
+            const GENERIC: [&str; 28] = [
                 "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
-                "refine", "openems", "farfield", "ff_step", "ff_ref", "ff_kind", "ff_f", "ff_html",
-                "ff_svg", "pml", "shrink", "wideband", "array", "dx", "dy", "steer", "taper",
+                "interp", "refine", "openems", "farfield", "ff_step", "ff_ref", "ff_kind", "ff_f",
+                "ff_html", "ff_svg", "pml", "shrink", "wideband", "array", "dx", "dy", "steer",
+                "taper",
             ];
             let mut c = trace_core::crossover::Crossover::default();
             for (k, v) in &kv {
@@ -2008,10 +2009,11 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
             // A top-mount edge SMA launch onto CPWG (SV 2921-61493 by
             // default); keys trace_core::launch::SmaTop::KEYS (w g h in
             // mil, the rest mm).
-            const GENERIC: [&str; 27] = [
+            const GENERIC: [&str; 28] = [
                 "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
-                "refine", "openems", "farfield", "ff_step", "ff_ref", "ff_kind", "ff_f", "ff_html",
-                "ff_svg", "pml", "shrink", "wideband", "array", "dx", "dy", "steer", "taper",
+                "interp", "refine", "openems", "farfield", "ff_step", "ff_ref", "ff_kind", "ff_f",
+                "ff_html", "ff_svg", "pml", "shrink", "wideband", "array", "dx", "dy", "steer",
+                "taper",
             ];
             let mut c = trace_core::launch::SmaTop::default();
             for (k, v) in &kv {
@@ -2032,11 +2034,11 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
             // A probe-fed (SMA) patch with a parasitic over it; dimensions
             // in mm by name (trace_core::antenna::StackedPatch::KEYS),
             // starting from the formulas for band=LO:HI GHz.
-            const GENERIC: [&str; 28] = [
+            const GENERIC: [&str; 29] = [
                 "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
-                "refine", "openems", "farfield", "ff_step", "ff_ref", "ff_kind", "ff_f", "ff_html",
-                "ff_svg", "band", "pml", "shrink", "wideband", "array", "dx", "dy", "steer",
-                "taper",
+                "interp", "refine", "openems", "farfield", "ff_step", "ff_ref", "ff_kind", "ff_f",
+                "ff_html", "ff_svg", "band", "pml", "shrink", "wideband", "array", "dx", "dy",
+                "steer", "taper",
             ];
             let mut a = match kv.get("band") {
                 Some(b) => {
@@ -2086,11 +2088,11 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
                     trace_core::antenna::Antenna::KINDS.join(", ")
                 )
             })?;
-            const GENERIC: [&str; 32] = [
+            const GENERIC: [&str; 33] = [
                 "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
-                "refine", "openems", "farfield", "ff_step", "ff_ref", "ff_kind", "ff_f", "ff_html",
-                "ff_svg", "pml", "shrink", "wideband", "tune", "array", "dx", "dy", "steer",
-                "taper", "vary", "band", "goal", "coupled",
+                "interp", "refine", "openems", "farfield", "ff_step", "ff_ref", "ff_kind", "ff_f",
+                "ff_html", "ff_svg", "pml", "shrink", "wideband", "tune", "array", "dx", "dy",
+                "steer", "taper", "vary", "band", "goal", "coupled",
             ];
             for (k, v) in &kv {
                 if GENERIC.contains(k) {
@@ -2212,6 +2214,9 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
         // tetrahedra refined each pass.
         per_lambda: num("lambda", fem3d::Setup::default().per_lambda)?,
         refine: num("refine", fem3d::Setup::default().refine)?,
+        // interp=0: solve every sweep point; else the sweep stops solving
+        // once its interpolant is within this of new points.
+        interp_tol: num("interp", fem3d::Setup::default().interp_tol)?,
         // order=1: first-order elements, a finer mesh for the same
         // unknowns (thin gaps, many vias).
         order: match num("order", 2.0)? as usize {

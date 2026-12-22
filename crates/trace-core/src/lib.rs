@@ -79,6 +79,7 @@ pub mod sch_attach;
 pub mod sch_build;
 pub mod sch_edit;
 pub mod sch_graphic;
+pub mod sch_line;
 pub mod sch_redraw;
 pub mod sch_script;
 pub mod sch_select;

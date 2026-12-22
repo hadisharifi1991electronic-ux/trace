@@ -590,6 +590,13 @@ same `entry_art`, or the writer would not find them again. Form and tool:
 schview/sheet_form.rs. Drags of a selection work from the sheet as the drag
 found it (`Schematics::move_from`), not step by step.
 
+Thick lines and harnesses (2026-12-22): `sch_line.rs` reshapes buses and
+signal harnesses (`drag_thick_segment` / `_corner`) and puts a changed
+connector back (`set_harness`, told which entry each one was so wires
+follow). Forms that hold a copy to edit (sheet symbol, harness) apply it
+only when nothing has the keyboard and no button is down. `tag_form` works
+on every selected tag of one kind.
+
 Dip depth settled (2026-12-22): a converged openEMS (built from source,
 grids 1.5M then 3.0M cells, edge cells 0.27 then 0.18 mm; 0.5M is too coarse, -29 to -31 dB) puts
 patch245 at 2.464 then 2.480 GHz, -19.5 then -19.4 dB, coupling beta 0.82,

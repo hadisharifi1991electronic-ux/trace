@@ -89,11 +89,6 @@ impl Schematics {
         let field = match &change {
             Change::Shape(f, _) | Change::Text(f, _) => *f,
         };
-        let now = ui.input(|i| i.time);
-        let goes_on = self
-            .graphic
-            .last
-            .is_some_and(|(f, n, t)| f == field && n == self.undo.len() && now - t < 1.0);
         let sel = self.sel.clone();
         let apply = |s: &mut Sheet| match &change {
             Change::Shape(_, f) => sel
@@ -105,6 +100,18 @@ impl Schematics {
                 .iter()
                 .for_each(|&i| s.drawing.texts.get_mut(i).into_iter().for_each(f)),
         };
+        let now = ui.input(|i| i.time);
+        self.edit_run(field, now, apply);
+    }
+
+    /// An edit of `field` that goes with the last undo step when that was
+    /// the same field less than a second ago.
+    pub(super) fn edit_run(&mut self, field: u8, now: f64, apply: impl FnOnce(&mut Sheet)) {
+        let goes_on = self
+            .graphic
+            .last
+            .is_some_and(|(f, n, t)| f == field && n == self.undo.len() && now - t < 1.0);
+        let cur = self.current;
         if goes_on && self.redo.is_empty() {
             if let Some(s) = self.slots.get_mut(cur).and_then(|s| s.sheet.as_mut()) {
                 apply(s);

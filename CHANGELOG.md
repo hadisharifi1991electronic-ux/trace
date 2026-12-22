@@ -5,6 +5,11 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Schematic: buses and signal harnesses reshape like wires. Drag an end or corner to stretch them (squares show where), or a segment to shift it: its bus entries, their wires and its labels follow, and an end on a port, sheet entry or connector keeps hold.
+- Schematic: a harness connector's form changes its type, size, side and each entry's name and place, and the wires follow. Before, any change rebuilt it, losing the places and the wires. It is in the Properties panel too.
+- Schematic: several net labels, ports or power ports are changed together: one name for all, or D[0..7] on eight for D0 to D7 from the top down; the same symbol, arrow or length.
+- Schematic: text size and colour of net labels, ports and power ports.
+
 - Schematic: sheet symbols are whole objects. A click picks one, and it moves, turns, mirrors, aligns, copies and deletes with its texts and entries, its wires following. Before, dragging one moved only its box: the real symbol, its entries and wiring stayed behind. Its form sets name, sheet, size and entries (name, side, place), marks entries whose sheet has no such port, and adds the missing ones from the sheet's ports.
 - Schematic: Sheet Symbol tool (Port button's menu, or the Navigator): two corners place one for the first sheet nothing places yet, with an entry per port. "Make it" adds a sheet that does not exist yet, with a port per entry.
 - Schematic: dragging parts, ports or symbols leaves one corner in a wire that follows, not one for every step of the drag.

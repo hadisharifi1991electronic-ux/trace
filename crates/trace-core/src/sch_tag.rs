@@ -1,6 +1,6 @@
 //! Changing how a placed port or power port is drawn.
 
-use crate::schematic::{Drawing, Pt};
+use crate::schematic::{Drawing, Pt, Rgb, TagKind};
 
 impl Drawing {
     /// Whether something but tag `t` connects at `p`: a pin, a wire, a
@@ -69,5 +69,24 @@ impl Drawing {
         near.extend(new.at.iter().copied());
         self.fix_junctions(&near);
         self.connect();
+    }
+
+    /// Sets the text size and colour of tag `t`'s name. A power port's
+    /// symbol takes the colour too: Altium gives it one for both.
+    pub fn style_tag(&mut self, t: usize, size: Option<f64>, color: Option<Rgb>) {
+        let Some(tag) = self.tags.get(t) else {
+            return;
+        };
+        let power = tag.kind == TagKind::Power;
+        if let Some(x) = tag.graphic.and_then(|g| self.texts.get_mut(g as usize)) {
+            x.size = size.unwrap_or(x.size);
+            x.color = color.unwrap_or(x.color);
+        }
+        if let Some(c) = color.filter(|_| power) {
+            for s in self.shapes.iter_mut().filter(|s| s.tag == Some(t as u32)) {
+                s.stroke = s.stroke.and(Some(c));
+                s.fill = s.fill.and(Some(c));
+            }
+        }
     }
 }

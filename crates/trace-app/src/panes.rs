@@ -840,8 +840,12 @@ impl App {
             self.schem.graphic_form(ui, "pane");
             return;
         }
-        if self.mode_sch && !self.studio.home && self.schem.tag_selected().is_some() {
+        if self.mode_sch && !self.studio.home && !self.schem.tags_selected().is_empty() {
             self.schem.tag_form(ui, "pane");
+            return;
+        }
+        if self.mode_sch && !self.studio.home && self.schem.harness_selected().is_some() {
+            self.schem.harness_form(ui, "pane");
             return;
         }
         if self.mode_sch && !self.studio.home && self.schem.symbol_selected().is_some() {

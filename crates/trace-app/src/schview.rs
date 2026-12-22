@@ -13,12 +13,14 @@ use trace_core::eco::{Change, PartInfo, Plan, Sources};
 use trace_core::footprint::{designator_prefix, next_designator, Footprint};
 use trace_core::hier::{self, Scope};
 use trace_core::sch_edit::{snap, Xf, HARNESS_LINE, WIRE_COLOR};
+use trace_core::sch_line::ThickLine;
 use trace_core::sch_select::SchSel;
 use trace_core::schematic::{Pt, TagKind};
 use trace_core::{Drawing, SavedSheet, SchFile, SchGeom, Sheet};
 
 mod erc;
 mod graphic;
+mod harness_form;
 mod params;
 mod sheet_form;
 mod spicewin;
@@ -275,6 +277,18 @@ pub enum SchTool {
     Directive,
 }
 
+/// A wire, bus or signal harness being reshaped by a corner or segment.
+#[derive(Clone, Copy, Debug)]
+struct LineDrag {
+    /// None for a wire.
+    thick: Option<ThickLine>,
+    line: usize,
+    /// Which corner, or segment.
+    k: usize,
+    corner: bool,
+    from: Pt,
+}
+
 /// An edit worked out while drawing, made once the drawing is done with.
 enum Act {
     /// Places a sheet symbol between two corners.
@@ -303,7 +317,7 @@ enum Act {
     Reshape(usize, SchGeom),
     /// Drags a wire's segment (or corner, when true) by the whole drag so
     /// far, from the sheet as it was when the drag began.
-    DragWire(usize, usize, bool, [f64; 2]),
+    DragWire(LineDrag, [f64; 2]),
     Label([f64; 2], String),
     Directive([f64; 2], String, Vec<(String, String)>),
     Text([f64; 2], String),
@@ -468,6 +482,9 @@ pub struct Schematics {
     /// Datasheet searches for selected parts.
     datasheet: crate::datasheet::Lookup,
     edit_tag: String,
+    /// The tags the form is for, and the name they had.
+    tags_for: (usize, Vec<usize>),
+    tags_were: String,
     /// The window of the selected label's or port's properties is open.
     tag_open: bool,
     /// Changes waiting to go to the board.
@@ -491,13 +508,14 @@ pub struct Schematics {
     drag_keeps: bool,
     /// A wire segment (or corner) being dragged: wire, segment or point,
     /// corner, where the drag began.
-    wire_drag: Option<(usize, usize, bool, [f64; 2])>,
+    wire_drag: Option<LineDrag>,
     /// A handle of a drawn line or box being dragged: the shape, the
     /// handle, and the shape as the drag found it.
     handle_drag: Option<(usize, usize, SchGeom)>,
     /// The properties form of drawn lines, boxes and texts.
     graphic: graphic::Form,
     symbol: sheet_form::SymbolForm,
+    harness: harness_form::HarnessForm,
     /// The sheet as a drag of the selection found it, and how far it has
     /// gone since.
     move_from: Option<(Box<Sheet>, Pt)>,
@@ -2141,6 +2159,10 @@ impl Schematics {
         }
         self.graphic_form(ui, "navigator");
         self.symbol_form(ui, "navigator");
+        self.harness_form(ui, "navigator");
+        if self.tags_selected().len() > 1 {
+            self.tag_form(ui, "navigator");
+        }
         // One bus: break it out into named members.
         if self.sel.len() == 1 && self.sel.buses.len() == 1 {
             let b = self.sel.buses[0];
@@ -2188,71 +2210,6 @@ impl Schematics {
                         }
                     }
                     None => self.note = Some("Write the members as a range, like D[0..7].".into()),
-                }
-            }
-        }
-        // One harness connector: its type and entries.
-        if self.sel.len() == 1 && self.sel.harnesses.len() == 1 {
-            let h = self.sel.harnesses[0];
-            let cur = self.current;
-            let now = self
-                .slots
-                .get(cur)
-                .and_then(|s| s.sheet.as_ref())
-                .and_then(|s| s.drawing.harnesses.get(h).cloned());
-            if let Some(c) = now {
-                ui.label(RichText::new("Harness connector").strong());
-                if self.edit_for != Some((cur, usize::MAX - h)) {
-                    self.edit_for = Some((cur, usize::MAX - h));
-                    self.harness_kind = c.kind.clone();
-                    self.harness_entries = c
-                        .entries
-                        .iter()
-                        .map(|e| e.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                }
-                let mut apply = false;
-                ui.horizontal(|ui| {
-                    ui.label("Type");
-                    let r = ui.add(
-                        egui::TextEdit::singleline(&mut self.harness_kind).desired_width(90.0),
-                    );
-                    apply |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                });
-                ui.horizontal(|ui| {
-                    ui.label("Entries");
-                    let r = ui.add(
-                        egui::TextEdit::singleline(&mut self.harness_entries).desired_width(200.0),
-                    );
-                    apply |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    apply |= ui.button("Apply").clicked();
-                });
-                if apply {
-                    let names: Vec<String> = self
-                        .harness_entries
-                        .split([',', ';'])
-                        .map(|x| x.trim().to_string())
-                        .filter(|x| !x.is_empty())
-                        .collect();
-                    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-                    let top_left = [c.min[0], c.max[1]];
-                    let mut n = trace_core::Harness::new(
-                        top_left,
-                        self.harness_kind.trim(),
-                        &refs,
-                        !c.entries_right(),
-                    );
-                    // Keep its size when the entries still fit.
-                    if n.max[1] - n.min[1] <= c.max[1] - c.min[1] {
-                        n.min[1] = c.min[1];
-                        n.primary = c.primary;
-                    }
-                    n.max[0] = n.max[0].max(c.max[0]);
-                    self.edit(|s| {
-                        s.drawing.harnesses[h] = n;
-                        s.drawing.connect();
-                    });
                 }
             }
         }
@@ -2724,7 +2681,7 @@ impl Schematics {
                             .small(),
                     );
                 }
-                if self.tag_selected().is_some() {
+                if self.tags_selected().len() == 1 {
                     self.tag_form(ui, "navigator");
                 }
             }
@@ -3086,9 +3043,15 @@ impl Schematics {
                 self.drag_keeps = self.move_breaks == ctrl;
                 // A wire on its own drags by the segment (or corner) taken
                 // hold of, the rest of the wiring staying connected.
-                let lone_wire = hit.wires.len() == 1
-                    && hit.len() == 1
-                    && (self.sel.is_empty() || self.sel == hit);
+                // So do a bus and a signal harness.
+                let lone_line = [
+                    (None, hit.wires.first()),
+                    (Some(ThickLine::Bus), hit.buses.first()),
+                    (Some(ThickLine::Signal), hit.signal_harnesses.first()),
+                ]
+                .into_iter()
+                .find_map(|(of, i)| Some((of, *i?)))
+                .filter(|_| hit.len() == 1 && (self.sel.len() < 2 || self.sel == hit));
                 // The one selected shape reshapes by its handles.
                 let handle = match (self.sel.shapes.as_slice(), self.sel.len()) {
                     (&[i], 1) => sheet.drawing.shapes.get(i).and_then(|s| {
@@ -3107,9 +3070,11 @@ impl Schematics {
                     self.sel_net = None;
                 } else if hit.is_empty() {
                     self.boxing = Some(p);
-                } else if lone_wire {
-                    let w = hit.wires[0];
-                    let pts = &sheet.drawing.wires[w];
+                } else if let Some((thick, line)) = lone_line {
+                    let pts = match thick {
+                        None => &sheet.drawing.wires[line],
+                        Some(of) => &sheet.drawing.thick_lines(of)[line],
+                    };
                     let corner = pts
                         .iter()
                         .position(|q| (q[0] - p[0]).hypot(q[1] - p[1]) < tol * 1.5);
@@ -3124,9 +3089,12 @@ impl Schematics {
                     set_sel!(self, hit);
                     self.undo.push(vec![(cur, sheet.clone())]);
                     self.redo.clear();
-                    self.wire_drag = Some(match corner {
-                        Some(k) => (w, k, true, snap(p, GRID)),
-                        None => (w, seg, false, snap(p, GRID)),
+                    self.wire_drag = Some(LineDrag {
+                        thick,
+                        line,
+                        k: corner.unwrap_or(seg),
+                        corner: corner.is_some(),
+                        from: snap(p, GRID),
                     });
                     self.drag = Some(snap(p, GRID));
                     self.sel_net = None;
@@ -3588,6 +3556,11 @@ impl Schematics {
             let (a, b) = (l.min, l.max);
             sel_line(&[a, [b[0], a[1]], b, [a[0], b[1]], a]);
         }
+        let square = |h: Pt| {
+            let at = view.to_screen(h[0] as f32, h[1] as f32);
+            let r = Rect::from_center_size(at, egui::vec2(8.0, 8.0));
+            painter.rect(r, 0.0, Color32::WHITE, Stroke::new(1.5_f32, HIGHLIGHT));
+        };
         for g in self.sel.shapes.iter().filter_map(|&i| d.shapes.get(i)) {
             let mut pts = trace_core::sch_select::geom_points(&g.geom);
             if let (SchGeom::Poly(_), Some(&p)) = (&g.geom, pts.first()) {
@@ -3595,11 +3568,9 @@ impl Schematics {
             }
             sel_line(&pts);
             if self.sel.len() == 1 {
-                for h in trace_core::sch_graphic::handles(&g.geom) {
-                    let at = view.to_screen(h[0] as f32, h[1] as f32);
-                    let r = Rect::from_center_size(at, egui::vec2(8.0, 8.0));
-                    painter.rect(r, 0.0, Color32::WHITE, Stroke::new(1.5_f32, HIGHLIGHT));
-                }
+                trace_core::sch_graphic::handles(&g.geom)
+                    .into_iter()
+                    .for_each(square);
             }
         }
         for t in self.sel.texts.iter().filter_map(|&i| d.texts.get(i)) {
@@ -3633,6 +3604,14 @@ impl Schematics {
                 view.to_screen(h.max[0] as f32 + 30.0, h.max[1] as f32 + 30.0),
             );
             painter.rect_filled(r, 2.0, HIGHLIGHT.gamma_multiply(0.25));
+        }
+        if self.sel.len() == 1 {
+            let bus = self.sel.buses.first().and_then(|&b| d.buses.get(b));
+            let signal = self.sel.signal_harnesses.first();
+            let signal = signal.and_then(|&b| d.signal_harnesses.get(b));
+            for &p in bus.or(signal).into_iter().flatten() {
+                square(p);
+            }
         }
         // The selection box being drawn.
         if let (Some(a), Some(b)) = (
@@ -4068,15 +4047,10 @@ impl Schematics {
                                 .map(|geom| Act::Reshape(*i, geom));
                             self.drag = Some(g);
                         }
-                    } else if let Some((w, k, corner, from)) = self.wire_drag {
+                    } else if let Some(l) = self.wire_drag {
                         let g = snap(p, GRID);
                         if Some(g) != self.drag {
-                            act = Some(Act::DragWire(
-                                w,
-                                k,
-                                corner,
-                                [g[0] - from[0], g[1] - from[1]],
-                            ));
+                            act = Some(Act::DragWire(l, [g[0] - l.from[0], g[1] - l.from[1]]));
                             self.drag = Some(g);
                         }
                     } else if let Some(last) = self.drag {
@@ -4552,7 +4526,7 @@ impl Schematics {
                     self.move_from = Some((start, by));
                 }
             }
-            Some(Act::DragWire(w, k, corner, dv)) => {
+            Some(Act::DragWire(l, dv)) => {
                 // Worked again from the sheet as the drag found it, so a
                 // leg added on the way is not added twice.
                 let start = self
@@ -4561,10 +4535,12 @@ impl Schematics {
                     .and_then(|g| g.iter().find(|(i, _)| *i == cur))
                     .map(|(_, s)| s.clone());
                 if let (Some(mut s), Some(slot)) = (start, self.slots.get_mut(cur)) {
-                    if corner {
-                        s.drawing.drag_vertex(w, k, dv);
-                    } else {
-                        s.drawing.drag_segment(w, k, dv);
+                    let d = &mut s.drawing;
+                    match (l.thick, l.corner) {
+                        (None, true) => d.drag_vertex(l.line, l.k, dv),
+                        (None, false) => d.drag_segment(l.line, l.k, dv),
+                        (Some(of), true) => d.drag_thick_corner(of, l.line, l.k, dv),
+                        (Some(of), false) => d.drag_thick_segment(of, l.line, l.k, dv),
                     }
                     slot.sheet = Some(s);
                 }

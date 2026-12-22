@@ -2720,6 +2720,28 @@ mod tests {
     }
 
     #[test]
+    fn names_keep_their_size_and_colour() {
+        let mut sheet = Sheet::default();
+        sheet.drawing.size = [11000.0, 8500.0];
+        let d = &mut sheet.drawing;
+        d.add_wire(vec![[2000.0, 1000.0], [3000.0, 1000.0]]);
+        d.add_label([2500.0, 1000.0], "CLK");
+        d.add_drawn_tag(&port_drawing([1500.0, 1000.0], "CLK", 500.0));
+        d.add_drawn_tag(&power_port_drawing([3000.0, 2000.0], "VCC", 2, 1));
+        for t in 0..3 {
+            d.style_tag(t, Some(140.0), Some([10, 120, 30]));
+        }
+        let back = round_trip(&sheet, "styled").drawing;
+        assert_eq!(back.tags.len(), 3);
+        assert_eq!(back.texts.len(), 3);
+        assert_eq!(back.shapes.len(), sheet.drawing.shapes.len());
+        for t in &back.tags {
+            let x = &back.texts[t.graphic.unwrap() as usize];
+            assert_eq!((x.size, x.color), (140.0, [10, 120, 30]), "{}", t.text);
+        }
+    }
+
+    #[test]
     fn directives_keep_their_class_and_rules() {
         let mut sheet = Sheet::default();
         sheet.drawing.size = [11000.0, 8500.0];

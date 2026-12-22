@@ -53,6 +53,21 @@ first, desktop first. Planning notes from earlier work are in PR #1
 - Screenshots on Linux: Xvfb plus `TRACE_OPEN` (`at:x,y,scale`,
   `schat:...`, `tune:...`), `LIBGL_ALWAYS_SOFTWARE=1`.
 
+## Code graph (graphify)
+
+Hadi (2026-12-22): use the graphify skill from now on. For questions about
+the code, look in its graph first. In a new container:
+`uv tool install graphifyy==0.9.132 && graphify install --platform claude`,
+then in the repo `graphify update .` (20 s, code only, no key, nothing
+leaves the machine) and `graphify hook install` (rebuilds after each
+commit; it also writes a `.gitattributes` that is not needed: delete it).
+`graphify-out/` is git-ignored; `.graphifyignore` leaves out three.js.
+- `graphify def NAME`, `outline FILE`, `callers FILE:NAME`,
+  `query "…" --budget 1500`; then read only those lines.
+- It misses most Rust method calls across files: with `callers`, always
+  read the "graph-miss" lines rg adds below it, and do not trust `tests`
+  or an empty answer without a grep.
+
 ## State (2026-12-01)
 
 - `master` is **0.124.3** (released 2026-12-18 at Hadi's word: free schematic lines, boxes and texts selectable); before it **0.124.2** (released 2026-12-18 at Hadi's word: Run Script with copper commands, sheet building (part/wire/label/net), [update] Update PCB; Altium-style track drag; sheets and board open together); before it **0.124.1** (released 2026-12-18 at Hadi's word: parts grabbed anywhere in their outline, Altium move commands (move by X/Y, flip, rotate by, swap, align to grid, arrows while dragging), wideband dielectrics in the 3D FEM and HFSS/openEMS exports, start mesh keeps to maxdof, thin metal falls back to order 1, coupled array from TRACE_OPEN); before it **0.124.0** (released 2026-12-17 at Hadi's word: Allegro strokes, colour dialog, tuning bumps round corners (pairs too), via and broadside crosstalk, PDN with every plane pair, receiver DFE and IBIS-AMI files, coupled antenna arrays, GMRES 1e-7); before it **0.123.0** (released 2026-12-16 at Hadi's word: coax ports lossless on faceted metal, offline 3D/far-field pages, schedit `symbol`, `trace fem sma_top`, SDR step 8 tools); before it **0.122.0** (released 2026-12-11: SPICE power design with LTspice, loop gain, corners, tolerances, part temperatures, .asc export; PIFA height; FEM dip between samples); before it **0.121.0** (released and installed by Hadi 2026-12-10: Altium PCB items 1-8, multi-board, Output Job, STEP models, antenna tune fixes); 0.120.10 before it. Earlier: **0.117.0** (installed by Hadi 2026-12-04; Altium PCB tools, Allegro-style PCB view, photo-real 3D, edge plating band); before it **0.116.1** (one exe; 0.116.0: edge plating, coins, enclosure; class/room

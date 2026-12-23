@@ -327,7 +327,7 @@ fn pt(x: f64, y: f64) -> Point {
     Point { x: mm(x), y: mm(y) }
 }
 
-fn smd(name: String, x: f64, y: f64, sx: f64, sy: f64) -> Pad {
+pub(crate) fn smd(name: String, x: f64, y: f64, sx: f64, sy: f64) -> Pad {
     Pad {
         layer: LayerRef::Copper(0),
         net: None,
@@ -574,10 +574,47 @@ pub fn make(pkg: &Package, den: Density) -> Result<Footprint, String> {
             color = [35, 35, 35];
         }
     }
-    let name = ipc_name(pkg, den);
-    let mut fp = Footprint {
-        name: name.clone(),
+    let made = Made {
+        name: ipc_name(pkg, den),
         description: description(pkg, den),
+        pads,
+        body: [bx, by],
+        h,
+        color,
+        bga,
+        dot: !matches!(pkg, Package::Chip { .. }),
+    };
+    Ok(finish(made, den))
+}
+
+/// Pads and a body (half sizes and height, mm) to make a footprint of.
+pub(crate) struct Made {
+    pub name: String,
+    pub description: String,
+    pub pads: Vec<Pad>,
+    pub body: [f64; 2],
+    pub h: f64,
+    pub color: [u8; 3],
+    pub bga: bool,
+    /// Mark pin 1 on the silkscreen.
+    pub dot: bool,
+}
+
+/// Adds the outlines, courtyard, silkscreen, designator and 3D body.
+pub(crate) fn finish(made: Made, den: Density) -> Footprint {
+    let Made {
+        name,
+        description,
+        pads,
+        body: [bx, by],
+        h,
+        color,
+        bga,
+        dot,
+    } = made;
+    let mut fp = Footprint {
+        name,
+        description,
         height: Some(mm(h)),
         copper: 2,
         ..Default::default()
@@ -618,7 +655,7 @@ pub fn make(pkg: &Package, den: Density) -> Result<Footprint, String> {
     ] {
         fp.tracks.extend(silk_edge(&pads, a, b));
     }
-    if !matches!(pkg, Package::Chip { .. }) {
+    if dot {
         // Beside pin 1 (or A1), outside the pads.
         let p1 = &pads[0];
         let (x, y) = (p1.at.x.mm(), p1.at.y.mm());
@@ -662,7 +699,7 @@ pub fn make(pkg: &Package, den: Density) -> Result<Footprint, String> {
         hi: mm(h),
         color,
     });
-    Ok(fp)
+    fp
 }
 
 fn description(pkg: &Package, den: Density) -> String {

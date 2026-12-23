@@ -5,6 +5,19 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **File > New: PCB, Schematic, Sheet**. A new board takes its size, corner
+  radius, copper layers and thickness, and comes with an FR4 stack-up and the
+  usual rules; it can take the open schematic with it at once.
+- **Standard parts, built in**: resistors, capacitors, inductors, diodes,
+  LED, transistors, op amp, regulators, crystal, headers, test point and ICs
+  by pin number, each with its footprint.
+- **The Place menu over a sheet** lists what goes on a sheet, and **Design >
+  Update PCB from schematic** is in the menu; the board shows afterwards.
+- The Place symbol window opened only while the Navigator panel was showing.
+- Fit also shows the parts that wait beside the board, and the rule check
+  reports such a part once ("U9 is not on the board yet"), not per pad.
+- What the sheet has to say also shows in the status bar.
+
 - **Airlines**: thin lines show what is still to be connected, over the whole
   board; the net being routed shows its line from the end of the route to
   where it must go. N, or View > Connection lines, shows every net, the

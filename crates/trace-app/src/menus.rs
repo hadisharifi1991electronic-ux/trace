@@ -53,6 +53,7 @@ impl App {
     }
 
     fn file_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, has: bool) {
+        ui.menu_button("New", |ui| self.new_menu(ui));
         if item(
             ui,
             true,
@@ -93,6 +94,16 @@ impl App {
             "In its Trace board file; asks where the first time",
         ) {
             self.save_board();
+        }
+        if item(
+            ui,
+            !self.schem.is_empty(),
+            "Save schematic",
+            "",
+            "All its sheets in one Trace schematic file",
+        ) {
+            self.go_schematic();
+            self.schem.command(crate::schview::SchCmd::Save);
         }
         if item(ui, has, "Save as Trace board…", "", "") {
             self.save_as();
@@ -518,7 +529,59 @@ impl App {
         }
     }
 
+    /// The Place menu over a sheet.
+    fn place_on_sheet_menu(&mut self, ui: &mut egui::Ui) {
+        use crate::schview::SchTool as T;
+        if item(
+            ui,
+            true,
+            "Part…",
+            "",
+            "From the standard parts or an open library",
+        ) {
+            self.schem.place_part();
+        }
+        for group in [
+            &[
+                ("Wire", "W", T::Wire),
+                ("Bus", "B", T::Bus),
+                ("Bus entry", "", T::BusEntry),
+            ][..],
+            &[
+                ("Power port", "G", T::Power),
+                ("Net label", "N", T::Label),
+                ("Port", "", T::Port),
+                ("Sheet symbol", "", T::SheetSymbol),
+            ],
+            &[
+                ("Harness connector", "", T::Harness),
+                ("Signal harness", "", T::SignalHarness),
+            ],
+            &[
+                ("Net class and rules (directive)", "", T::Directive),
+                ("No ERC", "", T::NoErc),
+            ],
+            &[
+                ("Text", "", T::Text),
+                ("Line", "", T::Line),
+                ("Rectangle", "", T::Rect),
+                ("Ellipse", "", T::Ellipse),
+            ],
+        ] {
+            ui.separator();
+            for &(name, key, tool) in group {
+                if item(ui, true, name, key, "") {
+                    self.schem.use_tool(tool);
+                }
+            }
+        }
+    }
+
     fn place_menu(&mut self, ui: &mut egui::Ui, has: bool) {
+        if self.mode_sch && !self.mode_fp && !self.studio.home && !self.schem.is_empty() {
+            self.place_on_sheet_menu(ui);
+            return;
+        }
         if item(ui, has, "Track (interactive routing)", "P, T", "") {
             self.run_command("Track (interactive routing)");
         }
@@ -660,6 +723,18 @@ impl App {
     }
 
     fn design_menu(&mut self, ui: &mut egui::Ui, has: bool) {
+        let sheets = !self.schem.is_empty() && self.schem.loading().is_none();
+        let what = "Carry the sheets' parts, nets and rules to the board; lists the changes first";
+        if item(ui, sheets, "Update PCB from schematic…", "", what) {
+            match &self.scene {
+                Some(s) => {
+                    self.schem.update_board(s, &self.fped.lib.footprints);
+                    self.go_schematic();
+                }
+                None => self.new_board_window(),
+            }
+        }
+        ui.separator();
         if item(
             ui,
             has,

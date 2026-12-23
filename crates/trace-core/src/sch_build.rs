@@ -38,19 +38,19 @@ fn turn(p: Pt, q: u8) -> Pt {
 }
 
 /// Builds a one-part symbol drawn in its own frame and turned `q`.
-struct Build {
-    d: Drawing,
+pub(crate) struct Build {
+    pub d: Drawing,
     q: u8,
 }
 
 impl Build {
-    fn new(q: u8) -> Build {
+    pub fn new(q: u8) -> Build {
         Build {
             d: Drawing::default(),
             q,
         }
     }
-    fn shape(&mut self, geom: SchGeom, fill: bool) {
+    pub fn shape(&mut self, geom: SchGeom, fill: bool) {
         let q = self.q;
         let geom = match geom {
             SchGeom::Line(v) => SchGeom::Line(v.into_iter().map(|p| turn(p, q)).collect()),
@@ -81,11 +81,11 @@ impl Build {
             tag: None,
         });
     }
-    fn line(&mut self, pts: &[Pt]) {
+    pub fn line(&mut self, pts: &[Pt]) {
         self.shape(SchGeom::Line(pts.to_vec()), false);
     }
     /// A text at `at` (in the turned frame, not turned itself).
-    fn text(&mut self, at: Pt, text: &str, size: f64, color: [u8; 3], just: u8) {
+    pub fn text(&mut self, at: Pt, text: &str, size: f64, color: [u8; 3], just: u8) {
         self.d.texts.push(SchText {
             at,
             text: text.to_string(),
@@ -100,7 +100,7 @@ impl Build {
         });
     }
     /// A pin from `base` on the body out to `at`, drawn as a line.
-    fn pin(&mut self, number: &str, name: &str, kind: PinKind, base: Pt, at: Pt) {
+    pub fn pin(&mut self, number: &str, name: &str, kind: PinKind, base: Pt, at: Pt) {
         self.line(&[base, at]);
         let (base, at) = (turn(base, self.q), turn(at, self.q));
         self.d.pins.push(SchPin {
@@ -112,13 +112,20 @@ impl Build {
             kind,
         });
     }
-    fn finish(mut self, prefix: &str, lib: &str, value: &str) -> LibSymbol {
+    pub fn finish(mut self, prefix: &str, lib: &str, value: &str) -> LibSymbol {
         let mut lo = [f64::MAX; 2];
         let mut hi = [f64::MIN; 2];
         for p in &self.d.pins {
             for q in [p.at, p.base] {
                 lo = [lo[0].min(q[0]), lo[1].min(q[1])];
                 hi = [hi[0].max(q[0]), hi[1].max(q[1])];
+            }
+        }
+        // A box reaches past its pins.
+        for s in &self.d.shapes {
+            if let SchGeom::Rect { min, max, .. } = &s.geom {
+                lo = [lo[0].min(min[0]), lo[1].min(min[1])];
+                hi = [hi[0].max(max[0]), hi[1].max(max[1])];
             }
         }
         let des = format!("{prefix}?");
@@ -165,7 +172,7 @@ impl Build {
 }
 
 /// A resistor, capacitor, inductor or diode, 400 mil pin to pin.
-fn two_pin(kind: char, q: u8, value: &str) -> LibSymbol {
+pub(crate) fn two_pin(kind: char, q: u8, value: &str) -> LibSymbol {
     let mut b = Build::new(q);
     let (l, r) = ([-100.0, 0.0], [100.0, 0.0]);
     match kind {
@@ -232,7 +239,7 @@ fn two_pin(kind: char, q: u8, value: &str) -> LibSymbol {
 }
 
 /// An IC box from `N:NAME[:SIDE[:TYPE]],...`.
-fn ic_box(list: &str, q: u8, value: &str) -> Result<LibSymbol, String> {
+pub(crate) fn ic_box(list: &str, q: u8, value: &str) -> Result<LibSymbol, String> {
     let mut pins = Vec::new();
     for item in list.split(',').map(str::trim).filter(|s| !s.is_empty()) {
         let f: Vec<&str> = item.split(':').collect();

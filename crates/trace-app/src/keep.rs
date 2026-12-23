@@ -48,6 +48,8 @@ pub enum Leave {
     Open(Vec<PathBuf>),
     /// Several Gerber and drill files, as one board.
     Files(Vec<PathBuf>),
+    /// A new document in its place.
+    New(crate::newdoc::New),
 }
 
 /// Where a kept copy came from.
@@ -428,6 +430,11 @@ impl App {
                 self.open_files(paths);
                 self.let_open = false;
             }
+            Leave::New(what) => {
+                self.let_open = true;
+                self.new_doc(what);
+                self.let_open = false;
+            }
         }
     }
 
@@ -449,7 +456,13 @@ impl App {
     }
 
     fn leave_window(&mut self, ctx: &egui::Context, leave: Leave) {
-        let list = self.unsaved();
+        let mut list = self.unsaved();
+        // A new document only takes the place of its own kind.
+        match &leave {
+            Leave::New(crate::newdoc::New::Board(_)) => list.retain(|d| d.0 == Doc::Board),
+            Leave::New(_) => list.retain(|d| d.0 == Doc::Sheets),
+            _ => {}
+        }
         if list.is_empty() {
             self.leaving = None;
             self.go_on(leave, ctx);
@@ -465,7 +478,7 @@ impl App {
                 ui.label(if closing {
                     "These have edits that are not saved:"
                 } else {
-                    "Opening this file replaces what is open. Not saved yet:"
+                    "This replaces what is open. Not saved yet:"
                 });
                 for (d, name) in &list {
                     ui.label(RichText::new(format!("{}  {name}", d.what())).strong());
@@ -477,7 +490,7 @@ impl App {
                     let without = if closing {
                         "Close without saving"
                     } else {
-                        "Open without saving"
+                        "Go on without saving"
                     };
                     drop = ui.button(without).clicked();
                     cancel = ui.button("Cancel").clicked();

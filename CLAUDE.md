@@ -666,6 +666,13 @@ Airlines (2026-12-23): core `airlines.rs` (Prim over the pieces of
 the copper of pairs except within `NEAR_PAD` of the net's own pads.
 `route::offset` leaves out runs too short for their mitres.
 
+New documents (2026-12-23): core `newdoc` (`board`, `stackup`, `schematic`)
+and `stdparts` (symbols and footprints; a test holds pins = pads and pin ends
+on 100 mil); app `newdoc.rs` (windows, `Leave::New`). `Schematics::unnamed`
+makes the first save ask for a file. `plan` treats a board with no parts and
+nets as one that has seen no sheets. `symlib` keeps the built-in library under
+the path `stdparts::NAME`, which is never stored or closed.
+
 Thick lines and harnesses (2026-12-22): `sch_line.rs` reshapes buses and
 signal harnesses (`drag_thick_segment` / `_corner`) and puts a changed
 connector back (`set_harness`, told which entry each one was so wires

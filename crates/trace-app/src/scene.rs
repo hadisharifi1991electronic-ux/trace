@@ -1037,6 +1037,27 @@ impl Scene {
     }
 
     /// Bounding box of a net's copper.
+    /// What Fit shows: the board, and the parts that wait beside it (not
+    /// those far off).
+    pub fn fit_box(&self) -> [f32; 4] {
+        let [x0, y0, x1, y1] = self.bounds;
+        let room = ((x1 - x0).max(y1 - y0) / 2.0).max(1500.0);
+        let mut b = self.bounds;
+        for p in &self.board.geometry.pads {
+            let q = [p.at.x.mil() as f32, p.at.y.mil() as f32];
+            let near = q[0] > x0 - room && q[0] < x1 + room && q[1] > y0 - room && q[1] < y1 + room;
+            if p.component.is_some() && near {
+                b = [
+                    b[0].min(q[0] - 50.0),
+                    b[1].min(q[1] - 50.0),
+                    b[2].max(q[0] + 50.0),
+                    b[3].max(q[1] + 50.0),
+                ];
+            }
+        }
+        b
+    }
+
     pub fn net_bounds(&self, net: u32) -> Option<[f32; 4]> {
         let list = self.by_net.get(&net)?;
         let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];

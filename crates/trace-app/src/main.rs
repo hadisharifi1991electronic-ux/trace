@@ -36,6 +36,7 @@ mod mbwin;
 mod mechwin;
 mod menus;
 mod model3d;
+mod newdoc;
 mod overlay;
 mod pairwin;
 mod panelize;
@@ -285,6 +286,7 @@ pub struct App {
     drop: dropping::Dropping,
     lines: linetool::LineTool,
     array: selact::ArrayWin,
+    new_docs: newdoc::NewWin,
     air: airlines::Airlines,
     /// Asked for on the canvas, done once it is drawn.
     sel_todo: Option<selact::SelAct>,
@@ -444,6 +446,7 @@ impl App {
                 cc.storage.and_then(|s| s.get_string(airlines::STORE_KEY)),
             ),
             sel_todo: None,
+            new_docs: Default::default(),
             shown: shown::Shown::from_store(
                 cc.storage.and_then(|s| s.get_string(shown::STORE_KEY)),
             ),
@@ -4179,6 +4182,7 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
         self.array_window(ctx);
+        self.new_window(ctx);
         let typing = ctx.wants_keyboard_input();
         let board2d = !self.mode3d && !self.mode_sch && !self.mode_fp && !self.studio.home;
         // Altium's keys: P and U open the Place and Route key menus,
@@ -4904,7 +4908,13 @@ impl eframe::App for App {
                 return;
             }
             if self.mode_sch && !self.schem.is_empty() {
-                match self.schem.show(ui, self.selected, self.scene.as_ref()) {
+                let note = self.schem.note.clone();
+                let pick = self.schem.show(ui, self.selected, self.scene.as_ref());
+                // What the sheet has to say also shows in the status bar.
+                if let Some(n) = (self.schem.note.clone()).filter(|n| note.as_ref() != Some(n)) {
+                    self.message = Some((n, false));
+                }
+                match pick {
                     Some(schview::Pick::BoardNet(n)) => {
                         self.selected = Some(n);
                         self.marker = None;
@@ -4919,6 +4929,9 @@ impl eframe::App for App {
                             s.from_sheets = true;
                         }
                         self.drc.invalidate();
+                        self.go_board();
+                        self.mode3d = false;
+                        self.needs_fit = true;
                     }
                     Some(schview::Pick::Message(text, error)) => {
                         self.message = Some((text, error));

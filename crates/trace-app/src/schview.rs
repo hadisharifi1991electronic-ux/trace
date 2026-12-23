@@ -446,6 +446,8 @@ pub struct Schematics {
     pub dirty: bool,
     /// The Trace schematic file the sheets were read from or saved to.
     pub saved_to: Option<PathBuf>,
+    /// Made new and never saved: saving asks for a file.
+    unnamed: bool,
     sel_wire: Option<usize>,
     sel_tag: Option<usize>,
     /// Everything selected on the current sheet.
@@ -493,7 +495,7 @@ pub struct Schematics {
     keep_removed: bool,
     /// The Update PCB plan is to be worked out again.
     eco_stale: bool,
-    note: Option<String>,
+    pub note: Option<String>,
     /// Symbol libraries, for placing new parts.
     pub libs: crate::symlib::Libraries,
     /// The symbol library editor.
@@ -1132,6 +1134,50 @@ impl Schematics {
     /// Reads sheets saved by Trace.
     pub fn open_saved(&mut self, path: &Path, project: Option<PathBuf>) -> Result<(), String> {
         let f = SchFile::load(path).map_err(|e| e.to_string())?;
+        self.take_file(f, path, project);
+        Ok(())
+    }
+
+    /// Shows a schematic just made; it has no file until it is saved, and
+    /// then asks for one (`path` is the name it offers).
+    pub fn take_new(&mut self, f: SchFile, path: &Path) {
+        self.take_file(f, path, None);
+        self.unnamed = true;
+        self.dirty = true;
+        // Nothing of it is on a board yet.
+        self.baseline.iter_mut().for_each(|b| *b = None);
+        self.original.iter_mut().for_each(|b| *b = None);
+    }
+
+    /// One more blank sheet, shown at once.
+    pub fn add_sheet(&mut self, name: &str, paper: &str, title: &str) -> Result<(), String> {
+        if name.contains(['/', '\\', '|', ' ', ':']) {
+            return Err("A sheet's name has no spaces, slashes or colons.".into());
+        }
+        self.run_script(&format!("newsheet {name}.SchDoc {paper} | {title}"))?;
+        self.select_sheet(self.slots.len() - 1);
+        Ok(())
+    }
+
+    /// "Sheet2": the next such name no sheet has.
+    pub fn free_name(&self) -> String {
+        (1..)
+            .map(|n| format!("Sheet{n}"))
+            .find(|n| !self.slots.iter().any(|s| s.name.eq_ignore_ascii_case(n)))
+            .unwrap_or_default()
+    }
+
+    /// Lists the changes that bring the board up to date with the sheets.
+    pub fn update_board(&mut self, scene: &Scene, library: &[Footprint]) {
+        let plan = self.plan(scene, library);
+        if plan.changes.is_empty() {
+            self.note = Some("The board already matches the sheets.".into());
+        } else {
+            self.eco = Some(plan);
+        }
+    }
+
+    fn take_file(&mut self, f: SchFile, path: &Path, project: Option<PathBuf>) {
         let dir = path.parent().unwrap_or(Path::new(".")).to_path_buf();
         let libs = std::mem::take(&mut self.libs);
         *self = Schematics {
@@ -1177,7 +1223,6 @@ impl Schematics {
         self.original_renames = f.original_renames.into_iter().collect();
         self.scope = f.scope;
         self.project_libs();
-        Ok(())
     }
 
     /// Where the sheets save to: the file they came from, else next to the
@@ -1198,10 +1243,25 @@ impl Schematics {
         if self.loader.is_some() {
             return Err("Wait until every sheet has been read.".into());
         }
-        let path = self.save_path().ok_or("Nothing to save.")?;
+        let mut path = self.save_path().ok_or("Nothing to save.")?;
+        if self.unnamed {
+            let mut ask = rfd::FileDialog::new()
+                .add_filter("Trace schematic", &["tracesch"])
+                .set_file_name(name_of(&path));
+            if let Some(d) = path.parent().filter(|d| d.is_dir()) {
+                ask = ask.set_directory(d);
+            }
+            path = ask.save_file().ok_or("Not saved: no file chosen.")?;
+            path.set_extension("tracesch");
+            let dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
+            for s in &mut self.slots {
+                s.path = dir.join(name_of(&s.path));
+            }
+        }
         let file = self.as_file();
         file.save(&path).map_err(|e| e.to_string())?;
         self.saved_to = Some(path.clone());
+        self.unnamed = false;
         self.dirty = false;
         Ok(path)
     }
@@ -1298,6 +1358,10 @@ impl Schematics {
         for (s, p) in self.slots.iter_mut().zip(sheets) {
             s.path = p;
         }
+        // One that was never saved still asks for a file.
+        self.unnamed = self.project.is_none()
+            && file.as_ref().is_some_and(|f| !f.exists())
+            && self.slots.iter().all(|s| !s.path.exists());
         self.saved_to = file;
         self.dirty = true;
     }
@@ -1396,6 +1460,9 @@ impl Schematics {
         } else {
             (&self.baseline, &self.renames)
         };
+        // On a board with nothing on it yet, all of the sheets are new.
+        let blank = scene.board.components.is_empty() && scene.board.nets.is_empty();
+        let base = if blank { &Vec::new() } else { base };
         let before: Vec<&Drawing> = base.iter().flatten().collect();
         let after: Vec<&Drawing> = self
             .slots
@@ -2242,14 +2309,6 @@ impl Schematics {
         {
             self.symedit.open = true;
         }
-        if let Some(at) = self.libs.window(ui.ctx()) {
-            self.start_place(at, scene);
-        }
-        if let Some((path, name)) = self.libs.edit_request.take() {
-            if let Err(e) = self.symedit.open_path(&path, Some(&name)) {
-                self.note = Some(format!("Could not open {}: {e}", path.display()));
-            }
-        }
         ui.horizontal(|ui| {
             let save = ui
                 .add_enabled(self.dirty, egui::Button::new("Save"))
@@ -2285,12 +2344,7 @@ impl Schematics {
                     )
                     .clicked()
                 {
-                    let plan = self.plan(scene, library);
-                    if plan.changes.is_empty() {
-                        self.note = Some("The board already matches the sheets.".into());
-                    } else {
-                        self.eco = Some(plan);
-                    }
+                    self.update_board(scene, library);
                 }
                 if std::mem::take(&mut self.eco_stale) && self.eco.is_some() {
                     self.eco = Some(self.plan(scene, library));
@@ -2913,10 +2967,7 @@ impl Schematics {
                     });
             });
         match b {
-            Some(B::Tool(k)) => {
-                self.tool = k;
-                self.wire_pts.clear();
-            }
+            Some(B::Tool(k)) => self.use_tool(k),
             Some(B::Power(net, style, orient)) => {
                 self.power_net = net.into();
                 self.power_style = style;
@@ -2941,6 +2992,16 @@ impl Schematics {
             Some(B::Erc) => self.run_erc(),
             None => {}
         }
+    }
+
+    pub fn use_tool(&mut self, tool: SchTool) {
+        self.tool = tool;
+        self.wire_pts.clear();
+    }
+
+    /// Opens the window that parts are placed from.
+    pub fn place_part(&mut self) {
+        self.libs.open = true;
     }
 
     /// Whether the standard bar's Undo, Redo and Copy can act.
@@ -4783,6 +4844,14 @@ impl Schematics {
             }
             None => {}
         }
+        if let Some(at) = self.libs.window(ui.ctx()) {
+            self.start_place(at, scene);
+        }
+        if let Some((path, name)) = self.libs.edit_request.take() {
+            if let Err(e) = self.symedit.open_path(&path, Some(&name)) {
+                self.note = Some(format!("Could not open {}: {e}", path.display()));
+            }
+        }
         self.erc_window(ui.ctx());
         self.annotate_window(ui.ctx());
         self.params_window(ui.ctx());
@@ -4877,6 +4946,12 @@ fn two_click_geom(tool: SchTool, a: [f64; 2], c: [f64; 2]) -> SchGeom {
             r: [0.0, 0.0],
         }
     }
+}
+
+fn name_of(p: &Path) -> String {
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

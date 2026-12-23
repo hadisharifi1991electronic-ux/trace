@@ -189,7 +189,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let typed = app.cmd.pick.take();
     let Some(scene) = &app.scene else { return };
     if app.needs_fit {
-        app.view.fit_rect(scene.bounds, 0.92);
+        app.view.fit_rect(scene.fit_box(), 0.92);
         app.needs_fit = false;
     }
     match app.focus.take() {

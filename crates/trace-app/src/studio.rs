@@ -938,6 +938,18 @@ impl App {
                             .on_hover_text(tip)
                             .clicked()
                         };
+                        ui.horizontal(|ui| {
+                            let half = |ui: &mut egui::Ui, text: &str| {
+                                let b = egui::Button::new(RichText::new(text).size(14.0));
+                                ui.add_sized([138.0, 30.0], b).clicked()
+                            };
+                            if half(ui, "New PCB…") {
+                                self.new_board_window();
+                            }
+                            if half(ui, "New schematic…") {
+                                self.new_schematic_window();
+                            }
+                        });
                         if big(ui, "Open project or document…", "Altium .PrjPcb, .PcbDoc, .SchDoc, .PcbLib, .IntLib, Allegro .brd, KiCad, Trace files (Ctrl+O)") {
                             self.open_dialog();
                         }

@@ -5,10 +5,16 @@ use crate::canvas::View;
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke};
 use std::path::{Path, PathBuf};
 use trace_core::footprint::Footprint;
+use trace_core::stdparts;
 use trace_core::{Drawing, LibSymbol, SchGeom, SymbolLib};
 
 /// Where the list of opened libraries is kept between runs.
 pub const STORE_KEY: &str = "symbol_libraries";
+
+/// Whether `p` stands for the built-in library, which has no file.
+fn is_own(p: &Path) -> bool {
+    p.as_os_str() == stdparts::NAME
+}
 
 #[derive(Default)]
 pub struct Libraries {
@@ -28,7 +34,10 @@ pub struct Libraries {
 
 impl Libraries {
     pub fn new(stored: Option<String>) -> Self {
+        let own = PathBuf::from(stdparts::NAME);
         Libraries {
+            libs: vec![(own.clone(), stdparts::symbols())],
+            footprints: vec![(own, stdparts::footprints())],
             pending: stored
                 .unwrap_or_default()
                 .lines()
@@ -42,6 +51,7 @@ impl Libraries {
     pub fn to_store(&self) -> String {
         self.libs
             .iter()
+            .filter(|(p, _)| !is_own(p))
             .map(|(p, _)| p.display().to_string())
             .chain(self.pending.iter().map(|p| p.display().to_string()))
             .collect::<Vec<_>>()
@@ -208,12 +218,14 @@ impl Libraries {
                                 }
                             }
                         });
-                        r.header_response.context_menu(|ui| {
-                            if ui.button("Close library").clicked() {
-                                close_lib = Some(li);
-                                ui.close_menu();
-                            }
-                        });
+                        if !is_own(path) {
+                            r.header_response.context_menu(|ui| {
+                                if ui.button("Close library").clicked() {
+                                    close_lib = Some(li);
+                                    ui.close_menu();
+                                }
+                            });
+                        }
                     }
                 });
             let ui = &mut cols[1];

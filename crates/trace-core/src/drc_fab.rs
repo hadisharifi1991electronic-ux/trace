@@ -1102,12 +1102,9 @@ fn edge(board: &Board, info: &NetInfo, items: &[Copper], out: &mut Vec<Violation
             grid.entry(c).or_default().push(i);
         }
     }
-    // One report per board item and layer, the worst kept.
-    let mut worst: HashMap<(Item, Option<u8>), usize> = HashMap::new();
-    for c in items {
-        if c.obj == Obj::Hole {
-            continue;
-        }
+    // How far each is from the edge (more than `reach`: `f64::MAX`), and
+    // whether it is on the board.
+    let place = |c: &Copper| {
         let mut d = f64::MAX;
         let mut seen = HashSet::new();
         for cell in cells(c.shape.bbox(), reach) {
@@ -1122,6 +1119,27 @@ fn edge(board: &Board, info: &NetInfo, items: &[Copper], out: &mut Vec<Violation
         }
         let at = center(&c.shape);
         let within = inside(at, &outline) && !slots.iter().any(|s| inside(at, s));
+        (d, within)
+    };
+    let places: Vec<(f64, bool)> = items.iter().map(place).collect();
+    // Parts wholly beside the board wait to be placed: one report each.
+    let mut waits: HashMap<u32, bool> = HashMap::new();
+    for (c, &(d, within)) in items.iter().zip(&places) {
+        if let (Some(p), Item::Pad(_)) = (c.component, c.item) {
+            *waits.entry(p).or_insert(true) &= !within && d >= reach;
+        }
+    }
+    let mut said = HashSet::new();
+    // One report per board item and layer, the worst kept.
+    let mut worst: HashMap<(Item, Option<u8>), usize> = HashMap::new();
+    for (c, &(mut d, within)) in items.iter().zip(&places) {
+        if c.obj == Obj::Hole {
+            continue;
+        }
+        let waiting = c.component.filter(|p| waits.get(p) == Some(&true));
+        if waiting.is_some_and(|p| said.contains(&p)) {
+            continue;
+        }
         if d >= reach && (within || c.net.is_none()) {
             // Clear of the edge; or copper without a net drawn wholly off
             // the board, such as layer names beside it.
@@ -1137,9 +1155,13 @@ fn edge(board: &Board, info: &NetInfo, items: &[Copper], out: &mut Vec<Violation
             (d < need - 0.01).then_some(need)
         });
         let Some((r, need)) = hit else { continue };
+        if let Some(p) = waiting {
+            said.insert(p);
+        }
         let v = viol(
             Kind::BoardEdge,
-            c.layer,
+            // No layer: the whole part, not this pad.
+            c.layer.filter(|_| waiting.is_none()),
             center(&c.shape),
             (c.net, c.item, c.obj),
             None,
@@ -1171,6 +1193,15 @@ pub(super) fn check(board: &Board, info: &NetInfo, items: &[Copper], out: &mut V
     silk_to_silk(board, info, n, out);
     edge(board, info, items, out);
     parts(board, info, out);
+}
+
+/// The part whose pad `v` is about.
+fn part_of<'a>(board: &'a Board, v: &Violation) -> Option<&'a str> {
+    let Some(Item::Pad(i)) = v.items[0] else {
+        return None;
+    };
+    let c = board.geometry.pads.get(i)?.component?;
+    Some(&board.components.get(c as usize)?.designator)
 }
 
 /// What a board item is, for messages: "pad U3-A1", "via", "track".
@@ -1223,6 +1254,12 @@ pub(super) fn describe(board: &Board, v: &Violation) -> String {
         }
     };
     match v.kind {
+        Kind::BoardEdge if v.layer.is_none() && part_of(board, v).is_some() => {
+            format!(
+                "{} is not on the board yet",
+                part_of(board, v).unwrap_or("")
+            )
+        }
         Kind::BoardEdge if v.found <= 0.0 => format!(
             "{} reaches the board edge, needs {:.2} mil ({})",
             who(0),
@@ -1588,6 +1625,18 @@ mod tests {
         let v = kinds(&b, Kind::BoardEdge);
         assert_eq!(v.len(), 1, "{v:?}");
         assert!((v[0].found - 10.0).abs() < 1e-6 && v[0].need == 25.0);
+        // A part beside the board is one report, however many its pads.
+        let c = part(&mut b, "U9", "SOT", 2600.0, Side::Top);
+        for x in [2550.0, 2650.0] {
+            let mut pad = b.geometry.pads[0].clone();
+            pad.at = p(x, 500.0);
+            pad.component = Some(c);
+            b.geometry.pads.push(pad);
+        }
+        let v = kinds(&b, Kind::BoardEdge);
+        let text: Vec<String> = v.iter().map(|v| describe(&b, v)).collect();
+        let n = text.iter().filter(|t| *t == "U9 is not on the board yet");
+        assert_eq!((v.len(), n.count()), (2, 1), "{text:?}");
     }
 
     fn part(b: &mut Board, designator: &str, footprint: &str, x: f64, side: Side) -> u32 {

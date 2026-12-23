@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::edit::Edit;
 use crate::font::{self, Placing};
+use crate::gauge::{self, Gauge};
 use crate::select::{self, Sel, TextStyle, Units};
 use crate::{Board, LayerRef, Length, Point, Track};
 
@@ -33,6 +34,12 @@ pub enum What {
         a: Point,
         b: Point,
         offset: Length,
+        units: Units,
+    },
+    /// The other kinds of dimension.
+    Gauge {
+        kind: Gauge,
+        points: Vec<Point>,
         units: Units,
     },
 }
@@ -89,6 +96,31 @@ impl Note {
         }
     }
 
+    pub fn gauge(kind: Gauge, points: &[[f64; 2]], s: &TextStyle, units: Units) -> Note {
+        let pt = |p: &[f64; 2]| Point::mil(p[0], p[1]);
+        Note {
+            what: What::Gauge {
+                kind,
+                points: points.iter().map(pt).collect(),
+                units,
+            },
+            ..Note::text("", [0.0; 2], s)
+        }
+    }
+
+    fn gauge_parts(&self) -> Option<(Vec<Track>, Note)> {
+        let What::Gauge {
+            kind,
+            points,
+            units,
+        } = &self.what
+        else {
+            return None;
+        };
+        let p: Vec<[f64; 2]> = points.iter().map(|&p| mil(p)).collect();
+        gauge::parts(*kind, &p, &self.style(), *units)
+    }
+
     /// The strokes it draws.
     pub fn strokes(&self) -> Vec<Track> {
         match &self.what {
@@ -123,6 +155,10 @@ impl Note {
                 offset,
                 units,
             } => select::dimension(mil(*a), mil(*b), offset.mil(), &self.style(), *units),
+            What::Gauge { .. } => self.gauge_parts().map_or(Vec::new(), |(mut out, label)| {
+                out.extend(label.strokes());
+                out
+            }),
         }
     }
 
@@ -149,6 +185,7 @@ impl Note {
                 let (a, b) = (mil(*a), mil(*b));
                 select::dimension_parts(a, b, offset.mil(), &self.style(), *units).map(|p| p.1)
             }
+            What::Gauge { .. } => self.gauge_parts().map(|p| p.1),
         }
     }
 
@@ -163,6 +200,12 @@ impl Note {
                 *rotation_deg = (*rotation_deg + deg).rem_euclid(360.0);
             }
             What::Dim { a, b, .. } => (*a, *b) = (f(*a), f(*b)),
+            What::Gauge { kind, points, .. } => {
+                points.iter_mut().for_each(|p| *p = f(*p));
+                if let Gauge::Along(d) = kind {
+                    *d = (*d + deg).rem_euclid(180.0);
+                }
+            }
         }
         n
     }
@@ -181,6 +224,7 @@ impl Note {
                 format!("Text \u{201c}{short}{more}\u{201d}")
             }
             What::Dim { .. } => "Dimension".into(),
+            What::Gauge { kind, .. } => kind.label().into(),
         }
     }
 }
@@ -473,6 +517,40 @@ mod tests {
         }
         assert_eq!(b.geometry.tracks[0].start, was[0].start);
         assert_eq!(b.geometry.tracks.len(), was.len());
+    }
+
+    #[test]
+    fn every_kind_of_dimension_moves_and_turns_whole() {
+        let mut b = Board::default();
+        let p = [[0.0, 0.0], [300.0, 100.0], [100.0, 400.0], [200.0, 200.0]];
+        let s = style(LayerRef::Mechanical(1));
+        let all = [
+            Gauge::Along(0.0),
+            Gauge::Radius,
+            Gauge::Diameter,
+            Gauge::Angle,
+        ]
+        .map(|k| Note::gauge(k, &p[..k.points()], &s, Units::Mm));
+        let reads = |b: &Board| -> Vec<String> {
+            let of = |n: &Note| match n.label().unwrap().what {
+                What::Text { text, .. } => text,
+                _ => unreachable!(),
+            };
+            b.geometry.notes.iter().map(of).collect()
+        };
+        let (e, _) = add(&b, all.to_vec());
+        put(&mut b, &e);
+        let was = reads(&b);
+        for k in 0..4 {
+            let s = pick(&b, k);
+            let e = select::move_by(&b, &s, 12.345678, -7.1);
+            put(&mut b, &e);
+            let s = pick(&b, k);
+            let e = select::rotate(&b, &s, 90.0, None);
+            put(&mut b, &e);
+            pick(&b, k);
+        }
+        assert_eq!(reads(&b), was);
     }
 
     #[test]

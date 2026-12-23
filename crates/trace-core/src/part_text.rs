@@ -420,7 +420,7 @@ pub fn same_place(a: &Note, b: &Note) -> bool {
     };
     let turn = |n: &Note| match n.what {
         What::Text { rotation_deg, .. } => rotation_deg,
-        What::Dim { .. } => 0.0,
+        What::Dim { .. } | What::Gauge { .. } => 0.0,
     };
     near(p.x, q.x)
         && near(p.y, q.y)
@@ -703,7 +703,7 @@ mod tests {
     fn words(l: &Label) -> &str {
         match &l.note.what {
             What::Text { text, .. } => text,
-            What::Dim { .. } => "",
+            _ => "",
         }
     }
 

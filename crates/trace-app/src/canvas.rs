@@ -78,8 +78,9 @@ pub(crate) fn draw(shapes: &mut Vec<Shape>, view: &View, g: &Geom, color: Color3
             let (a, b) = (view.to_screen(x1, y1), view.to_screen(x2, y2));
             let px = (w * view.scale).max(1.0);
             shapes.push(Shape::line_segment([a, b], Stroke::new(px, color)));
-            if px > 1.5 {
-                // Round ends, as copper is drawn by a round aperture.
+            if px > 3.0 {
+                // Round ends, as copper is drawn by a round aperture. On
+                // thinner lines they would show as beads.
                 shapes.push(Shape::circle_filled(a, px / 2.0, color));
                 shapes.push(Shape::circle_filled(b, px / 2.0, color));
             }
@@ -814,7 +815,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     }
                 }
                 Tool::Dimension => {
-                    if let Some(t) = app.edit.dim_click(
+                    use trace_core::gauge::Gauge;
+                    // A circle clicked gives its centre and edge at once.
+                    let round = matches!(app.edit.dim_kind, Some(Gauge::Radius | Gauge::Diameter))
+                        && app.edit.dim.is_empty();
+                    let round = round
+                        .then(|| {
+                            let tol = 6.0 / view.scale as f64;
+                            let p = [x as f64, y as f64];
+                            trace_core::gauge::round_at(&scene.board, p, tol)
+                        })
+                        .flatten();
+                    if let Some((c, r)) = round {
+                        app.edit.dim = vec![c, [c[0] + r, c[1]]];
+                    } else if let Some(t) = app.edit.dim_click(
                         [at[0] as f64, at[1] as f64],
                         app.active,
                         scene.copper_count,

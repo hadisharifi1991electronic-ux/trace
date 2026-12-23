@@ -570,10 +570,11 @@ impl App {
 
     fn note_fields(&mut self, ui: &mut egui::Ui, whose: Whose, was: Note) {
         let mut n = was.clone();
-        let dim = matches!(n.what, What::Dim { .. });
+        let dim = matches!(n.what, What::Dim { .. } | What::Gauge { .. });
         let title = match (&whose, &n.what) {
             (Whose::Part(..), What::Text { text, .. }) => format!("Part label {text}"),
             (_, What::Dim { .. }) => "Dimension".into(),
+            (_, What::Gauge { kind, .. }) => kind.label().into(),
             _ => "Text".into(),
         };
         ui.label(RichText::new(title).strong());
@@ -679,6 +680,29 @@ impl App {
                     ui.end_row();
                     self.place_fields(ui, ["note_x1", "note_y1"], "From", a);
                     self.place_fields(ui, ["note_x2", "note_y2"], "To", b);
+                }
+                What::Gauge {
+                    kind,
+                    points,
+                    units,
+                } => {
+                    if *kind != trace_core::gauge::Gauge::Angle {
+                        name(ui, "Units", true);
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(units, Units::Mil, "mil");
+                            ui.selectable_value(units, Units::Mm, "mm");
+                        });
+                        ui.end_row();
+                    }
+                    const KEYS: [[&str; 2]; 4] = [
+                        ["note_x1", "note_y1"],
+                        ["note_x2", "note_y2"],
+                        ["note_x3", "note_y3"],
+                        ["note_x4", "note_y4"],
+                    ];
+                    for ((p, keys), label) in points.iter_mut().zip(KEYS).zip(kind.names()) {
+                        self.place_fields(ui, keys, label, p);
+                    }
                 }
             }
             name(ui, "Mirrored", true);

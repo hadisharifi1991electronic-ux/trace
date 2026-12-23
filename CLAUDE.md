@@ -642,6 +642,12 @@ DXF into `Drawing` (pieces as `Item::Line`/`Item::Arc`, blocks placed by
 `App::open` sends any .dxf there. `linetool.rs` is `Tool::Line`; its layers
 are `linetool::layers()`. `pour::touched` counts keepout lines and arcs.
 
+Dimension kinds (2026-12-22): `trace-core/src/gauge.rs` (`Gauge`: Along(deg),
+Radius, Diameter, Angle; `parts` draws them, `round_at` finds a circle under
+a click); a placed one is `note::What::Gauge`. The old point-to-point stays
+`What::Dim`; both draw through `select::dimension_between`. The tool's kind
+is `Editing::dim_kind` (`None` is point to point).
+
 Thick lines and harnesses (2026-12-22): `sch_line.rs` reshapes buses and
 signal harnesses (`drag_thick_segment` / `_corner`) and puts a changed
 connector back (`set_harness`, told which entry each one was so wires

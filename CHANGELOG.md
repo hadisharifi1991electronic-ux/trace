@@ -12,6 +12,13 @@ is moved to the Recycle Bin.
 - **Lines, rectangles, circles and arcs** (Place > Line, arc, circle; P then
   L; the Active Bar) on the overlay, mechanical, solder mask and keep-out
   layers.
+- **More dimensions**: horizontal, vertical, radius, diameter and angle, next
+  to point to point. For a radius or diameter, click a circle, an arc, a
+  round pad, a via or a round cutout.
+- The app remembers which layers each board was left showing. Dimensions on
+  a mechanical layer used to be hidden when the board was opened again.
+- Thin lines and text show without beads at their joints; big arcs are
+  drawn smooth.
 - KiCad export keeps lines and areas on the mask and paste layers there.
 - Drawing or removing a keepout line or arc refills the pours it crosses.
 - Keepouts count: pours, the router and the autorouter keep clear of them,

@@ -5,6 +5,7 @@
 use crate::canvas::{draw, grow, View};
 use crate::scene::{Geom, Prim, Scene, Slot, Source};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Shape, Stroke};
+use trace_core::gauge::Gauge;
 use trace_core::note::Note;
 use trace_core::select::{Clip, Sel, TextStyle, Units};
 use trace_core::{LayerRef, Track};
@@ -37,6 +38,16 @@ impl Place {
     }
 }
 
+/// The kinds of dimension, as the Dimension tool lists them.
+pub const DIM_KINDS: [Option<Gauge>; 6] = [
+    None,
+    Some(Gauge::Along(0.0)),
+    Some(Gauge::Along(90.0)),
+    Some(Gauge::Radius),
+    Some(Gauge::Diameter),
+    Some(Gauge::Angle),
+];
+
 pub struct Editing {
     pub sel: Sel,
     pub clip: Option<Clip>,
@@ -54,6 +65,8 @@ pub struct Editing {
     pub rotation: f64,
     /// Points of the dimension being placed: two ends, then the offset.
     pub dim: Vec<[f64; 2]>,
+    /// Its kind; `None` is point to point.
+    pub dim_kind: Option<Gauge>,
     pub units: Units,
     /// Arrow keys move the selection this far (mil); ten times with Shift.
     pub nudge: f64,
@@ -74,6 +87,7 @@ impl Default for Editing {
             width: 6.0,
             rotation: 0.0,
             dim: Vec::new(),
+            dim_kind: None,
             units: Units::Mil,
             nudge: 5.0,
         }
@@ -226,6 +240,17 @@ impl Editing {
         if pts.len() < 2 || pts[0] == pts[1] {
             return None;
         }
+        if let Some(k) = self.dim_kind {
+            // Shown before the last point is there: as if it were here.
+            let last = pts[pts.len() - 1];
+            if k == Gauge::Angle && pts.len() < 3 {
+                return None;
+            }
+            pts.resize(k.points(), last);
+            let style = self.style(self.dim_on, active, copper);
+            let n = Note::gauge(k, &pts, &style, self.units);
+            return (!n.strokes().is_empty()).then_some(n);
+        }
         let (a, b) = (pts[0], pts[1]);
         let offset = match pts.get(2) {
             Some(c) => {
@@ -246,7 +271,7 @@ impl Editing {
         if self.dim.len() == 1 && (self.dim[0][0] - p[0]).hypot(self.dim[0][1] - p[1]) < 1e-3 {
             return None;
         }
-        if self.dim.len() < 2 {
+        if self.dim.len() + 1 < self.dim_kind.map_or(3, Gauge::points) {
             self.dim.push(p);
             return None;
         }
@@ -293,6 +318,8 @@ impl Editing {
         }
         let vis = view.visible();
         let pad = 40.0 / view.scale;
+        // Every dark edge first, so none covers a neighbour.
+        let mut top = Vec::new();
         for p in scene.prims.iter().filter(|p| holds(&self.sel, p)) {
             if !scene.shows(p) && p.slot != Slot::Mechanical {
                 continue;
@@ -313,11 +340,12 @@ impl Editing {
                     &grow(&g, 1.5 / view.scale),
                     Color32::from_rgb(20, 20, 28),
                 );
-                draw(shapes, view, &g, SEL);
+                draw(&mut top, view, &g, SEL);
             } else {
                 draw(shapes, view, &g, SEL.gamma_multiply(0.7));
             }
         }
+        shapes.append(&mut top);
         // A dashed frame round each selected part.
         if offset.is_none() && !self.sel.parts.is_empty() {
             let all = trace_core::select::all_part_bounds(&scene.board);
@@ -456,6 +484,22 @@ impl Editing {
 
     /// Options of the Dimension tool, in the tool bar.
     pub fn dim_bar(&mut self, ui: &mut egui::Ui, narrow: bool) {
+        let name = |k: Option<Gauge>| k.map_or("Point to point", Gauge::label);
+        let was = self.dim_kind;
+        egui::ComboBox::from_id_salt("dim_kind")
+            .selected_text(name(was))
+            .width(130.0)
+            .show_ui(ui, |ui| {
+                for k in DIM_KINDS {
+                    ui.selectable_value(&mut self.dim_kind, k, name(k));
+                }
+            });
+        if self.dim_kind != was {
+            self.dim.clear();
+        }
+        if narrow {
+            ui.end_row();
+        }
         self.layer_picker(ui, true);
         if narrow {
             ui.end_row();
@@ -474,9 +518,18 @@ impl Editing {
                 ui.selectable_value(&mut self.units, Units::Mil, "mil");
                 ui.selectable_value(&mut self.units, Units::Mm, "mm");
             });
-        let hint = match self.dim.len() {
-            0 => "Click the first point (snaps to pads, vias and track ends).",
-            1 => "Click the second point.",
+        let hint = match (self.dim_kind, self.dim.len()) {
+            (Some(Gauge::Radius | Gauge::Diameter), 0) => {
+                "Click a circle, an arc, a round pad or a via; or a centre."
+            }
+            (Some(Gauge::Radius | Gauge::Diameter), 1) => "Click a point on the circle.",
+            (Some(Gauge::Radius | Gauge::Diameter), _) => "Click where the words go.",
+            (Some(Gauge::Angle), 0) => "Click the corner.",
+            (Some(Gauge::Angle), 1) => "Click a point on one arm.",
+            (Some(Gauge::Angle), 2) => "Click a point on the other arm.",
+            (Some(Gauge::Angle), _) => "Move to set the arc, on the side to measure, then click.",
+            (_, 0) => "Click the first point (snaps to pads, vias and track ends).",
+            (_, 1) => "Click the second point.",
             _ => "Move to set where the line sits, then click.",
         };
         ui.label(RichText::new(hint).weak());

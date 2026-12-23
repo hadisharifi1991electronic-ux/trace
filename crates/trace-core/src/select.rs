@@ -1241,7 +1241,7 @@ pub fn text_length(text: &str, h: f64) -> f64 {
 }
 
 /// Where text centred on `at` starts.
-fn centred_start(s: &str, at: [f64; 2], style: &TextStyle) -> [f64; 2] {
+pub(crate) fn centred_start(s: &str, at: [f64; 2], style: &TextStyle) -> [f64; 2] {
     let half = text_length(s, style.height) / 2.0;
     let (sn, cs) = style.rotation_deg.to_radians().sin_cos();
     let k = if style.mirror { -1.0 } else { 1.0 };
@@ -1323,11 +1323,29 @@ pub(crate) fn dimension_parts(
         return None;
     }
     let u = [d[0] / len, d[1] / len];
+    dimension_between(a, b, u, len, [offset; 2], style, units)
+}
+
+/// A dimension of `len` along `u`, its line `offs` to the left of `a` and
+/// of `b`: its lines, and the length as text.
+pub(crate) fn dimension_between(
+    a: [f64; 2],
+    b: [f64; 2],
+    u: [f64; 2],
+    len: f64,
+    offs: [f64; 2],
+    style: &TextStyle,
+    units: Units,
+) -> Option<(Vec<Track>, note::Note)> {
+    if len < 1e-6 {
+        return None;
+    }
     let n = [-u[1], u[0]];
-    let side = if offset < 0.0 { -1.0 } else { 1.0 };
+    let way = |o: f64| if o < 0.0 { -1.0 } else { 1.0 };
+    let side = way(offs[0]);
     let off = |p: [f64; 2], k: f64| [p[0] + n[0] * k, p[1] + n[1] * k];
     let along = |p: [f64; 2], k: f64| [p[0] + u[0] * k, p[1] + u[1] * k];
-    let (a2, b2) = (off(a, offset), off(b, offset));
+    let (a2, b2) = (off(a, offs[0]), off(b, offs[1]));
     let w = Length::from_mil(style.width);
     let line = |p: [f64; 2], q: [f64; 2]| Track {
         layer: style.layer.clone(),
@@ -1338,12 +1356,13 @@ pub(crate) fn dimension_parts(
         component: None,
         text: false,
     };
-    let over = side * (style.height * 0.4).max(style.width * 2.0);
-    let gap = side * style.width.max(2.0);
+    let over = (style.height * 0.4).max(style.width * 2.0);
+    let gap = style.width.max(2.0);
+    let (sa, sb) = (way(offs[0]), way(offs[1]));
     let mut out = vec![
         line(a2, b2),
-        line(off(a, gap), off(a2, over)),
-        line(off(b, gap), off(b2, over)),
+        line(off(a, sa * gap), off(a2, sa * over)),
+        line(off(b, sb * gap), off(b2, sb * over)),
     ];
     // Arrowheads, pointing out to the extension lines; outside them when
     // the dimension is too short to hold them.

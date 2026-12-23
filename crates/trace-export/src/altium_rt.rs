@@ -1797,7 +1797,7 @@ impl<'a> Merge<'a> {
                     let blocks: Vec<&[u8]> = r.blocks.iter().map(|b| b.as_slice()).collect();
                     let words = match &l.note.what {
                         What::Text { text, .. } => text.as_str(),
-                        What::Dim { .. } => "",
+                        _ => "",
                     };
                     let at = pcb_raw::part_text(&blocks, &layers, words);
                     if !at.is_some_and(|a| same_place(&a, &l.note)) {
@@ -3142,7 +3142,7 @@ mod tests {
             let mut v: Vec<String> = (g.notes.iter())
                 .map(|n| match &n.what {
                     What::Text { text, .. } => text.clone(),
-                    What::Dim { .. } => unreachable!(),
+                    _ => unreachable!(),
                 })
                 .collect();
             v.sort();

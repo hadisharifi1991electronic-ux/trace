@@ -53,6 +53,7 @@ mod schfind;
 mod schview;
 mod scriptwin;
 mod shapetool;
+mod shown;
 mod simwin;
 mod smithwin;
 mod snipwin;
@@ -281,6 +282,8 @@ pub struct App {
     labels: labelwin::LabelWindow,
     drop: dropping::Dropping,
     lines: linetool::LineTool,
+    /// Which layers each board was left showing.
+    shown: shown::Shown,
     dxf: dxfwin::DxfWin,
     /// Layers to show once the pending edits are made.
     pub show_slots: Vec<Slot>,
@@ -430,6 +433,9 @@ impl App {
             labels: Default::default(),
             drop: Default::default(),
             lines: Default::default(),
+            shown: shown::Shown::from_store(
+                cc.storage.and_then(|s| s.get_string(shown::STORE_KEY)),
+            ),
             dxf: Default::default(),
             show_slots: Vec::new(),
             tests: testwin::TestWindow::default(),
@@ -771,7 +777,22 @@ impl App {
     }
 
     /// Puts a board just read in the place of the open one.
-    fn take_scene(&mut self, scene: Scene) {
+    /// Remembers which layers the open board shows, under its file's name.
+    fn note_shown(&mut self) {
+        let Some(scene) = &self.scene else { return };
+        let path = self.board_file.as_ref().unwrap_or(&scene.path);
+        match &self.single {
+            Some(before) => self.shown.note(path, before.iter().copied()),
+            None => {
+                let now = scene.layers.iter().map(|l| (l.slot, l.visible));
+                self.shown.note(path, now);
+            }
+        }
+    }
+
+    fn take_scene(&mut self, mut scene: Scene) {
+        self.note_shown();
+        self.shown.apply(&scene.path, &mut scene.layers);
         self.board_file = Some(scene.path.clone()).filter(|p| {
             p.extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case(trace_core::file::EXTENSION))
@@ -2254,6 +2275,13 @@ impl App {
         self.set_tool(Tool::Line);
     }
 
+    /// The Dimension tool, placing kind `k`.
+    fn draw_dim(&mut self, k: Option<trace_core::gauge::Gauge>) {
+        self.go_board();
+        self.edit.dim_kind = k;
+        self.set_tool(Tool::Dimension);
+    }
+
     fn import_dxf(&mut self) {
         let ask = rfd::FileDialog::new().add_filter("DXF drawing", &["dxf"]);
         if let Some(p) = ask.pick_file() {
@@ -2714,6 +2742,7 @@ impl App {
         #[derive(Clone, Copy)]
         enum Act {
             Line(linetool::Kind),
+            Dim(Option<trace_core::gauge::Gauge>),
             Tool(Tool),
             Filter,
             Similar,
@@ -2886,8 +2915,11 @@ impl App {
                             }
                             divider(ui);
                             // 12. Dimension.
-                            if group(ui, Icon::Dimension, t == Tool::Dimension, true, "Place a linear dimension", |ui| {
-                                mi(ui, a, true, "Linear dimension", Act::Tool(Tool::Dimension));
+                            if group(ui, Icon::Dimension, t == Tool::Dimension, true, "Place a dimension", |ui| {
+                                for k in editing::DIM_KINDS {
+                                    let name = k.map_or("Linear dimension", |k| k.label());
+                                    mi(ui, a, true, name, Act::Dim(k));
+                                }
                                 mi(ui, a, true, "Measure distance", Act::Tool(Tool::Measure));
                             }) {
                                 *a = Some(Act::Tool(Tool::Dimension));
@@ -2968,6 +3000,7 @@ impl App {
             Act::Unroute => self.unroute_selected(),
             Act::Stitch => self.stitch.open = true,
             Act::Line(k) => self.draw_line(k),
+            Act::Dim(k) => self.draw_dim(k),
             Act::Teardrops => self.tidy.open = true,
             Act::Tests => self.tests.open = true,
             Act::Autoroute => self.autoroute.open = true,
@@ -5185,6 +5218,8 @@ impl eframe::App for App {
         storage.set_string(imp::STORE_KEY, self.imp.to_store());
         storage.set_string(symlib::STORE_KEY, self.schem.libs.to_store());
         storage.set_string(studio::STORE_KEY, self.studio.to_store());
+        self.note_shown();
+        storage.set_string(shown::STORE_KEY, self.shown.to_store());
     }
 }
 

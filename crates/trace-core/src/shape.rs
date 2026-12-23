@@ -97,7 +97,7 @@ fn open(mut r: Vec<P>) -> Vec<P> {
     r
 }
 
-fn bbox(r: &[P]) -> [f64; 4] {
+pub(crate) fn bbox(r: &[P]) -> [f64; 4] {
     r.iter()
         .fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| {
             [

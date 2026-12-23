@@ -45,6 +45,7 @@ pub mod flex;
 pub mod font;
 pub mod footprint;
 pub mod fpwizard;
+pub mod gauge;
 pub mod geometry;
 pub mod gloss;
 pub mod hfss;

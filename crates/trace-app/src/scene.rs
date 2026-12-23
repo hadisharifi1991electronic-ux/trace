@@ -431,7 +431,9 @@ impl Scene {
             if sweep == 0.0 {
                 sweep = 360.0;
             }
-            let steps = (sweep / 10.0).ceil().max(1.0) as usize;
+            // Chords no more than a quarter mil off the arc.
+            let chord = 2.0 * (1.0 - 0.25 / r.max(0.25)).acos().to_degrees();
+            let steps = (sweep / chord.clamp(0.5, 10.0)).ceil().max(1.0) as usize;
             let p = |i: usize| {
                 let t = (a.start_deg + sweep * i as f64 / steps as f64).to_radians();
                 ((cx + r * t.cos()) as f32, (cy + r * t.sin()) as f32)
@@ -588,12 +590,16 @@ impl Scene {
             }
         }
         if prims.iter().any(|p| p.slot == Slot::Mechanical) {
-            // Shown once something is drawn there in Trace (a dimension).
+            use trace_core::note::What;
+            let dims = (g.notes.iter()).any(|n| {
+                slot(&n.layer) == Slot::Mechanical && !matches!(n.what, What::Text { .. })
+            });
+            // Shown from the start when there is a dimension on it.
             layers.push(Layer {
                 slot: Slot::Mechanical,
                 name: "Mechanical 1".into(),
                 color: [236, 170, 90],
-                visible: false,
+                visible: dims,
                 count: 0,
             });
         }

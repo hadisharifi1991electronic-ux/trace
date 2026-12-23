@@ -544,9 +544,19 @@ impl App {
                 }
             });
         });
-        if item(ui, has, "Dimension", "P, D", "") {
-            self.set_tool(Tool::Dimension);
-        }
+        ui.add_enabled_ui(has, |ui| {
+            ui.menu_button("Dimension", |ui| {
+                for k in crate::editing::DIM_KINDS {
+                    let (name, key) = match k {
+                        None => ("Linear, point to point", "P, D"),
+                        Some(k) => (k.label(), ""),
+                    };
+                    if item(ui, true, name, key, "") {
+                        self.draw_dim(k);
+                    }
+                }
+            });
+        });
         if item(
             ui,
             has,

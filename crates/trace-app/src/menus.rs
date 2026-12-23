@@ -436,6 +436,17 @@ impl App {
             self.set_single(on);
         }
         ui.separator();
+        ui.menu_button("Connection lines", |ui| {
+            for w in crate::airlines::Which::ALL {
+                if ui
+                    .radio_value(&mut self.air.which, w, w.label())
+                    .on_hover_text("What is still to be connected (N)")
+                    .clicked()
+                {
+                    ui.close_menu();
+                }
+            }
+        });
         ui.menu_button("Panels", |ui| self.panels_menu(ui));
         ui.checkbox(&mut self.show_pairs, "Differential pairs table");
         ui.separator();

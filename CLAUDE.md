@@ -659,6 +659,10 @@ kinds a board lacks; `rules::has_clearance` decides whether the status bar may
 say "No DRC violations". `drc::strangers` decides which copper must keep apart:
 a part's pad without a net counts against everything but its own part.
 
+Airlines (2026-12-23): core `airlines.rs` (Prim over the pieces of
+`connectivity::groups`, ends on pads, vias, track ends and pour corners); app
+`airlines.rs` works them out in a thread per `generation` and draws them.
+
 Thick lines and harnesses (2026-12-22): `sch_line.rs` reshapes buses and
 signal harnesses (`drag_thick_segment` / `_corner`) and puts a changed
 connector back (`set_harness`, told which entry each one was so wires

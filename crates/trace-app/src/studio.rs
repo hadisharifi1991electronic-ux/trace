@@ -1153,6 +1153,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("V / Shift+V", "Via down / up while routing"),
     ("T", "Length tuning"),
     ("Shift+S", "Single layer mode"),
+    ("N", "Connection lines: every net, highlighted net, none"),
     ("+ / - / *", "Next / previous copper layer"),
     ("Q", "Units: mil or mm"),
     ("F / B / 3", "Fit / flip / 3D"),

@@ -1230,6 +1230,16 @@ pub fn defaults(board: &Board) -> Vec<Rule> {
     } else {
         min_w.clamp(3.0, 8.0)
     });
+    // The legs of a pair run closer than other copper may: they get a rule
+    // of their own, before the general one.
+    let wide = Length::parse(&gap).is_some_and(|g| g.mil() > 5.0);
+    let pairs = !board.diff_pairs.is_empty() && wide;
+    if pairs {
+        add(
+            "Clearance",
+            &[("GAP", "5mil".into()), ("GENERICCLEARANCE", "5mil".into())],
+        );
+    }
     add(
         "Clearance",
         &[("GAP", gap.clone()), ("GENERICCLEARANCE", gap)],
@@ -1275,6 +1285,10 @@ pub fn defaults(board: &Board) -> Vec<Rule> {
         "Height",
     ] {
         add(k, &[]);
+    }
+    if pairs {
+        out[0].name = "Clearance_Pairs".into();
+        out[0].scope = vec!["InAnyDifferentialPair".into(); 2];
     }
     out
 }
@@ -2037,6 +2051,25 @@ mod tests {
             p.iter().any(|(i, s)| *i == 3 && s.contains("scope 2")),
             "{p:?}"
         );
+    }
+
+    /// The legs of a pair may come as close as the pair rule has them.
+    #[test]
+    fn defaults_let_a_pair_run_close() {
+        let mut b = board();
+        b.rules.clear();
+        b.diff_pairs = vec![crate::DiffPair {
+            name: "D".into(),
+            positive: "D_P".into(),
+            negative: "D_N".into(),
+        }];
+        let d = defaults(&b);
+        assert_eq!(d[0].name, "Clearance_Pairs");
+        assert_eq!(d[0].priority, 1);
+        assert_eq!((d[1].kind.as_str(), d[1].priority), ("Clearance", 2));
+        assert_eq!(param(&d[1], "GAP"), Some("8mil"));
+        b.diff_pairs.clear();
+        assert_eq!(of_kind(&defaults(&b), "Clearance").len(), 1);
     }
 
     #[test]

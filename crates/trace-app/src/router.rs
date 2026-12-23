@@ -127,6 +127,14 @@ impl Active {
     pub fn layer(&self) -> u8 {
         self.runs.last().map(|r| r.layer).unwrap_or(0)
     }
+    /// Where the route began.
+    pub fn first_point(&self) -> P {
+        self.runs.first().map_or([0.0; 2], |r| r.start)
+    }
+    /// Where the route has come to, the preview included.
+    pub fn tip(&self) -> P {
+        (self.preview.last()).map_or_else(|| self.last_point(), |p| p.end())
+    }
     pub fn last_point(&self) -> P {
         self.runs.last().map(|r| r.end()).unwrap_or([0.0, 0.0])
     }

@@ -3,6 +3,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod airlines;
 mod allegro;
 mod antwin;
 mod autowin;
@@ -284,6 +285,7 @@ pub struct App {
     drop: dropping::Dropping,
     lines: linetool::LineTool,
     array: selact::ArrayWin,
+    air: airlines::Airlines,
     /// Asked for on the canvas, done once it is drawn.
     sel_todo: Option<selact::SelAct>,
     /// Which layers each board was left showing.
@@ -438,6 +440,9 @@ impl App {
             drop: Default::default(),
             lines: Default::default(),
             array: Default::default(),
+            air: airlines::Airlines::new(
+                cc.storage.and_then(|s| s.get_string(airlines::STORE_KEY)),
+            ),
             sel_todo: None,
             shown: shown::Shown::from_store(
                 cc.storage.and_then(|s| s.get_string(shown::STORE_KEY)),
@@ -806,6 +811,7 @@ impl App {
         self.scene = Some(scene);
         self.overlays = overlay::Overlays::default();
         self.drc.reset();
+        self.air.reset();
         self.moving = None;
         self.view3d.reset();
         self.load_constraints();
@@ -3492,6 +3498,7 @@ impl App {
         if let Some(note) = r.active.as_ref().and(r.rule_note.as_ref()) {
             ui.label(RichText::new(note).weak()).on_hover_text(note);
         }
+        ui.end_row();
         ui.checkbox(&mut r.pairs, "Pairs")
             .on_hover_text("Starting on a net of a differential pair routes both nets together, at the width and gap the Impedance window works out for the pair");
         let pair = r.active.as_ref().and_then(|a| {
@@ -3503,6 +3510,7 @@ impl App {
         } else {
             mm(ui, &mut r.width, "Width", "Track width");
         }
+        ui.end_row();
         mm(
             ui,
             &mut r.clearance,
@@ -3536,6 +3544,7 @@ impl App {
             None => "Auto".to_string(),
             Some(i) => r.kinds.get(i).map(name).unwrap_or_else(|| name(&through)),
         };
+        ui.end_row();
         ui.label("Via");
         egui::ComboBox::from_id_salt("via_kind")
             .width(150.0)
@@ -3559,7 +3568,8 @@ impl App {
             Some(k) => (&mut k.diameter, &mut k.hole),
             None => (&mut r.via_d, &mut r.via_hole),
         };
-        mm(ui, d, "", tip);
+        ui.end_row();
+        mm(ui, d, "Pad", tip);
         mm(ui, h, "hole", "Via drill");
         ui.menu_button("+", |ui| {
             ui.label("Add a blind or buried via");
@@ -3594,7 +3604,7 @@ impl App {
         .on_hover_text(
             "Add a via span the board does not use yet (microvias, blind and buried vias)",
         );
-        ui.separator();
+        ui.end_row();
         egui::ComboBox::from_id_salt("corner")
             .width(90.0)
             .selected_text(r.corner.label())
@@ -3606,7 +3616,7 @@ impl App {
             })
             .response
             .on_hover_text("Corner style: Shift+Space cycles, Space flips the bend, , and . size round corners");
-        ui.separator();
+        ui.end_row();
         egui::ComboBox::from_id_salt("route_mode")
             .width(150.0)
             .selected_text(r.mode.label())
@@ -3620,7 +3630,7 @@ impl App {
             .on_hover_text(
                 "What the route does with copper of other nets in its way: Shift+R cycles",
             );
-        ui.separator();
+        ui.end_row();
         let layer = r.active.as_ref().map(|a| a.layer()).or(match self.active {
             Slot::Copper(i) => Some(i),
             _ => None,
@@ -4130,6 +4140,7 @@ impl eframe::App for App {
         if self.repour.is_none() {
             if let Some(scene) = self.scene.as_mut() {
                 self.drc.tick(&mut scene.board, self.generation, ctx);
+                self.air.tick(&mut scene.board, self.generation, ctx);
             }
         }
         // Files dropped on the window.
@@ -4202,6 +4213,17 @@ impl eframe::App for App {
                 self.go_board();
                 self.mode3d = false;
                 self.set_tool(Tool::Measure);
+            }
+            let board = self.scene.is_some() && !self.mode_sch && !self.mode_fp && !self.mode3d;
+            if board && ctx.input_mut(|i| plain_key(i, egui::Key::N)) {
+                use airlines::Which;
+                self.air.which = match self.air.which {
+                    Which::All => Which::Net,
+                    Which::Net => Which::None,
+                    Which::None => Which::All,
+                };
+                let what = self.air.which.label();
+                self.message = Some((format!("Connection lines: {}", what.to_lowercase()), false));
             }
             if units_q {
                 self.studio.mm = !self.studio.mm;
@@ -5308,6 +5330,7 @@ impl eframe::App for App {
         storage.set_string(studio::STORE_KEY, self.studio.to_store());
         self.note_shown();
         storage.set_string(shown::STORE_KEY, self.shown.to_store());
+        storage.set_string(airlines::STORE_KEY, self.air.which.label().into());
     }
 }
 

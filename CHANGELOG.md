@@ -5,6 +5,14 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **Airlines**: thin lines show what is still to be connected, over the whole
+  board; the net being routed shows its line from the end of the route to
+  where it must go. N, or View > Connection lines, shows every net, the
+  highlighted one, or none.
+- The usual rules give the legs of a differential pair their own clearance,
+  so a pair routed at its rule's gap is not reported against itself.
+- The routing options no longer run off the side of the Properties panel, nor
+  the length gauge off the canvas.
 - **Arrays** (Edit > Array, or right-click): copies of the selection in rows
   and columns, or round a circle.
 - **Locked parts** (right-click, Edit, or Properties): a locked part does not

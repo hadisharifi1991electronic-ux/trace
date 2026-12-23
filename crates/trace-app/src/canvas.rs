@@ -1458,6 +1458,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if resp.double_clicked() && app.tool == Tool::Route && pending.is_none() {
         pending = app.router.finish(&scene.board);
     }
+    app.air.draw(
+        &mut shapes,
+        &view,
+        rect,
+        &crate::airlines::Now {
+            selected: app.selected,
+            routing: (app.router.active.as_ref()).map(|a| crate::airlines::Routing {
+                nets: &a.lanes,
+                tip: a.tip(),
+                from: a.first_point(),
+            }),
+            moving: app.moving.as_ref().map(|m| m.index as u32),
+        },
+    );
     if let Some(a) = &app.router.active {
         draw_route(&mut shapes, &view, &app.router, a, &scene.board);
     }
@@ -1491,7 +1505,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
         // The length gauge beside the cursor, as Altium shows while tuning.
         if let Some(at) = resp.hover_pos() {
-            tune_gauge(&mut shapes, ui, at, &p.gauge, p.hit.is_some());
+            tune_gauge(&mut shapes, ui, rect, at, &p.gauge, p.hit.is_some());
         }
     }
 
@@ -2451,6 +2465,7 @@ fn pair_start(
 fn tune_gauge(
     shapes: &mut Vec<Shape>,
     ui: &egui::Ui,
+    area: egui::Rect,
     at: Pos2,
     g: &crate::router::Gauge,
     hit: bool,
@@ -2461,8 +2476,20 @@ fn tune_gauge(
     let pad = 6.0;
     let w = galley.size().x + 2.0 * pad;
     let h = galley.size().y + 2.0 * pad + 8.0;
-    let min = at + egui::vec2(18.0, 18.0);
-    let r = egui::Rect::from_min_size(min, egui::vec2(w.max(160.0), h));
+    let size = egui::vec2(w.max(160.0), h);
+    // On the other side of the cursor where it would leave the canvas.
+    let side = |at: f32, size: f32, end: f32| {
+        if at + 18.0 + size > end {
+            at - 18.0 - size
+        } else {
+            at + 18.0
+        }
+    };
+    let min = egui::pos2(
+        side(at.x, size.x, area.max.x),
+        side(at.y, size.y, area.max.y),
+    );
+    let r = egui::Rect::from_min_size(min, size);
     let over = !g.phase && g.after > g.goal + g.tol.max(0.5);
     let color = if hit || over {
         Color32::from_rgb(240, 80, 70)

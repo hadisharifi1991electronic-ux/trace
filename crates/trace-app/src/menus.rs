@@ -198,6 +198,28 @@ impl App {
         ) {
             self.paste_clip();
         }
+        if item(
+            ui,
+            any,
+            "Array…",
+            "",
+            "Copies in rows and columns, or round a circle",
+        ) {
+            self.open_array();
+        }
+        let part = !self.edit.sel.parts.is_empty();
+        if item(
+            ui,
+            part,
+            "Lock",
+            "",
+            "The selected parts do not move, turn or get deleted",
+        ) {
+            self.lock_sel(true);
+        }
+        if item(ui, part, "Unlock", "", "") {
+            self.lock_sel(false);
+        }
         if item(ui, any, "Delete", "Del", "") {
             self.delete_sel();
         }

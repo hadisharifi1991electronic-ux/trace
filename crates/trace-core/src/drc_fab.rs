@@ -1424,6 +1424,7 @@ mod tests {
             side: Side::Top,
             sheet: None,
             params: Default::default(),
+            locked: false,
         });
         b.geometry.outline = vec![
             p(0.0, 0.0),
@@ -1600,6 +1601,7 @@ mod tests {
             side,
             sheet: None,
             params: Default::default(),
+            locked: false,
         });
         (b.components.len() - 1) as u32
     }

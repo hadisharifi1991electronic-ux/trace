@@ -564,6 +564,7 @@ impl<'a> Builder<'a> {
             side: if bottom { Side::Bottom } else { Side::Top },
             sheet: None,
             params,
+            locked: false,
         });
 
         let (s, c) = rot.to_radians().sin_cos();

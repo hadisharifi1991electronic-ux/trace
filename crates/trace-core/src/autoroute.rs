@@ -723,4 +723,32 @@ mod tests {
             .collect();
         assert!(bad.is_empty(), "{bad:?}");
     }
+
+    #[test]
+    fn goes_round_a_keepout() {
+        let mut b = board(1);
+        b.nets.push(Net {
+            name: "A".into(),
+            ..Default::default()
+        });
+        pad(&mut b, 200.0, 500.0, 0, LayerRef::Copper(0));
+        pad(&mut b, 1800.0, 500.0, 0, LayerRef::Copper(0));
+        let ring = [
+            [900.0, 200.0],
+            [1100.0, 200.0],
+            [1100.0, 900.0],
+            [900.0, 900.0],
+        ];
+        let (e, _) = crate::shape::add(&b, crate::shape::Kind::Keepout, &ring, 0, None).unwrap();
+        crate::edit::apply_all(&mut b, &e);
+        analyse(&mut b);
+        let (edits, rep) = autoroute(&b, &Goal::default());
+        assert_eq!(rep.routed, 1, "{rep:?}");
+        crate::edit::apply_all(&mut b, &edits);
+        analyse(&mut b);
+        assert_eq!(b.nets[0].pieces, 1);
+        let bad = crate::drc::check(&b, 100);
+        let bad = bad.iter().filter(|v| v.kind == crate::drc::Kind::Keepout);
+        assert_eq!(bad.count(), 0);
+    }
 }

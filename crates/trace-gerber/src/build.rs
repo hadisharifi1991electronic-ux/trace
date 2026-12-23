@@ -1619,6 +1619,7 @@ impl Builder {
                         side: trace_core::Side::Top,
                         sheet: None,
                         params: Default::default(),
+                        locked: false,
                     });
                     i
                 }

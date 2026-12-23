@@ -999,6 +999,7 @@ fn touched(board: &Board, e: &Edit) -> Option<([f64; 4], Vec<u8>)> {
         | Edit::Rules { .. }
         | Edit::Classes { .. }
         | Edit::Unions { .. }
+        | Edit::Locks { .. }
         | Edit::Notes { .. }
         | Edit::OutputJob { .. } => None,
         Edit::Netlist { pads, .. } => {

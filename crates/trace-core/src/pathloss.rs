@@ -3870,6 +3870,7 @@ pub(crate) mod tests {
                 side: crate::Side::Top,
                 sheet: None,
                 params: Default::default(),
+                locked: false,
             };
             c.params.insert("Value".into(), v.into());
             c

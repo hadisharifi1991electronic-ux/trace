@@ -2316,6 +2316,7 @@ mod tests {
                 side: Side::Top,
                 sheet: None,
                 params: Default::default(),
+                locked: false,
             });
             b.geometry.pads.push(pad(part, "1", 0.0, 0, w));
             b.geometry.pads.push(pad(part, "2", 40.0, 1, w));
@@ -2357,6 +2358,7 @@ mod tests {
             side: Side::Top,
             sheet: None,
             params: Default::default(),
+            locked: false,
         });
         for (name, x, net) in [("1", 0.0, 0u32), ("2", 30.0, 1)] {
             b.geometry.pads.push(Pad {

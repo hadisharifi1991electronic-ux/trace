@@ -567,6 +567,7 @@ mod tests {
             side: Side::Top,
             sheet: None,
             params: Default::default(),
+            locked: false,
         }
     }
 

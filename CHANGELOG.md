@@ -5,6 +5,16 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **Arrays** (Edit > Array, or right-click): copies of the selection in rows
+  and columns, or round a circle.
+- **Locked parts** (right-click, Edit, or Properties): a locked part does not
+  move, turn, flip or get deleted until it is unlocked. Read from and written
+  to Altium files.
+- **Right-click on the board** picks what is under the pointer and offers cut,
+  copy, paste here, array, rotate, flip, lock and delete.
+- Properties sets the side, rotation and lock of several parts at once.
+- What the app says about a step now shows in the status bar; before, it was
+  only in the Find and Messages panels.
 - **DXF import** (File > Import > DXF, or drop the file on the board): a
   mechanical drawing becomes the board's shape with its cutouts, or lines
   on a layer. Lines, arcs, circles, polylines, ellipses, splines and blocks

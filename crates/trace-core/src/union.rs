@@ -178,6 +178,7 @@ mod tests {
                 side: Side::Top,
                 sheet: None,
                 params: Default::default(),
+                locked: false,
             });
         }
         for (c, x) in [(0u32, 0.0), (1, 200.0), (2, 2000.0)] {

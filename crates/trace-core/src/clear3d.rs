@@ -775,6 +775,7 @@ mod tests {
             side: Side::Top,
             sheet: None,
             params: Default::default(),
+            locked: false,
         });
         let c = b.components.len() - 1;
         b.geometry.bodies.push(Body3d {

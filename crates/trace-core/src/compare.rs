@@ -907,6 +907,7 @@ mod tests {
             params: [("Value".to_string(), value.to_string())]
                 .into_iter()
                 .collect(),
+            locked: false,
         }
     }
 

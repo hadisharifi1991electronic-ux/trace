@@ -1346,6 +1346,7 @@ mod tests {
             side: Side::Top,
             sheet: None,
             params: Default::default(),
+            locked: false,
         });
         for (x, hole) in [(400.0, 40.0), (600.0, 40.0), (1990.0, 40.0), (605.0, 30.0)] {
             b.geometry.pads.push(Pad {
@@ -1401,6 +1402,7 @@ mod tests {
                 side: if i == 1 { Side::Bottom } else { Side::Top },
                 sheet: None,
                 params: Default::default(),
+                locked: false,
             });
         }
         b.geometry.models.push(Model3d {

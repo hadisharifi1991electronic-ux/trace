@@ -283,6 +283,7 @@ mod tests {
             side,
             sheet: None,
             params: Default::default(),
+            locked: false,
         }
     }
 

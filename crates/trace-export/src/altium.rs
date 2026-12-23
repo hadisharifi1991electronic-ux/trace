@@ -1218,7 +1218,7 @@ impl<'a> Writer<'a> {
                         "TOP"
                     },
                 ),
-                p("LOCKED", "FALSE"),
+                p("LOCKED", yes(c.locked)),
                 p("POLYGONOUTLINE", "FALSE"),
                 p("USERROUTED", "TRUE"),
                 p("KEEPOUT", "FALSE"),

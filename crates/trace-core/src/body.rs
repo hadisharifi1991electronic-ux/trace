@@ -191,6 +191,7 @@ mod tests {
             side: Side::Top,
             sheet: None,
             params: Default::default(),
+            locked: false,
         });
         b.components.push(Component {
             designator: "TP1".into(),

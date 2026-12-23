@@ -579,6 +579,7 @@ mod tests {
             side: Side::Top,
             sheet: None,
             params: Default::default(),
+            locked: false,
         });
         for (x, net) in [(470.0, 0), (530.0, 1)] {
             b.geometry.pads.push(Pad {

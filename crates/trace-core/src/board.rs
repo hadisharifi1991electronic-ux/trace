@@ -453,6 +453,9 @@ pub struct Component {
     /// description...), as the source names them.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, String>,
+    /// Not to be moved, turned or deleted by hand.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
 }
 
 impl Component {

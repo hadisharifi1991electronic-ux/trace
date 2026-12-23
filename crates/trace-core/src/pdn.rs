@@ -2298,6 +2298,7 @@ mod tests {
             side: Side::Top,
             sheet: None,
             params,
+            locked: false,
         });
         for (k, &(x, y, net)) in pads.iter().enumerate() {
             b.geometry.pads.push(Pad {

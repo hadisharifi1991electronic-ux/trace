@@ -378,6 +378,7 @@ mod tests {
             side: Side::Top,
             sheet: None,
             params: Default::default(),
+            locked: false,
         });
         for (pin, net) in nets {
             let n = if net.is_empty() {

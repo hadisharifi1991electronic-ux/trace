@@ -395,6 +395,45 @@ fn turn(a: f64, d: f64) -> f64 {
     }
 }
 
+/// The selection without its locked parts.
+pub fn unlocked(board: &Board, sel: &Sel) -> Sel {
+    let mut s = sel.clone();
+    s.parts
+        .retain(|&i| board.components.get(i).is_none_or(|c| !c.locked));
+    s
+}
+
+/// The edit that locks the selected parts, or unlocks them.
+pub fn lock(board: &Board, sel: &Sel, on: bool) -> Option<Edit> {
+    let before: Vec<usize> = (0..board.components.len())
+        .filter(|&i| board.components[i].locked)
+        .collect();
+    let after: Vec<usize> = (0..board.components.len())
+        .filter(|i| match sel.parts.contains(i) {
+            true => on,
+            false => board.components[*i].locked,
+        })
+        .collect();
+    (before != after).then_some(Edit::Locks { before, after })
+}
+
+/// Turns the selected parts to `deg`, or puts them on `side`, each where
+/// it is.
+pub fn set_parts(board: &Board, sel: &Sel, deg: Option<f64>, side: Option<Side>) -> Vec<Edit> {
+    let place = |&i: &usize| {
+        let from = Placement::of(board, i)?;
+        let mut to = from;
+        to.rotation_deg = deg.map_or(from.rotation_deg, |d| d.rem_euclid(360.0));
+        to.side = side.unwrap_or(from.side);
+        (to != from).then_some(Edit::PlaceComponent { index: i, from, to })
+    };
+    unlocked(board, sel)
+        .parts
+        .iter()
+        .filter_map(place)
+        .collect()
+}
+
 /// The edits that put every selected thing where `f` sends it; tracks,
 /// arcs and vias are replaced where they are in their lists, so the
 /// selection still holds.
@@ -406,7 +445,7 @@ fn transform(
 ) -> Vec<Edit> {
     let g = &board.geometry;
     let mut edits = Vec::new();
-    for &i in &sel.parts {
+    for &i in &unlocked(board, sel).parts {
         let (Some(from), Some(x)) = (Placement::of(board, i), part(i)) else {
             continue;
         };
@@ -536,7 +575,7 @@ pub fn rotate(board: &Board, sel: &Sel, deg: f64, about: Option<[f64; 2]>) -> Ve
 /// side change and a half turn, as `L` while moving).
 pub fn flip_parts(board: &Board, sel: &Sel) -> Vec<Edit> {
     let mut edits = Vec::new();
-    for &i in &sel.parts {
+    for &i in &unlocked(board, sel).parts {
         let Some(from) = Placement::of(board, i) else {
             continue;
         };
@@ -556,7 +595,7 @@ pub fn flip_parts(board: &Board, sel: &Sel) -> Vec<Edit> {
 /// Swaps the places of two selected parts (Altium's Swap Components):
 /// each takes the other's position and turn, keeping its own side.
 pub fn swap_parts(board: &Board, sel: &Sel) -> Vec<Edit> {
-    let parts: Vec<usize> = sel.parts.iter().copied().collect();
+    let parts: Vec<usize> = unlocked(board, sel).parts.into_iter().collect();
     let [a, b] = parts[..] else {
         return Vec::new();
     };
@@ -590,7 +629,8 @@ pub fn parts_to_grid(board: &Board, sel: &Sel, step: f64) -> Vec<Edit> {
         return Vec::new();
     }
     let on = |v: Length| Length::from_mil((v.mil() / step).round() * step);
-    sel.parts
+    unlocked(board, sel)
+        .parts
         .iter()
         .filter_map(|&i| {
             let from = Placement::of(board, i)?;
@@ -653,7 +693,7 @@ pub fn align(board: &Board, sel: &Sel, how: Align) -> Vec<Edit> {
     // (is a part, index, extent)
     let mut items: Vec<(bool, usize, Bounds)> = Vec::new();
     let all = all_part_bounds(board);
-    for &i in &sel.parts {
+    for &i in &unlocked(board, sel).parts {
         if let Some(b) = all.get(i).copied().flatten() {
             items.push((true, i, b));
         }
@@ -1106,6 +1146,7 @@ pub fn paste(board: &Board, clip: &Clip, at: [f64; 2], keep_nets: bool) -> Paste
             let old = c.designator.clone();
             renamed.push((old.clone(), name.clone()));
             c.designator = name.clone();
+            c.locked = false;
             let o = x.xy([c.x.mil(), c.y.mil()]);
             c.x = Length::from_mil(o[0]);
             c.y = Length::from_mil(o[1]);
@@ -1443,6 +1484,7 @@ mod tests {
                 side: Side::Top,
                 sheet: None,
                 params: Default::default(),
+                locked: false,
             });
             for dx in [-30.0, 30.0] {
                 b.geometry.pads.push(Pad {
@@ -1635,5 +1677,34 @@ mod tests {
         });
         assert!(((lo + hi) / 2.0 - 500.0).abs() < 40.0, "{lo} {hi}");
         assert!(label.iter().all(|t| t.start.y.mil() > 100.0));
+    }
+
+    #[test]
+    fn locked_parts_stay() {
+        let mut b = board();
+        let sel = Sel {
+            parts: (0..b.components.len()).collect(),
+            ..Sel::default()
+        };
+        assert!(sel.parts.len() >= 2);
+        let one = Sel {
+            parts: [0].into(),
+            ..Sel::default()
+        };
+        let e = lock(&b, &one, true).unwrap();
+        e.apply(&mut b);
+        assert!(b.components[0].locked && !b.components[1].locked);
+        assert!(lock(&b, &one, true).is_none());
+        let first = |e: &Edit| matches!(e, Edit::PlaceComponent { index: 0, .. });
+        for e in [
+            move_by(&b, &sel, 5.0, 5.0),
+            rotate(&b, &sel, 90.0, None),
+            flip_parts(&b, &sel),
+            set_parts(&b, &sel, Some(45.0), None),
+        ] {
+            assert!(!e.is_empty() && !e.iter().any(first));
+        }
+        e.inverse().apply(&mut b);
+        assert!(!b.components[0].locked);
     }
 }

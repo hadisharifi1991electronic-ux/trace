@@ -296,9 +296,19 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 .and_then(|i| scene.prims[i].component)
                 .filter(|_| app.find.comps)
             {
-                app.moving =
-                    crate::placing::Moving::start(&scene.board, c as usize, [x as f64, y as f64]);
-                if let Some(d) = scene.board.components.get(c as usize) {
+                if crate::selact::is_locked(&scene.board, c as usize) {
+                    app.edit.sel = trace_core::select::Sel::default();
+                    app.edit.sel.parts.insert(c as usize);
+                    app.sel_todo = Some(crate::selact::SelAct::Say);
+                } else {
+                    app.moving = crate::placing::Moving::start(
+                        &scene.board,
+                        c as usize,
+                        [x as f64, y as f64],
+                    );
+                }
+                let moving = app.moving.is_some();
+                if let Some(d) = scene.board.components.get(c as usize).filter(|_| moving) {
                     app.message = Some((
                         format!(
                             "Moving {}: Space turns it, L flips it to the other side, Ctrl drags its tracks along, Escape puts it back.",
@@ -413,6 +423,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         ),
                         edits,
                     ));
+                } else if dx != 0.0 || dy != 0.0 {
+                    app.sel_todo = Some(crate::selact::SelAct::Say);
                 }
             }
             app.edit.boxing = None;
@@ -445,7 +457,21 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // last drawn, or of a box to draw.
     if resp.secondary_clicked() {
         app.menu_at = resp.interact_pointer_pos().map(|p| app.view.to_board(p));
+        // What is under the pointer is picked, unless it is already.
+        if let (Some([x, y]), Tool::Select) = (app.menu_at, app.tool) {
+            let tol = 3.0 / app.view.scale;
+            if let Some(i) = scene.pick_for_edit(x, y, tol, app.active, &app.edit.sel.tracks) {
+                let item = crate::editing::pick_of(scene, &app.edit.sel, i, [x, y]);
+                let mut both = app.edit.sel.clone();
+                both.add(&item);
+                if both != app.edit.sel {
+                    app.edit.sel = item;
+                    app.picked = None;
+                }
+            }
+        }
     }
+    let mut sel_act = None;
     let mut want: Option<Want3d> = None;
     let via_here = app.menu_at.and_then(|[x, y]| {
         let tol = 4.0 / app.view.scale as f64;
@@ -465,6 +491,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     ui.close_menu();
                 }
             }
+            ui.separator();
+        } else {
+            let clip = app.edit.clip.is_some();
+            sel_act = crate::selact::menu(ui, &scene.board, &app.edit.sel, clip);
             ui.separator();
         }
         if ui
@@ -498,6 +528,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ui.close_menu();
         }
     });
+    if sel_act.is_some() {
+        app.sel_todo = sel_act;
+    }
     match want {
         Some(Want3d::Via(v)) => app.message = Some(app.model3d.open_via(&scene.board, v)),
         Some(Want3d::Box(b)) => app.message = Some(app.model3d.open_cutout(&scene.board, b, None)),

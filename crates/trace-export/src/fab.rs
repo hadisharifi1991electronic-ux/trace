@@ -1595,6 +1595,7 @@ pub(crate) mod tests {
                     .iter()
                     .map(|(k, v)| (k.to_string(), v.to_string()))
                     .collect(),
+                locked: false,
             });
         }
         let pad = |c: u32, name: &str, at: Point, net: u32, rot: f64| Pad {

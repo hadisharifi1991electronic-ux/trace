@@ -7,6 +7,7 @@ pub mod ami;
 pub mod annotate;
 pub mod antenna;
 pub mod arrange;
+pub mod array;
 pub mod autoroute;
 pub mod backannot;
 pub mod backdrill;

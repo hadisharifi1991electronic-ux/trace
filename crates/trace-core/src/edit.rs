@@ -212,6 +212,11 @@ pub enum Edit {
         before: Box<Mechanical>,
         after: Box<Mechanical>,
     },
+    /// Which parts are locked, by index.
+    Locks {
+        before: Vec<usize>,
+        after: Vec<usize>,
+    },
     /// Replaces the unions (parts that move together).
     Unions {
         before: Vec<crate::union::Union>,
@@ -380,6 +385,11 @@ impl Edit {
             }
             Edit::Mechanical { after, .. } => after.put(board),
             Edit::Unions { after, .. } => board.unions = after.clone(),
+            Edit::Locks { after, .. } => {
+                for (i, c) in board.components.iter_mut().enumerate() {
+                    c.locked = after.contains(&i);
+                }
+            }
             Edit::Notes { after, .. } => board.geometry.notes = after.clone(),
             Edit::OutputJob { after, .. } => board.output_job = after.as_deref().cloned(),
             Edit::Fab { pads, vias } => {
@@ -504,6 +514,10 @@ impl Edit {
                 after: before.clone(),
             },
             Edit::Mechanical { before, after } => Edit::Mechanical {
+                before: after.clone(),
+                after: before.clone(),
+            },
+            Edit::Locks { before, after } => Edit::Locks {
                 before: after.clone(),
                 after: before.clone(),
             },
@@ -704,6 +718,7 @@ mod tests {
             side: Side::Top,
             sheet: None,
             params: Default::default(),
+            locked: false,
         });
         b.geometry.pads.push(Pad {
             layer: LayerRef::Copper(0),

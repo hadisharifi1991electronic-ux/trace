@@ -52,6 +52,7 @@ mod scene;
 mod schfind;
 mod schview;
 mod scriptwin;
+mod selact;
 mod shapetool;
 mod shown;
 mod simwin;
@@ -282,6 +283,9 @@ pub struct App {
     labels: labelwin::LabelWindow,
     drop: dropping::Dropping,
     lines: linetool::LineTool,
+    array: selact::ArrayWin,
+    /// Asked for on the canvas, done once it is drawn.
+    sel_todo: Option<selact::SelAct>,
     /// Which layers each board was left showing.
     shown: shown::Shown,
     dxf: dxfwin::DxfWin,
@@ -433,6 +437,8 @@ impl App {
             labels: Default::default(),
             drop: Default::default(),
             lines: Default::default(),
+            array: Default::default(),
+            sel_todo: None,
             shown: shown::Shown::from_store(
                 cc.storage.and_then(|s| s.get_string(shown::STORE_KEY)),
             ),
@@ -1605,6 +1611,20 @@ impl App {
         if edits.is_empty() {
             return;
         }
+        // Nothing moves a locked part.
+        let held = edits.iter().find_map(|e| match e {
+            trace_core::edit::Edit::PlaceComponent { index, .. } => {
+                scene.board.components.get(*index).filter(|c| c.locked)
+            }
+            _ => None,
+        });
+        if let Some(c) = held {
+            self.message = Some((
+                format!("{} is locked. Right-click it to unlock.", c.designator),
+                true,
+            ));
+            return;
+        }
         // Pours are poured again in the background from a copy of the
         // board; the result joins this step of the history when it comes.
         let mut models = std::mem::take(&mut scene.board.geometry.models);
@@ -1911,6 +1931,7 @@ impl App {
     /// Applies an edit made from the selection, keeping it selected.
     pub(crate) fn sel_edit(&mut self, label: String, edits: Vec<trace_core::edit::Edit>) {
         if edits.is_empty() {
+            self.say_locked();
             return;
         }
         let keep = self.edit.sel.clone();
@@ -2005,8 +2026,13 @@ impl App {
 
     fn delete_sel(&mut self) {
         let Some(s) = &self.scene else { return };
-        let what = trace_core::note::describe(&s.board, &self.edit.sel);
-        let edits = trace_core::select::delete(&s.board, &self.edit.sel);
+        let sel = trace_core::select::unlocked(&s.board, &self.edit.sel);
+        if sel.is_empty() {
+            self.say_locked();
+            return;
+        }
+        let what = trace_core::note::describe(&s.board, &sel);
+        let edits = trace_core::select::delete(&s.board, &sel);
         self.edit.sel.clear();
         self.apply_edits(&format!("Deleted {what}"), edits);
     }
@@ -2385,6 +2411,30 @@ impl App {
                 l.visible = true;
             }
         }
+    }
+
+    /// The last message, for a while after it came, in what is left of the
+    /// status bar.
+    fn said(&self, ui: &mut egui::Ui) {
+        let (Some((text, bad)), Some(at)) = (&self.message, self.studio.said_at) else {
+            return;
+        };
+        let stay = std::time::Duration::from_secs(if *bad { 15 } else { 10 });
+        let Some(left) = stay.checked_sub(at.elapsed()) else {
+            return;
+        };
+        ui.ctx().request_repaint_after(left);
+        let color = if *bad {
+            Color32::from_rgb(255, 180, 84)
+        } else {
+            ui.visuals().text_color()
+        };
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.add_space(12.0);
+            let line = text.lines().next().unwrap_or_default();
+            ui.add(egui::Label::new(RichText::new(line).color(color)).truncate())
+                .on_hover_text(text);
+        });
     }
 
     /// Options of the Via and Pad tools.
@@ -4099,6 +4149,11 @@ impl eframe::App for App {
         self.move_by_dialog(ctx);
         self.script_window(ctx);
         self.rotate_by_dialog(ctx);
+        if let Some(act) = self.sel_todo.take() {
+            self.sel_act(act);
+            ctx.request_repaint();
+        }
+        self.array_window(ctx);
         let typing = ctx.wants_keyboard_input();
         let board2d = !self.mode3d && !self.mode_sch && !self.mode_fp && !self.studio.home;
         // Altium's keys: P and U open the Place and Route key menus,
@@ -4665,6 +4720,7 @@ impl eframe::App for App {
                         ))
                         .weak(),
                     );
+                    self.said(ui);
                 });
             });
         });

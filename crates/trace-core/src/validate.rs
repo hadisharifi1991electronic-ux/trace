@@ -243,6 +243,7 @@ pub fn ir_checks() -> Vec<Check> {
             side: Side::Top,
             sheet: None,
             params: Default::default(),
+            locked: false,
         });
     }
     let pad = |part: u32, x: f64, y: f64, w: f64, h: f64| Pad {
@@ -669,6 +670,7 @@ fn thermal_part(b: &mut crate::Board, name: &str, x: f64, y: f64) -> usize {
         side: Side::Top,
         sheet: None,
         params: Default::default(),
+        locked: false,
     });
     b.components.len() - 1
 }

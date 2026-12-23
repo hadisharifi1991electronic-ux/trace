@@ -319,6 +319,7 @@ mod tests {
                 ("Comment".to_string(), "100".to_string()),
             ]
             .into(),
+            locked: false,
         }
     }
 

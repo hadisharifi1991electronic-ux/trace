@@ -149,6 +149,8 @@ pub struct Studio {
     /// Messages shown this session, newest last.
     pub log: Vec<(String, bool)>,
     last_msg: Option<(String, bool)>,
+    /// When the last message came, for how long the status bar shows it.
+    pub said_at: Option<std::time::Instant>,
     /// Board, schematic, footprint and 3D modes last frame, to leave the
     /// Home page when one changes.
     last_modes: (bool, bool, bool),
@@ -183,6 +185,7 @@ impl Default for Studio {
             allegro: true,
             colors: Default::default(),
             log: Vec::new(),
+            said_at: None,
             last_msg: None,
             last_modes: (false, false, false),
             accel: None,
@@ -767,6 +770,7 @@ impl App {
                 }
             }
             self.studio.last_msg = self.message.clone();
+            self.studio.said_at = Some(std::time::Instant::now());
         }
         let modes = (self.mode_sch, self.mode_fp, self.mode3d);
         if modes != self.studio.last_modes {

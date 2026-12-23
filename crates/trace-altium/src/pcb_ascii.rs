@@ -286,6 +286,7 @@ pub(crate) fn read(path: &Path) -> Result<Board> {
             },
             sheet: p.get("SOURCEHIERARCHICALPATH").map(str::to_string),
             params: Default::default(),
+            locked: false,
         })
         .collect();
     // Part parameters (value, part number, maker...) and description.

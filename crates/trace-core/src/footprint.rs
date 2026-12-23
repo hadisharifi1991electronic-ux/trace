@@ -574,6 +574,7 @@ pub fn add_parts(board: &Board, parts: &[NewPart]) -> Option<Edit> {
             side: np.side,
             sheet: np.sheet.clone(),
             params: np.params.clone(),
+            locked: false,
         });
         let mut new = np.footprint.instance(&b, index, true);
         for p in &mut new.pads {
@@ -781,6 +782,7 @@ mod tests {
                 side,
                 sheet: None,
                 params: Default::default(),
+                locked: false,
             });
         }
         // R1 turned a quarter: its pads lie along y.

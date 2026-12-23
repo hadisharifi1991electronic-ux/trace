@@ -1037,6 +1037,10 @@ impl<'a> Merge<'a> {
                         );
                         changed = true;
                     }
+                    if b.locked != c.locked {
+                        t.set("LOCKED", if c.locked { "TRUE" } else { "FALSE" });
+                        changed = true;
+                    }
                     if b.designator != c.designator {
                         t.set("SOURCEDESIGNATOR", c.designator.clone());
                         changed = true;
@@ -2826,6 +2830,7 @@ mod tests {
             side: Side::Top,
             sheet: None,
             params: Default::default(),
+            locked: true,
         });
         let pad = |name: &str, x: f64, net| Pad {
             layer: LayerRef::Copper(0),
@@ -2867,6 +2872,8 @@ mod tests {
         std::fs::write(&orig, crate::to_altium(&b, "a.PcbDoc").unwrap()).unwrap();
         let mut b = trace_altium::read_pcbdoc(&orig).unwrap();
 
+        assert!(b.components[0].locked);
+
         // Unchanged: every stream as it was.
         let (same, r) = to_altium_over(&orig, &b, "a.PcbDoc").unwrap();
         assert_eq!((r.changed, r.added, r.removed), (0, 0, 0));
@@ -2887,6 +2894,7 @@ mod tests {
                 ..from
             },
         );
+        b.components[0].locked = false;
         b.geometry.tracks.remove(1);
         let mut t = b.geometry.tracks[0].clone();
         t.start.y.0 += 1_000_000;
@@ -2900,6 +2908,7 @@ mod tests {
         let back = trace_altium::read_pcbdoc(&out).unwrap();
         assert_eq!(compare(&b, &back), Vec::<String>::new());
         assert!((back.components[0].rotation_deg - 90.0).abs() < 1e-9);
+        assert!(!back.components[0].locked);
     }
 
     /// Keepouts keep their layer in a new file, and in one written over
@@ -3004,6 +3013,7 @@ mod tests {
                 side: Side::Top,
                 sheet: None,
                 params: [("Comment".to_string(), format!("{i}k"))].into(),
+                locked: false,
             });
             b.geometry.pads.push(Pad {
                 layer: LayerRef::Copper(0),

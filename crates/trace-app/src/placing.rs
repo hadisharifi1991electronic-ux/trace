@@ -415,6 +415,7 @@ mod tests {
             side: Side::Top,
             sheet: None,
             params: Default::default(),
+            locked: false,
         });
         b.geometry.pads.push(Pad {
             layer: LayerRef::Copper(0),

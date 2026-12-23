@@ -540,6 +540,7 @@ mod tests {
             side: Side::Top,
             sheet: None,
             params: Default::default(),
+            locked: false,
         };
         b.components = vec![comp("J1"), comp("J2")];
         // Net A: two connector pins; net B: two pins, one via; net C:

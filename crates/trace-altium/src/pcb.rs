@@ -922,6 +922,7 @@ fn read_binary(path: &Path) -> Result<Board> {
         .iter()
         .map(|p| Component {
             designator: p.str("SOURCEDESIGNATOR"),
+            locked: p.str("LOCKED").eq_ignore_ascii_case("TRUE"),
             footprint: p.str("PATTERN"),
             library_ref: p.get("SOURCELIBREFERENCE").map(str::to_string),
             x: p.get("X").and_then(Length::parse).unwrap_or_default(),

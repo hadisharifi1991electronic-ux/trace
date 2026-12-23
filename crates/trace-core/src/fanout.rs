@@ -399,6 +399,7 @@ mod tests {
             side: Side::Top,
             sheet: None,
             params: Default::default(),
+            locked: false,
         });
         let at = Placement::of(&b, 0).unwrap();
         let p = 39.37;

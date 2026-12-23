@@ -914,6 +914,7 @@ mod tests {
                 side: Side::Top,
                 sheet: None,
                 params: Default::default(),
+                locked: false,
             });
             for (i, n) in nets.into_iter().enumerate() {
                 b.geometry.pads.push(Pad {

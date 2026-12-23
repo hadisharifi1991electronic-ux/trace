@@ -648,6 +648,14 @@ a click); a placed one is `note::What::Gauge`. The old point-to-point stays
 `What::Dim`; both draw through `select::dimension_between`. The tool's kind
 is `Editing::dim_kind` (`None` is point to point).
 
+Locking and arrays (2026-12-23): `Component.locked`; `select::unlocked` takes
+locked parts out of a selection (moves, turns, flips, alignment and delete go
+through it) and `App::apply_edits` refuses a `PlaceComponent` of one.
+`array.rs` builds rows/columns and circles out of `select::paste`; with parts
+it becomes one `Edit::Parts`, vias apart. App side in `selact.rs`: the canvas
+right-click menu sets `sel_todo`, done after drawing. `App::said` shows the
+last message in the status bar.
+
 Thick lines and harnesses (2026-12-22): `sch_line.rs` reshapes buses and
 signal harnesses (`drag_thick_segment` / `_corner`) and puts a changed
 connector back (`set_harness`, told which entry each one was so wires

@@ -738,6 +738,7 @@ fn parse_components(
                     },
                     sheet: None,
                     params: Default::default(),
+                    locked: false,
                 });
                 out.push((refdes, Vec::new()));
             }

@@ -711,6 +711,7 @@ mod tests {
             side,
             sheet: None,
             params: [("Value".to_string(), "10k".to_string())].into(),
+            locked: false,
         }
     }
 

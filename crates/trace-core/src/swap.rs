@@ -644,6 +644,7 @@ mod tests {
                 side: Side::Top,
                 sheet: None,
                 params: Default::default(),
+                locked: false,
             });
         }
         let pad = |c: u32, name: &str, x: f64, net: u32| Pad {

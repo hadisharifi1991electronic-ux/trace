@@ -606,6 +606,7 @@ mod board_tests {
             side: crate::Side::Top,
             sheet: None,
             params: Default::default(),
+            locked: false,
         };
         c.params.insert("Value".into(), "1pF".into());
         b.components.push(c);

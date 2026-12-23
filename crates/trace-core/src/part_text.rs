@@ -673,6 +673,7 @@ mod tests {
             side: Side::Top,
             sheet: None,
             params: [("Value".to_string(), "10k".to_string())].into(),
+            locked: false,
         });
         for (k, dx) in [-20.0, 20.0].into_iter().enumerate() {
             b.geometry.pads.push(Pad {

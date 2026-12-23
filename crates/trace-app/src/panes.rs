@@ -1076,6 +1076,7 @@ impl App {
             caption(ui, "Component");
             let from = Placement::of(b, i);
             let mut to = from;
+            let mut lock = None;
             egui::Grid::new("prop_part")
                 .num_columns(2)
                 .spacing([10.0, 4.0])
@@ -1142,6 +1143,16 @@ impl App {
                         }
                     });
                     ui.end_row();
+                    ui.label(RichText::new("Locked").weak());
+                    let mut on = c.locked;
+                    if ui
+                        .checkbox(&mut on, "")
+                        .on_hover_text("A locked part does not move, turn or get deleted")
+                        .changed()
+                    {
+                        lock = Some(on);
+                    }
+                    ui.end_row();
                 });
             let others: Vec<(String, String)> = c
                 .params
@@ -1163,6 +1174,10 @@ impl App {
                             });
                     });
             }
+            if let Some(on) = lock {
+                self.lock_sel(on);
+                return;
+            }
             if let (Some(f), Some(t)) = (from, to) {
                 if f != t {
                     edits.push(Edit::PlaceComponent {
@@ -1176,7 +1191,8 @@ impl App {
         } else {
             if !sel.parts.is_empty() {
                 caption(ui, "Selection");
-                row(ui, "Parts", sel.parts.len().to_string());
+                ui.label(format!("{} parts", sel.parts.len()));
+                self.parts_fields(ui, &sel);
             }
             self.item_fields(ui, &sel);
             return;

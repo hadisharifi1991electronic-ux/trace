@@ -22,6 +22,10 @@ is moved to the Recycle Bin.
   pins of a selected net; or the sheet's paper and counts.
 - Resistors, capacitors and other two-pin parts could not be picked by a
   click on the sheet: a part is now at least 80 mil wide to click on.
+- **Place component on a board** (P, C): the footprints on the board, the
+  standard parts and those of open libraries, with a search, a preview and a
+  value. Each click puts one down and brings the next; Escape ends.
+- The click that drops a new part no longer selects the net under it.
 - Ctrl+Z, Ctrl+Y and Ctrl+S act on the sheet with the pointer over a panel
   too, not only over the sheet.
 

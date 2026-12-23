@@ -41,6 +41,7 @@ mod overlay;
 mod pairwin;
 mod panelize;
 mod panes;
+mod partwin;
 mod pathwin;
 mod pdnwin;
 mod placing;
@@ -287,6 +288,7 @@ pub struct App {
     lines: linetool::LineTool,
     array: selact::ArrayWin,
     new_docs: newdoc::NewWin,
+    parts: partwin::PartWin,
     air: airlines::Airlines,
     /// Asked for on the canvas, done once it is drawn.
     sel_todo: Option<selact::SelAct>,
@@ -447,6 +449,7 @@ impl App {
             ),
             sel_todo: None,
             new_docs: Default::default(),
+            parts: Default::default(),
             shown: shown::Shown::from_store(
                 cc.storage.and_then(|s| s.get_string(shown::STORE_KEY)),
             ),
@@ -2513,7 +2516,8 @@ impl App {
 
     /// Puts a new part with footprint `fp` on the board, in the middle of
     /// the view, and lets it follow the cursor until a click drops it.
-    fn place_footprint(&mut self, fp: trace_core::footprint::Footprint) {
+    fn place_footprint(&mut self, fp: trace_core::footprint::Footprint, value: &str) {
+        self.parts.again = None;
         use trace_core::footprint::{add_parts, next_designator, prefix_for, NewPart};
         let Some(scene) = &self.scene else {
             self.fped
@@ -2537,7 +2541,11 @@ impl App {
             (c[1] as f64 / 5.0).round() * 5.0,
         ];
         let name = fp.name.clone();
-        let Some(edit) = add_parts(&scene.board, &[NewPart::new(&designator, fp, at)]) else {
+        let mut part = NewPart::new(&designator, fp, at);
+        if !value.is_empty() {
+            part.params.insert("Comment".into(), value.into());
+        }
+        let Some(edit) = add_parts(&scene.board, &[part]) else {
             return;
         };
         self.apply_edits(&format!("Placed {designator} ({name})"), vec![edit]);
@@ -2586,7 +2594,7 @@ impl App {
                         .set_note("No part on the board uses it.".into(), true),
                 }
             }
-            Some(fpview::Pick::Place(fp)) => self.place_footprint(fp),
+            Some(fpview::Pick::Place(fp)) => self.place_footprint(fp, ""),
             Some(fpview::Pick::Message(text, err)) => self.fped.set_note(text, err),
             None => {}
         }
@@ -2925,11 +2933,11 @@ impl App {
                             }
                             divider(ui);
                             // 5. Place component.
-                            if group(ui, Icon::Component, false, true, "Place a component from a footprint library", |ui| {
-                                mi(ui, a, true, "Component from a footprint library…", Act::Command("Component from a footprint library"));
+                            if group(ui, Icon::Component, false, true, "Place a component (P, C)", |ui| {
+                                mi(ui, a, true, "Component…", Act::Command("Component"));
                                 mi(ui, a, true, "Test points…", Act::Tests);
                             }) {
-                                *a = Some(Act::Command("Component from a footprint library"));
+                                *a = Some(Act::Command("Component"));
                             }
                             // 6. Route.
                             if group(ui, Icon::Route, t == Tool::Route, true, "Interactive routing (X)", |ui| {
@@ -4183,6 +4191,7 @@ impl eframe::App for App {
         }
         self.array_window(ctx);
         self.new_window(ctx);
+        self.part_window(ctx);
         let typing = ctx.wants_keyboard_input();
         let board2d = !self.mode3d && !self.mode_sch && !self.mode_fp && !self.studio.home;
         // Altium's keys: P and U open the Place and Route key menus,
@@ -4337,6 +4346,7 @@ impl eframe::App for App {
                 }
             }
             if back {
+                self.parts.again = None;
                 if self.moving.take().is_some_and(|m| m.floating) {
                     // A part just placed: Escape takes it away again.
                     self.undo();

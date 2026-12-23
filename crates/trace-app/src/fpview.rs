@@ -201,6 +201,171 @@ fn reshape(p: &mut Pad, radius: Option<f64>) {
 }
 
 /// The copper shape of a pad, in mil.
+/// Draws a footprint to fill `rect`, for previews.
+pub fn paint_footprint(painter: &egui::Painter, rect: egui::Rect, fp: &Footprint) {
+    painter.rect_filled(rect, 4.0, Color32::from_rgb(18, 18, 22));
+    // Its designator would stand outside the drawing.
+    let fp = &Footprint {
+        texts: Vec::new(),
+        ..fp.clone()
+    };
+    let b = fp.bounds();
+    let (w, h) = ((b[2] - b[0]).max(20.0), (b[3] - b[1]).max(20.0));
+    let scale = ((rect.width() as f64 * 0.85 / w).min(rect.height() as f64 * 0.85 / h)) as f32;
+    let c = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
+    let to_screen = |p: [f64; 2]| {
+        rect.center()
+            + Vec2::new(
+                (p[0] - c[0]) as f32 * scale,
+                -((p[1] - c[1]) as f32) * scale,
+            )
+    };
+    let pen = Pen {
+        painter,
+        to_screen: &to_screen,
+        scale,
+    };
+    paint_items(&pen, fp);
+}
+
+/// Draws shapes given in mil.
+struct Pen<'a> {
+    painter: &'a egui::Painter,
+    to_screen: &'a dyn Fn([f64; 2]) -> Pos2,
+    scale: f32,
+}
+
+impl Pen<'_> {
+    /// A width on the screen, never thinner than a pixel.
+    fn px(&self, w: f64) -> f32 {
+        (w as f32 * self.scale).max(1.0)
+    }
+
+    fn fill(&self, ring: &[[f64; 2]], color: Color32) {
+        let pts: Vec<Pos2> = ring.iter().map(|&q| (self.to_screen)(q)).collect();
+        if pts.len() < 3 {
+            return;
+        }
+        let mut mesh = egui::epaint::Mesh::default();
+        for &q in &pts {
+            mesh.colored_vertex(q, color);
+        }
+        for t in triangulate(&pts) {
+            mesh.add_triangle(t[0] as u32, t[1] as u32, t[2] as u32);
+        }
+        self.painter.add(Shape::mesh(mesh));
+    }
+
+    fn line(&self, a: [f64; 2], b: [f64; 2], w: f64, color: Color32) {
+        let (a, b) = ((self.to_screen)(a), (self.to_screen)(b));
+        let w = self.px(w);
+        self.painter.line_segment([a, b], Stroke::new(w, color));
+        if w > 2.5 {
+            self.painter.circle_filled(a, w / 2.0, color);
+            self.painter.circle_filled(b, w / 2.0, color);
+        }
+    }
+}
+
+/// Points along an arc, from `s` to `e` degrees (the same: a circle).
+fn arc_pts(c: [f64; 2], r: f64, s: f64, e: f64) -> Vec<[f64; 2]> {
+    let span = (e - s).rem_euclid(360.0);
+    let span = if span == 0.0 { 360.0 } else { span };
+    let n = ((span / 6.0).ceil() as usize).max(2);
+    (0..=n)
+        .map(|k| {
+            let a = (s + span * k as f64 / n as f64).to_radians();
+            [c[0] + r * a.cos(), c[1] + r * a.sin()]
+        })
+        .collect()
+}
+
+/// Draws a footprint's shapes, pads and lines, with pad numbers.
+fn paint_items(pen: &Pen, fp: &Footprint) {
+    let &Pen {
+        painter,
+        to_screen,
+        scale,
+    } = pen;
+    // Order: mechanical and mask shapes, bottom copper, top copper, silk.
+    let rank = |l: &LayerRef| match l {
+        LayerRef::Mechanical(_)
+        | LayerRef::Other(_)
+        | LayerRef::Keepout
+        | LayerRef::KeepoutOn(_)
+        | LayerRef::KeepoutFor(..) => 0,
+        LayerRef::BottomSilk => 1,
+        LayerRef::Copper(n) if *n > 0 => 2,
+        LayerRef::Copper(_) | LayerRef::AllCopper => 3,
+        LayerRef::TopSilk => 4,
+    };
+    for pass in 0..5 {
+        for r in fp.regions.iter().filter(|r| rank(&r.layer) == pass) {
+            let ring: Vec<[f64; 2]> = r.outline.iter().map(|&q| mil(q)).collect();
+            let c = layer_color(&r.layer);
+            pen.fill(&ring, if pass == 3 { c } else { c.gamma_multiply(0.6) });
+        }
+        if pass == 2 || pass == 3 {
+            for p in fp.pads.iter().filter(|p| rank(&p.layer) == pass) {
+                pen.fill(&pad_ring(p), layer_color(&p.layer));
+            }
+        }
+        for t in fp.tracks.iter().filter(|t| rank(&t.layer) == pass) {
+            pen.line(
+                mil(t.start),
+                mil(t.end),
+                t.width.mil(),
+                layer_color(&t.layer),
+            );
+        }
+        for a in fp.arcs.iter().filter(|a| rank(&a.layer) == pass) {
+            let pts = arc_pts(mil(a.center), a.radius.mil(), a.start_deg, a.end_deg);
+            for w in pts.windows(2) {
+                pen.line(w[0], w[1], a.width.mil(), layer_color(&a.layer));
+            }
+        }
+        for t in fp.texts.iter().filter(|t| rank(&t.layer) == pass) {
+            for s in fp_strokes(t) {
+                pen.line(
+                    mil(s.start),
+                    mil(s.end),
+                    s.width.mil(),
+                    layer_color(&t.layer),
+                );
+            }
+        }
+    }
+    // Holes and pad numbers on top.
+    for p in &fp.pads {
+        if p.hole.0 > 0 {
+            let c = to_screen(mil(p.at));
+            if p.fab.slot.0 > p.hole.0 {
+                let (s, co) = p.fab.slot_deg.to_radians().sin_cos();
+                let h = (p.fab.slot.mil() - p.hole.mil()) / 2.0;
+                let q = mil(p.at);
+                pen.line(
+                    [q[0] - h * co, q[1] - h * s],
+                    [q[0] + h * co, q[1] + h * s],
+                    p.hole.mil(),
+                    Color32::from_rgb(30, 30, 34),
+                );
+            } else {
+                painter.circle_filled(c, pen.px(p.hole.mil() / 2.0), Color32::from_rgb(30, 30, 34));
+            }
+        }
+        let size = (p.size_x.mil().min(p.size_y.mil()) as f32 * scale * 0.5).min(18.0);
+        if size >= 7.0 {
+            painter.text(
+                to_screen(mil(p.at)),
+                egui::Align2::CENTER_CENTER,
+                &p.name,
+                egui::FontId::proportional(size),
+                Color32::WHITE,
+            );
+        }
+    }
+}
+
 fn pad_ring(p: &Pad) -> Vec<[f64; 2]> {
     if !p.outline.is_empty() {
         return p.outline.iter().map(|&q| mil(q)).collect();
@@ -1413,118 +1578,12 @@ impl FpEditor {
         painter.circle_stroke(o, 5.0, cross);
 
         let fp = &self.lib.footprints[self.current];
-        let px = |w: f64| (w as f32 * scale).max(1.0);
-        let fill = |ring: &[[f64; 2]], color: Color32| {
-            let pts: Vec<Pos2> = ring.iter().map(|&q| to_screen(q)).collect();
-            if pts.len() < 3 {
-                return;
-            }
-            let mut mesh = egui::epaint::Mesh::default();
-            for &q in &pts {
-                mesh.colored_vertex(q, color);
-            }
-            for t in triangulate(&pts) {
-                mesh.add_triangle(t[0] as u32, t[1] as u32, t[2] as u32);
-            }
-            painter.add(Shape::mesh(mesh));
+        let pen = Pen {
+            painter: &painter,
+            to_screen: &to_screen,
+            scale,
         };
-        let line = |a: [f64; 2], b: [f64; 2], w: f64, color: Color32| {
-            let (a, b) = (to_screen(a), to_screen(b));
-            let w = px(w);
-            painter.line_segment([a, b], Stroke::new(w, color));
-            if w > 2.5 {
-                painter.circle_filled(a, w / 2.0, color);
-                painter.circle_filled(b, w / 2.0, color);
-            }
-        };
-        let arc_pts = |c: [f64; 2], r: f64, s: f64, e: f64| -> Vec<[f64; 2]> {
-            let span = (e - s).rem_euclid(360.0);
-            let span = if span == 0.0 { 360.0 } else { span };
-            let n = ((span / 6.0).ceil() as usize).max(2);
-            (0..=n)
-                .map(|k| {
-                    let a = (s + span * k as f64 / n as f64).to_radians();
-                    [c[0] + r * a.cos(), c[1] + r * a.sin()]
-                })
-                .collect()
-        };
-        // Order: mechanical and mask shapes, bottom copper, top copper, silk.
-        let rank = |l: &LayerRef| match l {
-            LayerRef::Mechanical(_)
-            | LayerRef::Other(_)
-            | LayerRef::Keepout
-            | LayerRef::KeepoutOn(_)
-            | LayerRef::KeepoutFor(..) => 0,
-            LayerRef::BottomSilk => 1,
-            LayerRef::Copper(n) if *n > 0 => 2,
-            LayerRef::Copper(_) | LayerRef::AllCopper => 3,
-            LayerRef::TopSilk => 4,
-        };
-        for pass in 0..5 {
-            for r in fp.regions.iter().filter(|r| rank(&r.layer) == pass) {
-                let ring: Vec<[f64; 2]> = r.outline.iter().map(|&q| mil(q)).collect();
-                let c = layer_color(&r.layer);
-                fill(&ring, if pass == 3 { c } else { c.gamma_multiply(0.6) });
-            }
-            if pass == 2 || pass == 3 {
-                for p in fp.pads.iter().filter(|p| rank(&p.layer) == pass) {
-                    fill(&pad_ring(p), layer_color(&p.layer));
-                }
-            }
-            for t in fp.tracks.iter().filter(|t| rank(&t.layer) == pass) {
-                line(
-                    mil(t.start),
-                    mil(t.end),
-                    t.width.mil(),
-                    layer_color(&t.layer),
-                );
-            }
-            for a in fp.arcs.iter().filter(|a| rank(&a.layer) == pass) {
-                let pts = arc_pts(mil(a.center), a.radius.mil(), a.start_deg, a.end_deg);
-                for w in pts.windows(2) {
-                    line(w[0], w[1], a.width.mil(), layer_color(&a.layer));
-                }
-            }
-            for t in fp.texts.iter().filter(|t| rank(&t.layer) == pass) {
-                for s in fp_strokes(t) {
-                    line(
-                        mil(s.start),
-                        mil(s.end),
-                        s.width.mil(),
-                        layer_color(&t.layer),
-                    );
-                }
-            }
-        }
-        // Holes and pad numbers on top.
-        for p in &fp.pads {
-            if p.hole.0 > 0 {
-                let c = to_screen(mil(p.at));
-                if p.fab.slot.0 > p.hole.0 {
-                    let (s, co) = p.fab.slot_deg.to_radians().sin_cos();
-                    let h = (p.fab.slot.mil() - p.hole.mil()) / 2.0;
-                    let q = mil(p.at);
-                    line(
-                        [q[0] - h * co, q[1] - h * s],
-                        [q[0] + h * co, q[1] + h * s],
-                        p.hole.mil(),
-                        Color32::from_rgb(30, 30, 34),
-                    );
-                } else {
-                    painter.circle_filled(c, px(p.hole.mil() / 2.0), Color32::from_rgb(30, 30, 34));
-                }
-            }
-            let size = (p.size_x.mil().min(p.size_y.mil()) as f32 * scale * 0.5).min(18.0);
-            if size >= 7.0 {
-                painter.text(
-                    to_screen(mil(p.at)),
-                    egui::Align2::CENTER_CENTER,
-                    &p.name,
-                    egui::FontId::proportional(size),
-                    Color32::WHITE,
-                );
-            }
-        }
+        paint_items(&pen, fp);
         // Selection.
         let hl = Stroke::new(2.0_f32, Color32::from_rgb(255, 200, 60));
         let outline = |ring: &[[f64; 2]]| {
@@ -1541,7 +1600,7 @@ impl FpEditor {
                 if let Some(t) = fp.tracks.get(i) {
                     painter.line_segment(
                         [to_screen(mil(t.start)), to_screen(mil(t.end))],
-                        Stroke::new(px(t.width.mil()) + 3.0, hl.color.gamma_multiply(0.6)),
+                        Stroke::new(pen.px(t.width.mil()) + 3.0, hl.color.gamma_multiply(0.6)),
                     );
                 }
             }
@@ -1554,7 +1613,7 @@ impl FpEditor {
                             .collect();
                     painter.add(Shape::line(
                         pts,
-                        Stroke::new(px(a.width.mil()) + 3.0, hl.color.gamma_multiply(0.6)),
+                        Stroke::new(pen.px(a.width.mil()) + 3.0, hl.color.gamma_multiply(0.6)),
                     ));
                 }
             }
@@ -1568,7 +1627,7 @@ impl FpEditor {
                     for s in fp_strokes(t) {
                         painter.line_segment(
                             [to_screen(mil(s.start)), to_screen(mil(s.end))],
-                            Stroke::new(px(s.width.mil()) + 3.0, hl.color.gamma_multiply(0.6)),
+                            Stroke::new(pen.px(s.width.mil()) + 3.0, hl.color.gamma_multiply(0.6)),
                         );
                     }
                 }
@@ -1589,7 +1648,7 @@ impl FpEditor {
                 painter.line_segment([s - Vec2::new(0.0, 8.0), s + Vec2::new(0.0, 8.0)], st);
             }
             if let (Tool::Line, Some(&last)) = (self.tool, self.line_pts.last()) {
-                line(
+                pen.line(
                     last,
                     c,
                     self.line_width.mil(),
@@ -1600,7 +1659,7 @@ impl FpEditor {
                 if let Some(p) = fp.pads.get(i) {
                     let mut q = p.clone();
                     Self::move_pad(&mut q, [c[0] - p.at.x.mil(), c[1] - p.at.y.mil()]);
-                    fill(&pad_ring(&q), layer_color(&q.layer).gamma_multiply(0.4));
+                    pen.fill(&pad_ring(&q), layer_color(&q.layer).gamma_multiply(0.4));
                 }
             }
             painter.text(

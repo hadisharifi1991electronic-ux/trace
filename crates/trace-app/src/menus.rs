@@ -693,11 +693,11 @@ impl App {
         if item(
             ui,
             has,
-            "Component from a footprint library…",
+            "Component…",
             "P, C",
             "Open the footprint editor and place a footprint",
         ) {
-            self.run_command("Component from a footprint library");
+            self.run_command("Component");
         }
         if item(ui, has, "Via stitching and fences…", "", "Fill a ground net's pours with stitching vias, or line a net's tracks with a via fence") {
             self.stitch.open = true;

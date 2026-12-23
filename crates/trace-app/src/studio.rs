@@ -625,7 +625,7 @@ impl Accel {
                 (L, "L", "Line, rectangle, circle, arc"),
                 (G, "G", "Polygon pour and shapes"),
                 (F, "F", "Fanout…"),
-                (C, "C", "Component from a footprint library"),
+                (C, "C", "Component"),
             ],
             Accel::Route => &[
                 (T, "T", "Interactive routing"),
@@ -1096,7 +1096,7 @@ impl App {
             "Line, rectangle, circle, arc" => self.set_tool(Tool::Line),
             "Polygon pour and shapes" => self.set_tool(Tool::Shape),
             "Fanout…" => self.fan.open = true,
-            "Component from a footprint library" => self.open_footprints(),
+            "Component" => self.open_part_window(),
             "Rules: Constraint Manager" => self.cm.open = true,
             "Layer stack and impedance" => self.imp.open = true,
             "Copy block layout (reuse)…" => self.reuse.open = true,

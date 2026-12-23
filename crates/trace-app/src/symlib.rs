@@ -116,6 +116,14 @@ impl Libraries {
         self.footprints.iter().flat_map(|(_, f)| f)
     }
 
+    /// The same by library, each with its name.
+    pub fn footprint_groups(&self) -> impl Iterator<Item = (String, &Vec<Footprint>)> {
+        self.footprints.iter().map(|(p, f)| {
+            let name = p.file_name().unwrap_or(p.as_os_str());
+            (name.to_string_lossy().into_owned(), f)
+        })
+    }
+
     pub fn symbol(&self, at: (usize, usize)) -> Option<&LibSymbol> {
         self.libs.get(at.0)?.1.symbols.get(at.1)
     }

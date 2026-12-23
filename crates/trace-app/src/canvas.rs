@@ -321,6 +321,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
     }
     let mut placed: Option<(String, Vec<trace_core::edit::Edit>)> = None;
+    // The click that drops a part does not also select what lies there.
+    let dropping = app.moving.as_ref().is_some_and(|m| m.floating);
     if app.moving.is_some() {
         if let Some(p) = resp.interact_pointer_pos().or(resp.hover_pos()) {
             let [x, y] = app.view.to_board(p);
@@ -342,6 +344,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             if let Some(m) = app.moving.take() {
                 if floating {
                     app.message = None;
+                    if let Some(a) = &mut app.parts.again {
+                        (a.turn, a.side) = (m.to.rotation_deg, m.to.side);
+                        app.parts.next = true;
+                    }
                 }
                 if m.moved() {
                     let name = scene
@@ -653,7 +659,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         }
     }
-    if resp.clicked() || typed.is_some() {
+    if (resp.clicked() && !dropping) || typed.is_some() {
         if let (Some([x, y]), Some(at)) = (pointer, snapped) {
             match app.tool {
                 Tool::Tune => {

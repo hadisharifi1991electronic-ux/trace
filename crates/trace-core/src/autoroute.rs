@@ -241,6 +241,54 @@ struct Search<'a> {
     /// Vias of the net already there: a new one keeps its hole clear of
     /// them.
     own_vias: &'a [P],
+    quiet: Option<Quiet<'a>>,
+}
+
+/// Room kept to the copper of differential pairs (the 3W rule), so that a
+/// net does not run right beside one.
+struct Quiet<'a> {
+    /// The nets of pairs.
+    pairs: &'a HashSet<u32>,
+    /// The net's own partner, which it may run beside.
+    partner: Option<u32>,
+    gap: f64,
+    /// The pads it joins: near them there may be no such room.
+    ends: [P; 2],
+}
+
+/// How near its pads a net may run close to a pair (mil).
+const NEAR_PAD: f64 = 100.0;
+
+/// `run` with its grid steps replaced by the longest runs of one or two
+/// straight pieces, at multiples of 45 degrees, that `ok` lets through.
+fn straighten(run: &[P], ok: impl Fn(P, P) -> bool) -> Vec<P> {
+    let mut out = vec![run[0]];
+    let mut i = 0;
+    while i + 1 < run.len() {
+        let a = run[i];
+        let far = (i + 1..run.len()).rev().find_map(|j| {
+            let b = run[j];
+            let d = [b[0] - a[0], b[1] - a[1]];
+            let k = d[0].abs().min(d[1].abs());
+            let slant = [k.copysign(d[0]), k.copysign(d[1])];
+            // The slanted piece first, or last.
+            [
+                [a[0] + slant[0], a[1] + slant[1]],
+                [b[0] - slant[0], b[1] - slant[1]],
+            ]
+            .into_iter()
+            .find(|&m| (m == a || ok(a, m)) && (m == b || ok(m, b)))
+            .map(|m| (j, m))
+        });
+        let (j, m) = far.unwrap_or((i + 1, a));
+        for p in [m, run[j]] {
+            if out.last() != Some(&p) {
+                out.push(p);
+            }
+        }
+        i = j;
+    }
+    out
 }
 
 /// A routed path: runs of points per layer, joined by vias.
@@ -254,6 +302,29 @@ impl Search<'_> {
     fn clear(&self, l: u8, a: P, b: P, r: f64) -> bool {
         self.obstacles
             .clear(l, a, b, r, &self.nets(), self.clearance, &|_| false)
+            && self.quiet(l, a, b, r)
+    }
+
+    fn quiet(&self, l: u8, a: P, b: P, r: f64) -> bool {
+        let Some(q) = &self.quiet else { return true };
+        let mid = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+        let near = |p: &P| (p[0] - mid[0]).hypot(p[1] - mid[1]) < NEAR_PAD;
+        if q.ends.iter().any(near) {
+            return true;
+        }
+        let mine = q.pairs.contains(&self.net);
+        let mut ok = true;
+        let nets = [Some(self.net), q.partner];
+        let nets = if q.partner.is_some() {
+            &nets[..]
+        } else {
+            &nets[..1]
+        };
+        let mut see = |_, net: Option<u32>, _| {
+            ok &= !net.is_some_and(|n| mine || q.pairs.contains(&n));
+        };
+        self.obstacles.hits(Some(l), a, b, r, nets, q.gap, &mut see);
+        ok
     }
 
     fn via_fits(&self, p: P) -> bool {
@@ -461,8 +532,19 @@ pub fn autoroute(board: &Board, goal: &Goal) -> (Vec<Edit>, Report) {
             vias_of.entry(n).or_default().push(pt(v.at));
         }
     }
-    for pass in 0..2 {
-        let list = if pass == 0 {
+    // Where the board has pairs, a first pass keeps clear of them.
+    let index = |n: &str| board.nets.iter().position(|x| x.name == n);
+    let mut partner: HashMap<u32, u32> = HashMap::new();
+    for d in &board.diff_pairs {
+        if let (Some(p), Some(n)) = (index(&d.positive), index(&d.negative)) {
+            partner.insert(p as u32, n as u32);
+            partner.insert(n as u32, p as u32);
+        }
+    }
+    let pairs: HashSet<u32> = partner.keys().copied().collect();
+    let first = if pairs.is_empty() { 1 } else { 0 };
+    for pass in first..3 {
+        let list = if pass == first {
             todo.clone()
         } else {
             std::mem::take(&mut failed)
@@ -489,12 +571,18 @@ pub fn autoroute(board: &Board, goal: &Goal) -> (Vec<Edit>, Report) {
                 r: width / 2.0,
                 via_r: via_d / 2.0,
                 clearance,
-                via_cost: goal.via_cost * if pass == 0 { 1.0 } else { 3.0 },
+                via_cost: goal.via_cost * if pass < 2 { 1.0 } else { 3.0 },
                 own_vias: vias_of.get(&net).map(Vec::as_slice).unwrap_or(&[]),
+                quiet: (pass == 0).then(|| Quiet {
+                    pairs: &pairs,
+                    partner: partner.get(&net).copied(),
+                    gap: (2.0 * width).max(clearance),
+                    ends: [pa, pb],
+                }),
             };
             let found = if la.is_empty() || lb.is_empty() {
                 None
-            } else if pass == 0 {
+            } else if pass < 2 {
                 s.run(pa, &la, pb, &lb, 0.5, 150_000)
             } else {
                 s.run(pa, &la, pb, &lb, 1.5, 600_000)
@@ -524,16 +612,14 @@ pub fn autoroute(board: &Board, goal: &Goal) -> (Vec<Edit>, Report) {
                         r.windows(2).all(|w| {
                             // The ends sit in their own pads.
                             s.clear(l, w[0], w[1], width / 2.0)
-                                || w[0] == pa
-                                || w[1] == pb
-                                || w[0] == pb
-                                || w[1] == pa
+                                || (w.iter().any(|q| *q == pa || *q == pb)
+                                    && s.quiet(l, w[0], w[1], width / 2.0))
                         })
                     };
                     if ok(&tight) {
                         out.push((l, tight));
                     } else if ok(&run) {
-                        out.push((l, run));
+                        out.push((l, straighten(&run, |a, b| s.clear(l, a, b, width / 2.0))));
                     } else {
                         return None;
                     }
@@ -555,7 +641,7 @@ pub fn autoroute(board: &Board, goal: &Goal) -> (Vec<Edit>, Report) {
                 Some(out)
             });
             let Some(path) = path else {
-                if pass == 0 {
+                if pass < 2 {
                     failed.push((net, a, b, 0.0));
                 } else {
                     rep.open.push(Open {
@@ -750,5 +836,74 @@ mod tests {
         let bad = crate::drc::check(&b, 100);
         let bad = bad.iter().filter(|v| v.kind == crate::drc::Kind::Keepout);
         assert_eq!(bad.count(), 0);
+    }
+
+    /// A net starting right beside a pair moves away from it, where there
+    /// is room, and still gets through where there is none.
+    #[test]
+    fn keeps_away_from_a_pair() {
+        let mut b = board(1);
+        for n in ["P", "N", "CLK", "X"] {
+            b.nets.push(Net {
+                name: n.into(),
+                ..Default::default()
+            });
+        }
+        b.diff_pairs.push(crate::DiffPair {
+            name: "D".into(),
+            positive: "P".into(),
+            negative: "N".into(),
+        });
+        for (net, y) in [(0, 507.0), (1, 493.0)] {
+            b.geometry.tracks.push(Track {
+                layer: LayerRef::Copper(0),
+                net: Some(net),
+                start: Point::mil(200.0, y),
+                end: Point::mil(1800.0, y),
+                width: Length::from_mil(8.0),
+                component: None,
+                text: false,
+            });
+        }
+        pad(&mut b, 200.0, 540.0, 2, LayerRef::Copper(0));
+        for x in [320.0, 1500.0] {
+            pad(&mut b, x, 575.0, 3, LayerRef::Copper(0));
+        }
+        pad(&mut b, 1800.0, 540.0, 2, LayerRef::Copper(0));
+        let goal = Goal {
+            width: Some(8.0),
+            clearance: Some(6.0),
+            nets: Some([2].into()),
+            ..Default::default()
+        };
+        let beside = |b: &Board| -> f64 {
+            let (e, r) = autoroute(b, &goal);
+            let mut done = b.clone();
+            crate::edit::apply_all(&mut done, &e);
+            let bad = crate::drc::check(&done, 100);
+            assert!(!bad.iter().any(|v| v.kind == crate::drc::Kind::Short));
+            assert_eq!(r.routed, 1);
+            (e.iter())
+                .filter_map(|e| match e {
+                    Edit::InsertTrack { track: t, .. } => Some(t),
+                    _ => None,
+                })
+                .filter(|t| t.start.y.mil().max(t.end.y.mil()) < 507.0 + 24.0 - 0.01)
+                .map(|t| (t.end.x.mil() - t.start.x.mil()).abs())
+                .sum()
+        };
+        assert!(beside(&b) < 250.0, "{}", beside(&b));
+        assert!(autoroute(&b, &goal).1.tracks < 12);
+        // A wall that leaves 40 mil beside the pair: through it all the same.
+        b.geometry.tracks.push(Track {
+            layer: LayerRef::Copper(0),
+            net: Some(3),
+            start: Point::mil(1000.0, 532.0),
+            end: Point::mil(1000.0, 1100.0),
+            width: Length::from_mil(2.0),
+            component: None,
+            text: false,
+        });
+        let _ = beside(&b);
     }
 }

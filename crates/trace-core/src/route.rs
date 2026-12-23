@@ -760,7 +760,8 @@ fn miter(a: P, m: P, b: P, u: P, angle: f64, frac: f64) -> Option<Vec<Piece>> {
 /// A route shifted sideways by `d` (positive = to the left of the way it
 /// runs), as for one track of a differential pair along a centre line.
 /// Sharp corners between straight runs meet at their mitre; other breaks
-/// are joined with a short straight piece.
+/// are joined with a short straight piece. A straight run too short for the
+/// mitres at its ends, which would turn it back on itself, is left out.
 pub fn offset(pieces: &[Piece], d: f64) -> Vec<Piece> {
     let shifted: Vec<Piece> = pieces
         .iter()
@@ -800,7 +801,28 @@ pub fn offset(pieces: &[Piece], d: f64) -> Vec<Piece> {
         })
         .collect();
     let mut out: Vec<Piece> = Vec::with_capacity(shifted.len());
+    // Which way each piece of `out` ran before its ends were moved.
+    let way = |p: &Piece| {
+        let (a, b) = (p.start(), p.end());
+        [b[0] - a[0], b[1] - a[1]]
+    };
+    let mut ways: Vec<P> = Vec::with_capacity(shifted.len());
     for p in shifted {
+        while let [.., Piece::Line(..), Piece::Line(a, b)] = out[..] {
+            let (Piece::Line(c, dd), w) = (p, ways[ways.len() - 1]) else {
+                break;
+            };
+            let Some(x) = line_cross(a, [a[0] + w[0], a[1] + w[1]], c, dd) else {
+                break;
+            };
+            let met = (b[0] - c[0]).hypot(b[1] - c[1]) <= 1e-6;
+            if met || (x[0] - a[0]) * w[0] + (x[1] - a[1]) * w[1] > 0.0 {
+                break;
+            }
+            out.pop();
+            ways.pop();
+        }
+        ways.push(way(&p));
         if let Some(last) = out.last_mut() {
             let (e, s) = (last.end(), p.start());
             if (e[0] - s[0]).hypot(e[1] - s[1]) > 1e-6 {
@@ -830,6 +852,7 @@ pub fn offset(pieces: &[Piece], d: f64) -> Vec<Piece> {
                     continue;
                 }
                 out.push(Piece::Line(e, s));
+                ways.insert(ways.len() - 1, [s[0] - e[0], s[1] - e[1]]);
             }
         }
         out.push(p);
@@ -2090,6 +2113,30 @@ mod tests {
         let Piece::Line(a, b) = v[1] else { panic!() };
         let deg = (b[1] - a[1]).atan2(b[0] - a[0]).to_degrees();
         assert!((deg - 30.0).abs() < 1e-6, "{deg}");
+    }
+
+    /// A run of 4 mil between two bends to the same side: the inner lane
+    /// of a pair has no room for it, and goes straight to the next run.
+    #[test]
+    fn offset_lanes_do_not_turn_back() {
+        let c = vec![
+            Piece::Line([0.0, 0.0], [100.0, 0.0]),
+            Piece::Line([100.0, 0.0], [103.0, 3.0]),
+            Piece::Line([103.0, 3.0], [103.0, 100.0]),
+        ];
+        for d in [7.0, -7.0, 20.0, -20.0] {
+            let v = offset(&c, d);
+            for w in v.windows(2) {
+                assert!(w[0].end() == w[1].start(), "{d}: {v:?}");
+                let k = |p: &Piece| [p.end()[0] - p.start()[0], p.end()[1] - p.start()[1]];
+                let (a, b) = (k(&w[0]), k(&w[1]));
+                assert!(a[0] * b[0] + a[1] * b[1] > -1e-9, "{d}: {v:?}");
+            }
+        }
+        // Inside, two runs; outside, the short one too.
+        assert_eq!(offset(&c, 7.0).len(), 2);
+        assert!((offset(&c, 7.0)[0].end()[0] - 96.0).abs() < 1e-9);
+        assert_eq!(offset(&c, -7.0).len(), 3);
     }
 
     #[test]

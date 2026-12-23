@@ -662,6 +662,9 @@ a part's pad without a net counts against everything but its own part.
 Airlines (2026-12-23): core `airlines.rs` (Prim over the pieces of
 `connectivity::groups`, ends on pads, vias, track ends and pour corners); app
 `airlines.rs` works them out in a thread per `generation` and draws them.
+`autoroute` pass 0 (only on boards with pairs) asks `Search::quiet`: 3W from
+the copper of pairs except within `NEAR_PAD` of the net's own pads.
+`route::offset` leaves out runs too short for their mitres.
 
 Thick lines and harnesses (2026-12-22): `sch_line.rs` reshapes buses and
 signal harnesses (`drag_thick_segment` / `_corner`) and puts a changed

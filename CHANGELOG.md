@@ -11,6 +11,10 @@ is moved to the Recycle Bin.
   highlighted one, or none.
 - The usual rules give the legs of a differential pair their own clearance,
   so a pair routed at its rule's gap is not reported against itself.
+- **Autoroute keeps away from differential pairs**: where there is room, no
+  net runs right beside a pair (the 3W rule the check applies).
+- A pair routed with two bends close together no longer has a leg stepping
+  back on itself.
 - The routing options no longer run off the side of the Properties panel, nor
   the length gauge off the canvas.
 - **Arrays** (Edit > Array, or right-click): copies of the selection in rows

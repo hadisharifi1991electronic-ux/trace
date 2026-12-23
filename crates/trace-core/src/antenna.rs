@@ -1037,25 +1037,26 @@ keyed!(Pifa {
 });
 
 impl Pifa {
-    /// l + w + hp - ws = 0.28 λ (in the FEM a 2.45 GHz design read
-    /// 2.95 GHz with the textbook λ/4 and 2.275 GHz with 0.3 λ; tuned at
-    /// 7 mm high it settled at 0.283 λ), the plate 2.5:1, 0.057 λ high (7 mm
-    /// at 2.45 GHz: 0.03 λ, 3.7 mm, gave a 12 ohm input and a -4 dB dip
-    /// wherever the feed sat; 7 mm tuned to 2.450 GHz -27.6 dB, -10 dB
-    /// from 2.33 to 2.61 GHz), on a 0.4 x 0.8 λ ground (a phone board).
+    /// l + w + hp - ws = 0.293 λ (FEM at 350k unknowns: 0.28 λ read 2.58
+    /// GHz for 2.45), the plate 2.5:1, 0.057 λ high (at 0.03 λ a 12 ohm
+    /// input and a -4 dB dip wherever the feed sat), on a 0.4 x 0.8 λ
+    /// ground (a phone board). The strips and the gap scale too: at a
+    /// fixed 2, 1 and 1 mm a 5.8 GHz one read 6.41 GHz.
     pub fn for_freq(f_ghz: f64) -> Pifa {
         let lam = C0 / (f_ghz * 1e9) * 1e3;
         let hp = r1(0.057 * lam);
-        let ws = 2.0;
-        let lw = 0.28 * lam - hp + ws;
+        let r2 = |v: f64| (v * 100.0).round() / 100.0;
+        let ws = r2((0.0163 * lam).max(0.3));
+        let thin = r2((0.0082 * lam).max(0.2));
+        let lw = 0.293 * lam - hp + ws;
         Pifa {
             l: r1(lw / 1.4),
             w: r1(lw * 0.4 / 1.4),
             hp,
             ws,
-            wfd: 1.0,
+            wfd: thin,
             fd: r1(0.04 * lam),
-            gap: 1.0,
+            gap: thin,
             gx: r1(0.4 * lam),
             gy: r1(0.8 * lam),
             air: (0.25 * lam).round(),
@@ -1121,6 +1122,11 @@ impl Pifa {
     }
 }
 
+/// The effective permittivity of a line `w` wide on εr, `h` high.
+fn microstrip_ee(er: f64, h: f64, w: f64) -> f64 {
+    (er + 1.0) / 2.0 + (er - 1.0) / 2.0 / (1.0 + 12.0 * h / w).sqrt()
+}
+
 /// A microstrip-fed slot, mm: a slot `ls` x `ws` in the ground (z = 0)
 /// along x, the line on top crossing it `off` from the slot's centre and
 /// running `stub` past it (an open λg/4 stub), a lumped port at the
@@ -1156,24 +1162,28 @@ keyed!(Slot {
 });
 
 impl Slot {
-    /// A half-wave slot (see `ls` below), fed 0.3 of its length off
-    /// centre (a centre-fed slot reads about 500 ohm), the stub λg/4.
+    /// A half-wave slot fed 0.41 of its length off centre, where it reads
+    /// about 50 ohm (670 at the centre, 230 at 0.3), the stub λg/4 with its
+    /// open end's 0.44 h. The half wave is in 1 + (εr - 1) / 2 of the
+    /// share exp(-h / ws) leaves: a wide slot's field reaches past a
+    /// thin board (FEM on FR4 1.6 mm: 45.4 x 1.8 mm 2.317 GHz, 19.2 x 1.0
+    /// mm 5.08 GHz, both within 1%).
     pub fn for_freq(f_ghz: f64, er: f64, tand: f64, h: f64) -> Slot {
         let lam = C0 / (f_ghz * 1e9) * 1e3;
-        // 1.22 x the half wave in (εr + 1) / 2: the FEM read 3.0 GHz for a
-        // 2.45 GHz slot of the plain formula on FR4 1.6 mm.
-        let ls = 1.22 * 0.5 * lam / ((er + 1.0) / 2.0).sqrt();
+        let ws = r1((0.015 * lam).max(1.0));
+        let es = 1.0 + (er - 1.0) / 2.0 * (1.0 - (-h / ws).exp());
+        let ls = 0.5 * lam / es.sqrt();
         let wf = microstrip_width(50.0, er, h);
-        let ee = (er + 1.0) / 2.0 + (er - 1.0) / 2.0 / (1.0 + 12.0 * h / wf).sqrt();
+        let ee = microstrip_ee(er, h, wf);
         Slot {
             er,
             tand,
             h,
             ls: r1(ls),
-            ws: r1((0.015 * lam).max(1.0)),
-            off: r1(0.3 * ls),
+            ws,
+            off: r1((0.41 * ls).min((ls - wf) / 2.0 - 0.5)),
             wf: (wf * 100.0).round() / 100.0,
-            stub: r1(0.25 * lam / ee.sqrt()),
+            stub: r1(0.25 * lam / ee.sqrt() - 0.44 * h),
             gx: r1(ls + 0.3 * lam),
             gy: r1(0.6 * lam),
             air: (0.25 * lam).round(),
@@ -1546,7 +1556,6 @@ impl Antenna {
             Antenna::Slot(a) => {
                 a.ls = r1(a.ls * k);
                 a.off = r1(a.off * k);
-                a.stub = r1(a.stub * k);
             }
             // Its lowest frequency moves with the mouth and the taper.
             Antenna::Vivaldi(a) => {
@@ -1619,6 +1628,102 @@ impl Antenna {
         true
     }
 
+    /// The antenna's own input impedance from the port's `s` at `f` GHz:
+    /// the 50 ohm line between them taken off (a slot's stub too). On the
+    /// port 0.6 of a wavelength of line away, 230 ohm can read 22 and the
+    /// feed moves the wrong way.
+    fn z_feed(&self, f_ghz: f64, s: faer::c64) -> faer::c64 {
+        let one = faer::c64::new(1.0, 0.0);
+        let line = |er: f64, h: f64, wf: f64| {
+            2.0 * std::f64::consts::PI * f_ghz * 1e6 / C0 * microstrip_ee(er, h, wf).sqrt()
+        };
+        let (len, beta) = match self {
+            Antenna::Slot(a) => (a.gy / 2.0, line(a.er, a.h, a.wf)),
+            Antenna::Inset(a) => (a.lf + a.inset, line(a.er, a.h, a.wf)),
+            _ => (0.0, 0.0),
+        };
+        let s = s * faer::c64::from_polar(1.0, 2.0 * beta * len);
+        let z = (one + s) / (one - s) * 50.0;
+        match self {
+            Antenna::Slot(a) => {
+                z + faer::c64::new(0.0, 50.0 / (beta * (a.stub + 0.44 * a.h)).tan())
+            }
+            _ => z,
+        }
+    }
+
+    /// Where the antenna resonates (GHz) and its resistance there. The dip
+    /// in S11 for all but a slot: fed near its centre, far over 50 ohm, a
+    /// slot dips where it happens to match (2.77 GHz) and not where
+    /// it resonates (2.32 GHz: its susceptance crosses zero, rising).
+    fn resonance(&self, f: &[f64], s: &[faer::c64], dip: f64) -> Option<(f64, f64)> {
+        if let Antenna::Slot(_) = self {
+            let y: Vec<faer::c64> = (f.iter().zip(s))
+                .map(|(f, s)| faer::c64::new(1.0, 0.0) / self.z_feed(*f, *s))
+                .collect();
+            let found = (1..y.len())
+                .filter(|&i| y[i - 1].im < 0.0 && y[i].im >= 0.0)
+                .map(|i| {
+                    let t = y[i - 1].im / (y[i - 1].im - y[i].im);
+                    let g = y[i - 1].re + t * (y[i].re - y[i - 1].re);
+                    (f[i - 1] + t * (f[i] - f[i - 1]), 1.0 / g)
+                })
+                .max_by(|a, b| a.1.total_cmp(&b.1));
+            if found.is_some() {
+                return found;
+            }
+        }
+        let i = (0..f.len()).min_by(|&a, &b| (f[a] - dip).abs().total_cmp(&(f[b] - dip).abs()))?;
+        Some((dip, self.z_feed(f[i], s[i]).re))
+    }
+
+    /// Sizes a slot so it reads 50 ohm at `f0` from one sweep. Over 50 ohm
+    /// at resonance (the feed line cannot sit nearer the slot's end: 146
+    /// ohm at 5.8 GHz on FR4 1.6 mm), it is run a little under its
+    /// resonance, where its resistance is 50, and the stub, shorter than
+    /// λg/4, takes off the inductance it has there. Under 50, the feed
+    /// moves in. False for other kinds, or with no resonance in the sweep.
+    fn tune_slot(&mut self, f0: f64, f: &[f64], s: &[faer::c64]) -> bool {
+        let old = *self;
+        let Some((fr, res)) = self.resonance(f, s, f0) else {
+            return false;
+        };
+        if !matches!(self, Antenna::Slot(_)) {
+            return false;
+        }
+        if res < 45.0 {
+            self.scale_resonant(fr / f0);
+            return self.match_feed(res);
+        }
+        // Down from the resonance to where Re Z passes 50.
+        let z: Vec<faer::c64> = f.iter().zip(s).map(|(f, s)| old.z_feed(*f, *s)).collect();
+        let (mut at, mut x) = (fr, 0.0);
+        for i in (1..f.len()).rev().filter(|&i| f[i] <= fr) {
+            let (a, b) = (z[i - 1], z[i]);
+            (at, x) = (f[i - 1], a.im);
+            if a.re <= 50.0 && b.re > 50.0 {
+                let t = (50.0 - a.re) / (b.re - a.re);
+                at = f[i - 1] + t * (f[i] - f[i - 1]);
+                x = a.im + t * (b.im - a.im);
+                break;
+            }
+            if b.re <= 50.0 {
+                (at, x) = (fr, 0.0);
+                break;
+            }
+        }
+        self.scale_resonant(at / f0);
+        if let Antenna::Slot(a) = self {
+            a.off = a.off.min(r1((a.ls - a.wf) / 2.0 - 0.5)).max(0.0);
+            let beta =
+                2.0 * std::f64::consts::PI * f0 * 1e6 / C0 * microstrip_ee(a.er, a.h, a.wf).sqrt();
+            // cot(β l) = x / 50, l up to the open end's reach.
+            let l = 50f64.atan2(x) / beta - 0.44 * a.h;
+            a.stub = r1(l.max(a.ws / 2.0 + 0.3));
+        }
+        true
+    }
+
     /// FEM tuning: solves S11 over f ± 15%, finds the dip and scales the
     /// resonant size by f_dip / f; once the dip is on f, moves the feed
     /// (`match_feed`, a limited step) for 50 ohm when it is shallower than
@@ -1642,31 +1747,27 @@ impl Antenna {
         for it in 0..iters {
             let last = it + 1 == iters;
             let r = fem3d::solve(&self.model()?, &setup, &mut progress)?;
-            let (_, s) =
-                r.f.iter()
-                    .zip(&r.s)
-                    .map(|(f, s)| (*f, s[0]))
-                    .min_by(|a, b| a.1.norm().total_cmp(&b.1.norm()))
-                    .ok_or("tune: no sweep points")?;
-            // The dip between the samples (the sample's S for the feed).
+            // The dip between the samples.
             let (fd, db) = r.dip(0).ok_or("tune: no sweep points")?;
             out.push((self.describe(), fd, db));
-            let on_f = (fd / f_ghz - 1.0).abs() < 0.005;
-            let one = faer::c64::new(1.0, 0.0);
-            let zin = (one + s) / (one - s) * 50.0;
+            let s11: Vec<faer::c64> = r.s.iter().map(|s| s[0]).collect();
+            let (fr, res) = (self.resonance(&r.f, &s11, fd)).ok_or("tune: no sweep points")?;
             let mut probe = *self;
-            let can_match = probe.match_feed(zin.re);
-            if on_f && (db < -20.0 || !can_match) {
+            let can_match = probe.match_feed(res);
+            if (fd / f_ghz - 1.0).abs() < 0.005 && (db < -20.0 || !can_match) {
                 break;
             }
+            if self.tune_slot(f_ghz, &r.f, &s11) {
+                continue;
+            }
+            let on_f = (fr / f_ghz - 1.0).abs() < 0.005;
             // One change a solve: the resonance first, then the feed (a
-            // feed move shifts the resonance too: a slot's feed moved 14
-            // to 11 mm took its dip from 2.40 to 2.80 GHz, a PIFA's 9.3 to
-            // 18.2 mm from 2.43 to 2.82). Never after the last solve,
+            // feed move shifts the resonance too: a PIFA's 9.3 to 18.2 mm
+            // took it from 2.43 to 2.82 GHz). Never after the last solve,
             // where nothing would check it; at most a quarter of the feed
             // distance (and 1 mm) a step.
             if !on_f {
-                self.scale_resonant(fd / f_ghz);
+                self.scale_resonant(fr / f_ghz);
             } else if db >= -20.0 && can_match && !last {
                 if let Some(k) = self.feed_key() {
                     let (Some(a), Some(b)) = (self.get(k), probe.get(k)) else {
@@ -1854,6 +1955,37 @@ impl Antenna {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A slot of 230 ohm resonating at 2.4 GHz behind its line and stub:
+    /// the resonance is found, not the dip its mismatch makes elsewhere.
+    #[test]
+    fn a_slots_resonance_is_not_its_dip() {
+        use faer::c64;
+        let a = Antenna::new("slot", 2.45, 4.4, 0.02, 1.6).unwrap();
+        let f: Vec<f64> = (0..61).map(|i| 2.0 + 0.02 * i as f64).collect();
+        let s: Vec<c64> = (f.iter())
+            .map(|&f| {
+                let y = c64::new(1.0 / 230.0, 8.0 / 230.0 * (f / 2.4 - 2.4 / f));
+                let one = c64::new(1.0, 0.0);
+                let Antenna::Slot(p) = a else { unreachable!() };
+                let b = 2.0 * std::f64::consts::PI * f / 299.792458
+                    * microstrip_ee(p.er, p.h, p.wf).sqrt();
+                let z = one / y - c64::new(0.0, 50.0 / (b * (p.stub + 0.44 * p.h)).tan());
+                (z - 50.0) / (z + 50.0) * c64::from_polar(1.0, -b * p.gy)
+            })
+            .collect();
+        // Tuned from that sweep it is shorter, its stub too.
+        let mut t = a;
+        assert!(t.tune_slot(2.45, &f, &s));
+        let get = |a: &Antenna, k| a.get(k).unwrap();
+        assert!(get(&t, "ls") < get(&a, "ls") * 0.98 && get(&t, "stub") < get(&a, "stub"));
+        assert!(get(&t, "stub") > 1.0);
+        let (fr, r) = a.resonance(&f, &s, 2.9).unwrap();
+        assert!(
+            (fr - 2.4).abs() < 0.005 && (r - 230.0).abs() < 3.0,
+            "{fr} {r}"
+        );
+    }
 
     #[test]
     fn starting_dimensions_are_sane() {

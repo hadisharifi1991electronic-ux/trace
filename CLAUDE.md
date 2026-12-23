@@ -588,6 +588,15 @@ S11 is noise (PIFA 5.8 GHz -1.6 or -14 dB by the mesh's luck, -6.3 at
 385k with dS falling to 0.010); judge them at 350k or more. Tried and
 dropped: grading element size about the copper, and moving nodes onto
 sheet outlines (Vivaldi a little better, probe patch a little worse).
+A slot's S11 dip is not its resonance (`Antenna::resonance`: line and stub
+taken off by `z_feed`, then where its susceptance crosses zero): the old
+1.22 length factor was fitted to a chance match at 2.75 GHz while the slot
+rang at 2.32. `tune_slot` runs it under resonance where Re Z = 50 and
+cancels the rest with a short stub (5.8 GHz: -6.7, -20.7, -29 dB).
+`Solution::dip` interpolates the samples about the lowest; the solved points
+are mostly not samples, so it used to fall back to the nearest one. Starting
+sizes at 350k unknowns: slot 0.1% (2.45) and -1.6% (5.8), PIFA under 1%,
+dipole -2%, monopole -1%, inset patch +0.2%, probe patch +4.5% (5.8).
 
 Dip depth is not a mesh question (2026-12-11, cloud, 15 GB): patch245
 with radiation walls at maxdof=1.15M converged to dS 0.020 in 6 passes

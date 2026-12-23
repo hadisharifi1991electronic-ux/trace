@@ -13,6 +13,15 @@ is moved to the Recycle Bin.
   solved, and often needs no solve at all.
 - Points at a few tens of MHz solve without falling back to the slow
   direct solver as often.
+- Slot antennas start at the right size and match: a 2.45 GHz one on FR4
+  resonates at 2.45 GHz with a -19 dB dip before any tuning (was -10 dB at
+  2.75 GHz). Tuning looks for the slot's own resonance, not the dip, and
+  sets the slot's length and stub together.
+- PIFA antennas start on frequency at 5.8 GHz too (was 10% high).
+- Fixed: tuning a slot or an inset patch read its resistance at the board's
+  edge, through the feed line, and could move the feed the wrong way.
+- Fixed: the S11 dip was given at the nearest sweep point, not between the
+  points, on most sweeps.
 
 ## 0.124.6 (2026-12-23)
 

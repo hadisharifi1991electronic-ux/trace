@@ -636,11 +636,10 @@ impl Solution {
     pub fn n(&self) -> usize {
         self.ports.len()
     }
-    /// The deepest |S(port, port)| over the sweep, in GHz and dB, found on
-    /// the sweep's own rational interpolant between the samples (a sharp
-    /// null falls between 10 MHz samples; the solved points fix the
-    /// curve, so this adds no solves). Falls back to the samples when
-    /// fewer than three points were solved.
+    /// The deepest |S(port, port)| over the sweep, in GHz and dB, between
+    /// the samples: on a rational curve through the dozen about the lowest
+    /// (they lie on the sweep's own curve; the points it was solved at are
+    /// seldom among them, so asking for those gave the sample itself).
     pub fn dip(&self, port: usize) -> Option<(f64, f64)> {
         let n = self.n();
         let k = port * n + port;
@@ -651,23 +650,20 @@ impl Solution {
             .enumerate()
             .filter_map(|(i, s)| s.get(k).map(|v| (i, v.norm())))
             .min_by(|a, b| a.1.total_cmp(&b.1))?;
-        let solved: Vec<(f64, Vec<c64>, Vec<PortInfo>)> = self
-            .f
-            .iter()
-            .zip(&self.s)
-            .filter(|(f, _)| self.solved.iter().any(|g| (*g - **f).abs() < 1e-9))
-            .map(|(f, s)| (*f, s.clone(), Vec::new()))
-            .collect();
-        if solved.len() < 3 || self.f.len() < 2 {
+        if self.f.len() < 3 {
             return Some((self.f[i], db(best)));
         }
+        let near = i.saturating_sub(6)..(i + 7).min(self.f.len());
+        let about: Vec<(f64, Vec<c64>, Vec<PortInfo>)> = near
+            .map(|j| (self.f[j], vec![self.s[j][k]], Vec::new()))
+            .collect();
         let lo = self.f[i.saturating_sub(1)];
         let hi = self.f[(i + 1).min(self.f.len() - 1)];
         let mut out = (self.f[i], best);
-        let curve = Interp::new(&solved);
+        let curve = Interp::new(&about);
         for j in 0..=400 {
             let f = lo + (hi - lo) * j as f64 / 400.0;
-            let v = curve.at(f)[k].norm();
+            let v = curve.at(f)[0].norm();
             if v < out.1 {
                 out = (f, v);
             }
@@ -8153,6 +8149,35 @@ mod tests {
 
     /// Wideband dielectrics: a laminate given at 1 GHz reads its own values
     /// there and a lower er at 10 GHz; air stays air.
+    /// A dip between samples 100 MHz apart is found there, though the
+    /// solver's own points are not among the samples.
+    #[test]
+    fn a_dip_falls_between_the_samples() {
+        let f: Vec<f64> = (0..13).map(|i| 2.0 + 0.1 * i as f64).collect();
+        let s = (f.iter())
+            .map(|f| {
+                let z = c64::new(52.0, 50.0 * 12.0 * (f / 2.55 - 2.55 / f));
+                vec![(z - 50.0) / (z + 50.0)]
+            })
+            .collect();
+        let r = Solution {
+            ports: vec!["P1".into()],
+            f,
+            s,
+            solved: vec![2.0, 2.61, 3.2],
+            converged: true,
+            passes: Vec::new(),
+            info: Vec::new(),
+            z_ref: None,
+            tets: 0,
+            unknowns: 0,
+            fields: None,
+            embedded: Vec::new(),
+        };
+        let (fd, db) = r.dip(0).unwrap();
+        assert!((fd - 2.55).abs() < 0.002 && db < -30.0, "{fd} {db}");
+    }
+
     #[test]
     fn wideband_dielectrics_move_with_frequency() {
         let mut m = line(LineKind::Microstrip, 43.3, 20.0, 4.3, 0.02, 400.0);

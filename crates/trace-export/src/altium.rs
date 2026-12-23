@@ -2087,3 +2087,88 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod new_board_tests {
+    use trace_core::edit::apply_all;
+    use trace_core::footprint::{add_parts, spots_beside, NewPart};
+    use trace_core::newdoc::{self, NewBoard};
+    use trace_core::{part_edit, Board, Pad};
+
+    /// A new board with one of every standard footprint, two nets.
+    fn all_parts() -> Board {
+        let mut b = newdoc::board(&NewBoard::default());
+        let fps = trace_core::stdparts::footprints();
+        let sizes: Vec<_> = fps.iter().map(|f| f.bounds()).collect();
+        let at = spots_beside(&b, &sizes);
+        let parts: Vec<NewPart> = (fps.into_iter().zip(at).enumerate())
+            .map(|(i, (f, at))| {
+                let mut p = NewPart::new(&format!("X{}", i + 1), f, at);
+                p.params.insert("Comment".into(), format!("V{i}"));
+                p
+            })
+            .collect();
+        let e = add_parts(&b, &parts).unwrap();
+        apply_all(&mut b, &[e]);
+        let pads: Vec<(usize, &str)> = (0..b.geometry.pads.len())
+            .map(|i| (i, if i % 2 == 0 { "GND" } else { "SIG" }))
+            .collect();
+        let e = part_edit::connect(&b, &pads).unwrap();
+        apply_all(&mut b, &[e]);
+        trace_core::connectivity::analyse(&mut b);
+        b
+    }
+
+    #[test]
+    fn a_new_board_of_standard_parts_comes_back_from_altium() {
+        let b = all_parts();
+        let bytes = super::to_altium_in_place(&b, "new.PcbDoc").unwrap();
+        let path = std::env::temp_dir().join(format!("trace-new-{}.PcbDoc", std::process::id()));
+        std::fs::write(&path, bytes).unwrap();
+        let r = trace_altium::read_pcbdoc(&path);
+        std::fs::remove_file(&path).ok();
+        let r = r.unwrap();
+        assert_eq!(b.components.len(), r.components.len());
+        for (x, y) in b.components.iter().zip(&r.components) {
+            assert_eq!(x.designator, y.designator);
+            assert_eq!(x.footprint, y.footprint);
+            assert_eq!(
+                x.param(&["Value", "Comment"]),
+                y.param(&["Value", "Comment"])
+            );
+        }
+        let net = |b: &Board, p: &Pad| p.net.map(|n| b.nets[n as usize].name.clone());
+        assert_eq!(b.geometry.pads.len(), r.geometry.pads.len());
+        for (p, q) in b.geometry.pads.iter().zip(&r.geometry.pads) {
+            assert_eq!((&p.name, net(&b, p)), (&q.name, net(&r, q)));
+            assert!((p.at.x.mil() - q.at.x.mil()).abs() < 0.01, "{p:?} {q:?}");
+            assert!((p.size_x.mil() - q.size_x.mil()).abs() < 0.01);
+            assert!((p.hole.mil() - q.hole.mil()).abs() < 0.01);
+        }
+        assert_eq!(
+            b.stackup.copper_layers().count(),
+            r.stackup.copper_layers().count()
+        );
+        let t = |b: &Board| b.stackup.total_thickness().mil();
+        assert!((t(&b) - t(&r)).abs() < 0.1, "{} {}", t(&b), t(&r));
+        let names = |b: &Board| {
+            let mut v: Vec<_> = b.rules.iter().map(|r| r.name.clone()).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(names(&b), names(&r));
+        // The same copper gives the same findings.
+        let found = |b: &Board| {
+            let v = trace_core::drc::check(b, 10_000);
+            let mut v: Vec<String> = (v.iter())
+                .map(|v| trace_core::drc::describe(b, v))
+                .collect();
+            v.sort();
+            v
+        };
+        let (x, y) = (found(&b), found(&r));
+        let more: Vec<_> = y.iter().filter(|t| !x.contains(t)).collect();
+        let less: Vec<_> = x.iter().filter(|t| !y.contains(t)).collect();
+        assert!(more.is_empty() && less.is_empty(), "{more:#?} {less:#?}");
+    }
+}

@@ -58,6 +58,7 @@ pub(crate) mod keepout;
 pub mod launch;
 pub mod lcparts;
 pub mod multiboard;
+pub mod netfollow;
 pub mod nettie;
 pub mod newdoc;
 pub mod note;

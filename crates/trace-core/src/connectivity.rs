@@ -328,33 +328,42 @@ fn trace_nets(board: &Board) -> Traced {
     }
     for (pi, p) in g.pads.iter().enumerate() {
         let (x, y, sx, sy) = (p.at.x.mil(), p.at.y.mil(), p.size_x.mil(), p.size_y.mil());
-        let shape = if (sx - sy).abs() < 1e-6 {
-            Capsule::point(x, y, sx.max(sy) / 2.0)
-        } else {
-            // Long axis as the spine; rectangles keep their corners covered.
+        let shape = {
+            // Long axis as the spine.
             let (long, short) = (sx.max(sy), sx.min(sy));
             let ang = (p.rotation_deg + if sx >= sy { 0.0 } else { 90.0 }).to_radians();
             let half = (long - short) / 2.0;
-            let r = if p.shape == PadShape::Round {
-                short / 2.0
-            } else {
-                short / 2.0 * std::f64::consts::SQRT_2
-            };
             Capsule {
                 x1: x - half * ang.cos(),
                 y1: y - half * ang.sin(),
                 x2: x + half * ang.cos(),
                 y2: y + half * ang.sin(),
-                r,
+                r: short / 2.0,
             }
         };
-        let item = add(
-            p.net,
-            layers_of(&p.layer),
-            vec![shape],
-            Kind::Pad,
-            Src::Pad(pi),
-        );
+        // The edges, for the corners the spine does not reach.
+        let edge: Vec<(f64, f64)> = if !p.outline.is_empty() {
+            p.outline.iter().map(|q| (q.x.mil(), q.y.mil())).collect()
+        } else if p.shape != PadShape::Round {
+            let (s, c) = p.rotation_deg.to_radians().sin_cos();
+            [(-sx, -sy), (sx, -sy), (sx, sy), (-sx, sy)]
+                .map(|(u, v)| (x + (u * c - v * s) / 2.0, y + (u * s + v * c) / 2.0))
+                .to_vec()
+        } else {
+            Vec::new()
+        };
+        let mut shapes = vec![shape];
+        shapes.extend((0..edge.len()).map(|k| {
+            let ((x1, y1), (x2, y2)) = (edge[k], edge[(k + 1) % edge.len()]);
+            Capsule {
+                x1,
+                y1,
+                x2,
+                y2,
+                r: 0.0,
+            }
+        }));
+        let item = add(p.net, layers_of(&p.layer), shapes, Kind::Pad, Src::Pad(pi));
         if let (Some(n), false) = (p.net, layers_of(&p.layer).is_empty()) {
             pad_of.insert((n, item), pi);
         }
@@ -406,6 +415,16 @@ fn trace_nets(board: &Board) -> Traced {
         let item = add(Some(net), vec![layer], shapes, Kind::Area, Src::Polygon(pi));
         areas.entry(net).or_default().push((item, layer, pi));
     }
+    // Vias with a pad of another size on some layers, or none: the barrel.
+    for f in by_net.values_mut().flat_map(|(f, _)| f) {
+        if let Kind::Via(vi) = f.kind {
+            let v = &g.vias[vi];
+            if let Some((_, d)) = v.rings.iter().find(|(l, _)| *l == f.layer) {
+                f.shape.r = d.mil().max(v.hole.mil()) / 2.0;
+            }
+        }
+    }
+
     let mut via_layers: HashMap<usize, (u8, u8)> = HashMap::new();
     let mut islands: HashMap<u32, Vec<Vec<usize>>> = HashMap::new();
     let mut all_groups: Vec<Group> = Vec::new();
@@ -637,5 +656,57 @@ mod tests {
         assert_eq!(b.nets[0].pieces, 2);
         // ...but the via is used on both layers: barrel = centre to centre = 1 + 10 + 1 mil.
         assert!((b.nets[0].via_length.mil() - 12.0).abs() < 1e-6);
+    }
+
+    /// A via without a pad on a layer joins there only at its barrel, and a
+    /// square pad reaches to its corners and no further.
+    #[test]
+    fn pads_join_by_their_true_shape() {
+        use crate::{Length, Pad, Point, Track, Via};
+        let mut b = crate::newdoc::board(&crate::newdoc::NewBoard::default());
+        b.nets.push(crate::Net::default());
+        let mil = Length::from_mil;
+        let at = |x: f64, y: f64| Point {
+            x: mil(x),
+            y: mil(y),
+        };
+        b.geometry.vias.push(Via {
+            net: Some(0),
+            from_layer: 0,
+            to_layer: 1,
+            at: at(0.0, 0.0),
+            diameter: mil(20.0),
+            hole: mil(10.0),
+            rings: vec![(1, mil(10.0))],
+            fab: Default::default(),
+        });
+        let f = crate::stdparts::footprints();
+        let mut pad: Pad = f[0].pads[0].clone();
+        pad.layer = LayerRef::Copper(0);
+        pad.net = Some(0);
+        pad.at = at(500.0, 0.0);
+        (pad.size_x, pad.size_y) = (mil(40.0), mil(40.0));
+        pad.shape = PadShape::Rect;
+        pad.rotation_deg = 0.0;
+        pad.outline = Vec::new();
+        b.geometry.pads.push(pad);
+        let mut joined = |layer: u8, x: f64, y: f64| {
+            b.geometry.tracks = vec![Track {
+                layer: LayerRef::Copper(layer),
+                net: Some(0),
+                start: at(x, y),
+                end: at(x, 300.0),
+                width: mil(2.0),
+                component: None,
+                text: false,
+            }];
+            groups(&b).len() == 2
+        };
+        assert!(joined(0, 0.0, 10.0), "on the via's pad");
+        assert!(!joined(1, 0.0, 10.0), "no pad there");
+        assert!(joined(1, 0.0, 5.0), "the barrel");
+        assert!(joined(0, 519.0, 20.5), "the pad's corner");
+        assert!(!joined(0, 500.0, 23.0), "beside the pad");
+        assert!(!joined(0, 523.0, -10.0), "beside the pad");
     }
 }

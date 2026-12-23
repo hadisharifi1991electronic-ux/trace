@@ -739,6 +739,11 @@ pour without copper when the board was read, never use it to skip a net.
 Pouring again in the background renumbers areas: `poll_repour` carries the
 picked region or keepout over with `shape::area_place` and `nth_area`.
 
+Copper following pads (2026-12-23): `netfollow::follow`, on a copy with
+everything on one net and no areas; the schematic update has its own way.
+`trace_nets` takes pads by spine and outline and vias by `rings` per layer;
+too wide a shape there joins copper of other nets in `follow`.
+
 Thick lines and harnesses (2026-12-22): `sch_line.rs` reshapes buses and
 signal harnesses (`drag_thick_segment` / `_corner`) and puts a changed
 connector back (`set_harness`, told which entry each one was so wires

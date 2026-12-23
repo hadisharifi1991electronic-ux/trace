@@ -5,11 +5,17 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Typing another net for a pad takes the tracks and vias joined to it along.
+  Design > Update copper nets from pads does this for the whole board.
+  Copper that joins pads of two nets is left as it is.
 - Keepouts: choose the layer they count on and what they keep out (vias,
   tracks, pours, pads) before drawing. The status line names what was drawn,
   and a new region or keepout is picked, with its settings in Properties.
 - A picked region or keepout stays picked when pours are poured again;
   before, the pick was lost or could land on another area.
+- What is joined is worked out from the true shape of pads (they were taken
+  up to 41% too wide) and vias (a layer where the via has no pad counts only
+  the barrel), so copper that only passes near no longer counts as joined.
 - Shape options stand in tidy rows in Properties.
 - The Nets panel, the board's summary, the constraints and `trace inspect`
   count open nets by the copper that is there, nets with pours included.

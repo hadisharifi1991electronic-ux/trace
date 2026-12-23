@@ -152,6 +152,16 @@ impl App {
         } else {
             format!("Put {part}-{} on net {name}", r.name)
         };
-        Some((what, vec![e]))
+        // The copper on the pads goes with them.
+        let mut to = b.clone();
+        let mut edits = vec![e];
+        trace_core::edit::apply_all(&mut to, &edits);
+        let copper = trace_core::netfollow::follow(&to, Some(&r.pads));
+        let what = match trace_core::netfollow::count(&copper) {
+            0 => what,
+            n => format!("{what}, with {}", trace_core::netfollow::told(n)),
+        };
+        edits.extend(copper);
+        Some((what, edits))
     }
 }

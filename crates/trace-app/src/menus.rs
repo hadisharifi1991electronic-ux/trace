@@ -722,6 +722,22 @@ impl App {
         }
     }
 
+    /// Puts tracks and vias on the nets of the pads they are joined to.
+    fn copper_from_pads(&mut self) {
+        let Some(s) = &self.scene else { return };
+        let edits = trace_core::netfollow::follow(&s.board, None);
+        match trace_core::netfollow::count(&edits) {
+            0 => {
+                let text = "Tracks and vias are on their pads' nets already.";
+                self.message = Some((text.into(), false));
+            }
+            n => self.apply_edits(
+                &format!("Put {} on their pads' nets", trace_core::netfollow::told(n)),
+                edits,
+            ),
+        }
+    }
+
     fn design_menu(&mut self, ui: &mut egui::Ui, has: bool) {
         let sheets = !self.schem.is_empty() && self.schem.loading().is_none();
         let what = "Carry the sheets' parts, nets and rules to the board; lists the changes first";
@@ -734,6 +750,10 @@ impl App {
                 }
                 None => self.new_board_window(),
             }
+        }
+        let what = "Tracks and vias take the net of the pads they are joined to; copper that joins pads of two nets stays as it is";
+        if item(ui, has, "Update copper nets from pads", "", what) {
+            self.copper_from_pads();
         }
         ui.separator();
         if item(

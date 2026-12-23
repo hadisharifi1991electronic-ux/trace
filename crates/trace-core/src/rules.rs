@@ -395,7 +395,7 @@ pub static KINDS: &[KindInfo] = &[
         fields: &[f("DISTANCE", "Distance", Len, "0mil")],
         per_layer: &[],
         used_by: "DRC",
-        altium_id: None,
+        altium_id: Some(23),
         tip: "Track run from an SMD pad before its first corner",
     },
     KindInfo {
@@ -624,7 +624,7 @@ pub static KINDS: &[KindInfo] = &[
         fields: &[f("MINIMUM", "Minimum angle (deg)", Num, "90")],
         per_layer: &[],
         used_by: "DRC",
-        altium_id: None,
+        altium_id: Some(21),
         tip: "Sharpest corner tracks may make",
     },
     KindInfo {
@@ -754,7 +754,7 @@ pub static KINDS: &[KindInfo] = &[
         fields: &[f("MAXSTUBLENGTH", "Max stub length", Len, "10mil")],
         per_layer: &[],
         used_by: "backdrill tool, via stub DRC",
-        altium_id: None,
+        altium_id: Some(64),
         tip: "Longest via stub left before back drilling",
     },
     // --- High Speed ------------------------------------------------------------
@@ -1786,6 +1786,20 @@ pub fn altium_record(r: &Rule, unique_id: &str) -> Option<(u16, Vec<(String, Str
     if r.kind.eq_ignore_ascii_case("Clearance") && param(r, "GENERICCLEARANCE").is_none() {
         if let Some(g) = param(r, "GAP") {
             v.push(("GENERICCLEARANCE".into(), g.to_string()));
+        }
+    }
+    if r.kind.eq_ignore_ascii_case("BackDrilling") {
+        for (k, val) in [
+            ("MAXSTUBLENGTH", "10mil"),
+            ("USETOPBACKDRILL", "TRUE"),
+            ("USEBOTTOMBACKDRILL", "TRUE"),
+            ("HOLEOVERSIZE", "8mil"),
+            ("HOLETOLPLUS", "0mil"),
+            ("HOLETOLMINUS", "0mil"),
+        ] {
+            if param(r, k).is_none() {
+                v.push((k.into(), val.into()));
+            }
         }
     }
     Some((id, v))

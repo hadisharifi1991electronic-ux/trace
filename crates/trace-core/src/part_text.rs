@@ -148,7 +148,8 @@ fn strokes_of(board: &Board, part: usize) -> Vec<usize> {
         .collect()
 }
 
-/// The first place among `mine` (a part's text strokes) that writes `words`.
+/// Where `mine` (a part's text strokes) writes `words`: on the silkscreen
+/// first, as a part may give its name on an assembly layer too.
 fn among(board: &Board, mine: &[usize], words: &str) -> Option<Label> {
     if words.trim().is_empty() {
         return None;
@@ -171,7 +172,13 @@ fn among(board: &Board, mine: &[usize], words: &str) -> Option<Label> {
     if n == 0 {
         return None;
     }
-    mine.windows(n).find_map(|w| {
+    let silk = |w: &[usize]| {
+        let l = &g.tracks[w[0]].layer;
+        matches!(l, LayerRef::TopSilk | LayerRef::BottomSilk)
+    };
+    let first = mine.windows(n).filter(|w| silk(w));
+    let then = mine.windows(n).filter(|w| !silk(w));
+    first.chain(then).find_map(|w| {
         let s: Vec<&Track> = w.iter().map(|&i| &g.tracks[i]).collect();
         if s.iter()
             .any(|t| t.layer != s[0].layer || t.width != s[0].width)

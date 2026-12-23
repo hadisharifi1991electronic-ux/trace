@@ -1331,6 +1331,37 @@ pub fn add_tracks(board: &Board, tracks: Vec<Track>) -> (Vec<Edit>, Sel) {
 pub enum Units {
     Mil,
     Mm,
+    Inch,
+}
+
+impl Units {
+    pub const ALL: [Units; 3] = [Units::Mil, Units::Mm, Units::Inch];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Units::Mil => "mil",
+            Units::Mm => "mm",
+            Units::Inch => "in",
+        }
+    }
+
+    /// Places after the point.
+    pub fn places(self) -> usize {
+        match self {
+            Units::Mil => 1,
+            _ => 3,
+        }
+    }
+
+    /// `v` mil, written in these units.
+    pub fn write(self, v: f64) -> String {
+        let v = match self {
+            Units::Mil => v,
+            Units::Mm => v * 0.0254,
+            Units::Inch => v / 1000.0,
+        };
+        format!("{v:.*} {}", self.places(), self.label())
+    }
 }
 
 /// A linear dimension from `a` to `b` (mil): the dimension line `offset`
@@ -1414,10 +1445,7 @@ pub(crate) fn dimension_between(
         out.push(line(p, off(base, spread)));
         out.push(line(p, off(base, -spread)));
     }
-    let value = match units {
-        Units::Mil => format!("{:.1} mil", len),
-        Units::Mm => format!("{:.3} mm", len * 0.0254),
-    };
+    let value = units.write(len);
     // The text reads left to right (or bottom to top), above the line.
     let mut deg = u[1].atan2(u[0]).to_degrees();
     if deg > 90.0 + 1e-6 || deg <= -90.0 + 1e-6 {

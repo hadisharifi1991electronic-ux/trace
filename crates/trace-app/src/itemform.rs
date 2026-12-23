@@ -663,8 +663,9 @@ impl App {
                 } => {
                     name(ui, "Units", true);
                     ui.horizontal(|ui| {
-                        ui.selectable_value(units, Units::Mil, "mil");
-                        ui.selectable_value(units, Units::Mm, "mm");
+                        for u in Units::ALL {
+                            ui.selectable_value(units, u, u.label());
+                        }
                     });
                     ui.end_row();
                     name(ui, "Line at", true);
@@ -689,8 +690,9 @@ impl App {
                     if *kind != trace_core::gauge::Gauge::Angle {
                         name(ui, "Units", true);
                         ui.horizontal(|ui| {
-                            ui.selectable_value(units, Units::Mil, "mil");
-                            ui.selectable_value(units, Units::Mm, "mm");
+                            for u in Units::ALL {
+                                ui.selectable_value(units, u, u.label());
+                            }
                         });
                         ui.end_row();
                     }

@@ -12,6 +12,7 @@
 //! connect exactly as imported. Pads and vias whose copper changes from
 //! layer to layer use Altium's full-stack mode with a size per layer.
 
+use crate::altium_dims;
 use std::io::{Cursor, Write};
 use trace_core::footprint::{Footprint, Library};
 use trace_core::note::{Note, What};
@@ -515,10 +516,10 @@ const PLANE_NAMES: [&str; 16] = [
 ];
 
 #[derive(Clone, Copy)]
-struct AltLayer {
+pub(crate) struct AltLayer {
     v6: u8,
     v7: u32,
-    name: &'static str,
+    pub(crate) name: &'static str,
 }
 
 const TOP_OVERLAY: AltLayer = AltLayer {
@@ -637,10 +638,10 @@ impl<'a> Writer<'a> {
     fn y(&self, l: Length) -> i32 {
         (unit(l) as i64 + self.shift.1) as i32
     }
-    fn xmil(&self, l: Length) -> String {
+    pub(crate) fn xmil(&self, l: Length) -> String {
         format!("{}mil", trim(self.x(l) as f64 / 10_000.0, 4))
     }
-    fn ymil(&self, l: Length) -> String {
+    pub(crate) fn ymil(&self, l: Length) -> String {
         format!("{}mil", trim(self.y(l) as f64 / 10_000.0, 4))
     }
 
@@ -734,7 +735,7 @@ impl<'a> Writer<'a> {
         }
     }
 
-    fn layer(&self, l: &LayerRef) -> Option<AltLayer> {
+    pub(crate) fn layer(&self, l: &LayerRef) -> Option<AltLayer> {
         Some(match l {
             LayerRef::Copper(n) | LayerRef::KeepoutOn(n) | LayerRef::KeepoutFor(Some(n), _) => {
                 self.copper_layer(*n)
@@ -790,11 +791,12 @@ impl<'a> Writer<'a> {
         let (n, texts, wide) = self.texts6();
         streams.push(("Texts6", n, texts));
         streams.push(("WideStrings6", n, wide));
+        let (n, dims) = self.dimensions6();
+        streams.push(("Dimensions6", n, dims));
         for s in [
             "Classes6",
             "Polygons6",
             "Fills6",
-            "Dimensions6",
             "ShapeBasedRegions6",
             "ComponentBodies6",
             "DifferentialPairs6",
@@ -1259,7 +1261,7 @@ impl<'a> Writer<'a> {
         let mut out = Vec::new();
         let mut n = 0;
         // Text goes as text.
-        let (_, mut written) = trace_core::note::labels(self.b);
+        let (_, mut written) = trace_core::note::labels_but(self.b, |_, n| altium_dims::fits(n));
         for i in part_text::Shown::of(self.b).tracks() {
             written[i] = true;
         }
@@ -1298,13 +1300,28 @@ impl<'a> Writer<'a> {
         (n, out)
     }
 
+    /// Linear dimensions; the other kinds go as lines and text.
+    fn dimensions6(&self) -> (u32, Vec<u8>) {
+        let mut out = Vec::new();
+        let mut n = 0;
+        let held = trace_core::note::of(self.b);
+        for (_, d) in (held.iter().zip(&self.b.geometry.notes)).filter(|(m, _)| m.is_some()) {
+            if let Some(r) = altium_dims::record(self, d) {
+                out.extend_from_slice(&1u16.to_le_bytes());
+                text_record(&mut out, &r);
+                n += 1;
+            }
+        }
+        (n, out)
+    }
+
     /// The board's text: `Texts6`, and `WideStrings6` with how many.
     fn texts6(&self) -> (u32, Vec<u8>, Vec<u8>) {
         let (mut out, mut wide) = (Vec::new(), Vec::new());
         let mut n = 0;
         let mut all: Vec<Vec<u8>> = Vec::new();
         let mut words = Vec::new();
-        for l in trace_core::note::labels(self.b).0 {
+        for l in trace_core::note::labels_but(self.b, |_, n| altium_dims::fits(n)).0 {
             if let Some((b, text)) = self.text_record(&l) {
                 all.push(b);
                 words.push(text);

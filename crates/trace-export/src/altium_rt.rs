@@ -26,6 +26,7 @@ use crate::altium::{
     binary_record, delphi, part_words, put_f64, put_i32, put_u16, put_u32, trim, Region, Writer,
     TEXT,
 };
+use crate::altium_dims::{self, Linear};
 use std::collections::HashMap;
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
@@ -488,6 +489,14 @@ fn pair<T>(
         .collect()
 }
 
+/// What a label writes.
+fn words(n: &Note) -> &str {
+    match &n.what {
+        What::Text { text, .. } => text,
+        _ => "",
+    }
+}
+
 fn same_track(a: &Track, b: &Track) -> bool {
     a.layer == b.layer
         && a.component == b.component
@@ -612,6 +621,22 @@ struct Merge<'a> {
     name: String,
     /// Copper regions new pads need for their exact outline.
     pad_regions: Vec<Region>,
+    dims: DimPlan,
+    /// The original's arc records, which radii are of.
+    file_arcs: Vec<Vec<u8>>,
+}
+
+/// Which dimension records stay, change, go and are new.
+#[derive(Default)]
+struct DimPlan {
+    /// What each record reads as (none: a kind Trace does not have).
+    was: Vec<Option<Note>>,
+    /// The note each record is now; none when it goes.
+    now: Vec<Option<usize>>,
+    /// Notes that get a new record.
+    fresh: Vec<usize>,
+    /// The notes with a record, whose lines and text are not written.
+    whole: Vec<bool>,
 }
 
 /// Which part of `new` each part of `old` is now. Parts keep their order
@@ -731,6 +756,8 @@ impl<'a> Merge<'a> {
             report: SaveReport::default(),
             name: name.to_string(),
             pad_regions: Vec::new(),
+            dims: DimPlan::default(),
+            file_arcs: Vec::new(),
         }
     }
 
@@ -765,12 +792,14 @@ impl<'a> Merge<'a> {
     fn run(&mut self) -> IoResult<()> {
         self.nets();
         self.components();
-        self.tracks();
         self.arcs();
+        self.plan_dimensions();
+        self.tracks();
         self.vias();
         self.pads();
         self.areas();
         self.texts();
+        self.dimensions();
         self.bodies();
         self.polygons();
         self.params();
@@ -1087,7 +1116,7 @@ impl<'a> Merge<'a> {
         stream: &'static str,
         recs: Vec<Rec>,
         main: usize,
-        parse: impl Fn(&Rec) -> Option<T>,
+        parse: impl Fn(usize, &Rec) -> Option<T>,
         base_items: &[T],
         edited: &[T],
         exp: impl Fn(&Self, &T) -> Option<T>,
@@ -1096,7 +1125,7 @@ impl<'a> Merge<'a> {
         net_of: impl Fn(&T) -> Option<u32>,
         patch: impl Fn(&Self, &mut Rec, &Move),
     ) -> (Vec<Rec>, Vec<bool>) {
-        let parsed: Vec<Option<T>> = recs.iter().map(&parse).collect();
+        let parsed: Vec<Option<T>> = recs.iter().enumerate().map(|(i, r)| parse(i, r)).collect();
         // Objects the reader makes beyond the records (text drawn as
         // tracks, say): they are kept by their own records elsewhere, so an
         // edited object that is one of them is not written here.
@@ -1205,7 +1234,7 @@ impl<'a> Merge<'a> {
             "Tracks6",
             recs,
             0,
-            |r| pcb_raw::track(&r.blocks[0], &layers),
+            |_, r| pcb_raw::track(&r.blocks[0], &layers),
             &self.base.geometry.tracks,
             ed,
             |s, t| s.exp_common(t, t.component, |t, c| t.component = c, move_track),
@@ -1230,7 +1259,7 @@ impl<'a> Merge<'a> {
             })
             .map(|r| r.blocks[0].clone());
         let mut skipped_text = 0;
-        let (_, mut written) = note::labels(self.ed);
+        let (_, mut written) = note::labels_but(self.ed, |k, _| self.dims.whole[k]);
         for i in Shown::of(self.ed).tracks() {
             written[i] = true;
         }
@@ -1275,12 +1304,13 @@ impl<'a> Merge<'a> {
         };
         let recs = split(data, 1);
         let layers = Layers::new(&self.base.stackup);
+        self.file_arcs = recs.iter().map(|r| r.blocks[0].clone()).collect();
         let ed = &self.ed.geometry.arcs;
         let (mut out, used) = self.merge(
             "Arcs6",
             recs,
             0,
-            |r| pcb_raw::arc(&r.blocks[0], &layers),
+            |_, r| pcb_raw::arc(&r.blocks[0], &layers),
             &self.base.geometry.arcs,
             ed,
             |s, t| s.exp_common(t, t.component, |t, c| t.component = c, move_arc),
@@ -1325,13 +1355,38 @@ impl<'a> Merge<'a> {
         let recs = split(data, 1);
         let layers = Layers::new(&self.base.stackup);
         let ed = &self.ed.geometry.vias;
+        // The reader backdrills what the board's rules ask for; the records
+        // do not say, so they take it from the vias as read.
+        let bare = |v: &Via| {
+            let mut v = v.clone();
+            (v.fab.back_top, v.fab.back_bottom) = (None, None);
+            v
+        };
+        let raw: Vec<Option<Via>> = (recs.iter())
+            .map(|r| pcb_raw::via(&r.blocks[0], &layers))
+            .collect();
+        let read: Vec<Via> = raw.iter().flatten().map(bare).collect();
+        let base = &self.base.geometry.vias;
+        let plain: Vec<Via> = base.iter().map(bare).collect();
+        let mut taken = vec![false; base.len()];
+        let mut found = pair(&read, &plain, |v| v.at, same_via, &mut taken).into_iter();
+        let vias: Vec<Option<Via>> = (raw.into_iter())
+            .map(|v| {
+                let mut v = v?;
+                if let Some(b) = found.next().flatten() {
+                    v.fab.back_top = base[b].fab.back_top;
+                    v.fab.back_bottom = base[b].fab.back_bottom;
+                }
+                Some(v)
+            })
+            .collect();
         // Vias have no part of their own in the model.
         let (mut out, used) = self.merge(
             "Vias6",
             recs.clone(),
             0,
-            |r| pcb_raw::via(&r.blocks[0], &layers),
-            &self.base.geometry.vias,
+            |i, _| vias[i].clone(),
+            base,
             ed,
             |_, t| Some(t.clone()),
             |v| v.at,
@@ -1341,10 +1396,10 @@ impl<'a> Merge<'a> {
         );
         // New vias: a copy of a via of the same style when the board has one.
         let mut styles: Vec<(Via, usize)> = Vec::new();
-        for (i, r) in recs.iter().enumerate() {
-            if let Some(v) = pcb_raw::via(&r.blocks[0], &layers) {
-                if !styles.iter().any(|(s, _)| same_style(s, &v)) {
-                    styles.push((v, i));
+        for (i, v) in vias.iter().enumerate() {
+            if let Some(v) = v {
+                if !styles.iter().any(|(s, _)| same_style(s, v)) {
+                    styles.push((v.clone(), i));
                 }
             }
         }
@@ -1383,7 +1438,7 @@ impl<'a> Merge<'a> {
             "Pads6",
             recs.clone(),
             4,
-            |r| {
+            |_, r| {
                 let bl: Vec<&[u8]> = r.blocks.iter().map(|b| b.as_slice()).collect();
                 pcb_raw::pad(&bl, &layers)
             },
@@ -1543,7 +1598,7 @@ impl<'a> Merge<'a> {
                 "Regions6",
                 recs,
                 0,
-                |r| pcb_raw::region(&r.blocks[0], &layers),
+                |_, r| pcb_raw::region(&r.blocks[0], &layers),
                 &base,
                 &ed,
                 exp,
@@ -1571,7 +1626,7 @@ impl<'a> Merge<'a> {
                 "Fills6",
                 recs,
                 0,
-                |r| pcb_raw::fill(&r.blocks[0], &layers),
+                |_, r| pcb_raw::fill(&r.blocks[0], &layers),
                 &base,
                 &ed,
                 exp,
@@ -1734,6 +1789,7 @@ impl<'a> Merge<'a> {
         // Labels put somewhere by themselves: part, and whether it is the
         // comment.
         let shown = Shown::of(self.ed);
+        let read = Shown::of(self.base);
         let mut own: Vec<(usize, bool)> = Vec::new();
         for (i, mut r) in recs.into_iter().enumerate() {
             if let Some(n) = gone.remove(&i) {
@@ -1749,6 +1805,7 @@ impl<'a> Merge<'a> {
                 comment_tpl = Some(r.clone());
             }
             let b = &mut r.blocks[0];
+            let old = b.clone();
             let Some(comp) = self.relink(b) else {
                 self.report.removed += 1;
                 continue;
@@ -1797,12 +1854,17 @@ impl<'a> Merge<'a> {
             let part = comp.and_then(|c| self.comp_map[c as usize]);
             if let (Some(kind), Some(n)) = (kind, part.map(|n| n as usize)) {
                 let labels = [&shown.names, &shown.values][kind];
-                if let Some(l) = labels.get(n).and_then(|l| l.as_ref()) {
+                // A part can write its name twice (on an assembly layer
+                // too): this record is a label only if it read as one.
+                let other = comp.is_some_and(|c| {
+                    let was = [&read.names, &read.values][kind].get(c as usize);
+                    let Some(Some(was)) = was else { return false };
+                    let at = pcb_raw::part_text(&[&old, &r.blocks[1]], &layers, words(&was.note));
+                    !at.is_some_and(|a| same_place(&a, &was.note))
+                });
+                if let Some(l) = labels.get(n).and_then(|l| l.as_ref()).filter(|_| !other) {
                     let blocks: Vec<&[u8]> = r.blocks.iter().map(|b| b.as_slice()).collect();
-                    let words = match &l.note.what {
-                        What::Text { text, .. } => text.as_str(),
-                        _ => "",
-                    };
+                    let words = words(&l.note);
                     let at = pcb_raw::part_text(&blocks, &layers, words);
                     if !at.is_some_and(|a| same_place(&a, &l.note)) {
                         if let Some((new, _)) = self.w.text_record(&l.note) {
@@ -1822,8 +1884,10 @@ impl<'a> Merge<'a> {
 
         // The board's own text that is new, or changed.
         let eg = &self.ed.geometry;
-        for (m, n) in note::of(self.ed).into_iter().zip(&eg.notes) {
-            let Some(m) = m else { continue };
+        for (j, (m, n)) in note::of(self.ed).into_iter().zip(&eg.notes).enumerate() {
+            let Some(m) = m.filter(|_| !self.dims.whole[j]) else {
+                continue;
+            };
             let mut own = m.iter().filter(|&&i| eg.tracks[i].text);
             if own.all(|&i| kept[i]) {
                 continue;
@@ -2012,6 +2076,195 @@ impl<'a> Merge<'a> {
                     .push("3D models of new parts are not carried over".into());
             }
             self.file.set_records(stream, out.len(), join(&out));
+        }
+    }
+
+    // --- dimensions -------------------------------------------------------
+
+    /// Pairs the dimension records with the design's dimensions. Runs
+    /// after the arcs, which a radius is of, and before the tracks.
+    fn plan_dimensions(&mut self) {
+        let notes = &self.ed.geometry.notes;
+        let mut plan = DimPlan {
+            whole: vec![false; notes.len()],
+            ..Default::default()
+        };
+        let Some(data) = self.file.get("/Dimensions6/Data") else {
+            self.dims = plan;
+            return;
+        };
+        let recs = split_text(data, 2);
+        let layers = Layers::new(&self.base.stackup);
+        let arcs = self.file_arcs.iter().map(|b| b.as_slice());
+        let arcs: Vec<&[u8]> = arcs.collect();
+        plan.was = (recs.iter())
+            .map(|(_, t)| {
+                let text = String::from_utf8_lossy(&t.bytes()).into_owned();
+                pcb_raw::dimension(text.trim_end_matches('\0'), &layers, &arcs)
+            })
+            .collect();
+        plan.now = vec![None; recs.len()];
+        let held = note::of(self.ed);
+        let mut free: Vec<usize> = (0..notes.len())
+            .filter(|&j| held[j].is_some() && !matches!(notes[j].what, What::Text { .. }))
+            .collect();
+        let arc_map = self.renumber.get("Arcs6");
+        for (i, (_, t)) in recs.iter().enumerate() {
+            let Some(was) = &plan.was[i] else { continue };
+            let line = Linear::of(was);
+            // A radius goes with its arc.
+            let prim = t.get("REFERENCE0PRIM").and_then(|v| v.parse().ok());
+            let arc = |k: usize| arc_map.is_none_or(|m| matches!(m.get(k), Some(Some(_))));
+            if line.is_none() && !prim.is_some_and(arc) {
+                continue;
+            }
+            let found = free.iter().position(|&j| {
+                let n = &notes[j];
+                let same = match (line, Linear::of(n)) {
+                    (Some(a), Some(b)) => a.same(&b),
+                    (None, None) => was.what == n.what,
+                    _ => false,
+                };
+                let looks = |n: &Note| (n.height, n.width, n.mirror);
+                same && was.layer == n.layer && looks(was) == looks(n)
+            });
+            plan.now[i] = found.map(|k| free.remove(k));
+        }
+        // An edited dimension keeps the record nearest to it.
+        let mut near = Vec::new();
+        for (i, was) in plan.was.iter().enumerate() {
+            let Some(a) = was.as_ref().and_then(Linear::of) else {
+                continue;
+            };
+            if plan.now[i].is_some() {
+                continue;
+            }
+            for &j in &free {
+                let n = &notes[j];
+                let stays = was.as_ref().is_some_and(|w| w.layer == n.layer);
+                if let Some(b) = Linear::of(n).filter(|_| stays || altium_dims::fits(n)) {
+                    near.push((a.apart(&b), i, j));
+                }
+            }
+        }
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, i, j) in near {
+            if plan.now[i].is_none() && free.contains(&j) {
+                plan.now[i] = Some(j);
+                free.retain(|&k| k != j);
+            }
+        }
+        plan.fresh = free;
+        plan.fresh.retain(|&j| altium_dims::fits(&notes[j]));
+        for &j in plan.now.iter().flatten().chain(&plan.fresh) {
+            plan.whole[j] = true;
+        }
+        self.dims = plan;
+    }
+
+    fn dimensions(&mut self) {
+        let Some(data) = self.file.get("/Dimensions6/Data") else {
+            return;
+        };
+        let recs = split_text(data, 2);
+        let plan = std::mem::take(&mut self.dims);
+        let notes = &self.ed.geometry.notes;
+        let mut out = Vec::new();
+        let mut unread = 0;
+        for (i, (pre, mut t)) in recs.into_iter().enumerate() {
+            let mut changed = false;
+            match (&plan.was[i], plan.now[i]) {
+                (Some(_), None) if self.ed.geometry.dims_read => {
+                    self.report.removed += 1;
+                    continue;
+                }
+                (Some(_), None) => unread += 1,
+                (Some(was), Some(j)) => {
+                    let n = &notes[j];
+                    let mut set = Vec::new();
+                    if let (Some(a), Some(b)) = (Linear::of(was), Linear::of(n)) {
+                        if !a.same(&b) {
+                            set.extend(altium_dims::place(&self.w, n));
+                            for (k, p, q) in [(0, a.a, b.a), (1, a.b, b.b)] {
+                                if (p[0] - q[0]).hypot(p[1] - q[1]) > 1e-3 {
+                                    altium_dims::loose(k)
+                                        .into_iter()
+                                        .for_each(|(k, v)| t.set(&k, v));
+                                }
+                            }
+                            let (old, new) = (altium_dims::units(was), altium_dims::units(n));
+                            if old != new {
+                                set.extend(new);
+                            }
+                        }
+                    }
+                    if (was.height, was.width) != (n.height, n.width) {
+                        set.extend(altium_dims::sizes(n));
+                    }
+                    if was.mirror != n.mirror {
+                        let m = if n.mirror { "TRUE" } else { "FALSE" };
+                        set.push(("TEXT1MIRROR", m.into()));
+                    }
+                    if was.layer != n.layer {
+                        if let Some(l) = altium_dims::layer_name(&self.w, &n.layer) {
+                            set.push(("LAYER", l.into()));
+                            set.push(("DIMENSIONLAYER", l.into()));
+                        }
+                    }
+                    changed = !set.is_empty();
+                    set.into_iter().for_each(|(k, v)| t.set(k, v));
+                }
+                (None, _) => {}
+            }
+            self.relink_dimension(&mut t);
+            self.count(changed);
+            out.push((pre, t));
+        }
+        for &j in &plan.fresh {
+            if let Some(fields) = altium_dims::record(&self.w, &notes[j]) {
+                out.push((vec![1, 0], Text { fields, nul: true }));
+                self.report.added += 1;
+            }
+        }
+        if unread > 0 {
+            self.report.notes.push(format!(
+                "{unread} dimensions of the original file kept: this design was opened before Trace read them"
+            ));
+        }
+        self.file
+            .set_records("Dimensions6", out.len(), join_text(&out));
+        self.dims = plan;
+    }
+
+    /// Points a dimension's references at the new numbers of the objects
+    /// they are tied to, or at nothing when those are gone.
+    fn relink_dimension(&self, t: &mut Text) {
+        let n = t
+            .get("REFERENCES_COUNT")
+            .and_then(|v| v.trim().parse().ok());
+        for k in 0..n.unwrap_or(0).min(1000) {
+            let stream = match t.get(&format!("REFERENCE{k}OBJECTSTRING")) {
+                Some("Track") => "Tracks6",
+                Some("Arc") => "Arcs6",
+                Some("Via") => "Vias6",
+                Some("Pad") => "Pads6",
+                Some("Text") => "Texts6",
+                Some("Fill") => "Fills6",
+                Some("Region") => "Regions6",
+                _ => continue,
+            };
+            let key = format!("REFERENCE{k}PRIM");
+            let was = t.get(&key).and_then(|v| v.trim().parse::<usize>().ok());
+            let (Some(i), Some(map)) = (was, self.renumber.get(stream)) else {
+                continue;
+            };
+            match map.get(i) {
+                Some(Some(j)) if *j as usize == i => {}
+                Some(Some(j)) => t.set(&key, j.to_string()),
+                _ => altium_dims::loose(k)
+                    .into_iter()
+                    .for_each(|(k, v)| t.set(&k, v)),
+            }
         }
     }
 
@@ -3153,8 +3406,8 @@ mod tests {
             let g = &b.geometry;
             assert!(note::of(b).iter().all(Option::is_some));
             let mut v: Vec<String> = (g.notes.iter())
-                .map(|n| match &n.what {
-                    What::Text { text, .. } => text.clone(),
+                .map(|n| match n.label().unwrap().what {
+                    What::Text { text, .. } => text,
                     _ => unreachable!(),
                 })
                 .collect();
@@ -3195,5 +3448,266 @@ mod tests {
         let near = |a: &Track, b: &Track| (a.start.x.0 - b.start.x.0).abs() < 10;
         let get = |b: &Board| b.geometry.tracks[*find(b, "REV").tracks.first().unwrap()].clone();
         assert!(near(&get(&b), &get(&back)));
+    }
+
+    #[test]
+    fn dimensions_go_as_dimensions() {
+        use trace_core::gauge::Gauge;
+        use trace_core::select::{self, TextStyle, Units};
+        let style = TextStyle::on(LayerRef::Mechanical(2));
+        let mut b = Board::default();
+        let put = |b: &mut Board, notes: Vec<Note>| {
+            let e = note::add(b, notes).0;
+            e.iter().for_each(|e| e.apply(b));
+        };
+        let mark = Track {
+            layer: LayerRef::Mechanical(2),
+            net: None,
+            start: Point::default(),
+            end: Point {
+                x: Length::from_mil(1000.0),
+                y: Length(0),
+            },
+            width: Length::from_mil(5.0),
+            component: None,
+            text: false,
+        };
+        b.geometry.tracks = vec![mark.clone(), mark];
+        b.geometry.tracks[1].start.y = Length::from_mil(60.0);
+        let slanted = [[0.0, 0.0], [300.0, 400.0], [-40.0, 30.0]];
+        put(
+            &mut b,
+            vec![
+                Note::dimension([0.0, 0.0], [1000.0, 0.0], 200.0, &style, Units::Mil),
+                Note::gauge(Gauge::Along(90.0), &slanted, &style, Units::Inch),
+                Note::gauge(
+                    Gauge::Radius,
+                    &slanted[..Gauge::Radius.points()],
+                    &style,
+                    Units::Mm,
+                ),
+            ],
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let save = |name: &str, bytes: Vec<u8>| {
+            let p = dir.path().join(name);
+            std::fs::write(&p, bytes).unwrap();
+            p
+        };
+        let reads = |b: &Board| -> Vec<String> {
+            assert!(note::of(b).iter().all(Option::is_some));
+            let mut v: Vec<String> = (b.geometry.notes.iter())
+                .map(|n| match (n.label().unwrap().what, &n.what) {
+                    (What::Text { text, .. }, What::Text { .. }) => format!("text {text}"),
+                    (What::Text { text, .. }, _) => text,
+                    _ => unreachable!(),
+                })
+                .collect();
+            v.sort();
+            v
+        };
+        // Its line goes on being drawn where it was.
+        let lines = |b: &Board| {
+            let mut v: Vec<[i64; 4]> = (b.geometry.tracks.iter())
+                .map(|t| [t.start.x.0, t.start.y.0, t.end.x.0, t.end.y.0].map(|v| v / 100))
+                .collect();
+            v.sort();
+            v.len()
+        };
+        let orig = save(
+            "a.PcbDoc",
+            crate::altium::to_altium_in_place(&b, "a.PcbDoc").unwrap(),
+        );
+        let mut a = trace_altium::read_pcbdoc(&orig).unwrap();
+        // A radius has no arc to belong to here: it goes as lines and text.
+        let text = reads(&a)[2].clone();
+        assert!(text.starts_with("text R "), "{text}");
+        assert_eq!(reads(&a)[..2], ["0.400 in", "1000.0 mil"]);
+        assert_eq!(lines(&a), lines(&b));
+        let first = altium_dims::Linear::of(&b.geometry.notes[0]).unwrap();
+        let has = |b: &Board, l: &Linear| {
+            (b.geometry.notes.iter())
+                .filter_map(Linear::of)
+                .any(|m| m.same(l))
+        };
+        assert!(has(&a, &first));
+
+        let (_, r) = to_altium_over(&orig, &a, "a.PcbDoc").unwrap();
+        assert_eq!((r.changed, r.added, r.removed), (0, 0, 0), "{:?}", r.notes);
+
+        // One moves, one goes, one is new; a record is tied to a track that
+        // takes a new number.
+        let mut file = Cfb::read(std::fs::read(&orig).unwrap()).unwrap();
+        let mut recs = split_text(file.get("/Dimensions6/Data").unwrap(), 2);
+        assert_eq!(recs.len(), 2);
+        for k in 0..2 {
+            recs[0].1.set(&format!("REFERENCE{k}PRIM"), "1");
+            recs[0].1.set(&format!("REFERENCE{k}OBJECTSTRING"), "Track");
+        }
+        file.set_records("Dimensions6", 2, join_text(&recs));
+        let tied = save("t.PcbDoc", file.write().unwrap());
+        let find = |b: &Board, w: &str| {
+            let is =
+                |n: &Note| matches!(n.label().unwrap().what, What::Text { text, .. } if text == w);
+            let k = b.geometry.notes.iter().position(is).unwrap();
+            select::Sel {
+                tracks: note::of(b)[k].clone().unwrap().into_iter().collect(),
+                ..Default::default()
+            }
+        };
+        let edit =
+            |b: &mut Board, e: Vec<trace_core::edit::Edit>| e.iter().for_each(|e| e.apply(b));
+        let e = select::move_by(&a, &find(&a, "0.400 in"), 50.0, 0.0);
+        edit(&mut a, e);
+        a.geometry.tracks.remove(0);
+        let (bytes, r) = to_altium_over(&tied, &a, "a.PcbDoc").unwrap();
+        assert_eq!((r.changed, r.added, r.removed), (1, 0, 1), "{:?}", r.notes);
+        let out = save("b.PcbDoc", bytes);
+        let of = |p: &Path| {
+            let f = Cfb::read(std::fs::read(p).unwrap()).unwrap();
+            split_text(f.get("/Dimensions6/Data").unwrap(), 2)
+        };
+        let now = of(&out);
+        assert_eq!(now[0].1.get("REFERENCE0PRIM"), Some("0"));
+        assert_eq!(now[1].1.get("REFERENCE0POINTX"), Some("50mil"));
+        let e = select::delete(&a, &find(&a, "1000.0 mil"));
+        edit(&mut a, e);
+        put(
+            &mut a,
+            vec![Note::dimension(
+                [0.0, 0.0],
+                [0.0, 700.0],
+                90.0,
+                &style,
+                Units::Mm,
+            )],
+        );
+        let e = select::delete(&a, &find(&a, "0.400 in"));
+        edit(&mut a, e);
+        let (bytes, r) = to_altium_over(&tied, &a, "a.PcbDoc").unwrap();
+        assert_eq!((r.changed, r.added, r.removed), (1, 0, 2), "{:?}", r.notes);
+        let back = trace_altium::read_pcbdoc(save("c.PcbDoc", bytes)).unwrap();
+        assert_eq!(reads(&back)[0], "17.780 mm");
+        assert_eq!(reads(&back).len(), 2);
+        assert_eq!(lines(&back), lines(&a));
+
+        // A design from before Trace read dimensions loses none.
+        a.geometry.dims_read = false;
+        let (bytes, r) = to_altium_over(&tied, &a, "a.PcbDoc").unwrap();
+        assert_eq!(r.notes.len(), 1, "{:?}", r.notes);
+        assert_eq!(of(&save("d.PcbDoc", bytes)).len(), 2);
+    }
+
+    /// Vias the board's rule backdrills stay, and a part's name on an
+    /// assembly layer is not taken for its designator on the silkscreen.
+    #[test]
+    fn an_unedited_board_saves_as_it_was() {
+        let mut b = Board::default();
+        for i in 0..4 {
+            b.stackup.layers.push(StackLayer {
+                name: format!("L{i}"),
+                altium_id: None,
+                kind: LayerKind::Copper,
+                thickness: Length::from_mil(1.4),
+                dielectric_constant: None,
+                loss_tangent: None,
+                roughness_um: None,
+                material: Default::default(),
+                etch_factor: Default::default(),
+                spec_ghz: Default::default(),
+            });
+            b.stackup.layers.push(StackLayer {
+                name: format!("D{i}"),
+                kind: LayerKind::Dielectric,
+                thickness: Length::from_mil(20.0),
+                ..b.stackup.layers[0].clone()
+            });
+        }
+        b.stackup.layers.pop();
+        b.nets.push(Net {
+            name: "A".into(),
+            ..Default::default()
+        });
+        let at = |x: f64| Point {
+            x: Length::from_mil(x),
+            y: Length::from_mil(500.0),
+        };
+        for (x, layer) in [(500.0, 0), (700.0, 1)] {
+            b.geometry.tracks.push(Track {
+                layer: LayerRef::Copper(layer),
+                net: Some(0),
+                start: at(x),
+                end: at(600.0),
+                width: Length::from_mil(6.0),
+                component: None,
+                text: false,
+            });
+        }
+        b.geometry.vias.push(Via {
+            net: Some(0),
+            from_layer: 0,
+            to_layer: 3,
+            at: at(600.0),
+            diameter: Length::from_mil(20.0),
+            hole: Length::from_mil(10.0),
+            rings: Vec::new(),
+            fab: Default::default(),
+        });
+        b.rules.push(Rule {
+            name: "Stubs".into(),
+            kind: "BackDrilling".into(),
+            enabled: true,
+            params: [("MAXSTUBLENGTH".to_string(), "5mil".to_string())].into(),
+            priority: 1,
+            scope: Vec::new(),
+        });
+        b.components.push(Component {
+            designator: "R1".into(),
+            footprint: "R0402".into(),
+            library_ref: None,
+            x: Length::from_mil(500.0),
+            y: Length::from_mil(700.0),
+            rotation_deg: 0.0,
+            side: Side::Top,
+            sheet: None,
+            params: Default::default(),
+            locked: false,
+        });
+        let style = select::TextStyle::on(LayerRef::TopSilk);
+        let n = Note::text("R1", [500.0, 700.0], &style);
+        for e in trace_core::part_text::put(&b, 0, &[], Some(&n)).0 {
+            e.apply(&mut b);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.PcbDoc");
+        let bytes = crate::altium::to_altium_in_place(&b, "a.PcbDoc").unwrap();
+        // The same name again, on a mechanical layer and before the other.
+        let mut file = Cfb::read(bytes).unwrap();
+        let mut texts = split(file.get("/Texts6/Data").unwrap(), 2);
+        let k = texts.iter().position(|r| r.blocks[0][41] != 0).unwrap();
+        let mut twin = texts[k].clone();
+        let b = &mut twin.blocks[0];
+        b[0] = 61;
+        let x = i32_at(b, 13).unwrap();
+        put_i32(b, 13, x + 900_000);
+        texts.insert(0, twin);
+        file.set_records("Texts6", texts.len(), join(&texts));
+        std::fs::write(&p, file.write().unwrap()).unwrap();
+
+        let a = trace_altium::read_pcbdoc(&p).unwrap();
+        assert!(a.geometry.vias[0].fab.back_bottom.is_some());
+        assert_eq!(
+            Shown::of(&a).names[0].as_ref().unwrap().note.layer,
+            LayerRef::TopSilk
+        );
+        let (bytes, r) = to_altium_over(&p, &a, "a.PcbDoc").unwrap();
+        assert_eq!((r.changed, r.added, r.removed), (0, 0, 0), "{:?}", r.notes);
+        let (old, new) = (
+            Cfb::read(std::fs::read(&p).unwrap()).unwrap(),
+            Cfb::read(bytes).unwrap(),
+        );
+        for s in ["/Vias6/Data", "/Texts6/Data", "/Components6/Data"] {
+            assert!(old.get(s) == new.get(s), "{s}");
+        }
     }
 }

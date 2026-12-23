@@ -216,7 +216,7 @@ checker and simulator all read.
 - place text (the A icon) on the silkscreen, a copper layer or a
   mechanical layer, mirrored on the bottom; and linear dimensions (the
   dimension icon): click two points, then where the line sits, and the
-  length is written on it in mil or mm
+  length is written on it in mil, mm or inches
 - toolbars as in Altium: icons for files, undo, zoom and views under the
   menu, an Active Bar over the board for the tools, and layer tabs under
   it (click to make a layer current, right-click to hide; LS or Shift+S

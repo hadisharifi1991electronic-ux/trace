@@ -68,13 +68,6 @@ fn unit(deg: f64) -> P {
     [c, s]
 }
 
-fn size(v: f64, units: Units) -> String {
-    match units {
-        Units::Mil => format!("{v:.1} mil"),
-        Units::Mm => format!("{:.3} mm", v * 0.0254),
-    }
-}
-
 /// A dimension's lines, and what it reads. `None` while its points lie on
 /// one another.
 pub fn parts(kind: Gauge, p: &[P], s: &TextStyle, units: Units) -> Option<(Vec<Track>, Note)> {
@@ -144,8 +137,8 @@ pub fn parts(kind: Gauge, p: &[P], s: &TextStyle, units: Units) -> Option<(Vec<T
             // The words stand clear of the circle.
             let end = step(c, u, far.max(r + s.height));
             let (from, t) = match kind {
-                Gauge::Radius => (c, format!("R {}", size(r, units))),
-                _ => (step(c, u, -r), format!("DIA {}", size(2.0 * r, units))),
+                Gauge::Radius => (c, format!("R {}", units.write(r))),
+                _ => (step(c, u, -r), format!("DIA {}", units.write(2.0 * r))),
             };
             let mut out = vec![line(from, end)];
             out.extend(head(rim, u, r));

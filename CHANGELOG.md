@@ -5,6 +5,18 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Dimensions in Altium boards are read: linear ones and radii show, and can
+  be picked and edited like any other. Saving a board as Altium writes linear
+  dimensions as Altium's own, no longer as loose lines and text; saving over
+  an Altium file changes only the ones that were edited, and keeps kinds
+  Trace does not draw. Radii drawn in Trace still go as lines and text.
+- Dimensions can read in inches as well as mil and mm.
+- Fixed: saving over an Altium board with a back drilling rule deleted the
+  vias that rule drills.
+- Fixed: saving over an Altium board moved a part's silkscreen designator
+  onto its assembly layer when the part gives its name on both.
+- Back drilling, acute angle and SMD-to-corner rules are written into new
+  Altium boards.
 - Typing another net for a pad takes the tracks and vias joined to it along.
   Design > Update copper nets from pads does this for the whole board.
   Copper that joins pads of two nets is left as it is.

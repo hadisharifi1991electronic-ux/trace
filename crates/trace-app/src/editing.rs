@@ -509,14 +509,12 @@ impl Editing {
             ui.end_row();
         }
         egui::ComboBox::from_id_salt("dim_units")
-            .selected_text(match self.units {
-                Units::Mil => "mil",
-                Units::Mm => "mm",
-            })
+            .selected_text(self.units.label())
             .width(50.0)
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.units, Units::Mil, "mil");
-                ui.selectable_value(&mut self.units, Units::Mm, "mm");
+                for u in Units::ALL {
+                    ui.selectable_value(&mut self.units, u, u.label());
+                }
             });
         let hint = match (self.dim_kind, self.dim.len()) {
             (Some(Gauge::Radius | Gauge::Diameter), 0) => {

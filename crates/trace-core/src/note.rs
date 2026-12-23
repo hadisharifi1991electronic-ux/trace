@@ -279,13 +279,23 @@ pub fn of(board: &Board) -> Vec<Option<Vec<usize>>> {
 /// The board's texts and dimensions' lengths, for a format that holds text
 /// as text, and which tracks draw them (true).
 pub fn labels(board: &Board) -> (Vec<Note>, Vec<bool>) {
+    labels_but(board, |_, _| false)
+}
+
+/// As [`labels`], for a format that also holds the notes `whole` picks as
+/// they are (by number): all their tracks count as drawn, and they give no label.
+pub fn labels_but(board: &Board, whole: impl Fn(usize, &Note) -> bool) -> (Vec<Note>, Vec<bool>) {
     let g = &board.geometry;
     let mut drawn = vec![false; g.tracks.len()];
     let mut out = Vec::new();
-    for (m, n) in of(board).into_iter().zip(&g.notes) {
+    for (k, (m, n)) in of(board).into_iter().zip(&g.notes).enumerate() {
         let (Some(m), Some(l)) = (m, n.label()) else {
             continue;
         };
+        if whole(k, n) {
+            m.into_iter().for_each(|i| drawn[i] = true);
+            continue;
+        }
         // A dimension's label comes after its lines.
         for i in m.into_iter().filter(|&i| g.tracks[i].text) {
             drawn[i] = true;

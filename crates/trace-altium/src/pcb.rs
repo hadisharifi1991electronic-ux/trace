@@ -1084,6 +1084,17 @@ fn read_binary(path: &Path) -> Result<Board> {
         }
     }
 
+    let arcs = c.stream("/Arcs6/Data")?.unwrap_or_default();
+    let arcs = split_binary(&arcs, 1);
+    let arcs = crate::dims::circles(arcs.iter().map(|b| b[0]));
+    board.geometry.dims_read = true;
+    for p in text(&mut c, "/Dimensions6/Data", 2)? {
+        if let Some(n) = crate::dims::note(&p, &layers, &arcs) {
+            board.geometry.tracks.extend(n.strokes());
+            board.geometry.notes.push(n);
+        }
+    }
+
     let polygons = text(&mut c, "/Polygons6/Data", 0)?;
     board.stats.polygons = polygons.len();
     board.geometry.pours = polygons.iter().map(|p| parse_pour(p, &layers)).collect();

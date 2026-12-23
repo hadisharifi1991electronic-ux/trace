@@ -744,6 +744,15 @@ everything on one net and no areas; the schematic update has its own way.
 `trace_nets` takes pads by spine and outline and vias by `rings` per layer;
 too wide a shape there joins copper of other nets in `follow`.
 
+Altium dimensions (2026-12-23): `Dimensions6` holds only what is measured;
+Altium stores no lines for it. Read by `trace-altium/dims.rs` into
+`What::Gauge` notes, written by `trace-export/altium_dims.rs`; over a file,
+`Merge::plan_dimensions` pairs records with notes after the arcs (a radius is
+of one) and before the tracks (`note::labels_but` leaves their strokes out).
+`Geometry::dims_read` is false in designs kept from before: their file's
+dimensions stay. An unedited save over any PcbDoc must report 0 changed,
+0 added, 0 removed: check it on real boards when `altium_rt.rs` changes.
+
 Thick lines and harnesses (2026-12-22): `sch_line.rs` reshapes buses and
 signal harnesses (`drag_thick_segment` / `_corner`) and puts a changed
 connector back (`set_harness`, told which entry each one was so wires

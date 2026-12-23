@@ -4,6 +4,7 @@
 //! Format knowledge here was worked out from real files; KiCad's open-source
 //! Altium importer was used as a behaviour reference.
 
+mod dims;
 mod intlib;
 mod pcb;
 mod pcb_ascii;

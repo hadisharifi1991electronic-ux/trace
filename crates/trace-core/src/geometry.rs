@@ -490,6 +490,11 @@ pub struct Geometry {
     /// What the strokes of placed text and dimensions say (see `note`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<crate::note::Note>,
+    /// Altium's own dimensions were read into `notes`. A design kept from
+    /// before Trace read them does not say, and saving it over its Altium
+    /// file must not take them as deleted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dims_read: bool,
 }
 
 /// A part's 3D model file.

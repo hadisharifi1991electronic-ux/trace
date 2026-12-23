@@ -2,6 +2,7 @@
 //! ODB++, Altium or Allegro data can be carried on in another tool.
 
 pub mod altium;
+mod altium_dims;
 pub mod altium_rt;
 pub mod assembly;
 pub mod dxf;

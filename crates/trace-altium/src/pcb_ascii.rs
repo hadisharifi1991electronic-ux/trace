@@ -653,6 +653,17 @@ pub(crate) fn read(path: &Path) -> Result<Board> {
         board.geometry.tracks.extend(tracks);
         board.geometry.notes.extend(note);
     }
+    let arcs: crate::dims::Circles = of("Arc")
+        .map(|p| {
+            let c = pt(p, "LOCATION.X", "LOCATION.Y").unwrap_or_default();
+            (c, len(p, "RADIUS").unwrap_or_default())
+        })
+        .collect();
+    board.geometry.dims_read = true;
+    for n in of("Dimension").filter_map(|p| crate::dims::note(p, &layers, &arcs)) {
+        board.geometry.tracks.extend(n.strokes());
+        board.geometry.notes.push(n);
+    }
     let g = &mut board.geometry;
     board.stats.tracks = g.tracks.len();
     board.stats.vias = g.vias.len();

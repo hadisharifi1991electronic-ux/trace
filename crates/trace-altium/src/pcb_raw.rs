@@ -55,6 +55,12 @@ pub fn text(blocks: &[&[u8]], l: &Layers, wide: &HashMap<u32, String>) -> Option
     note(t)
 }
 
+/// A dimension record's text as a note, given the board's arc records.
+pub fn dimension(text: &str, l: &Layers, arcs: &[&[u8]]) -> Option<Note> {
+    let circles = crate::dims::circles(arcs.iter().copied());
+    crate::dims::note(&Props::parse(text), &l.0, &circles)
+}
+
 /// What a part's text record writes when its words are `words`.
 pub fn part_text(blocks: &[&[u8]], l: &Layers, words: &str) -> Option<Note> {
     note(pcb::AltText {

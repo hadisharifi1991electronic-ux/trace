@@ -203,9 +203,10 @@ fn orient_combo(ui: &mut egui::Ui, id: impl std::hash::Hash, o: &mut u8, w: f32)
 impl SymEditor {
     /// Opens library `path` in the editor, at component `name` if given.
     pub fn open_path(&mut self, path: &Path, name: Option<&str>) -> Result<(), String> {
-        let lib = trace_altium::read_schlib_file(path).map_err(|e| e.to_string())?;
-        self.lib = lib;
-        self.path = Some(path.to_path_buf());
+        self.lib = crate::libfiles::symbols(path)?;
+        // KiCad's are saved as a new Altium library.
+        let ours = crate::libfiles::ext(path) == "schlib";
+        self.path = ours.then(|| path.to_path_buf());
         self.backed_up = false;
         self.cur = name
             .and_then(|n| {
@@ -389,11 +390,11 @@ impl SymEditor {
             }
             if ui
                 .button("Open…")
-                .on_hover_text("Open an Altium schematic library (.SchLib) to edit")
+                .on_hover_text("Open an Altium schematic library (.SchLib) to edit, or KiCad symbols (.kicad_sym), saved as a .SchLib")
                 .clicked()
             {
                 if let Some(p) = rfd::FileDialog::new()
-                    .add_filter("Altium schematic library", &["SchLib", "schlib"])
+                    .add_filter("Symbol libraries", &["SchLib", "schlib", "kicad_sym"])
                     .pick_file()
                 {
                     if let Err(e) = self.open_path(&p, None) {

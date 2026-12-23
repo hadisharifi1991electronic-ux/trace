@@ -103,7 +103,7 @@ impl CompareWindow {
                         if let Some(p) = rfd::FileDialog::new()
                             .add_filter(
                                 "Boards",
-                                &["PcbDoc", "pcbdoc", "brd", trace_core::file::EXTENSION, "zip", "tgz"],
+                                &["PcbDoc", "pcbdoc", "brd", "kicad_pcb", trace_core::file::EXTENSION, "zip", "tgz"],
                             )
                             .pick_file()
                         {

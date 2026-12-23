@@ -61,6 +61,7 @@ impl Libraries {
     /// Reads a library (`.SchLib`, or `.IntLib` with its footprints), or
     /// reads it again if it is open already.
     pub fn load(&mut self, path: &Path) -> Result<(), String> {
+        let path = &crate::libfiles::whole(path);
         let int = path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("intlib"));
@@ -68,9 +69,9 @@ impl Libraries {
             .extension()
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
-        if ext == "pcblib" {
+        if matches!(ext.as_str(), "pcblib" | "tracelib" | "kicad_mod" | "pretty") {
             // Footprints only: the symbols' footprint names find them.
-            let fl = trace_altium::read_pcblib(path).map_err(|e| e.to_string())?;
+            let fl = crate::libfiles::footprints(path)?;
             let n = fl.footprints.len();
             self.footprints.retain(|(p, _)| p != path);
             self.footprints.push((path.to_path_buf(), fl.footprints));
@@ -87,6 +88,8 @@ impl Libraries {
                     .push((path.to_path_buf(), il.footprints.footprints));
             }
             il.symbols
+        } else if ext.starts_with("kicad") {
+            crate::libfiles::symbols(path)?.symbol_lib()
         } else {
             trace_altium::read_schlib(path).map_err(|e| e.to_string())?
         };
@@ -157,7 +160,7 @@ impl Libraries {
             if ui
                 .button("Open library…")
                 .on_hover_text(
-                    "Add Altium components: a schematic library (.SchLib), integrated library (.IntLib), footprint library (.PcbLib), or the parts used on Altium sheets (.SchDoc, .PrjPcb)",
+                    "Add Altium components: a schematic library (.SchLib), integrated library (.IntLib), footprint library (.PcbLib), or the parts used on Altium sheets (.SchDoc, .PrjPcb). Or KiCad's symbols (.kicad_sym) and footprints (any .kicad_mod of a .pretty folder opens them all)",
                 )
                 .clicked()
             {
@@ -166,7 +169,7 @@ impl Libraries {
                         "Symbol libraries",
                         &[
                             "SchLib", "schlib", "IntLib", "intlib", "PcbLib", "pcblib", "SchDoc",
-                            "schdoc", "PrjPcb", "prjpcb",
+                            "schdoc", "PrjPcb", "prjpcb", "tracelib", "kicad_sym", "kicad_mod",
                         ],
                     )
                     .pick_files()
@@ -187,7 +190,7 @@ impl Libraries {
         if self.libs.is_empty() {
             ui.label(
                 RichText::new(
-                    "No libraries yet. Open a .SchLib, .IntLib or .PcbLib, or an Altium .SchDoc/.PrjPcb to place the parts it uses; the libraries of an Altium project open by themselves.",
+                    "No libraries yet. Open a .SchLib, .IntLib, .PcbLib or .kicad_sym, or an Altium .SchDoc/.PrjPcb to place the parts it uses; the libraries of an Altium project open by themselves.",
                 )
                 .weak(),
             );

@@ -97,6 +97,17 @@ impl Move {
             .rem_euclid(360.0)
     }
 
+    /// The turn about the board normal of a 3D model that moves with the
+    /// part (Altium's `MODEL.3D.ROTZ`). It holds the part's own turn, taken
+    /// off instead on the bottom, where the model is turned over last.
+    pub fn model_turn(&self, z: f64) -> f64 {
+        let own = |p: &Placement| match p.side {
+            Side::Top => p.rotation_deg,
+            Side::Bottom => -p.rotation_deg,
+        };
+        (z - own(&self.from) + own(&self.to)).rem_euclid(360.0)
+    }
+
     /// Whether the part changes side, so its copper goes to the other
     /// outer layer and arcs turn the other way.
     pub fn flips(&self) -> bool {
@@ -188,7 +199,14 @@ pub fn place(board: &mut Board, index: usize, from: Placement, to: Placement) {
     }
     for b in g.bodies.iter_mut().filter(|b| b.component == me) {
         b.at = m.point(b.at);
-        b.rotation_deg = m.angle(b.rotation_deg);
+        if let Some(e) = &mut b.extruded {
+            b.rotation_deg = m.angle(b.rotation_deg);
+            if m.flips() {
+                e.outline.iter_mut().for_each(|q| q[1] = -q[1]);
+            }
+        } else {
+            b.model_rotation_deg[2] = m.model_turn(b.model_rotation_deg[2]);
+        }
         if m.flips() {
             b.bottom = !b.bottom;
         }
@@ -289,6 +307,54 @@ mod tests {
 
     fn close(p: Point, x: f64, y: f64) -> bool {
         (p.x.mil() - x).abs() < 1e-3 && (p.y.mil() - y).abs() < 1e-3
+    }
+
+    #[test]
+    fn a_3d_model_turns_with_its_part_and_against_it_below() {
+        let mut b = board();
+        let body = |z: f64, extruded| Body3d {
+            component: Some(0),
+            model: 0,
+            at: pt(100.0, 100.0),
+            rotation_deg: 0.0,
+            model_rotation_deg: [90.0, 0.0, z],
+            standoff: Length(0),
+            bottom: false,
+            opacity: 1.0,
+            extruded,
+        };
+        b.geometry.bodies.push(body(270.0, None));
+        b.geometry.bodies.push(body(
+            0.0,
+            Some(Extrusion {
+                outline: vec![[0.0, 0.0], [30.0, 0.0], [30.0, 10.0]],
+                lo: Length(0),
+                hi: Length::from_mil(20.0),
+                color: [0; 3],
+            }),
+        ));
+        let turn = |b: &mut Board, deg: f64, side: Side| {
+            let from = Placement::of(b, 0).unwrap();
+            let to = Placement {
+                rotation_deg: deg,
+                side,
+                ..from
+            };
+            place(b, 0, from, to);
+            b.components[0].rotation_deg = deg;
+            b.components[0].side = side;
+            b.geometry.bodies[0].model_rotation_deg[2]
+        };
+        // As Altium keeps them: 270 at 0, 0 at 90; below, 180 at 90.
+        assert_eq!(turn(&mut b, 90.0, Side::Top), 0.0);
+        assert_eq!(turn(&mut b, 90.0, Side::Bottom), 180.0);
+        assert_eq!(turn(&mut b, 0.0, Side::Bottom), 270.0);
+        assert!(b.geometry.bodies.iter().all(|m| m.bottom));
+        // The box is seen mirrored from above.
+        let m = &b.geometry.bodies[1];
+        assert_eq!(m.extruded.as_ref().unwrap().outline[2], [30.0, -10.0]);
+        assert!(m.rotation_deg.abs() < 1e-6);
+        assert_eq!(turn(&mut b, 0.0, Side::Top), 270.0);
     }
 
     #[test]

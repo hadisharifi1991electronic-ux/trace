@@ -318,6 +318,7 @@ impl Scene {
         let board = match ext.as_deref() {
             Some("pcbdoc") => trace_altium::read_pcbdoc(&path).map_err(|e| e.to_string())?,
             Some("brd") => trace_allegro::read_brd(&path).map_err(|e| e.to_string())?,
+            Some("kicad_pcb") => trace_kicad::read_pcb(&path).map_err(|e| e.to_string())?,
             Some(trace_core::file::EXTENSION) => trace_core::file::load(&path)?,
             _ if path.is_dir()
                 || matches!(ext.as_deref(), Some("zip") | Some("tgz") | Some("gz"))
@@ -328,7 +329,7 @@ impl Scene {
             }
             _ => {
                 return Err(
-                    "expected an Altium .PcbDoc, an Allegro .brd, Gerber files (folder or .zip), ODB++ or a Trace .tracepcb board".into(),
+                    "expected an Altium .PcbDoc, a KiCad .kicad_pcb, an Allegro .brd, Gerber files (folder or .zip), ODB++ or a Trace .tracepcb board".into(),
                 )
             }
         };

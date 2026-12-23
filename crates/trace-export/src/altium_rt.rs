@@ -1983,11 +1983,14 @@ impl<'a> Merge<'a> {
                             t.set("MODEL.2D.X", format!("{}mil", trim(u, 4)));
                             t.set("MODEL.2D.Y", format!("{}mil", trim(v, 4)));
                         }
-                        let rot = t
-                            .get("MODEL.2D.ROTATION")
-                            .and_then(|v| v.trim().parse::<f64>().ok())
-                            .unwrap_or(0.0);
-                        t.set("MODEL.2D.ROTATION", format!("{:.3}", m.angle(rot)));
+                        // An extruded body turns by its outline alone.
+                        if t.get("MODEL.MODELTYPE") != Some("0") {
+                            let rot = t
+                                .get("MODEL.3D.ROTZ")
+                                .and_then(|v| v.trim().parse::<f64>().ok())
+                                .unwrap_or(0.0);
+                            t.set("MODEL.3D.ROTZ", format!("{:.3}", m.model_turn(rot)));
+                        }
                         if m.flips() {
                             let bottom = t.get("BODYPROJECTION") == Some("1");
                             t.set("BODYPROJECTION", if bottom { "0" } else { "1" });

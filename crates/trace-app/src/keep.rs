@@ -379,7 +379,10 @@ impl App {
         }
         let sheets = u.contains(&Doc::Sheets) || u.contains(&Doc::Symbols);
         match ext(path).as_str() {
-            "pcblib" | "tracelib" | "intlib" => u.contains(&Doc::Footprints),
+            "pcblib" | "tracelib" | "intlib" | "kicad_mod" | "pretty" => {
+                u.contains(&Doc::Footprints)
+            }
+            "schlib" | "kicad_sym" | "kicad_symdir" => u.contains(&Doc::Symbols),
             "schdoc" | "tracesch" => sheets,
             "prjpcb" => {
                 sheets

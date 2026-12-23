@@ -127,8 +127,15 @@ impl SchLibFile {
         match def.source.iter().find(|(n, _)| n == "Data") {
             Some((_, data)) => lib_symbols(&split_sch(data), &self.font_props()),
             None => {
-                let mut me = self.clone();
-                let bytes = me.data_stream(i);
+                // This one alone: a big library is not copied for each.
+                let mut me = SchLibFile {
+                    name: String::new(),
+                    header: Vec::new(),
+                    fonts: self.fonts.clone(),
+                    symbols: vec![def.clone()],
+                    storage: None,
+                };
+                let bytes = me.data_stream(0);
                 lib_symbols(&split_sch(&bytes), &me.font_props())
             }
         }

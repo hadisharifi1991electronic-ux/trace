@@ -790,6 +790,7 @@ pairs: it reads in about 0.3 s. A 22-layer Allegro board with 2,079 parts and
 | `crates/trace-core` | Format-neutral design model (lengths in nanometres) |
 | `crates/trace-altium` | Altium `.PcbDoc` / `.SchDoc` / library reader, and `.SchDoc` writer (OLE compound files) |
 | `crates/trace-allegro` | Allegro `.brd` reader, ported from KiCad's Allegro importer |
+| `crates/trace-kicad` | KiCad board, footprint and symbol reader |
 | `crates/trace-gerber` | Gerber, Excellon, IPC-356 and ODB++ import with layer detection and net tracing |
 | `crates/trace-export` | Writes boards in other tools' formats (KiCad, Altium) and fab outputs (Gerber X2, Excellon, IPC-356, pick-and-place, BOM, ODB++) |
 | `crates/trace-step` | STEP part models to coloured triangle meshes (geometry via the `truck` crates) |

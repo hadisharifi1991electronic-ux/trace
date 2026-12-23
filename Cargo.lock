@@ -3981,6 +3981,7 @@ dependencies = [
  "trace-core",
  "trace-export",
  "trace-gerber",
+ "trace-kicad",
  "trace-step",
 ]
 
@@ -4021,6 +4022,7 @@ dependencies = [
  "trace-core",
  "trace-export",
  "trace-gerber",
+ "trace-kicad",
  "trace-step",
 ]
 
@@ -4063,6 +4065,18 @@ dependencies = [
  "thiserror 1.0.69",
  "trace-core",
  "zip",
+]
+
+[[package]]
+name = "trace-kicad"
+version = "0.124.4"
+dependencies = [
+ "i_overlay",
+ "regex",
+ "serde_json",
+ "thiserror 1.0.69",
+ "trace-core",
+ "trace-export",
 ]
 
 [[package]]

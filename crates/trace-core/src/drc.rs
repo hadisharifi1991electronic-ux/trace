@@ -39,6 +39,8 @@ pub enum Obj {
     Hole,
     /// A whole part, as placement rules see it.
     Part,
+    /// A keepout, for rules that name them (`IsKeepout`).
+    Keepout,
 }
 
 impl Obj {
@@ -51,6 +53,7 @@ impl Obj {
             Obj::ThPad => "through-hole pad",
             Obj::Pour => "pour",
             Obj::Region => "copper region",
+            Obj::Keepout => "keepout",
             Obj::Hole => "hole",
             Obj::Part => "part",
         }
@@ -65,11 +68,12 @@ impl Obj {
             Obj::ThPad => "THPad",
             Obj::Pour => "Poly",
             Obj::Region => "Region",
+            Obj::Keepout => "Keepout",
             Obj::Hole => "Hole",
             Obj::Part => "Component",
         }
     }
-    const ALL: [Obj; 8] = [
+    const ALL: [Obj; 9] = [
         Obj::Track,
         Obj::Arc,
         Obj::Via,
@@ -78,6 +82,7 @@ impl Obj {
         Obj::Pour,
         Obj::Region,
         Obj::Hole,
+        Obj::Keepout,
     ];
 }
 
@@ -837,7 +842,7 @@ impl Parser<'_> {
             "isthpad" => s.obj == Obj::ThPad,
             "isregion" => s.obj == Obj::Region,
             "isfill" => false,
-            "iskeepout" => false,
+            "iskeepout" => s.obj == Obj::Keepout,
             _ => return None,
         })
     }
@@ -1135,7 +1140,7 @@ struct ClearanceRule {
     gap: f64,
     /// `[scope][net + 1][object]`; net 0 is no net. `None` where the scope
     /// asks about something Trace cannot judge (a room, a footprint).
-    covers: [Vec<[Option<bool>; 8]>; 2],
+    covers: [Vec<[Option<bool>; 9]>; 2],
     pad_pad_in_part: bool,
     scopes: [String; 2],
 }
@@ -1176,11 +1181,11 @@ impl ClearanceRule {
             r.scope.first().map(String::as_str).unwrap_or("All"),
             r.scope.get(1).map(String::as_str).unwrap_or("All"),
         ];
-        let mut covers: [Vec<[Option<bool>; 8]>; 2] = [Vec::new(), Vec::new()];
+        let mut covers: [Vec<[Option<bool>; 9]>; 2] = [Vec::new(), Vec::new()];
         for (k, scope) in scopes.iter().enumerate() {
             for n in 0..=info.names.len() {
                 let net = n.checked_sub(1).map(|n| n as u32);
-                let mut row = [None; 8];
+                let mut row = [None; 9];
                 for (j, o) in Obj::ALL.into_iter().enumerate() {
                     row[j] = judge(scope, &info.subject(net, o));
                 }
@@ -1600,6 +1605,47 @@ fn copper(board: &Board) -> (Vec<Copper>, Vec<Area>) {
     (out, areas)
 }
 
+/// Points inside a ring: its corners drawn in by `d`, and one deep in it.
+fn within(v: &[P], d: f64) -> Vec<P> {
+    let n = v.len();
+    let mut out = Vec::new();
+    for k in 0..n {
+        let (a, b, c) = (v[(k + n - 1) % n], v[k], v[(k + 1) % n]);
+        let unit = |p: P| {
+            let (x, y) = (p[0] - b[0], p[1] - b[1]);
+            let l = x.hypot(y).max(1e-9);
+            [x / l, y / l]
+        };
+        let (u, w) = (unit(a), unit(c));
+        for s in [1.0, -1.0] {
+            // Along the corner's middle, d off both its sides.
+            let m = [(u[0] + w[0]) * s, (u[1] + w[1]) * s];
+            let half = (u[0] * m[1] - u[1] * m[0]).abs();
+            if half > 0.05 {
+                let p = [b[0] + m[0] * d / half, b[1] + m[1] * d / half];
+                if inside(p, v) {
+                    out.push(p);
+                    break;
+                }
+            }
+        }
+    }
+    // The middle of the widest stretch halfway up.
+    let (lo, hi) = (v.iter()).fold((f64::MAX, f64::MIN), |a, p| (a.0.min(p[1]), a.1.max(p[1])));
+    let y = lo + (hi - lo) * 0.5001;
+    let mut xs: Vec<f64> = (0..n)
+        .filter_map(|k| {
+            let (a, b) = (v[k], v[(k + 1) % n]);
+            ((a[1] > y) != (b[1] > y)).then(|| a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]))
+        })
+        .collect();
+    xs.sort_by(f64::total_cmp);
+    if let Some(s) = (xs.chunks_exact(2)).max_by(|a, b| (a[1] - a[0]).total_cmp(&(b[1] - b[0]))) {
+        out.push([(s[0] + s[1]) / 2.0, y]);
+    }
+    out
+}
+
 /// Checks the board. At most `limit` violations of each kind are returned.
 pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
     let info = NetInfo::new(board);
@@ -1709,6 +1755,18 @@ pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
                         (a.item, c.item, a.component, c.component)
                     {
                         if alternates.contains(&(p.min(q), p.max(q))) {
+                            continue;
+                        }
+                    }
+                    // Pads of one part under one number are one pin, also
+                    // where each carries a dummy net of its own.
+                    if let (Item::Pad(p), Item::Pad(q)) = (a.item, c.item) {
+                        let (p, q) = (&g.pads[p], &g.pads[q]);
+                        if p.component.is_some()
+                            && p.component == q.component
+                            && !p.name.is_empty()
+                            && p.name == q.name
+                        {
                             continue;
                         }
                     }
@@ -1827,11 +1885,7 @@ pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
         let keep = Copper {
             layer: k.layer,
             net: None,
-            obj: match k.item {
-                Item::Track(_) => Obj::Track,
-                Item::Arc(_) => Obj::Arc,
-                _ => Obj::Region,
-            },
+            obj: Obj::Keepout,
             shape: k.shape,
             item: k.item,
             component: k.component,
@@ -1897,7 +1951,11 @@ pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
                         };
                         // As above, for copper flattened into chords.
                         let slack = if a.obj == Obj::Pour { 0.35 } else { 0.03 };
-                        if gap < gap_need - slack {
+                        // Areas over a keepout are looked for below: here
+                        // one may only lie against it, which a gap of
+                        // nothing allows.
+                        let on = gap <= 0.0 && !matches!(a.obj, Obj::Pour | Obj::Region);
+                        if gap < gap_need - slack || on {
                             let c = center(&a.shape);
                             found(a, l, gap, gap_need, rule, c);
                         }
@@ -1908,14 +1966,36 @@ pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
             if k.bars & bars::COPPER == 0 {
                 continue;
             }
-            let at = match &keep.shape {
-                Shape::Capsule { a, .. } => *a,
-                Shape::Poly(v) => v[0],
+            // Points well inside it, so that copper filled exactly up to its
+            // edge is not taken for copper over it.
+            let deep = match &keep.shape {
+                Shape::Capsule { a, .. } => vec![*a],
+                Shape::Poly(v) => within(v, 0.4),
             };
-            for (al, i, rings, _) in areas.iter().filter(|a| a.0 == l) {
+            for (al, i, rings, bb) in areas.iter().filter(|a| a.0 == l) {
+                if bb[0] > b[2] || bb[2] < b[0] || bb[1] > b[3] || bb[3] < b[1] {
+                    continue;
+                }
                 let f = &g.polygons[*i];
-                let on = inside(at, &rings[0]) && !rings[1..].iter().any(|h| inside(at, h));
-                if on && !own(Item::Polygon(*i)) {
+                let over = |p: P| inside(p, &rings[0]) && !rings[1..].iter().any(|h| inside(p, h));
+                let at = (deep.iter().copied().find(|&p| over(p))).or_else(|| {
+                    let Shape::Poly(v) = &keep.shape else {
+                        return None;
+                    };
+                    let far = |p: P| {
+                        (0..v.len())
+                            .all(|k| crate::route::point_seg(p, v[k], v[(k + 1) % v.len()]) > 0.4)
+                    };
+                    (rings.iter().flatten().copied()).find(|&p| {
+                        p[0] > b[0]
+                            && p[0] < b[2]
+                            && p[1] > b[1]
+                            && p[1] < b[3]
+                            && inside(p, v)
+                            && far(p)
+                    })
+                });
+                if let Some(at) = at.filter(|_| !own(Item::Polygon(*i))) {
                     let a = Copper {
                         layer: Some(*al),
                         net: f.net,

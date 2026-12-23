@@ -542,7 +542,8 @@ impl FpEditor {
         self.dirty = true;
     }
 
-    /// Opens a `.PcbLib`, `.IntLib` (its footprints) or `.tracelib`.
+    /// Opens a `.PcbLib`, `.IntLib` (its footprints), `.tracelib`, or
+    /// KiCad's footprints (the whole `.pretty` folder).
     pub fn open_file(&mut self, path: &Path) -> Result<(), String> {
         let ext = path
             .extension()
@@ -552,20 +553,18 @@ impl FpEditor {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let lib = if ext == "tracelib" {
-            Library::load(path).map_err(|e| e.to_string())?
-        } else if ext == "intlib" {
-            trace_altium::read_intlib(path)
-                .map_err(|e| e.to_string())?
-                .footprints
-        } else {
-            trace_altium::read_pcblib(path).map_err(|e| e.to_string())?
-        };
+        let lib = crate::libfiles::footprints(path)?;
         if lib.footprints.is_empty() {
             return Err(format!("{name} holds no footprints."));
         }
         let save = (ext == "tracelib").then(|| path.to_path_buf());
+        // The one that was picked, of a KiCad folder.
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let at = lib.footprints.iter().position(|f| f.name == stem);
         self.set_lib(lib, name, save, false);
+        if let Some(i) = at {
+            self.select(i);
+        }
         Ok(())
     }
 
@@ -874,7 +873,7 @@ impl FpEditor {
                 if let Some(p) = rfd::FileDialog::new()
                     .add_filter(
                         "Footprint libraries",
-                        &["PcbLib", "pcblib", "IntLib", "intlib", "tracelib"],
+                        &crate::libfiles::FOOTPRINTS,
                     )
                     .pick_file()
                 {

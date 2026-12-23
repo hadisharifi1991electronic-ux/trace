@@ -685,6 +685,19 @@ part after a drop (`canvas.rs` sets `next`), cleared by Escape and by
 Parts edited on the board (2026-12-23): core `part_edit` (`connect`, `rename`,
 `set_value`), app `partform.rs` (Properties). `Edit::Netlist` carries new nets.
 
+KiCad reader (2026-12-23): `crates/trace-kicad` reads `.kicad_pcb` (KiCad 5
+to 10), `.kicad_mod`/`.pretty` and `.kicad_sym`/`.kicad_symdir`. `sexp.rs`
+streams one top-level list at a time; `items.rs` turns drawings, pads and
+footprints into Trace's (layers: Dwgs.User is Mechanical 2, Fab 13/14,
+CrtYd 15/16); `board.rs` does zones, stack-up, models and `rules()` from
+`project.rs` (`.kicad_pro`: classes only prefer, the board's own limits are
+the minimums); `package.rs` gives standard packages a plain body when no
+model is found. Not read: `.kicad_dru`, pad-level clearance, groups, tables,
+`.kicad_sch`. `trace-app/src/libfiles.rs` opens libraries of every kind by
+the file's ending.
+3D model turns: `Body3d::model_rotation_deg[2]` (Altium's ROTZ) holds the
+part's own turn, added on top and taken off on the bottom; checked on TI's
+DAC39RF20EVM. `Move::model_turn` keeps it so when a part moves.
 Thick lines and harnesses (2026-12-22): `sch_line.rs` reshapes buses and
 signal harnesses (`drag_thick_segment` / `_corner`) and puts a changed
 connector back (`set_harness`, told which entry each one was so wires

@@ -10,7 +10,7 @@ use trace_core::{Board, LayerKind, Length, Sheet};
 const USAGE: &str = "\
 trace: read Altium, Allegro and Gerber designs with the Trace engine
 
-Boards can be Altium .PcbDoc, Cadence Allegro .brd (16.0 or newer), Trace
+Boards can be Altium .PcbDoc, KiCad .kicad_pcb, Cadence Allegro .brd (16.0 or newer), Trace
 .tracepcb, or Gerber and drill files: a folder, a .zip, or one file.
 Any command takes --stackup <file> to put a stack-up file (see trace stackup)
 on the board, for boards whose file has none.
@@ -470,6 +470,7 @@ USAGE:
     trace convert <file> <out.json>             Export to Trace's open JSON model
     trace convert <file> <out.kicad_pcb>        Write a KiCad board (KiCad 7 and later)
     trace convert <file> <out.PcbDoc>           Write an Altium Designer board
+    trace convert <lib.kicad_sym> <out.SchLib>  Write KiCad symbols as an Altium schematic library
     trace convert <file> <out.xml>              Write an IPC-2581 (revision C) file
     trace convert <file> <out.dxf>              Write every layer of a board as a DXF (mm)
     trace convert <file.SchDoc> <out.svg>       Draw a schematic sheet as SVG
@@ -511,7 +512,8 @@ USAGE:
                                                 dimensions, drill table, notes, then the stack-up (A3)
     trace layers <gerber folder|zip|board>      Show which layer each Gerber or drill file was taken as
                                                 (for a board, its stack-up)
-    trace symbols <lib.SchLib|IntLib> [out.svg] List the symbols of an Altium schematic library;
+    trace symbols <lib.SchLib|IntLib|kicad_sym> [out.svg]
+                                                List the symbols of a schematic library;
                                                 with out, draw them all as SVG
     trace symwizard <pins.csv> <name> <lib.SchLib> [--split-power]
                                                 Lay a box symbol out from a pin list (number, name,
@@ -529,7 +531,8 @@ USAGE:
                                                 First placement: outline W H, from (BOARD's places), pack X0 Y0
                                                 X1 Y1 [bottom] [gap=MM] | sheets/designators (IC + its parts)
                                                 put, move, chain, clear, hug, unclash (see arrange.rs)
-    trace footprints <lib|board> [out]          List the footprints of a .PcbLib, .IntLib, .tracelib or board;
+    trace footprints <lib|board> [out]          List the footprints of a .PcbLib, .IntLib, .tracelib,
+                                                .kicad_mod, .pretty folder or board;
                                                 with out, save them as a Trace library (.tracelib)
                                                 or an Altium one (.PcbLib)
 ";
@@ -1054,11 +1057,26 @@ fn update_symbols(sheet: &str, lib: &str, out: &str) -> Res {
     Ok(())
 }
 
+fn is_kicad_sym(file: &str) -> bool {
+    let f = file.to_ascii_lowercase();
+    f.ends_with(".kicad_sym") || f.trim_end_matches('/').ends_with(".kicad_symdir")
+}
+
+/// KiCad's symbols as an Altium library.
+fn kicad_symbols(file: &str) -> Result<trace_altium::SchLibFile, Box<dyn std::error::Error>> {
+    let name = Path::new(file).file_stem().unwrap_or_default();
+    let mut lib = trace_altium::SchLibFile::new(&name.to_string_lossy());
+    lib.symbols = trace_kicad::read_symbols(file)?;
+    Ok(lib)
+}
+
 /// Lists the symbols of a `.SchLib`; with `out`, draws them all on one
 /// SVG sheet.
 fn symbols(file: &str, out: Option<&str>) -> Res {
     let lib = if file.to_ascii_lowercase().ends_with(".intlib") {
         trace_altium::read_intlib(file)?.symbols
+    } else if is_kicad_sym(file) {
+        kicad_symbols(file)?.symbol_lib()
     } else {
         trace_altium::read_schlib(file)?
     };
@@ -1249,6 +1267,10 @@ fn footprint_lib(file: &str) -> Result<trace_core::footprint::Library, Box<dyn s
         "pcblib" => trace_altium::read_pcblib(file)?,
         "intlib" => trace_altium::read_intlib(file)?.footprints,
         "tracelib" => Library::load(Path::new(file))?,
+        "kicad_mod" | "pretty" => Library {
+            footprints: trace_kicad::read_footprints(file)?,
+            ..Default::default()
+        },
         _ => {
             let Design::Board(board) = load(file)? else {
                 return Err("not a board or footprint library".into());
@@ -1459,10 +1481,11 @@ fn load_file(file: &str) -> Result<Design, Box<dyn std::error::Error>> {
         Some("pcbdoc") => Ok(Design::Board(trace_altium::read_pcbdoc(file)?)),
         Some("schdoc") => Ok(Design::Sheet(trace_altium::read_schdoc(file)?)),
         Some("brd") => Ok(Design::Board(trace_allegro::read_brd(file)?)),
+        Some("kicad_pcb") => Ok(Design::Board(trace_kicad::read_pcb(file)?)),
         Some("tracepcb") => Ok(Design::Board(trace_core::file::load(Path::new(file))?)),
         _ if is_fab(file) => Ok(Design::Board(trace_gerber::read_path(file)?.board)),
         _ => {
-            Err(format!("{file}: expected a .PcbDoc, .brd, .SchDoc, Gerber folder or .zip").into())
+            Err(format!("{file}: expected a .PcbDoc, .tracepcb, .kicad_pcb, .brd, .SchDoc, Gerber folder or .zip").into())
         }
     }
 }
@@ -8173,6 +8196,12 @@ fn schematic_pdf(file: &str, out: &str, only: Option<&str>) -> Res {
 
 fn convert(file: &str, out: &str) -> Res {
     let lower = out.to_ascii_lowercase();
+    if lower.ends_with(".schlib") && is_kicad_sym(file) {
+        let lib = kicad_symbols(file)?;
+        std::fs::write(out, lib.write()?)?;
+        println!("wrote {out}: {} symbols", lib.symbols.len());
+        return Ok(());
+    }
     if lower.ends_with(".step") || lower.ends_with(".stp") {
         return step_cmd(file, out, &[]);
     }

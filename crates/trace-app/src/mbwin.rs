@@ -266,7 +266,7 @@ impl MbWindow {
                 }
                 if ui.button("Add boards…").clicked() {
                     if let Some(ps) = rfd::FileDialog::new()
-                        .add_filter("Boards", &["tracepcb", "PcbDoc", "brd"])
+                        .add_filter("Boards", &["tracepcb", "PcbDoc", "brd", "kicad_pcb"])
                         .pick_files()
                     {
                         for p in ps {

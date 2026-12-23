@@ -31,6 +31,7 @@ mod jobs;
 mod jobwin;
 mod keep;
 mod labelwin;
+mod libfiles;
 mod linetool;
 mod mbwin;
 mod mechwin;
@@ -105,6 +106,23 @@ fn attach_console() {
 
 #[cfg(not(windows))]
 fn attach_console() {}
+
+/// The board of a KiCad project: the `.kicad_pcb` named as its
+/// `.kicad_pro`, or the only one in a folder.
+fn kicad_board(p: &std::path::Path) -> Option<PathBuf> {
+    if libfiles::ext(p) == "kicad_pro" {
+        return Some(p.with_extension("kicad_pcb"));
+    }
+    if !p.is_dir() {
+        return None;
+    }
+    let mut v = std::fs::read_dir(p)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|q| libfiles::ext(q) == "kicad_pcb");
+    v.next().filter(|_| v.next().is_none())
+}
 
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -689,6 +707,8 @@ impl App {
             self.open_dxf(&path);
             return;
         }
+        // A KiCad project's folder, or its .kicad_pro, is its board.
+        let path = kicad_board(&path).unwrap_or(path);
         if self.hold_open(&path) {
             return;
         }
@@ -697,7 +717,20 @@ impl App {
             .extension()
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
-        if ext == "pcblib" || ext == "tracelib" || ext == "intlib" {
+        if libfiles::has_symbols(&path) {
+            match self.schem.symedit.open_path(&path, None) {
+                Ok(()) => {
+                    // To place from, too.
+                    let _ = self.schem.libs.load(&path);
+                    self.message = None;
+                }
+                Err(e) => {
+                    self.message = Some((format!("Could not open {}: {e}", path.display()), true))
+                }
+            }
+            return;
+        }
+        if libfiles::has_footprints(&path) {
             // An integrated library's symbols go to Place symbol.
             let symbols = (ext == "intlib")
                 .then(|| self.schem.libs.load(&path).ok())
@@ -869,9 +902,22 @@ impl App {
             "gbs", "gtp", "gbp", "gko", "gm1", "g1", "g2", "g3", "g4", "drl", "xln", "txt",
         ];
         let mut boards: Vec<&str> = vec![
-            "PcbDoc", "pcbdoc", "brd", "BRD", "tracepcb", "SchDoc", "schdoc", "PrjPcb", "prjpcb",
-            "tracesch", "PcbLib", "pcblib", "IntLib", "intlib", "tracelib",
+            "PcbDoc",
+            "pcbdoc",
+            "brd",
+            "BRD",
+            "tracepcb",
+            "kicad_pcb",
+            "SchDoc",
+            "schdoc",
+            "PrjPcb",
+            "prjpcb",
+            "tracesch",
+            "SchLib",
+            "schlib",
+            "kicad_sym",
         ];
+        boards.extend(libfiles::FOOTPRINTS);
         boards.extend(gerber);
         if let Some(picked) = rfd::FileDialog::new()
             .add_filter("Boards, schematics and fabrication data", &boards)
@@ -879,10 +925,9 @@ impl App {
             .add_filter("Altium PCB", &["PcbDoc", "pcbdoc"])
             .add_filter("Altium schematic", &["SchDoc", "schdoc"])
             .add_filter("Trace schematic", &["tracesch"])
-            .add_filter(
-                "Footprint library",
-                &["PcbLib", "pcblib", "IntLib", "intlib", "tracelib"],
-            )
+            .add_filter("Footprint library", &libfiles::FOOTPRINTS)
+            .add_filter("KiCad board", &["kicad_pcb"])
+            .add_filter("KiCad symbols and footprints", &["kicad_sym", "kicad_mod"])
             .add_filter("Allegro board", &["brd", "BRD"])
             .add_filter("Gerber, drill or ODB++", &gerber)
             .add_filter("All files", &["*"])
@@ -928,8 +973,19 @@ impl App {
                 .unwrap_or_default()
         };
         let design = [
-            "prjpcb", "pcbdoc", "schdoc", "tracesch", "tracepcb", "brd", "pcblib", "intlib",
-            "tracelib", "schlib",
+            "prjpcb",
+            "pcbdoc",
+            "schdoc",
+            "tracesch",
+            "tracepcb",
+            "brd",
+            "pcblib",
+            "intlib",
+            "tracelib",
+            "schlib",
+            "kicad_pcb",
+            "kicad_mod",
+            "kicad_sym",
         ];
         if !paths.iter().any(|p| design.contains(&ext(p).as_str())) {
             self.open_files(paths);
@@ -949,14 +1005,16 @@ impl App {
                     .find_map(|p| schview::find_project(p))
             })
             .or_else(|| find(&["tracesch"]))
-            .or_else(|| find(&["pcbdoc", "tracepcb", "brd"]))
+            .or_else(|| find(&["pcbdoc", "tracepcb", "brd", "kicad_pcb"]))
             .or_else(|| find(&["schdoc"]))
-            .or_else(|| find(&["pcblib", "intlib", "tracelib"]));
+            .or_else(|| find(&["pcblib", "intlib", "tracelib", "kicad_mod"]))
+            .or_else(|| find(&["schlib", "kicad_sym"]));
         // Trace sheets and a board given together: both open, the sheets
         // first, so Update PCB has the pair.
-        if let (Some(sch), Some(board)) =
-            (find(&["tracesch"]), find(&["pcbdoc", "tracepcb", "brd"]))
-        {
+        if let (Some(sch), Some(board)) = (
+            find(&["tracesch"]),
+            find(&["pcbdoc", "tracepcb", "brd", "kicad_pcb"]),
+        ) {
             if pick.as_ref() == Some(&sch) {
                 self.open(sch);
                 self.open(board);

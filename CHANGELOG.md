@@ -5,6 +5,19 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **KiCad files open**: boards (`.kicad_pcb`, KiCad 5 to 10) with their
+  stack-up, zones, keepouts, texts, classes and rules (from the `.kicad_pro`
+  beside it), symbol libraries (`.kicad_sym`) and footprints (`.kicad_mod`,
+  or a whole `.pretty` folder). A project folder can be dropped on the app.
+  Symbols save as an Altium `.SchLib`, footprints as a `.PcbLib`.
+- 3D models of KiCad boards come from the project or an installed KiCad;
+  chips and standard packages without one get a plain body.
+- **3D models turned the wrong way** when a part on the top was rotated in
+  Trace, also in the saved `.PcbDoc`. Fixed.
+- Rule check: a pour that only touches a keepout's edge is not reported, a
+  rule can name keepouts (`IsKeepout`), and pads of one part with the same
+  number are one pin.
+- A `.SchLib` opens in the symbol editor from File > Open.
 - **File > New: PCB, Schematic, Sheet**. A new board takes its size, corner
   radius, copper layers and thickness, and comes with an FR4 stack-up and the
   usual rules; it can take the open schematic with it at once.

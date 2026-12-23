@@ -511,7 +511,8 @@ pub struct Body3d {
     /// Rotation about the board normal, degrees counter-clockwise.
     pub rotation_deg: f64,
     /// The model's own rotation about its x, y and z axes, degrees, applied
-    /// in that order before it is placed.
+    /// in that order before it is placed. The last holds the part's own turn:
+    /// added on the top, taken off on the bottom (see `Move::model_turn`).
     pub model_rotation_deg: [f64; 3],
     /// Height of the model origin above the board surface.
     pub standoff: Length,

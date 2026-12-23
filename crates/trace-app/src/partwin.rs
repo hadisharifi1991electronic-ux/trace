@@ -151,10 +151,7 @@ impl App {
         w.open = open && !place;
         if library {
             if let Some(p) = rfd::FileDialog::new()
-                .add_filter(
-                    "Footprint libraries",
-                    &["PcbLib", "pcblib", "IntLib", "intlib"],
-                )
+                .add_filter("Footprint libraries", &crate::libfiles::FOOTPRINTS)
                 .pick_file()
             {
                 self.message = Some(match self.schem.libs.load(&p) {

@@ -5,6 +5,14 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- The 3D EM solver is two to four times faster, with the same
+  S-parameters: a 2.45 GHz patch at 180k unknowns with its sweep takes
+  2 min 40 s in place of 7 min 25 s, a via 56 s in place of 226 s (four
+  cores). Each new frequency starts from the fields already solved, and
+  often needs no solve at all; the iteration now uses all cores.
+- Points at a few tens of MHz solve without falling back to the slow
+  direct solver as often.
+
 ## 0.124.6 (2026-12-23)
 
 - Dimensions in Altium boards are read: linear ones and radii show, and can

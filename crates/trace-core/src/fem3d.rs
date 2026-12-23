@@ -31,9 +31,11 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use faer::c32;
 pub use faer::c64;
 use faer::linalg::solvers::Solve;
 use faer::sparse::{SparseColMat, Triplet};
+use rayon::prelude::*;
 
 const C0: f64 = 299_792_458.0;
 /// A PML's attenuation across and back at normal incidence, in nepers
@@ -176,8 +178,10 @@ pub fn unknowns_for_bytes(bytes: u64) -> usize {
     (n / 10_000 * 10_000).clamp(150_000, 650_000)
 }
 
-/// Above this many unknowns the iterative solver is used.
-const ITER_MIN: usize = 150_000;
+/// Above this many unknowns the iterative solver is used: one single-
+/// precision factor serves the points near it (rhcp at 55k: a direct
+/// factor took 20 s at each).
+const ITER_MIN: usize = 20_000;
 /// For order 2 (p-multigrid, which factors only the order-1 block) the
 /// iterative solver starts much lower: a direct order-2 factor at 140k
 /// unknowns took 7 GB.
@@ -4300,7 +4304,7 @@ fn solve_at(
     f_ghz: f64,
     order: usize,
     iterative: Option<bool>,
-    pre: Option<(f64, &mut Option<Precond>)>,
+    pre: Option<(f64, &mut Kept)>,
 ) -> Result<(Assembled, Vec<Vec<c64>>, Vec<c64>), String> {
     let tm = std::time::Instant::now();
     let tlog = |what: &str| {
@@ -4332,11 +4336,20 @@ fn solve_at(
         ..
     } = build_at(model, mesh, f_ghz, order, iterative)?;
     tlog("matrix");
-    let y = if iter {
-        let (fp, cache) = match pre {
-            Some((fp, c)) => (fp, Some(c)),
-            None => (f_ghz, None),
-        };
+    let (fp, cache, mut past) = match pre {
+        Some((fp, c)) => (fp, Some(&mut c.factor), Some(&mut c.past)),
+        None => (f_ghz, None, None),
+    };
+    // What the fields solved so far make of this frequency: the answer
+    // itself, or the place to start from.
+    let (first, near) = match &past {
+        Some(p) => p.predict(&trip, &cols),
+        None => (Vec::new(), false),
+    };
+    tlog("prediction");
+    let y = if near {
+        first
+    } else if iter {
         let kp = 2.0 * std::f64::consts::PI * fp * 1e9 / C0;
         let shift = c64::new(k0 * k0 - kp * kp, 0.0);
         let full = std::env::var("TRACE_FEM_PRE").is_ok_and(|v| v == "full");
@@ -4370,6 +4383,7 @@ fn solve_at(
                 c64::new(0.0, 0.0),
                 f_ghz,
                 cache,
+                first,
             )?
         } else {
             iter_solve(
@@ -4381,11 +4395,15 @@ fn solve_at(
                 shift,
                 fp,
                 cache,
+                first,
             )?
         }
     } else {
         sym_solve(n, trip, &cols)?
     };
+    if let (Some(p), false) = (past.as_mut(), near) {
+        p.add(&y);
+    }
     tlog("solve");
     // A = A0 + U C Uᵀ, U = [b0 | be | u], C = diag(jβ/ee0, -jβ/ee, c_l).
     let m3 = m2 + nl;
@@ -4927,6 +4945,7 @@ impl<T: Real> SymFactor<T> {
             factorize_symbolic_cholesky, CholeskySymbolicParams, SymmetricOrdering,
         };
         use faer::sparse::{SparseColMatRef, SymbolicSparseColMatRef};
+        let t0 = std::time::Instant::now();
         let m = 2 * n;
         let mut cp = Vec::with_capacity(m + 1);
         cp.push(0usize);
@@ -4983,6 +5002,7 @@ impl<T: Real> SymFactor<T> {
             }
             (fwd, inv)
         };
+        let t1 = t0.elapsed().as_secs_f64();
         let ordering = if amd_only {
             SymmetricOrdering::Amd
         } else {
@@ -4995,7 +5015,15 @@ impl<T: Real> SymFactor<T> {
             CholeskySymbolicParams::default(),
         )
         .map_err(|e| format!("symbolic factorisation failed: {e:?}"))?;
-        let par = faer::Par::rayon(0);
+        let t2 = t0.elapsed().as_secs_f64();
+        // A small factor's fronts keep the threads waiting on each other:
+        // at 10M entries four of them take eight times as long as one, at
+        // 40M as long, at 235M three quarters of it.
+        let par = if sym.len_val() < 100_000_000 {
+            faer::Par::Seq
+        } else {
+            faer::Par::rayon(0)
+        };
         let mut mem = MemBuffer::try_new(
             sym.factorize_numeric_intranode_lblt_scratch::<T>(par, Default::default()),
         )
@@ -5031,6 +5059,14 @@ impl<T: Real> SymFactor<T> {
             stack,
             Default::default(),
         );
+        if std::env::var_os("TRACE_FEM_TIME").is_some() {
+            let t3 = t0.elapsed().as_secs_f64();
+            eprintln!(
+                "  factor: ordering {t1:.2} s, symbolic {:.2} s, numeric {:.2} s",
+                t2 - t1,
+                t3 - t2
+            );
+        }
         Ok(SymFactor {
             n,
             sym,
@@ -5041,12 +5077,30 @@ impl<T: Real> SymFactor<T> {
         })
     }
 
-    /// Solves for each column of `x` in place.
+    /// Solves for each column of `x` in place, each on its own thread: a
+    /// solve split over threads itself waits more than it works.
     fn solve(&self, x: &mut faer::Mat<c64>) {
+        let n = self.n;
+        let cols: Vec<Vec<c64>> = (0..x.ncols())
+            .into_par_iter()
+            .map(|c| {
+                let mut one = faer::Mat::from_fn(n, 1, |r, _| x[(r, c)]);
+                self.solve_seq(&mut one);
+                (0..n).map(|r| one[(r, 0)]).collect()
+            })
+            .collect();
+        for (c, col) in cols.iter().enumerate() {
+            for (r, v) in col.iter().enumerate() {
+                x[(r, c)] = *v;
+            }
+        }
+    }
+
+    fn solve_seq(&self, x: &mut faer::Mat<c64>) {
         use faer::dyn_stack::{MemBuffer, MemStack};
         use faer::sparse::linalg::cholesky::IntranodeLbltRef;
         let (n, k) = (self.n, x.ncols());
-        let par = faer::Par::rayon(0);
+        let par = faer::Par::Seq;
         let mut mem = MemBuffer::new(self.sym.solve_in_place_scratch::<T>(k, par));
         let stack = MemStack::new(&mut mem);
         let perm = faer::perm::PermRef::new_checked(&self.pf, &self.pi, 2 * n);
@@ -5354,24 +5408,273 @@ impl Csr {
         self.val[k] += v;
     }
 
+    /// Y = A X for several columns in one pass over the matrix.
+    fn mul_many(&self, xs: &[&[c64]], ys: &mut [Vec<c64>]) {
+        let (n, k) = (self.n(), xs.len());
+        if k == 1 {
+            return self.mul(xs[0], &mut ys[0]);
+        }
+        let mut x = vec![czero(); n * k];
+        x.par_chunks_mut(k * 4096)
+            .enumerate()
+            .for_each(|(b, part)| {
+                for (i, row) in part.chunks_mut(k).enumerate() {
+                    let r = b * 4096 + i;
+                    row.iter_mut().zip(xs).for_each(|(a, x)| *a = x[r]);
+                }
+            });
+        let mut y = vec![czero(); n * k];
+        y.par_chunks_mut(k * 4096)
+            .enumerate()
+            .for_each(|(b, part)| {
+                for (i, acc) in part.chunks_mut(k).enumerate() {
+                    let r = b * 4096 + i;
+                    for p in self.ptr[r]..self.ptr[r + 1] {
+                        let (v, c) = (self.val[p], self.col[p] as usize * k);
+                        for (a, q) in acc.iter_mut().zip(&x[c..c + k]) {
+                            *a += v * q;
+                        }
+                    }
+                }
+            });
+        ys.par_iter_mut().enumerate().for_each(|(j, yj)| {
+            yj.iter_mut()
+                .zip(y.iter().skip(j).step_by(k))
+                .for_each(|(a, b)| *a = *b);
+        });
+    }
+
     /// y = A x, rows split over the threads.
     fn mul(&self, x: &[c64], y: &mut [c64]) {
-        let threads = std::thread::available_parallelism().map_or(4, |t| t.get());
-        let chunk = self.n().div_ceil(threads).max(1);
-        std::thread::scope(|sc| {
-            for (k, ys) in y.chunks_mut(chunk).enumerate() {
-                sc.spawn(move || {
-                    for (i, yi) in ys.iter_mut().enumerate() {
-                        let r = k * chunk + i;
-                        let mut acc = czero();
-                        for p in self.ptr[r]..self.ptr[r + 1] {
-                            acc += self.val[p] * x[self.col[p] as usize];
-                        }
-                        *yi = acc;
-                    }
-                });
+        y.par_chunks_mut(4096).enumerate().for_each(|(k, ys)| {
+            for (i, yi) in ys.iter_mut().enumerate() {
+                let r = k * 4096 + i;
+                let mut acc = czero();
+                for p in self.ptr[r]..self.ptr[r + 1] {
+                    acc += self.val[p] * x[self.col[p] as usize];
+                }
+                *yi = acc;
             }
         });
+    }
+}
+
+/// Part of a matrix by rows in single precision, for the preconditioner.
+struct Part {
+    ptr: Vec<usize>,
+    col: Vec<u32>,
+    val: Vec<c32>,
+}
+
+impl Part {
+    /// The rows `rows` of `a`, each column taken where `to` places it
+    /// (`u32::MAX`: left out), without the diagonal.
+    fn of(a: &Csr, rows: &[u32], to: &[u32]) -> Part {
+        let cols = |r: u32| (a.ptr[r as usize]..a.ptr[r as usize + 1]).map(|p| (p, a.col[p]));
+        let keep = move |r: u32, c: u32| c != r && to[c as usize] != u32::MAX;
+        let mut ptr = vec![0usize; rows.len() + 1];
+        for (i, &r) in rows.iter().enumerate() {
+            ptr[i + 1] = ptr[i] + cols(r).filter(|&(_, c)| keep(r, c)).count();
+        }
+        let mut col = Vec::with_capacity(ptr[rows.len()]);
+        let mut val = Vec::with_capacity(ptr[rows.len()]);
+        for &r in rows {
+            for (p, c) in cols(r).filter(|&(_, c)| keep(r, c)) {
+                col.push(to[c as usize]);
+                val.push(single(a.val[p]));
+            }
+        }
+        Part { ptr, col, val }
+    }
+
+    /// Y -= A X, for `k` columns side by side (row after row).
+    fn take(&self, x: &[c32], y: &mut [c32], k: usize) {
+        y.par_chunks_mut(2048 * k).enumerate().for_each(|(b, ys)| {
+            for (i, yi) in ys.chunks_exact_mut(k).enumerate() {
+                self.row(b * 2048 + i, yi, |c| &x[c * k..c * k + k]);
+            }
+        });
+    }
+
+    /// acc -= row r of A times X, whose rows `x` gives.
+    #[inline(always)]
+    fn row<'a>(&self, r: usize, acc: &mut [c32], x: impl Fn(usize) -> &'a [c32]) {
+        let at = self.ptr[r]..self.ptr[r + 1];
+        for (&c, v) in self.col[at.clone()].iter().zip(&self.val[at]) {
+            for (a, q) in acc.iter_mut().zip(x(c as usize)) {
+                *a -= v * q;
+            }
+        }
+    }
+}
+
+fn single(v: c64) -> c32 {
+    c32::new(v.re as f32, v.im as f32)
+}
+
+fn double(v: c32) -> c64 {
+    c64::new(v.re as f64, v.im as f64)
+}
+
+/// Gauss-Seidel over the second-order unknowns, in single precision. They
+/// are gathered into compact blocks (neighbours lie close in memory), and
+/// the blocks coloured so that no two of a colour touch: those are swept at
+/// once. It is plain Gauss-Seidel in another order. (Blocks all at once,
+/// each on the others' old values, stalled GMRES.)
+struct Smoother {
+    /// The unknown each row is: colour by colour, block by block.
+    high: Vec<u32>,
+    hh: Part,
+    hw: Part,
+    wh: Part,
+    inv: Vec<c32>,
+    /// Each colour's blocks: where they start, and the end.
+    colours: Vec<Vec<usize>>,
+}
+
+impl Smoother {
+    fn new(a: &Csr, is_w: &[bool], wl: &[u32], loc: &[u32]) -> Smoother {
+        let n = a.n();
+        let nh = n - wl.len();
+        // By the size alone, so the result does not hang on the machine.
+        let size = (nh / 256).clamp(200, 2000);
+        let near = |r: u32| {
+            let r = r as usize;
+            (a.col[a.ptr[r]..a.ptr[r + 1]].iter().copied()).filter(|&c| !is_w[c as usize])
+        };
+        // Blocks: walk outward from a seed until full, then on from what
+        // the walk had reached.
+        let mut block = vec![u32::MAX; n];
+        let mut blocks: Vec<Vec<u32>> = Vec::new();
+        let mut edge: Vec<u32> = Vec::new();
+        let mut next = 0;
+        loop {
+            let seed = loop {
+                match edge.pop() {
+                    Some(s) if block[s as usize] == u32::MAX => break Some(s),
+                    Some(_) => {}
+                    None => {
+                        while next < n && (is_w[next] || block[next] != u32::MAX) {
+                            next += 1;
+                        }
+                        break (next < n).then_some(next as u32);
+                    }
+                }
+            };
+            let Some(seed) = seed else { break };
+            let b = blocks.len() as u32;
+            let mut own = vec![seed];
+            block[seed as usize] = b;
+            let mut head = 0;
+            while head < own.len() {
+                for c in near(own[head]) {
+                    if block[c as usize] == u32::MAX {
+                        if own.len() < size {
+                            block[c as usize] = b;
+                            own.push(c);
+                        } else {
+                            edge.push(c);
+                        }
+                    }
+                }
+                head += 1;
+            }
+            blocks.push(own);
+        }
+        // The first colour no neighbour has.
+        let mut colour = vec![usize::MAX; blocks.len()];
+        let mut by: Vec<Vec<usize>> = Vec::new();
+        for (b, own) in blocks.iter().enumerate() {
+            let mut taken = vec![false; by.len() + 1];
+            for c in own.iter().flat_map(|&r| near(r)) {
+                if let Some(t) = taken.get_mut(colour[block[c as usize] as usize]) {
+                    *t = true;
+                }
+            }
+            let c = taken.iter().position(|t| !t).unwrap_or(by.len());
+            if c == by.len() {
+                by.push(Vec::new());
+            }
+            colour[b] = c;
+            by[c].push(b);
+        }
+        let mut high: Vec<u32> = Vec::with_capacity(nh);
+        let mut colours = Vec::with_capacity(by.len());
+        for bs in &by {
+            let mut starts = vec![high.len()];
+            for &b in bs {
+                high.extend(&blocks[b]);
+                starts.push(high.len());
+            }
+            colours.push(starts);
+        }
+        let mut place = vec![u32::MAX; n];
+        for (k, &r) in high.iter().enumerate() {
+            place[r as usize] = k as u32;
+        }
+        let inv = (high.iter())
+            .map(|&r| {
+                let v = a.val[a.at(r, r)];
+                if v.norm() > 1e-300 {
+                    single(c64::new(1.0, 0.0) / v)
+                } else {
+                    c32::new(0.0, 0.0)
+                }
+            })
+            .collect();
+        Smoother {
+            hh: Part::of(a, &high, &place),
+            hw: Part::of(a, &high, loc),
+            wh: Part::of(a, wl, &place),
+            high,
+            inv,
+            colours,
+        }
+    }
+
+    /// One sweep of A Z = R (`k` columns side by side), through the rows
+    /// or back.
+    fn sweep(&self, r: &[c32], z: &mut [c32], k: usize, back: bool) {
+        for i in 0..self.colours.len() {
+            let i = if back { self.colours.len() - 1 - i } else { i };
+            let starts = &self.colours[i];
+            let (lo, hi) = (starts[0], starts[starts.len() - 1]);
+            let (before, rest) = z.split_at_mut(lo * k);
+            let (mut mine, after) = rest.split_at_mut((hi - lo) * k);
+            let mut own = Vec::with_capacity(starts.len() - 1);
+            for w in starts.windows(2) {
+                let (part, more) = mine.split_at_mut((w[1] - w[0]) * k);
+                own.push((w[0], part));
+                mine = more;
+            }
+            let (before, after) = (&*before, &*after);
+            own.into_par_iter().for_each(|(at, own)| {
+                let mut acc = vec![c32::new(0.0, 0.0); k];
+                let len = own.len() / k;
+                let mut step = |i: usize| {
+                    let row = at + i;
+                    acc.copy_from_slice(&r[row * k..row * k + k]);
+                    self.hh.row(row, &mut acc, |c| {
+                        let (from, c) = if c < lo {
+                            (before, c)
+                        } else if c >= hi {
+                            (after, c - hi)
+                        } else {
+                            (&*own, c - at)
+                        };
+                        &from[c * k..c * k + k]
+                    });
+                    for (z, a) in own[i * k..i * k + k].iter_mut().zip(&acc) {
+                        *z = a * self.inv[row];
+                    }
+                };
+                if back {
+                    (0..len).rev().for_each(&mut step);
+                } else {
+                    (0..len).for_each(&mut step);
+                }
+            });
+        }
     }
 }
 
@@ -5384,6 +5687,37 @@ fn gmres_tol() -> f64 {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(1e-7)
+}
+
+/// Takes from `w` its part along each of `v` (unit vectors, orthogonal to
+/// each other) and returns how much of each there was. All at once, and
+/// twice over, which is as good as one after the other and reads memory in
+/// blocks on every thread.
+fn orthogonal(v: &[Vec<c32>], w: &mut [c64]) -> Vec<c64> {
+    const B: usize = 2048;
+    let mut out = vec![czero(); v.len()];
+    for _ in 0..2 {
+        let h = (w.par_chunks(B).enumerate())
+            .map(|(b, w)| {
+                let of = |v: &Vec<c32>| -> c64 {
+                    let v = &v[b * B..b * B + w.len()];
+                    v.iter().zip(w).map(|(p, q)| double(*p).conj() * q).sum()
+                };
+                v.iter().map(of).collect::<Vec<c64>>()
+            })
+            .collect::<Vec<_>>();
+        let h: Vec<c64> = (0..v.len())
+            .map(|j| h.iter().map(|part| part[j]).sum())
+            .collect();
+        w.par_chunks_mut(B).enumerate().for_each(|(b, w)| {
+            for (v, h) in v.iter().zip(&h) {
+                let v = &v[b * B..b * B + w.len()];
+                w.iter_mut().zip(v).for_each(|(a, q)| *a -= h * double(*q));
+            }
+        });
+        out.iter_mut().zip(&h).for_each(|(a, b)| *a += b);
+    }
+    out
 }
 
 /// Right-preconditioned restarted GMRES for A x = b, for several
@@ -5406,7 +5740,9 @@ fn gmres(
         .and_then(|v| v.parse().ok())
         .unwrap_or(25);
     struct St {
-        v: Vec<Vec<c64>>,
+        /// The basis, in single precision: the restarts' true residuals
+        /// make up for it, at half the memory.
+        v: Vec<Vec<c32>>,
         h: Vec<Vec<c64>>,
         cs: Vec<c64>,
         sn: Vec<c64>,
@@ -5419,7 +5755,6 @@ fn gmres(
     }
     let n = a.n();
     let norm = |v: &[c64]| v.iter().map(|z| z.norm_sqr()).sum::<f64>().sqrt();
-    let dotc = |u: &[c64], v: &[c64]| -> c64 { u.iter().zip(v).map(|(p, q)| p.conj() * q).sum() };
     let mut st: Vec<St> = bs
         .iter()
         .map(|b| St {
@@ -5436,7 +5771,6 @@ fn gmres(
         })
         .collect();
     let mut tmp = vec![czero(); n];
-    let mut w = vec![czero(); n];
     loop {
         // Restart: true residuals.
         for (i, s) in st.iter_mut().enumerate() {
@@ -5463,7 +5797,7 @@ fn gmres(
                     s.it
                 ));
             }
-            s.v = vec![r.iter().map(|q| q / beta).collect()];
+            s.v = vec![r.iter().map(|q| single(q / beta)).collect()];
             s.h = vec![vec![czero(); restart]; restart + 1];
             s.cs = vec![czero(); restart];
             s.sn = vec![czero(); restart];
@@ -5480,20 +5814,20 @@ fn gmres(
         while st.iter().any(|s| s.open) {
             let act: Vec<usize> = (0..st.len()).filter(|&i| st[i].open).collect();
             let zb = {
-                let vs: Vec<&[c64]> = act.iter().map(|&i| &st[i].v[st[i].k][..]).collect();
-                m(&vs)
+                let vs: Vec<Vec<c64>> = (act.iter())
+                    .map(|&i| st[i].v[st[i].k].iter().map(|&v| double(v)).collect())
+                    .collect();
+                m(&vs.iter().map(|v| &v[..]).collect::<Vec<_>>())
             };
-            for (&i, z) in act.iter().zip(zb) {
+            let mut ws = vec![vec![czero(); n]; act.len()];
+            a.mul_many(&zb.iter().map(|z| &z[..]).collect::<Vec<_>>(), &mut ws);
+            drop(zb);
+            for (&i, mut w) in act.iter().zip(ws) {
                 let s = &mut st[i];
                 let k = s.k;
-                a.mul(&z, &mut w);
-                drop(z);
-                for j in 0..=k {
-                    let hj = dotc(&s.v[j], &w);
+                let h = orthogonal(&s.v, &mut w);
+                for (j, hj) in h.into_iter().enumerate() {
                     s.h[j][k] = hj;
-                    for (wi, vi) in w.iter_mut().zip(&s.v[j]) {
-                        *wi -= hj * vi;
-                    }
                 }
                 let wn = norm(&w);
                 s.h[k + 1][k] = c64::new(wn, 0.0);
@@ -5516,7 +5850,7 @@ fn gmres(
                     eprintln!("  gmres {}: residual {:.1e}", s.it, s.g[s.k].norm() / s.bn);
                 }
                 if s.k < restart && s.it < max_it && s.g[s.k].norm() / s.bn >= tol && wn > 1e-300 {
-                    s.v.push(w.iter().map(|q| q / wn).collect());
+                    s.v.push(w.iter().map(|q| single(q / wn)).collect());
                     continue;
                 }
                 // End of the cycle: x += Z y.
@@ -5533,7 +5867,7 @@ fn gmres(
                 let mut u = vec![czero(); n];
                 for (j, yj) in y.iter().enumerate() {
                     for (ui, vi) in u.iter_mut().zip(&s.v[j]) {
-                        *ui += yj * vi;
+                        *ui += yj * double(*vi);
                     }
                 }
                 s.v.clear();
@@ -5869,6 +6203,7 @@ fn iter_solve(
     shift: c64,
     f_pre: f64,
     cache: Option<&mut Option<Precond>>,
+    first: Vec<Vec<c64>>,
 ) -> Result<Vec<Vec<c64>>, String> {
     let mut local = None;
     let slot = cache.unwrap_or(&mut local);
@@ -6046,10 +6381,10 @@ fn iter_solve(
     let bs: Vec<Vec<c64>> = (0..rhs.ncols())
         .map(|c| (0..n).map(|r| rhs[(r, c)] * d[r]).collect())
         .collect();
-    let mut ys = vec![vec![czero(); n]; bs.len()];
+    let mut ys = start(first, d, bs.len());
     tlog("before gmres");
     // Right-hand sides in batches whose Krylov bases fit in about 400 MB.
-    let per = 26.0 * n as f64 * 16.0;
+    let per = 26.0 * n as f64 * 8.0;
     let batch = ((4.0e8 / per) as usize).clamp(1, bs.len().max(1));
     let mut its = Vec::new();
     for (b, y) in bs.chunks(batch).zip(ys.chunks_mut(batch)) {
@@ -6064,6 +6399,137 @@ fn iter_solve(
         .map(|y| y.iter().zip(d).map(|(v, s)| v * s).collect())
         .collect();
     Ok(out)
+}
+
+/// The scaled unknowns to start the iteration from: zero, or `first`.
+fn start(mut first: Vec<Vec<c64>>, d: &[f64], cols: usize) -> Vec<Vec<c64>> {
+    if first.len() != cols {
+        return vec![vec![czero(); d.len()]; cols];
+    }
+    for x in &mut first {
+        x.iter_mut().zip(d).for_each(|(v, s)| *v /= s);
+    }
+    first
+}
+
+/// What one solve leaves for the next on the same mesh.
+#[derive(Default)]
+struct Kept {
+    factor: Option<Precond>,
+    past: Past,
+}
+
+/// The fields solved so far on this mesh, as an orthonormal basis. The
+/// field changes smoothly with frequency, so a few solved points span the
+/// ones between them: the best answer in that span is found from a small
+/// dense system, and its residual says how good it is.
+#[derive(Default)]
+struct Past {
+    v: Vec<Vec<c64>>,
+}
+
+impl Past {
+    /// Room for the basis: beyond this the oldest go.
+    const BYTES: usize = 300_000_000;
+
+    /// The relative residual (TRACE_FEM_ROM to try others) at which a
+    /// prediction is the answer. S hangs on it squared: the projection is
+    /// Galerkin's and the matrix symmetric.
+    fn tol() -> f64 {
+        std::env::var("TRACE_FEM_ROM")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1e-5)
+    }
+
+    fn add(&mut self, xs: &[Vec<c64>]) {
+        let norm = |v: &[c64]| v.iter().map(|z| z.norm_sqr()).sum::<f64>().sqrt();
+        for x in xs {
+            let was = norm(x);
+            let mut x = x.clone();
+            // Twice, or round-off leaves it leaning on the others.
+            for _ in 0..2 {
+                for v in &self.v {
+                    let h: c64 = v.iter().zip(&x).map(|(a, b)| a.conj() * b).sum();
+                    x.iter_mut().zip(v).for_each(|(a, b)| *a -= h * b);
+                }
+            }
+            let is = norm(&x);
+            if is > 1e-9 * was && is.is_finite() {
+                x.iter_mut().for_each(|a| *a /= is);
+                let room = (Self::BYTES / (16 * x.len().max(1))).max(2);
+                if self.v.len() >= room {
+                    self.v.remove(0);
+                }
+                self.v.push(x);
+            }
+        }
+    }
+
+    /// The best answer in the span for each column of `rhs`, and whether
+    /// all of them are good enough to stand. Empty when there is nothing
+    /// to go by.
+    fn predict(&self, a: &Csr, rhs: &faer::Mat<c64>) -> (Vec<Vec<c64>>, bool) {
+        let (n, k) = (a.n(), self.v.len());
+        if k == 0 || self.v[0].len() != n {
+            return (Vec::new(), false);
+        }
+        let dot = |u: &[c64], v: &[c64]| -> c64 { u.iter().zip(v).map(|(p, q)| p * q).sum() };
+        let mut small = faer::Mat::<c64>::zeros(k, k);
+        let mut w = vec![czero(); n];
+        for (j, v) in self.v.iter().enumerate() {
+            a.mul(v, &mut w);
+            for i in 0..k {
+                small[(i, j)] = dot(&self.v[i], &w);
+            }
+        }
+        let mut y = faer::Mat::<c64>::from_fn(k, rhs.ncols(), |i, c| {
+            (0..n).map(|r| self.v[i][r] * rhs[(r, c)]).sum()
+        });
+        small.partial_piv_lu().solve_in_place(y.as_mut());
+        // Residuals with a unit diagonal, as the solver measures them.
+        let scale: Vec<f64> = (0..n)
+            .map(|r| {
+                let of = |p: &usize| a.col[*p] as usize == r;
+                let d = (a.ptr[r]..a.ptr[r + 1])
+                    .find(of)
+                    .map_or(0.0, |p| a.val[p].norm());
+                if d > 1e-300 {
+                    1.0 / d.sqrt()
+                } else {
+                    1.0
+                }
+            })
+            .collect();
+        let mut out = Vec::with_capacity(rhs.ncols());
+        let mut worst = 0.0f64;
+        for c in 0..rhs.ncols() {
+            let mut x = vec![czero(); n];
+            let mut res: Vec<c64> = (0..n).map(|r| rhs[(r, c)]).collect();
+            let sized = |v: &[c64]| {
+                let sum: f64 = v.iter().zip(&scale).map(|(z, s)| (z * s).norm_sqr()).sum();
+                sum.sqrt()
+            };
+            let was = sized(&res).max(1e-300);
+            for (j, v) in self.v.iter().enumerate() {
+                let yj = y[(j, c)];
+                x.iter_mut().zip(v).for_each(|(a, b)| *a += yj * b);
+            }
+            a.mul(&x, &mut w);
+            res.iter_mut().zip(&w).for_each(|(a, b)| *a -= b);
+            let is = sized(&res) / was;
+            // Worse than starting from nothing (or not a number).
+            if is.is_nan() || is >= 1.0 {
+                return (Vec::new(), false);
+            }
+            worst = worst.max(is);
+            out.push(x);
+        }
+        if std::env::var_os("TRACE_FEM_MESH").is_some() {
+            eprintln!("  from {k} solved fields: residual {worst:.1e}");
+        }
+        (out, worst < Self::tol())
+    }
 }
 
 /// The iterative solve with a p-multigrid preconditioner (as Lee, Sun and
@@ -6084,6 +6550,7 @@ fn pmg_solve(
     shift: c64,
     f_pre: f64,
     cache: Option<&mut Option<Precond>>,
+    first: Vec<Vec<c64>>,
 ) -> Result<Vec<Vec<c64>>, String> {
     let mut local = None;
     let slot = cache.unwrap_or(&mut local);
@@ -6289,39 +6756,8 @@ fn pmg_solve(
         coarse(&r3, &mut zs);
         zs
     };
-    // Gauss-Seidel over the second-order unknowns (z changes there only).
-    let hl: Vec<u32> = (0..n as u32).filter(|&i| !is_w[i as usize]).collect();
-    let dpos: Vec<usize> = (0..n)
-        .map(|r| {
-            (a.ptr[r]..a.ptr[r + 1])
-                .find(|&k| a.col[k] as usize == r)
-                .unwrap_or(usize::MAX)
-        })
-        .collect();
-    let gs = |r: &[c64], z: &mut [c64], forward: bool| {
-        let step = |i: usize, z: &mut [c64]| {
-            let dk = dpos[i];
-            if dk == usize::MAX {
-                return;
-            }
-            let mut acc = r[i];
-            for k in a.ptr[i]..a.ptr[i + 1] {
-                if k != dk {
-                    acc -= a.val[k] * z[a.col[k] as usize];
-                }
-            }
-            z[i] = acc / a.val[dk];
-        };
-        if forward {
-            for &i in &hl {
-                step(i as usize, z);
-            }
-        } else {
-            for &i in hl.iter().rev() {
-                step(i as usize, z);
-            }
-        }
-    };
+    let sm = Smoother::new(&a, is_w, &wl, &loc);
+    tlog("smoother");
     // Two sweeps each side: 82 GMRES iterations against 138 with one
     // (patch245 at 433k unknowns).
     // Time in the preconditioner and in its Whitney solve (TRACE_FEM_TIME).
@@ -6334,28 +6770,21 @@ fn pmg_solve(
         .and_then(|v| v.parse().ok())
         .unwrap_or(2);
     let pre = |rs: &[&[c64]]| -> Vec<Vec<c64>> {
-        let mut zs: Vec<Vec<c64>> = vec![vec![czero(); n]; rs.len()];
         let t0 = std::time::Instant::now();
-        // Each right-hand side's sweeps on its own thread.
-        std::thread::scope(|sc| {
-            for (r, z) in rs.iter().zip(zs.iter_mut()) {
-                let gs = &gs;
-                sc.spawn(move || {
-                    for _ in 0..sweeps {
-                        gs(r, z, true);
-                    }
-                });
-            }
-        });
+        // All right-hand sides side by side.
+        let k = rs.len();
+        let pick = |at: &[u32]| -> Vec<c32> {
+            let of = |&i: &u32| rs.iter().map(move |r| single(r[i as usize]));
+            at.iter().flat_map(of).collect()
+        };
+        let mut r = pick(&sm.high);
+        let mut z = vec![c32::new(0.0, 0.0); r.len()];
+        (0..sweeps).for_each(|_| sm.sweep(&r, &mut z, k, false));
         // The residual on the Whitney unknowns, solved there.
-        let rw: Vec<Vec<c64>> = rs
-            .iter()
-            .zip(&zs)
-            .map(|(r, z)| {
-                let mut az = vec![czero(); n];
-                a.mul(z, &mut az);
-                wl.iter().map(|&i| r[i as usize] - az[i as usize]).collect()
-            })
+        let mut rw = pick(&wl);
+        sm.wh.take(&z, &mut rw, k);
+        let rw: Vec<Vec<c64>> = (0..k)
+            .map(|j| rw.iter().skip(j).step_by(k).map(|&v| double(v)).collect())
             .collect();
         let t1 = std::time::Instant::now();
         let zw = solve_w(&rw);
@@ -6363,21 +6792,20 @@ fn pmg_solve(
             t1.elapsed().as_micros() as u64,
             std::sync::atomic::Ordering::Relaxed,
         );
-        for (z, w) in zs.iter_mut().zip(&zw) {
-            for (k, &i) in wl.iter().enumerate() {
-                z[i as usize] += w[k];
-            }
-        }
-        std::thread::scope(|sc| {
-            for (r, z) in rs.iter().zip(zs.iter_mut()) {
-                let gs = &gs;
-                sc.spawn(move || {
-                    for _ in 0..sweeps {
-                        gs(r, z, false);
-                    }
-                });
-            }
-        });
+        let ws: Vec<c32> = (0..nw)
+            .flat_map(|i| zw.iter().map(move |w| single(w[i])))
+            .collect();
+        sm.hw.take(&ws, &mut r, k);
+        (0..sweeps).for_each(|_| sm.sweep(&r, &mut z, k, true));
+        let zs = (zw.iter().enumerate())
+            .map(|(j, w)| {
+                let mut out = vec![czero(); n];
+                wl.iter().zip(w).for_each(|(&i, v)| out[i as usize] = *v);
+                let z = z.iter().skip(j).step_by(k);
+                (sm.high.iter().zip(z)).for_each(|(&i, v)| out[i as usize] = double(*v));
+                out
+            })
+            .collect();
         t_pre.fetch_add(
             t0.elapsed().as_micros() as u64,
             std::sync::atomic::Ordering::Relaxed,
@@ -6387,8 +6815,8 @@ fn pmg_solve(
     let bs: Vec<Vec<c64>> = (0..rhs.ncols())
         .map(|c| (0..n).map(|r| rhs[(r, c)] * d[r]).collect())
         .collect();
-    let mut ys = vec![vec![czero(); n]; bs.len()];
-    let per = 26.0 * n as f64 * 16.0;
+    let mut ys = start(first, d, bs.len());
+    let per = 26.0 * n as f64 * 8.0;
     let batch = ((4.0e8 / per) as usize).clamp(1, bs.len().max(1));
     let mut its = Vec::new();
     for (b, y) in bs.chunks(batch).zip(ys.chunks_mut(batch)) {
@@ -6952,7 +7380,7 @@ pub fn solve(
     let mut last_z0: Vec<f64> = Vec::new();
     // The iterative solver's factor; the last pass's is the final mesh's,
     // so the sweep starts with it.
-    let mut cache: Option<Precond> = None;
+    let mut cache = Kept::default();
     // How much the mesh grows per share of tetrahedra marked: measured
     // after each pass (closure and the ports' columns add to the marked
     // ones; 2.3 was assumed throughout, a patch on FR4 measured 7, so 30%
@@ -6971,6 +7399,7 @@ pub fn solve(
     let mut ok_run = 0usize;
     loop {
         let t0 = std::time::Instant::now();
+        cache.past = Past::default();
         let (asm, sols, s) = match solve_at(
             model,
             &mesh,
@@ -6987,7 +7416,7 @@ pub fn solve(
                 if !progress(&format!("{e}; solving directly (double precision)")) {
                     return Err("stopped".into());
                 }
-                cache = None;
+                cache.factor = None;
                 solve_at(model, &mesh, setup.f_adapt, setup.order, Some(false), None)?
             }
             Err(e) => return Err(e),
@@ -7178,7 +7607,7 @@ pub fn solve(
                        solved: &mut Vec<(f64, Vec<c64>, Vec<PortInfo>)>,
                        progress: &mut dyn FnMut(&str) -> bool|
      -> Result<(), String> {
-        let fa = near_anchor(f, setup.f_adapt, cache.as_ref().map(|c| c.f));
+        let fa = near_anchor(f, setup.f_adapt, cache.factor.as_ref().map(|c| c.f));
         let (asm, _, s) = match solve_at(
             model,
             &mesh,
@@ -7196,7 +7625,7 @@ pub fn solve(
             {
                 let fl = near_anchor(f, setup.f_adapt, None);
                 progress(&format!("sweep: {f:.4} GHz: {e}; factoring at {fl:.4} GHz"));
-                cache = None;
+                cache.factor = None;
                 solve_at(
                     model,
                     &mesh,
@@ -7208,7 +7637,7 @@ pub fn solve(
                 .or_else(|e| {
                     if e.starts_with("iterative solver") {
                         progress(&format!("sweep: {f:.4} GHz: {e}; solving directly"));
-                        cache = None;
+                        cache.factor = None;
                         solve_at(model, &mesh, f, setup.order, Some(false), None)
                     } else {
                         Err(e)
@@ -7226,7 +7655,7 @@ pub fn solve(
                 progress(&format!(
                     "sweep: {f:.4} GHz: {e}; using the {fo:.3} GHz factor"
                 ));
-                cache = None;
+                cache.factor = None;
                 solve_at(
                     model,
                     &mesh,
@@ -7238,7 +7667,7 @@ pub fn solve(
                 .or_else(|e| {
                     if e.starts_with("iterative solver") {
                         progress(&format!("sweep: {f:.4} GHz: {e}; solving directly"));
-                        cache = None;
+                        cache.factor = None;
                         solve_at(model, &mesh, f, setup.order, Some(false), None)
                     } else {
                         Err(e)
@@ -7247,7 +7676,7 @@ pub fn solve(
             }
             Err(e) if e.starts_with("iterative solver") => {
                 progress(&format!("sweep: {f:.4} GHz: {e}; solving directly"));
-                cache = None;
+                cache.factor = None;
                 solve_at(model, &mesh, f, setup.order, Some(false), None)?
             }
             Err(e) => return Err(e),
@@ -7262,7 +7691,7 @@ pub fn solve(
             progress(&format!(
                 "sweep: {f:.4} GHz: |S|² over a column {worst:.3} (more out than in): solving directly"
             ));
-            cache = None;
+            cache.factor = None;
             s = solve_at(model, &mesh, f, setup.order, Some(false), None)?.2;
         }
         let worst = max_column_power(&s);

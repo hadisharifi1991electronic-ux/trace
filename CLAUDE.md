@@ -560,6 +560,18 @@ f32 factor solve reads the whole factor each iteration (memory-bound,
 about half the preconditioner), Gauss-Seidel the rest. Tried and dropped:
 a multicolour parallel Gauss-Seidel (no gain, the sweeps are memory-
 bound too) and longer GMRES restarts (50/100: no fewer iterations).
+Solver speed (2026-12-23): 2-4x, S the same to 1.5e-7 on patch245, iris,
+via, msline, rhcp, crossover, cpwg and msline from 20 MHz, patch245 with
+PML. `Past` keeps the fields solved on the mesh (orthonormal, up to 300 MB)
+and projects each new frequency on them (Galerkin): residual under 1e-5
+(TRACE_FEM_ROM) is the answer, else GMRES starts there. `Smoother`:
+Gauss-Seidel in f32 on compact blocks, blocks of one colour at once, all
+right-hand sides side by side (this does gain, unlike colouring single
+unknowns; blocks all at once on old values stall GMRES at 0.15). faer's
+own threads lose on small work: triangular solves are one thread a column,
+factors under 100M entries one thread (8x faster at 10M). GMRES's basis is
+f32, its products and vectors threaded. Order 1 is iterative from 20k
+unknowns (one factor for the points near it), was 150k.
 
 Dip depth is not a mesh question (2026-12-11, cloud, 15 GB): patch245
 with radiation walls at maxdof=1.15M converged to dS 0.020 in 6 passes

@@ -4033,6 +4033,7 @@ dependencies = [
  "faer",
  "flate2",
  "i_overlay",
+ "rayon",
  "serde",
  "serde_json",
 ]

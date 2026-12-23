@@ -13,11 +13,11 @@
 //! or any rule whose kind names stubs or backdrilling, with its length) or,
 //! without one, [`MAX_STUB`] for nets of differential pairs.
 
-use crate::drc::{Item, Kind, Obj, Scopes, Thing, Violation};
+use crate::drc::{Item, Kind, Obj, Scopes, Strips, Thing, Violation};
 use crate::edit::Edit;
 use crate::route::{point_seg, pt, P};
 use crate::{Backdrill, Board, LayerRef, Length, Rule};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Longest stub allowed on pair nets when the board has no rule (mil).
 pub const MAX_STUB: f64 = 10.0;
@@ -85,24 +85,38 @@ struct StubRule {
     sides: (bool, bool),
 }
 
+/// Side of the squares copper is sorted into, mil.
+const CELL: f64 = 50.0;
+
+fn cell(v: f64) -> i32 {
+    (v / CELL).floor() as i32
+}
+
+/// Net and square.
+type Spot = (u32, i32, i32);
+
 /// Where copper of each net may join a via: track and arc ends and
-/// surface pads by net, pour areas by net and layer.
+/// surface pads by net and place, pour areas by net and layer.
 struct Joins<'a> {
     board: &'a Board,
-    ends: HashMap<u32, Vec<(u8, P)>>,
-    pads: HashMap<u32, Vec<(u8, P, f64)>>,
-    polys: HashMap<(u32, u8), Vec<usize>>,
+    ends: HashMap<Spot, Vec<(u8, P)>>,
+    /// In every square a pad reaches.
+    pads: HashMap<Spot, Vec<(u8, P, f64)>>,
+    polys: HashMap<(u32, u8), Vec<Strips>>,
 }
 
 impl<'a> Joins<'a> {
     fn new(board: &'a Board) -> Self {
         let g = &board.geometry;
-        let mut ends: HashMap<u32, Vec<(u8, P)>> = HashMap::new();
+        let mut ends: HashMap<Spot, Vec<(u8, P)>> = HashMap::new();
+        let mut end = |n: u32, l: u8, p: P| {
+            let e = ends.entry((n, cell(p[0]), cell(p[1]))).or_default();
+            e.push((l, p));
+        };
         for t in &g.tracks {
             if let (LayerRef::Copper(l), Some(n), false) = (&t.layer, t.net, t.text) {
-                let e = ends.entry(n).or_default();
-                e.push((*l, pt(t.start)));
-                e.push((*l, pt(t.end)));
+                end(n, *l, pt(t.start));
+                end(n, *l, pt(t.end));
             }
         }
         for a in &g.arcs {
@@ -110,23 +124,29 @@ impl<'a> Joins<'a> {
                 let (c, r) = (pt(a.center), a.radius.mil());
                 for d in [a.start_deg, a.end_deg] {
                     let t = d.to_radians();
-                    ends.entry(n)
-                        .or_default()
-                        .push((*l, [c[0] + r * t.cos(), c[1] + r * t.sin()]));
+                    end(n, *l, [c[0] + r * t.cos(), c[1] + r * t.sin()]);
                 }
             }
         }
-        let mut pads: HashMap<u32, Vec<(u8, P, f64)>> = HashMap::new();
+        let mut pads: HashMap<Spot, Vec<(u8, P, f64)>> = HashMap::new();
         for p in &g.pads {
             if let (LayerRef::Copper(l), Some(n)) = (&p.layer, p.net) {
                 let r = p.size_x.mil().max(p.size_y.mil()) / 2.0;
-                pads.entry(n).or_default().push((*l, pt(p.at), r));
+                let (c, d) = (pt(p.at), r + 0.5);
+                for x in cell(c[0] - d)..=cell(c[0] + d) {
+                    for y in cell(c[1] - d)..=cell(c[1] + d) {
+                        pads.entry((n, x, y)).or_default().push((*l, c, r));
+                    }
+                }
             }
         }
-        let mut polys: HashMap<(u32, u8), Vec<usize>> = HashMap::new();
-        for (i, p) in g.polygons.iter().enumerate() {
+        let used: HashSet<u32> = g.vias.iter().filter_map(|v| v.net).collect();
+        let mut polys: HashMap<(u32, u8), Vec<Strips>> = HashMap::new();
+        for p in &g.polygons {
             if let (LayerRef::Copper(l), Some(n)) = (&p.layer, p.net) {
-                polys.entry((n, *l)).or_default().push(i);
+                if used.contains(&n) {
+                    polys.entry((n, *l)).or_default().push(Strips::of(p));
+                }
             }
         }
         Joins {
@@ -148,25 +168,28 @@ impl<'a> Joins<'a> {
         let (lo, hi) = (v.from_layer.min(v.to_layer), v.from_layer.max(v.to_layer));
         let mut out: Vec<u8> = Vec::new();
         let near = |p: P, d: f64| (p[0] - c[0]).hypot(p[1] - c[1]) <= d;
-        for &(l, p) in self.ends.get(&net).into_iter().flatten() {
-            if near(p, r + 0.5) {
-                out.push(l);
+        for x in cell(c[0] - r - 0.5)..=cell(c[0] + r + 0.5) {
+            for y in cell(c[1] - r - 0.5)..=cell(c[1] + r + 0.5) {
+                for &(l, p) in self.ends.get(&(net, x, y)).into_iter().flatten() {
+                    if near(p, r + 0.5) {
+                        out.push(l);
+                    }
+                }
             }
         }
-        for &(l, p, pr) in self.pads.get(&net).into_iter().flatten() {
+        let here = (net, cell(c[0]), cell(c[1]));
+        for &(l, p, pr) in self.pads.get(&here).into_iter().flatten() {
             if near(p, pr + 0.5) {
                 out.push(l);
             }
         }
         for l in lo..=hi {
-            if out.contains(&l) {
-                continue;
-            }
-            for &k in self.polys.get(&(net, l)).into_iter().flatten() {
-                let p = &self.board.geometry.polygons[k];
-                if touches(p, c, r) {
+            if !out.contains(&l) {
+                // Poured solid over it, or joined by relief spokes: a hole
+                // that reaches the pad is the relief round it.
+                let mut areas = self.polys.get(&(net, l)).into_iter().flatten();
+                if areas.any(|p| p.meets(c, r + 0.5)) {
                     out.push(l);
-                    break;
                 }
             }
         }
@@ -175,40 +198,6 @@ impl<'a> Joins<'a> {
         out.dedup();
         out
     }
-}
-
-/// Whether copper area `p` covers or comes within reach of a via pad of
-/// radius `r` at `c`: poured solid over it, or joined by relief spokes.
-fn touches(p: &crate::Polygon, c: P, r: f64) -> bool {
-    let ring = |v: &[crate::Point]| -> Vec<P> { v.iter().map(|&q| pt(q)).collect() };
-    let outline = ring(&p.outline);
-    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-    for q in &outline {
-        x0 = x0.min(q[0]);
-        y0 = y0.min(q[1]);
-        x1 = x1.max(q[0]);
-        y1 = y1.max(q[1]);
-    }
-    if c[0] < x0 - r || c[0] > x1 + r || c[1] < y0 - r || c[1] > y1 + r {
-        return false;
-    }
-    let edge_near =
-        |v: &[P]| (0..v.len()).any(|k| point_seg(c, v[k], v[(k + 1) % v.len()]) <= r + 0.5);
-    if edge_near(&outline) {
-        return true;
-    }
-    if !crate::route::inside(c, &outline) {
-        return false;
-    }
-    // Inside the outline: on copper unless in a hole, and a hole that
-    // reaches the pad is the relief round it, which spokes cross.
-    for h in &p.holes {
-        let h = ring(h);
-        if crate::route::inside(c, &h) {
-            return edge_near(&h);
-        }
-    }
-    true
 }
 
 fn param<'a>(r: &'a Rule, keys: &[&str]) -> Option<&'a str> {
@@ -479,6 +468,7 @@ pub(crate) fn check(board: &Board, gap: f64, out: &mut Vec<Violation>) {
         }
     }
     // Other nets' copper round each backdrill.
+    let mut poured: HashMap<usize, Strips> = HashMap::new();
     for (i, v) in g.vias.iter().enumerate() {
         if v.fab.back_top.is_none() && v.fab.back_bottom.is_none() {
             continue;
@@ -527,22 +517,8 @@ pub(crate) fn check(board: &Board, gap: f64, out: &mut Vec<Violation>) {
             };
             let Some(need) = reach(l) else { continue };
             // Copper of the via's own net would be cut too.
-            let rings = std::iter::once(&p.outline).chain(p.holes.iter());
-            let mut d = f64::MAX;
-            for r in rings {
-                let r: Vec<P> = r.iter().map(|&q| pt(q)).collect();
-                for e in 0..r.len() {
-                    d = d.min(point_seg(c, r[e], r[(e + 1) % r.len()]));
-                }
-            }
-            let ring: Vec<P> = p.outline.iter().map(|&q| pt(q)).collect();
-            let in_hole = p
-                .holes
-                .iter()
-                .any(|h| crate::route::inside(c, &h.iter().map(|&q| pt(q)).collect::<Vec<_>>()));
-            if crate::route::inside(c, &ring) && !in_hole {
-                d = 0.0;
-            }
+            let s = poured.entry(k).or_insert_with(|| Strips::of(p));
+            let d = if s.holds(c) { 0.0 } else { s.gap(c, need) };
             note(Item::Polygon(k), l, d, need, p.net);
         }
         let mut list: Vec<_> = worst.into_iter().collect();

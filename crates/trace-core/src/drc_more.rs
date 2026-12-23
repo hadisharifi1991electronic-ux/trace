@@ -220,8 +220,10 @@ fn smd(board: &Board, info: &NetInfo, out: &mut Vec<Violation>) {
         )
     };
     let mut at_end: HashMap<Spot, Vec<usize>> = HashMap::new();
+    let mut of_net: HashMap<(u8, Option<u32>), Vec<usize>> = HashMap::new();
     for (i, t) in g.tracks.iter().enumerate() {
         if let LayerRef::Copper(l) = t.layer {
+            of_net.entry((l, t.net)).or_default().push(i);
             for p in [pt(t.start), pt(t.end)] {
                 at_end.entry(key(l, t.net, p)).or_default().push(i);
             }
@@ -247,10 +249,8 @@ fn smd(board: &Board, info: &NetInfo, out: &mut Vec<Violation>) {
         let who = (pad.net, Obj::SmdPad, pad.component);
         let narrow = pad.size_x.mil().min(pad.size_y.mil());
         let reach = pad.size_x.mil().max(pad.size_y.mil());
-        for (ti, t) in g.tracks.iter().enumerate() {
-            if t.layer != LayerRef::Copper(l) || t.net != pad.net {
-                continue;
-            }
+        for &ti in of_net.get(&(l, pad.net)).into_iter().flatten() {
+            let t = &g.tracks[ti];
             let (a, b) = (pt(t.start), pt(t.end));
             // The end in the pad, and the far end.
             let (near, far) = if shape.gap(a, a, 0.0) <= 0.0 && dist(a, c) <= reach {

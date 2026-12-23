@@ -722,6 +722,14 @@ level, or all pads alike -> `IsPad And (InComponent(..))`, before pours.
 (drc_fab) gives the object's extent to rules whose scope names a room
 (not cached); `once_per_barrel` merges via/TH reports over layers.
 
+Rule check speed (2026-12-23): in `drc.rs::check` the clearance pairs are
+looked at by several threads (`look`/`work`, each with its own `Seen`),
+extents first, then the gap, then the rule (`Needs::of`); hits are sorted by
+item before they are told. `Strips` answers "is this point in the pour" and
+"how near is an edge" from 20 mil bands: use it, not `inside`, for many
+points against pours. `Seen` keys hold the layer (and the place, for room
+scopes).
+
 Thick lines and harnesses (2026-12-22): `sch_line.rs` reshapes buses and
 signal harnesses (`drag_thick_segment` / `_corner`) and puts a changed
 connector back (`set_harness`, told which entry each one was so wires

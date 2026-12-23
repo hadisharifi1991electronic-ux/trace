@@ -168,6 +168,11 @@ fn fails(rules: &[usize], mut need: impl FnMut(usize) -> Option<f64>) -> Option<
     last
 }
 
+/// Whether two extents are more than `reach` apart.
+fn apart(a: &[f64; 4], b: &[f64; 4], reach: f64) -> bool {
+    a[0] - b[2] > reach || b[0] - a[2] > reach || a[1] - b[3] > reach || b[1] - a[3] > reach
+}
+
 fn bbox_of(s: &Shape) -> [f64; 4] {
     s.bbox()
 }
@@ -562,6 +567,7 @@ fn slivers(board: &Board, info: &NetInfo, open: &[Opening], out: &mut Vec<Violat
         return;
     }
     let grid = grid_of(open, 0.0);
+    let boxes: Vec<[f64; 4]> = open.iter().map(|o| o.shape.bbox()).collect();
     let mut seen = HashSet::new();
     for (i, a) in open.iter().enumerate() {
         for (x, y) in cells(a.shape.bbox(), a.grow.max(0.0) + reach) {
@@ -569,10 +575,11 @@ fn slivers(board: &Board, info: &NetInfo, open: &[Opening], out: &mut Vec<Violat
                 continue;
             };
             for &j in list {
-                if j <= i || !seen.insert((i, j)) {
+                let b = &open[j];
+                let far = reach + a.grow.max(0.0) + b.grow.max(0.0);
+                if j <= i || apart(&boxes[i], &boxes[j], far) || !seen.insert((i, j)) {
                     continue;
                 }
-                let b = &open[j];
                 if a.item == b.item {
                     continue;
                 }
@@ -619,6 +626,7 @@ fn silk(board: &Board, info: &NetInfo, open: &[Opening], n: u8, out: &mut Vec<Vi
         + 0.01;
     let grid = grid_of(open, 0.0);
     let strokes = silk_strokes(board, n);
+    let boxes: Vec<[f64; 4]> = open.iter().map(|o| o.shape.bbox()).collect();
     // One report per piece of silk (a part's silk counts as one) and
     // opening, the worst kept.
     let mut worst: HashMap<(Option<u32>, Item, Item), usize> = HashMap::new();
@@ -635,10 +643,10 @@ fn silk(board: &Board, info: &NetInfo, open: &[Opening], n: u8, out: &mut Vec<Vi
                 continue;
             };
             for &j in list {
-                if !seen.insert(j) {
+                let o = &open[j];
+                if apart(&bb, &boxes[j], reach + o.grow.max(0.0)) || !seen.insert(j) {
                     continue;
                 }
-                let o = &open[j];
                 let edge = o.shape.gap(a, b, w);
                 if edge - o.grow.max(0.0) >= reach {
                     continue;
@@ -769,6 +777,7 @@ fn silk_to_silk(board: &Board, info: &NetInfo, n: u8, out: &mut Vec<Violation>) 
     // silkscreen as one (a free text is many strokes).
     let owner = |k: &Stroke| k.5;
     let mut worst: HashMap<(Option<u32>, Option<u32>), usize> = HashMap::new();
+    let boxes: Vec<[f64; 4]> = strokes.iter().map(bb).collect();
     for (i, a) in strokes.iter().enumerate() {
         let mut seen = HashSet::new();
         for (x, y) in cells(bb(a), reach) {
@@ -776,12 +785,10 @@ fn silk_to_silk(board: &Board, info: &NetInfo, n: u8, out: &mut Vec<Violation>) 
                 continue;
             };
             for &j in list {
-                if j <= i || !seen.insert(j) {
-                    continue;
-                }
                 let b = &strokes[j];
-                if a.5 == b.5 {
-                    continue; // one part's own silk, or free against free
+                // Not one part's own silk, nor free against free.
+                if j <= i || a.5 == b.5 || apart(&boxes[i], &boxes[j], reach) || !seen.insert(j) {
+                    continue;
                 }
                 let gap = Shape::Capsule {
                     a: a.1,

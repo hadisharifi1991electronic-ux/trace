@@ -15,6 +15,10 @@ is moved to the Recycle Bin.
 - Width, hole size and via style rules can name a room (`TouchesRoom`,
   `WithinRoom`); width rules can name a layer. Scopes take `Net Like
   '*USB*'` and `Net = 'GND'`.
+- The rule check is 4 to 9 times faster on large boards (16 s to 2 s on
+  one of 12 layers).
+- Fixed: a clearance rule for one layer was applied to a via, a
+  through-hole pad or a pour on every layer, whichever was met first.
 - The rule check tells a problem between vias or through-hole pads once,
   not once per copper layer, and no longer reports gaps short by less than
   a micron from rounding.

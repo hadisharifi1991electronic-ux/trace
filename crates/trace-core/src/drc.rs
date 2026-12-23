@@ -1152,6 +1152,8 @@ struct ClearanceRule {
     covers: [Vec<[Option<bool>; 9]>; 2],
     pad_pad_in_part: bool,
     scopes: [String; 2],
+    /// Which scopes ask where an object lies.
+    placed: [bool; 2],
 }
 
 fn param<'a>(r: &'a Rule, k: &str) -> Option<&'a str> {
@@ -1192,6 +1194,10 @@ impl ClearanceRule {
         ];
         let mut covers: [Vec<[Option<bool>; 9]>; 2] = [Vec::new(), Vec::new()];
         for (k, scope) in scopes.iter().enumerate() {
+            if scope.trim().eq_ignore_ascii_case("all") {
+                covers[k] = vec![[Some(true); 9]; info.names.len() + 1];
+                continue;
+            }
             for n in 0..=info.names.len() {
                 let net = n.checked_sub(1).map(|n| n as u32);
                 let mut row = [None; 9];
@@ -1209,6 +1215,7 @@ impl ClearanceRule {
             pad_pad_in_part: !param(r, "IGNOREPADTOPADCLEARANCEINFOOTPRINT")
                 .is_some_and(|v| v.eq_ignore_ascii_case("TRUE")),
             scopes: scopes.map(String::from),
+            placed: scopes.map(|s| s.to_ascii_lowercase().contains("room")),
         })
     }
 
@@ -1248,7 +1255,12 @@ impl ClearanceRule {
         seen: &Seen,
     ) -> Option<bool> {
         let one = |scope: usize, c: &Copper| -> Option<bool> {
-            let key = (k, scope, c.item);
+            let place = if self.placed[scope] {
+                c.shape.bbox().map(|v| v.round() as i32)
+            } else {
+                [0; 4]
+            };
+            let key = (k, scope, c.item, c.layer, place);
             if let Some(v) = seen.borrow().get(&key) {
                 return *v;
             }
@@ -1301,8 +1313,198 @@ impl ClearanceRule {
 
 // ---------------------------------------------------------------- copper
 
-/// Scope answers per clearance rule, scope and object.
-type Seen = std::cell::RefCell<HashMap<(usize, usize, Item), Option<bool>>>;
+/// Scope answers per clearance rule, scope, object and layer, and by place
+/// (whole mils) for a scope that names a room.
+type Seen = std::cell::RefCell<HashMap<SeenKey, Option<bool>>>;
+type SeenKey = (usize, usize, Item, Option<u8>, [i32; 4]);
+
+/// The clearance rules, to ask what two pieces of copper must keep.
+struct Needs<'a> {
+    info: &'a NetInfo,
+    rules: &'a [ClearanceRule],
+}
+
+impl Needs<'_> {
+    /// The gap and the rule's number. The first rule by priority that takes
+    /// the pair; one that may take it (its scope names a footprint Trace
+    /// does not judge) is given the benefit of the doubt: the smaller gap
+    /// wins.
+    fn of(&self, a: &Copper, b: &Copper, seen: &Seen) -> Option<(f64, usize)> {
+        let mut maybe: Option<(f64, usize)> = None;
+        for (k, r) in self.rules.iter().enumerate() {
+            let fits = match r.applies((a.net, a.obj), (b.net, b.obj)) {
+                None => r.applies_to(k, self.info, a, b, seen),
+                known => known,
+            };
+            match fits {
+                Some(false) => {}
+                None => {
+                    let g = r.gap(a.obj, b.obj);
+                    if maybe.is_none_or(|m| g < m.0) {
+                        maybe = Some((g, k));
+                    }
+                }
+                Some(true) => {
+                    if !r.pad_pad_in_part && a.component.is_some() && a.component == b.component {
+                        return None;
+                    }
+                    let g = r.gap(a.obj, b.obj);
+                    return Some(match maybe {
+                        Some(m) if m.0 < g => m,
+                        _ => (g, k),
+                    });
+                }
+            }
+        }
+        // Without clearance rules (Gerber, ODB++, Allegro) only copper that
+        // overlaps is reported: a guessed gap would flag the whole board.
+        maybe.or(self.rules.is_empty().then_some((0.02, usize::MAX)))
+    }
+
+    fn name(&self, k: usize) -> &str {
+        self.rules.get(k).map_or("short", |r| r.name.as_str())
+    }
+}
+
+/// Outlines cut into level strips, so that asking whether a point lies in
+/// a pour of many thousand corners looks at the few edges beside it.
+pub(crate) struct Strips {
+    y0: f64,
+    /// Per strip, the edges that cross it: ring and ends, in ring order.
+    lists: Vec<Vec<(u32, P, P)>>,
+}
+
+impl Strips {
+    const HIGH: f64 = 20.0;
+
+    /// The rings of a pour or a filled shape.
+    pub(crate) fn of(p: &crate::Polygon) -> Strips {
+        let ring = |v: &Vec<crate::Point>| v.iter().map(|&q| pt(q)).collect::<Vec<P>>();
+        let rings: Vec<Vec<P>> = std::iter::once(&p.outline)
+            .chain(&p.holes)
+            .map(ring)
+            .collect();
+        let y = || rings.iter().flatten().map(|p| p[1]);
+        let (y0, y1) = (y().fold(f64::MAX, f64::min), y().fold(f64::MIN, f64::max));
+        if y0 > y1 {
+            return Strips {
+                y0: 0.0,
+                lists: Vec::new(),
+            };
+        }
+        Strips::new(&rings, [0.0, y0, 0.0, y1])
+    }
+
+    fn new(rings: &[Vec<P>], bb: [f64; 4]) -> Strips {
+        let y0 = bb[1];
+        let n = ((bb[3] - y0) / Self::HIGH).floor() as usize + 1;
+        let mut lists = vec![Vec::new(); n];
+        let strip = |y: f64| (((y - y0) / Self::HIGH).floor().max(0.0) as usize).min(n - 1);
+        for (k, v) in rings.iter().enumerate() {
+            for i in 0..v.len() {
+                let (a, b) = (v[i], v[(i + v.len() - 1) % v.len()]);
+                let (lo, hi) = (strip(a[1].min(b[1])), strip(a[1].max(b[1])));
+                for l in &mut lists[lo..=hi] {
+                    l.push((k as u32, a, b));
+                }
+            }
+        }
+        Strips { y0, lists }
+    }
+
+    /// How far `c` is from the nearest edge, where that is within `reach`
+    /// (else some greater number).
+    pub(crate) fn gap(&self, c: P, reach: f64) -> f64 {
+        let n = self.lists.len() as f64;
+        let strip = |y: f64| ((y - self.y0) / Self::HIGH).floor();
+        let (lo, hi) = (strip(c[1] - reach), strip(c[1] + reach));
+        if hi < 0.0 || lo >= n {
+            return f64::MAX;
+        }
+        self.lists[lo.max(0.0) as usize..=hi.min(n - 1.0) as usize]
+            .iter()
+            .flatten()
+            .map(|&(_, a, b)| crate::route::point_seg(c, a, b))
+            .fold(f64::MAX, f64::min)
+    }
+
+    /// Whether a disc at `c` meets the copper: it reaches the outline, or
+    /// lies inside it and in no hole, or in a hole whose edge it reaches.
+    pub(crate) fn meets(&self, c: P, reach: f64) -> bool {
+        let n = self.lists.len() as f64;
+        let strip = |y: f64| ((y - self.y0) / Self::HIGH).floor();
+        let (lo, hi) = (strip(c[1] - reach), strip(c[1] + reach));
+        if hi < 0.0 || lo >= n {
+            return false;
+        }
+        let near = |ring: u32| {
+            self.lists[lo.max(0.0) as usize..=hi.min(n - 1.0) as usize]
+                .iter()
+                .flatten()
+                .any(|&(k, a, b)| {
+                    k == ring
+                        && a[0].min(b[0]) <= c[0] + reach
+                        && a[0].max(b[0]) >= c[0] - reach
+                        && crate::route::point_seg(c, a, b) <= reach
+                })
+        };
+        if near(0) {
+            return true;
+        }
+        let mid = strip(c[1]);
+        if mid < 0.0 || mid >= n {
+            return false;
+        }
+        // The rings that hold the middle, in order.
+        let mut within = Vec::new();
+        let (mut ring, mut odd) = (0, false);
+        for &(k, a, b) in &self.lists[mid as usize] {
+            if k != ring {
+                if odd {
+                    within.push(ring);
+                }
+                (ring, odd) = (k, false);
+            }
+            odd ^= crosses(c, a, b);
+        }
+        if odd {
+            within.push(ring);
+        }
+        match within[..] {
+            [0] => true,
+            [0, hole, ..] => near(hole),
+            _ => false,
+        }
+    }
+
+    /// Inside the first ring and none of the others.
+    pub(crate) fn holds(&self, p: P) -> bool {
+        let k = (p[1] - self.y0) / Self::HIGH;
+        if k < 0.0 {
+            return false;
+        }
+        let Some(list) = self.lists.get(k as usize) else {
+            return false;
+        };
+        let (mut ring, mut odd) = (0, false);
+        for &(k, a, b) in list {
+            if k != ring {
+                // The outline is done, or a hole that did not hold it.
+                if odd != (ring == 0) {
+                    return false;
+                }
+                (ring, odd) = (k, false);
+            }
+            odd ^= crosses(p, a, b);
+        }
+        odd == (ring == 0)
+    }
+}
+
+/// Whether the level line right of `p` crosses the edge.
+fn crosses(p: P, a: P, b: P) -> bool {
+    (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
+}
 
 struct Copper {
     layer: Option<u8>,
@@ -1669,41 +1871,12 @@ pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
         .filter_map(|r| ClearanceRule::new(r, &info))
         .collect();
     let fallback = crate::route::board_clearance(board);
-    // The first rule by priority that takes the pair. A rule that may take
-    // it (its scope names a room or a footprint Trace does not judge) is
-    // given the benefit of the doubt: the smaller gap wins.
-    let seen: Seen = Default::default();
-    let need = |a: &Copper, b: &Copper| -> Option<(f64, &str)> {
-        let mut maybe: Option<(f64, &str)> = None;
-        for (k, r) in clearances.iter().enumerate() {
-            let fits = match r.applies((a.net, a.obj), (b.net, b.obj)) {
-                None => r.applies_to(k, &info, a, b, &seen),
-                known => known,
-            };
-            match fits {
-                Some(false) => {}
-                None => {
-                    let g = r.gap(a.obj, b.obj);
-                    if maybe.is_none_or(|m| g < m.0) {
-                        maybe = Some((g, r.name.as_str()));
-                    }
-                }
-                Some(true) => {
-                    if !r.pad_pad_in_part && a.component.is_some() && a.component == b.component {
-                        return None;
-                    }
-                    let g = r.gap(a.obj, b.obj);
-                    return Some(match maybe {
-                        Some(m) if m.0 < g => m,
-                        _ => (g, r.name.as_str()),
-                    });
-                }
-            }
-        }
-        // Without clearance rules (Gerber, ODB++, Allegro) only copper that
-        // overlaps is reported: a guessed gap would flag the whole board.
-        maybe.or(clearances.is_empty().then_some((0.02, "short")))
+    let needs = Needs {
+        info: &info,
+        rules: &clearances,
     };
+    let seen: Seen = Default::default();
+    let need = |a: &Copper, b: &Copper| (needs.of(a, b, &seen)).map(|(g, k)| (g, needs.name(k)));
 
     let (items, areas) = copper(board);
     let mut grid: HashMap<(u8, i32, i32), Vec<usize>> = HashMap::new();
@@ -1737,24 +1910,39 @@ pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
     // One report per pair of board items (a track against a pour, not
     // against every edge of it), the worst gap kept.
     let mut worst: HashMap<(Item, Item, u8), usize> = HashMap::new();
-    for (i, a) in items.iter().enumerate() {
-        let Some(l) = a.layer else { continue };
-        let b = a.shape.bbox();
+    let boxes: Vec<[f64; 4]> = items.iter().map(|c| c.shape.bbox()).collect();
+    // What meets item `i` too closely: the other item, the gap, what is
+    // asked and by which rule. `met` marks what was looked at last for.
+    type Close = (usize, usize, f64, f64, usize);
+    let look = |i: usize, met: &mut [u32], seen: &Seen, close: &mut Vec<Close>| {
+        let a = &items[i];
+        let Some(l) = a.layer else { return };
+        let b = boxes[i];
         let reach = max_gap + 0.01;
-        let mut seen = HashSet::new();
-        for gx in ((b[0] - reach) / CELL).floor() as i32..=((b[2] + reach) / CELL).floor() as i32 {
-            for gy in
-                ((b[1] - reach) / CELL).floor() as i32..=((b[3] + reach) / CELL).floor() as i32
-            {
+        let cell = |v: f64| (v / CELL).floor() as i32;
+        for gx in cell(b[0] - reach)..=cell(b[2] + reach) {
+            for gy in cell(b[1] - reach)..=cell(b[3] + reach) {
                 let Some(list) = grid.get(&(l, gx, gy)) else {
                     continue;
                 };
                 for &j in list {
-                    if j <= i || !seen.insert(j) {
+                    if j <= i || met[j] == i as u32 + 1 {
                         continue;
                     }
+                    met[j] = i as u32 + 1;
+                    let e = &boxes[j];
                     let c = &items[j];
-                    if a.item == c.item || !strangers(a, c) {
+                    if b[0] - e[2] > reach
+                        || e[0] - b[2] > reach
+                        || b[1] - e[3] > reach
+                        || e[1] - b[3] > reach
+                        || a.item == c.item
+                        || !strangers(a, c)
+                    {
+                        continue;
+                    }
+                    let gap = shape_gap(&a.shape, &c.shape);
+                    if gap > max_gap {
                         continue;
                     }
                     // Pads of two footprints placed one on the other as
@@ -1786,10 +1974,9 @@ pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
                             }
                         }
                     }
-                    let Some((gap_need, rule)) = need(a, c) else {
+                    let Some((gap_need, rule)) = needs.of(a, c, seen) else {
                         continue;
                     };
-                    let gap = shape_gap(&a.shape, &c.shape);
                     // Poured copper is flattened into short chords, which
                     // can cut up to a few tenths of a mil into a gap.
                     // Arcs too, by a hair.
@@ -1801,48 +1988,81 @@ pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
                         // Half a micron: what a file's own rounding makes.
                         0.025
                     };
-                    if gap >= gap_need - slack {
-                        continue;
-                    }
-                    let (x, y) = if a.item <= c.item { (a, c) } else { (c, a) };
-                    let key = (x.item, y.item, l);
-                    let ca = center(&x.shape);
-                    let cb = center(&y.shape);
-                    let v = Violation {
-                        kind: if gap <= 0.0 {
-                            Kind::Short
-                        } else {
-                            Kind::Clearance
-                        },
-                        layer: Some(l),
-                        at: [(ca[0] + cb[0]) / 2.0, (ca[1] + cb[1]) / 2.0],
-                        nets: [x.net, y.net],
-                        items: [Some(x.item), Some(y.item)],
-                        objects: [Some(x.obj), Some(y.obj)],
-                        found: gap.max(0.0),
-                        need: gap_need,
-                        rule: rule.to_string(),
-                    };
-                    match worst.get(&key) {
-                        Some(&k) if out[k].found <= v.found => {}
-                        Some(&k) => out[k] = v,
-                        None => {
-                            worst.insert(key, out.len());
-                            out.push(v);
-                        }
+                    if gap < gap_need - slack {
+                        close.push((i, j, gap, gap_need, rule));
                     }
                 }
             }
         }
+    };
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    const BLOCK: usize = 256;
+    let work = || {
+        let mut met = vec![0u32; items.len()];
+        let mut close = Vec::new();
+        let seen: Seen = Default::default();
+        loop {
+            let from = next.fetch_add(BLOCK, std::sync::atomic::Ordering::Relaxed);
+            if from >= items.len() {
+                return close;
+            }
+            for i in from..(from + BLOCK).min(items.len()) {
+                look(i, &mut met, &seen, &mut close);
+            }
+        }
+    };
+    let hands = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    let mut close: Vec<Close> = if hands < 2 || items.len() < 4 * BLOCK {
+        work()
+    } else {
+        std::thread::scope(|s| {
+            let all: Vec<_> = (0..hands).map(|_| s.spawn(work)).collect();
+            all.into_iter().flat_map(|h| h.join().unwrap()).collect()
+        })
+    };
+    close.sort_by_key(|c| (c.0, c.1));
+    for (i, j, gap, gap_need, rule) in close {
+        let (a, c) = (&items[i], &items[j]);
+        let Some(l) = a.layer else { continue };
+        let (x, y) = if a.item <= c.item { (a, c) } else { (c, a) };
+        let key = (x.item, y.item, l);
+        let ca = center(&x.shape);
+        let cb = center(&y.shape);
+        let v = Violation {
+            kind: if gap <= 0.0 {
+                Kind::Short
+            } else {
+                Kind::Clearance
+            },
+            layer: Some(l),
+            at: [(ca[0] + cb[0]) / 2.0, (ca[1] + cb[1]) / 2.0],
+            nets: [x.net, y.net],
+            items: [Some(x.item), Some(y.item)],
+            objects: [Some(x.obj), Some(y.obj)],
+            found: gap.max(0.0),
+            need: gap_need,
+            rule: needs.name(rule).to_string(),
+        };
+        match worst.get(&key) {
+            Some(&k) if out[k].found <= v.found => {}
+            Some(&k) => out[k] = v,
+            None => {
+                worst.insert(key, out.len());
+                out.push(v);
+            }
+        }
     }
     // Copper sitting inside a copper area of another net.
+    let strips: Vec<Strips> = (areas.iter())
+        .map(|(_, _, rings, bb)| Strips::new(rings, *bb))
+        .collect();
     for a in items
         .iter()
         .filter(|c| !matches!(c.obj, Obj::Pour | Obj::Region))
     {
         let Some(l) = a.layer else { continue };
         let p = center(&a.shape);
-        for (al, ai, rings, bb) in &areas {
+        for ((al, ai, _, bb), strips) in areas.iter().zip(&strips) {
             if *al != l || p[0] < bb[0] || p[0] > bb[2] || p[1] < bb[1] || p[1] > bb[3] {
                 continue;
             }
@@ -1850,7 +2070,7 @@ pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
             if f.net == a.net || f.net.is_none() || (a.net.is_none() && !free_pin(a)) {
                 continue;
             }
-            if inside(p, &rings[0]) && !rings[1..].iter().any(|h| inside(p, h)) {
+            if strips.holds(p) {
                 let key = (
                     a.item.min(Item::Polygon(*ai)),
                     a.item.max(Item::Polygon(*ai)),
@@ -2381,6 +2601,91 @@ mod tests {
             &[("MINLIMIT", "5mil"), ("MAXLIMIT", "50mil")],
         ));
         b
+    }
+
+    /// A via is judged on each layer by that layer's rule, whichever it
+    /// was met on first.
+    #[test]
+    fn a_layers_clearance_holds_for_vias_there() {
+        let mut b = board();
+        let layer = |name: &str| StackLayer {
+            name: name.into(),
+            kind: LayerKind::Copper,
+            thickness: Length::from_mil(1.4),
+            altium_id: None,
+            dielectric_constant: None,
+            roughness_um: None,
+            loss_tangent: None,
+            material: None,
+            spec_ghz: None,
+            etch_factor: None,
+        };
+        b.stackup.layers = vec![layer("L1"), layer("L2")];
+        b.rules.push(rule(
+            "Clearance",
+            ["OnLayer('L1')", "All"],
+            0,
+            &[("GAP", "4mil")],
+        ));
+        // 6 mil from a via on both layers: enough on L1 only.
+        for l in 0..2 {
+            let mut t = track(0, 0.0, 10.0);
+            t.layer = LayerRef::Copper(l);
+            b.geometry.tracks.push(t);
+        }
+        b.geometry.vias.push(Via {
+            net: Some(1),
+            from_layer: 0,
+            to_layer: 1,
+            at: p(500.0, 21.0),
+            diameter: Length::from_mil(20.0),
+            hole: Length::from_mil(10.0),
+            rings: Default::default(),
+            fab: Default::default(),
+        });
+        let v = check(&b, 100);
+        let v: Vec<_> = v.iter().filter(|v| v.kind == Kind::Clearance).collect();
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!((v[0].layer, v[0].need), (Some(1), 8.0));
+    }
+
+    /// Strips answer as going round every edge does.
+    #[test]
+    fn strips_find_what_lies_in_a_pour() {
+        let ring = |x: f64, y: f64, r: f64, n: usize| -> Vec<P> {
+            (0..n)
+                .map(|k| (k as f64 / n as f64 * std::f64::consts::TAU).sin_cos())
+                .map(|(s, c)| [x + r * c, y + r * s * (1.0 + 0.3 * (5.0 * c).cos())])
+                .collect()
+        };
+        let rings = vec![
+            ring(0.0, 0.0, 200.0, 90),
+            ring(40.0, 30.0, 30.0, 12),
+            ring(-70.0, -20.0, 45.0, 4),
+        ];
+        let mut bb = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+        for q in &rings[0] {
+            bb = [
+                bb[0].min(q[0]),
+                bb[1].min(q[1]),
+                bb[2].max(q[0]),
+                bb[3].max(q[1]),
+            ];
+        }
+        let s = Strips::new(&rings, bb);
+        for i in -26..=26 {
+            for j in -30..=30 {
+                let c = [i as f64 * 9.3, j as f64 * 9.7];
+                let on = inside(c, &rings[0]) && !rings[1..].iter().any(|h| inside(c, h));
+                assert_eq!(s.holds(c), on, "{c:?}");
+                let d = (rings.iter())
+                    .flat_map(|v| (0..v.len()).map(|k| (v[k], v[(k + 1) % v.len()])))
+                    .map(|(a, b)| crate::route::point_seg(c, a, b))
+                    .fold(f64::MAX, f64::min);
+                assert_eq!(s.meets(c, 6.0), on || d <= 6.0, "{c:?}");
+                assert_eq!(s.gap(c, 6.0) <= 6.0, d <= 6.0);
+            }
+        }
     }
 
     /// The routers keep a class-to-class gap only between those nets, and

@@ -207,28 +207,62 @@ pub struct Bundle {
     pub members: Vec<(String, u32)>,
 }
 
-/// The member names of a bus name: `D[0..7]` gives D0 to D7 and
-/// `A[3..0]B` gives A3B down to A0B. None for a plain name.
+/// The members of a bus name: `D[0..7]` gives D0 to D7, `A[3..0]B` gives
+/// A3B down to A0B, and KiCad's groups `USB{DP DN}` give USB.DP and USB.DN.
+/// None for a plain name.
 pub fn bus_members(name: &str) -> Option<Vec<String>> {
+    Some(bus_parts(name)?.into_iter().map(|m| m.1).collect())
+}
+
+/// Each member of a bus as (what it is within the bus, its name): the
+/// place in the range, counted from its lower end, or the name in a group.
+pub fn bus_parts(name: &str) -> Option<Vec<(String, String)>> {
+    if let Some((pre, inner)) = bus_group(name) {
+        let dot = if pre.is_empty() { "" } else { "." };
+        let mut v = Vec::new();
+        let words = inner.split([' ', ',', '\n', '\t']);
+        for m in words.filter(|m| !m.is_empty()) {
+            for m in bus_members(m).unwrap_or_else(|| vec![m.to_string()]) {
+                let full = format!("{pre}{dot}{m}");
+                v.push((m, full));
+            }
+        }
+        return Some(v).filter(|v| !v.is_empty());
+    }
     let open = name.find('[')?;
     let close = open + name[open..].find(']')?;
     let (a, b) = name[open + 1..close].split_once("..")?;
     let (a, b): (i64, i64) = (a.trim().parse().ok()?, b.trim().parse().ok()?);
-    if (a - b).abs() > 4096 {
+    if a.checked_sub(b)?.checked_abs()? > 4096 {
         return None;
     }
     let (pre, post) = (&name[..open], &name[close + 1..]);
-    let range: Vec<i64> = if a <= b {
-        (a..=b).collect()
+    let one = |i: i64| (format!("#{}", i - a.min(b)), format!("{pre}{i}{post}"));
+    Some(if a <= b {
+        (a..=b).map(one).collect()
     } else {
-        (b..=a).rev().collect()
-    };
-    Some(
-        range
-            .into_iter()
-            .map(|i| format!("{pre}{i}{post}"))
-            .collect(),
-    )
+        (b..=a).rev().map(one).collect()
+    })
+}
+
+/// The prefix and the inside of a group bus `USB{DP DN}`. Braces after
+/// `_`, `^` or `~` are KiCad's way to write a text, not a group.
+pub fn bus_group(name: &str) -> Option<(&str, &str)> {
+    let name = name.trim();
+    let inner = name.strip_suffix('}')?;
+    let mut depth = 0;
+    for (i, c) in inner.char_indices().rev() {
+        match c {
+            '}' => depth += 1,
+            '{' if depth > 0 => depth -= 1,
+            '{' => {
+                let pre = &inner[..i];
+                return (!pre.ends_with(['_', '^', '~'])).then_some((pre, &inner[i + 1..]));
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -556,7 +590,7 @@ pub struct SchNet {
     pub harness: Vec<[u32; 2]>,
 }
 
-fn on_segment(p: Pt, a: Pt, b: Pt, tol: f64) -> bool {
+pub(crate) fn on_segment(p: Pt, a: Pt, b: Pt, tol: f64) -> bool {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let len2 = dx * dx + dy * dy;
     let t = if len2 == 0.0 {

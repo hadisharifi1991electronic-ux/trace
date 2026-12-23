@@ -1643,7 +1643,8 @@ fn text_frame(b: &mut Builder, k: usize, p: &Props) {
 #[path = "sch_write.rs"]
 mod write;
 pub use write::{
-    port_drawing, power_port_drawing, restyle_tag, tag_look, write_schdoc, TagLook, POWER_STYLES,
+    port_drawing, port_look, power_port_drawing, restyle_tag, tag_look, write_schdoc, TagLook,
+    POWER_STYLES,
 };
 
 #[path = "schlib.rs"]

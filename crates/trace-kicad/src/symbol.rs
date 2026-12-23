@@ -87,9 +87,17 @@ fn extended(n: &Node, all: &HashMap<String, &Node>, d: &mut SymbolDef, deep: usi
 /// Reads one symbol over what `d` has. False for power symbols, which are
 /// ports in Trace and not parts.
 fn one(n: &Node, d: &mut SymbolDef) -> bool {
-    if n.get("power").is_some() {
+    let hash = |p: &Node| {
+        p.text(1).is_some_and(|k| k == "Reference") && p.text(2).is_some_and(|v| v.starts_with('#'))
+    };
+    if n.get("power").is_some() || n.all("property").any(hash) {
         return false;
     }
+    draw(n, d, 1)
+}
+
+/// Reads a symbol's fields and what it draws in body style `want`.
+pub(crate) fn draw(n: &Node, d: &mut SymbolDef, want: u32) -> bool {
     let name = plain(&n.text(1).unwrap_or_default());
     d.name = name.split_once(':').map_or(name.as_str(), |x| x.1).into();
     for p in n.all("property") {
@@ -111,9 +119,6 @@ fn one(n: &Node, d: &mut SymbolDef) -> bool {
         };
         match &*k {
             "Reference" => {
-                if v.starts_with('#') {
-                    return false;
-                }
                 d.designator_at = place();
                 d.designator = format!("{}?", v.trim_end_matches('?'));
             }
@@ -146,14 +151,17 @@ fn one(n: &Node, d: &mut SymbolDef) -> bool {
         }
     }
     let hides = |what: &str| n.get(what).is_some_and(|p| p.flag("hide"));
-    let show = [!hides("pin_names"), !hides("pin_numbers")];
+    // At no offset KiCad writes a name along its pin, where Trace has the
+    // number: it is kept, not drawn, rather than put over the body.
+    let along = (n.get("pin_names")).is_some_and(|p| p.value("offset") == Some(0.0));
+    let show = [!hides("pin_names") && !along, !hides("pin_numbers")];
     for u in n.all("symbol") {
         // Named SYMBOL_unit_style; style 2 is the other way to draw it.
         let id = u.text(1).unwrap_or_default();
         let mut tail = id.rsplitn(3, '_');
         let style: u32 = tail.next().and_then(|s| s.parse().ok()).unwrap_or(0);
         let part: u32 = tail.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-        if style > 1 {
+        if style != 0 && style != want {
             continue;
         }
         d.parts = d.parts.max(part.min(256));

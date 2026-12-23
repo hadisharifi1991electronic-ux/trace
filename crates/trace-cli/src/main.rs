@@ -378,8 +378,8 @@ USAGE:
                                                 Tidy routing: zero-length and duplicate tracks, straight joins
                                                 merged, dangling ends cut back, square corners chamfered (--corners)
     trace swap <board> <part> <pin> <pin> <out.tracepcb>
-    trace erc <sheet.SchDoc|project.PrjPcb|sch.tracesch> [--all] [--scope automatic|flat|hierarchical|strict|global]
-    trace netlist <sheet.SchDoc|project.PrjPcb|sch.tracesch> [out.txt|out.NET] [--net NAME] [--part U1] [--protel] [--scope S]
+    trace erc <sheet.SchDoc|project.PrjPcb|top.kicad_sch|sch.tracesch> [--all] [--scope automatic|flat|hierarchical|strict|global]
+    trace netlist <sheet.SchDoc|project.PrjPcb|top.kicad_sch|sch.tracesch> [out.txt|out.NET] [--net NAME] [--part U1] [--protel] [--scope S]
                                                 The sheets' nets: one line per net, its name and its pins
                                                 (part.pin); --net or --part keep the nets with that name or part;
                                                 a .NET file (or --protel) is Protel/Altium: parts, then nets
@@ -416,10 +416,10 @@ USAGE:
                                                 their size's rating (0603 = 0.1 W). --tol gives parts tolerances (R, C, L, sources' DC) for Monte Carlo
                                                 (--mc 100, uniform; 100:gauss, tol at 3 sigma) or worst case (--wc,
                                                 every extreme, up to 8 parts): min, mean, max, sigma of each, out_runs.csv
-    trace hierarchy <project.PrjPcb|sch.tracesch> [--scope S]
+    trace hierarchy <project.PrjPcb|top.kicad_sch|sch.tracesch> [--scope S]
                                                 Sheet tree, and how the sheets' nets join (the project's
                                                 net identifier scope unless --scope says)
-    trace schedit <sheet.SchDoc|project.PrjPcb|sch.tracesch> <script.txt> <out.tracesch>
+    trace schedit <sheet.SchDoc|project.PrjPcb|top.kicad_sch|sch.tracesch> <script.txt> <out.tracesch>
                                                 Scripted sheet changes, a line each: dni REF..., value REF TEXT,
                                                 delete REF... (with the wires and labels only they use),
                                                 copy SHEET DX DY OLD=NEW... [nets OLD=NEW... (A*=B* prefixes)]
@@ -429,7 +429,7 @@ USAGE:
                                                 box, line, arrow, row (block diagrams, tables)
                                                 tidy REF... | tidy * (crowded symbols: wider body, stacked pins once)
                                                 attach REF... | attach * (wire labelled R/C/L to their IC pin where free)
-    trace annotate <sheet.SchDoc|project.PrjPcb|sch.tracesch> <out.tracesch> [--all] [--down] [--start N] [--per-sheet 100]
+    trace annotate <sheet.SchDoc|project.PrjPcb|top.kicad_sch|sch.tracesch> <out.tracesch> [--all] [--down] [--start N] [--per-sheet 100]
     trace fanout <board> <U1[,U2]> <out.tracepcb> [--via 18/8] [--layers 1-4] [--in-pad] [--inward]
               [--skip-rows N] [--width W] [--clearance C] [--no-net]
                                                 Fan out BGA and other surface parts: a short track from each
@@ -474,11 +474,12 @@ USAGE:
     trace convert <file> <out.xml>              Write an IPC-2581 (revision C) file
     trace convert <file> <out.dxf>              Write every layer of a board as a DXF (mm)
     trace convert <file.SchDoc> <out.svg>       Draw a schematic sheet as SVG
-    trace convert <sheet.SchDoc|project.PrjPcb|sch.tracesch> <out.pdf> [--sheets a,b,c*]
+    trace convert <sheet.SchDoc|project.PrjPcb|top.kicad_sch|sch.tracesch> <out.pdf> [--sheets a,b,c*]
                                                 Draw the sheets as one PDF, a page per sheet (--sheets: only
                                                 those, a trailing * matches a prefix)
     trace convert <file.SchDoc> <out.SchDoc>    Write a schematic sheet as an Altium sheet
-    trace convert <file.tracesch> <folder>      Write every sheet of a Trace schematic as Altium sheets
+    trace convert <top.kicad_sch> <out.tracesch>  Read a KiCad schematic and every sheet below it
+    trace convert <file.tracesch|top.kicad_sch> <folder>      Write every sheet of a Trace schematic as Altium sheets
     trace fab <board> <out.zip|folder> [--x1] [--drill-inch] [--drill-merge] [--check]
                                                 Gerber X2, drill, IPC-356, pick-and-place and BOM files;
                                                 --x1 leaves out the X2 attributes, --drill-inch writes
@@ -8246,9 +8247,20 @@ fn convert(file: &str, out: &str) -> Res {
         println!("wrote {out}");
         return Ok(());
     }
-    if file.to_ascii_lowercase().ends_with(".tracesch") {
-        // A Trace schematic: every sheet, as Altium sheets in folder `out`.
-        let f = trace_core::SchFile::load(Path::new(file))?;
+    let kicad = file.to_ascii_lowercase().ends_with(".kicad_sch");
+    if kicad || file.to_ascii_lowercase().ends_with(".tracesch") {
+        // Every sheet, as a Trace schematic or as Altium sheets in folder
+        // `out`.
+        let f = if kicad {
+            trace_kicad::read_schematic(file)?
+        } else {
+            trace_core::SchFile::load(Path::new(file))?
+        };
+        if lower.ends_with(".tracesch") {
+            f.save(Path::new(out))?;
+            println!("wrote {out}");
+            return Ok(());
+        }
         let from = Path::new(file).parent().unwrap_or(Path::new("."));
         std::fs::create_dir_all(out)?;
         for s in &f.sheets {
@@ -8992,6 +9004,15 @@ fn sheets_of(file: &str) -> Result<Sheets, Box<dyn std::error::Error>> {
                 .collect();
             Ok((v, Some(f)))
         }
+        Some("kicad_sch") => {
+            let f = trace_kicad::read_schematic(p)?;
+            let v = f
+                .sheets
+                .iter()
+                .map(|s| (s.file.clone(), s.sheet.clone()))
+                .collect();
+            Ok((v, Some(f)))
+        }
         Some("prjpcb") => {
             let dir = p.parent().unwrap_or(Path::new("."));
             let text = String::from_utf8_lossy(&std::fs::read(p)?).into_owned();
@@ -9014,7 +9035,7 @@ fn sheets_of(file: &str) -> Result<Sheets, Box<dyn std::error::Error>> {
             Ok((v, None))
         }
         Some("schdoc") => Ok((vec![(name(p), trace_altium::read_schdoc(p)?)], None)),
-        _ => Err(format!("{file}: expected a .SchDoc, .PrjPcb or .tracesch").into()),
+        _ => Err(format!("{file}: expected a .SchDoc, .PrjPcb, .kicad_sch or .tracesch").into()),
     }
 }
 

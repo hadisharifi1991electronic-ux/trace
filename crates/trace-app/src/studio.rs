@@ -762,6 +762,14 @@ impl App {
     /// Per-frame bookkeeping: the message log and leaving the Home page when
     /// a view mode changes.
     pub(crate) fn studio_tick(&mut self) {
+        // What the sheets have to say also shows in the status bar, whatever
+        // made them say it (a menu, a file that would not open).
+        if self.schem.note != self.schem_told {
+            if let Some(n) = &self.schem.note {
+                self.message = Some((n.clone(), n.starts_with("Could not")));
+            }
+            self.schem_told = self.schem.note.clone();
+        }
         if self.message != self.studio.last_msg {
             if let Some(m) = &self.message {
                 self.studio.log.push(m.clone());

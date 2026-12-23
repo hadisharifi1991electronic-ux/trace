@@ -722,6 +722,13 @@ impl Drawing {
 
     /// Places a net label reading `text` at `at`. Returns its index.
     pub fn add_label(&mut self, at: Pt, text: &str) -> usize {
+        let t = self.add_label_loose(at, text);
+        self.connect();
+        t
+    }
+
+    /// As `add_label`, without finding the nets again.
+    pub fn add_label_loose(&mut self, at: Pt, text: &str) -> usize {
         let ti = self.texts.len() as u32;
         self.texts.push(SchText {
             at,
@@ -742,7 +749,6 @@ impl Drawing {
             graphic: Some(ti),
             params: Vec::new(),
         });
-        self.connect();
         self.tags.len() - 1
     }
 
@@ -936,13 +942,29 @@ impl Drawing {
         let q = self.parts.get(i)?.clone();
         let from = q.designator.clone();
         let pieces = self.pieces(i);
-        Some(self.paste(pieces, q, d, &from, designator))
+        let n = self.paste(pieces, q, d, &from, designator);
+        self.connect();
+        Some(n)
     }
 
     /// Adds part `i` of another drawing (a library symbol), `d` mil from
     /// where it is there, as part `designator`. A designator drawn with a
     /// part letter (U?A) keeps its letter.
     pub fn paste_part(
+        &mut self,
+        src: &Drawing,
+        i: usize,
+        d: Pt,
+        designator: &str,
+    ) -> Option<usize> {
+        let n = self.paste_part_loose(src, i, d, designator)?;
+        self.connect();
+        Some(n)
+    }
+
+    /// As `paste_part`, for readers that place many: the nets are not
+    /// found again until `connect`.
+    fn paste_part_loose(
         &mut self,
         src: &Drawing,
         i: usize,
@@ -1017,7 +1039,6 @@ impl Drawing {
             max: f(q.max),
             ..q
         });
-        self.connect();
         new as usize
     }
 
@@ -1057,13 +1078,26 @@ impl Sheet {
     /// Places a library symbol with its origin at `at`, as part
     /// `designator`, with its own symbol entry.
     pub fn place_symbol(&mut self, lib: &LibSymbol, at: Pt, designator: &str) -> Option<usize> {
+        let n = self.place_symbol_loose(lib, at, designator)?;
+        self.drawing.connect();
+        Some(n)
+    }
+
+    /// As `place_symbol`, for readers that place many: the nets are not
+    /// found again until `connect`.
+    pub fn place_symbol_loose(
+        &mut self,
+        lib: &LibSymbol,
+        at: Pt,
+        designator: &str,
+    ) -> Option<usize> {
         let mut s = lib.symbol.clone();
         s.designator = designator.to_string();
         if s.library_ref.is_empty() {
             s.library_ref = lib.name.clone();
         }
         self.symbols.push(s);
-        let n = self.drawing.paste_part(&lib.drawing, 0, at, designator)?;
+        let n = (self.drawing).paste_part_loose(&lib.drawing, 0, at, designator)?;
         self.drawing.parts[n].symbol = self.symbols.len() - 1;
         self.drawing.parts[n].gate = if lib.parts > 1 { lib.part } else { 0 };
         Some(n)

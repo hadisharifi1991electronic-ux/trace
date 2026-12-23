@@ -692,12 +692,22 @@ footprints into Trace's (layers: Dwgs.User is Mechanical 2, Fab 13/14,
 CrtYd 15/16); `board.rs` does zones, stack-up, models and `rules()` from
 `project.rs` (`.kicad_pro`: classes only prefer, the board's own limits are
 the minimums); `package.rs` gives standard packages a plain body when no
-model is found. Not read: `.kicad_dru`, pad-level clearance, groups, tables,
-`.kicad_sch`. `trace-app/src/libfiles.rs` opens libraries of every kind by
+model is found. Not read: `.kicad_dru`, pad-level clearance, groups, tables.
+`trace-app/src/libfiles.rs` opens libraries of every kind by
 the file's ending.
 3D model turns: `Body3d::model_rotation_deg[2]` (Altium's ROTZ) holds the
 part's own turn, added on top and taken off on the bottom; checked on TI's
 DAC39RF20EVM. `Move::model_turn` keeps it so when a part moves.
+
+KiCad schematics (2026-12-23): `trace-kicad/src/schematic.rs`, `read_schematic`
+gives a `SchFile`: one sheet per use of a file (`sub.SchDoc`, `sub_B.SchDoc`),
+scope Hierarchical. Global labels and power symbols are power ports (all
+join), hierarchical labels ports, `PWR_FLAG` nothing. Bus aliases are written
+out in the tag's text. Hidden pins are pins with nothing drawn. `cargo run
+--release -p trace-kicad --example schcheck -- X.kicad_sch` compares pin nets
+with `X.kicad_pcb`; the 17 demo projects all match. The `_loose` placing calls
+in core skip `connect` for readers. `hier.rs` `Buses`: a node per member of
+each bus run, joined to nets by name and through sheet entries.
 Thick lines and harnesses (2026-12-22): `sch_line.rs` reshapes buses and
 signal harnesses (`drag_thick_segment` / `_corner`) and puts a changed
 connector back (`set_harness`, told which entry each one was so wires

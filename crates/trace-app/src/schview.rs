@@ -733,6 +733,9 @@ fn ext(p: &Path) -> String {
 
 /// The project that lists this board, looked for next to it and one folder up.
 pub fn find_project(board: &Path) -> Option<PathBuf> {
+    if ext(board) == "kicad_pcb" {
+        return Some(board.with_extension("kicad_sch")).filter(|p| p.is_file());
+    }
     let name = board.file_name()?.to_string_lossy().to_ascii_lowercase();
     let dir = board.parent()?;
     for d in [Some(dir), dir.parent()].into_iter().flatten() {
@@ -756,6 +759,9 @@ pub fn find_project(board: &Path) -> Option<PathBuf> {
 
 /// The boards a project lists.
 pub fn project_boards(prj: &Path) -> Vec<PathBuf> {
+    if ext(prj) == "kicad_sch" {
+        return vec![prj.with_extension("kicad_pcb")];
+    }
     project_docs(prj)
         .into_iter()
         .filter(|p| ext(p) == "pcbdoc")
@@ -937,6 +943,27 @@ impl Schematics {
             }
             return;
         }
+        if ext(path) == "kicad_sch" {
+            // Once saved, its Trace schematic stands for it.
+            let saved = path.with_extension("tracesch");
+            let project = Some(path.to_path_buf());
+            if saved.exists() && self.open_saved(&saved, project.clone()).is_ok() {
+                return;
+            }
+            // A reader bug on an odd file must not take the app down.
+            let read = std::panic::catch_unwind(|| trace_kicad::read_schematic(path));
+            match read {
+                Ok(Ok(f)) => self.take_file(f, &saved, project),
+                Ok(Err(e)) => self.note = Some(format!("Could not read {e}")),
+                Err(_) => {
+                    self.note = Some(format!(
+                        "Could not read {}: the reader failed on this file",
+                        path.display()
+                    ))
+                }
+            }
+            return;
+        }
         if ext(path) == "prjpcb" {
             let saved = path.with_extension("tracesch");
             if saved.exists() && self.open_saved(&saved, Some(path.to_path_buf())).is_ok() {
@@ -971,7 +998,8 @@ impl Schematics {
 
     /// Opens the symbol libraries the project lists.
     fn project_libs(&mut self) {
-        if let Some(prj) = &self.project {
+        let altium = |p: &&PathBuf| ext(p) == "prjpcb";
+        if let Some(prj) = self.project.as_ref().filter(altium) {
             let libs: Vec<PathBuf> = project_docs(prj)
                 .into_iter()
                 .filter(|p| ext(p) == "schlib" || ext(p) == "intlib")
@@ -1450,7 +1478,8 @@ impl Schematics {
             std::fs::write(&to, bytes).map_err(|e| format!("{}: {e}", to.display()))?;
             written.push((slot.path.clone(), name));
         }
-        if let Some(prj) = &self.project {
+        let altium = |p: &&PathBuf| ext(p) == "prjpcb";
+        if let Some(prj) = self.project.as_ref().filter(altium) {
             let from_dir = prj.parent().unwrap_or(Path::new("."));
             if from_dir.canonicalize().ok() != dir.canonicalize().ok() {
                 let text = std::fs::read(prj)

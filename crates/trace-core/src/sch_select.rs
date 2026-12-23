@@ -994,6 +994,15 @@ impl Drawing {
     /// Adds a drawn net tag (a power port drawn by a reader): its symbol,
     /// name and tag. Returns the tag's index.
     pub fn add_drawn_tag(&mut self, g: &Drawing) -> Option<usize> {
+        let t = self.add_drawn_tag_loose(g)?;
+        let at = self.tags[t].at.clone();
+        self.fix_junctions(&at);
+        self.connect();
+        Some(t)
+    }
+
+    /// As `add_drawn_tag`, without finding the nets again.
+    pub fn add_drawn_tag_loose(&mut self, g: &Drawing) -> Option<usize> {
         let tag = g.tags.first()?.clone();
         let t = self.tags.len() as u32;
         let base = self.texts.len() as u32;
@@ -1011,9 +1020,6 @@ impl Drawing {
             graphic: tag.graphic.map(|k| k + base),
             ..tag
         });
-        let at = self.tags[t as usize].at.clone();
-        self.fix_junctions(&at);
-        self.connect();
         Some(t as usize)
     }
 

@@ -20,7 +20,7 @@
 //! drawn on two sheets (a multi-part component) joins the nets of its pins.
 
 use crate::annotate::unannotated;
-use crate::schematic::{bus_members, Drawing, TagKind};
+use crate::schematic::{bus_parts, on_segment, Drawing, TagKind};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -276,6 +276,107 @@ fn bundle_of(d: &Drawing, t: u32) -> Option<&crate::schematic::Bundle> {
     d.bundles.iter().find(|b| b.tags.contains(&t))
 }
 
+/// The buses of a sheet: what runs in each, by the names on it.
+#[derive(Default)]
+struct Buses {
+    /// Each tag's members, where it names a bus: name and node.
+    of_tag: Vec<Vec<(String, usize)>>,
+    /// Members that two names of one bus give: A0 and B0, where A[0..3]
+    /// and B[0..3] are both on it.
+    same: Vec<(usize, usize)>,
+    count: usize,
+}
+
+impl Buses {
+    fn of(d: &Drawing) -> Buses {
+        let mut out = Buses {
+            of_tag: vec![Vec::new(); d.tags.len()],
+            ..Default::default()
+        };
+        let parts: Vec<_> = d
+            .tags
+            .iter()
+            .map(|t| {
+                let bus = t.kind != TagKind::Directive;
+                bus.then(|| bus_parts(t.text.trim())).flatten()
+            })
+            .collect();
+        if parts.iter().all(|p| p.is_none()) {
+            return out;
+        }
+        let nb = d.buses.len();
+        let on = |p, line: &[crate::schematic::Pt]| {
+            line.windows(2).any(|s| on_segment(p, s[0], s[1], 1.0))
+        };
+        // Lines that end on each other, and the names on them.
+        let mut run = Dsu((0..nb + d.tags.len()).collect());
+        for (i, a) in d.buses.iter().enumerate() {
+            for (j, b) in d.buses.iter().enumerate().skip(i + 1) {
+                let ends = |a: &[_], b: &[_]| {
+                    [a.first(), a.last()]
+                        .into_iter()
+                        .flatten()
+                        .any(|&p| on(p, b))
+                };
+                if ends(a, b) || ends(b, a) {
+                    run.join(i, j);
+                }
+            }
+            for (t, tag) in d.tags.iter().enumerate() {
+                if parts[t].is_some() && tag.at.iter().any(|&p| on(p, a)) {
+                    run.join(i, nb + t);
+                }
+            }
+        }
+        let mut node: HashMap<(usize, String), usize> = HashMap::new();
+        let mut on_run: HashMap<usize, Vec<usize>> = HashMap::new();
+        // One name is one net all over the sheet, but for sheet entries.
+        let mut by_name: HashMap<String, usize> = HashMap::new();
+        for (t, p) in parts.iter().enumerate() {
+            let Some(p) = p else { continue };
+            let r = run.find(nb + t);
+            on_run.entry(r).or_default().push(t);
+            for (_, name) in p {
+                let name = name.to_ascii_uppercase();
+                let next = node.len();
+                let k = *node.entry((r, name.clone())).or_insert(next);
+                if d.tags[t].kind != TagKind::SheetEntry {
+                    let o = *by_name.entry(name.clone()).or_insert(k);
+                    if o != k {
+                        out.same.push((o, k));
+                    }
+                }
+                out.of_tag[t].push((name, k));
+            }
+        }
+        out.count = node.len();
+        for ts in on_run.values() {
+            for (i, &a) in ts.iter().enumerate() {
+                for &b in &ts[i + 1..] {
+                    let (Some(pa), Some(pb)) = (&parts[a], &parts[b]) else {
+                        continue;
+                    };
+                    // D[8..15] on the line of D[0..15] is a part of it.
+                    let (na, nb) = (&out.of_tag[a], &out.of_tag[b]);
+                    if na.iter().any(|x| nb.iter().any(|y| x.1 == y.1)) {
+                        continue;
+                    }
+                    let range = |p: &[(String, String)]| p[0].0.starts_with('#');
+                    if range(pa) != range(pb) || (range(pa) && pa.len() != pb.len()) {
+                        continue;
+                    }
+                    for (x, (local, _)) in na.iter().zip(pa) {
+                        if let Some(k) = pb.iter().position(|q| q.0.eq_ignore_ascii_case(local)) {
+                            out.same.push((x.1, nb[k].1));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
 /// Sheet nesting deeper than this is taken for a loop.
 const MAX_DEPTH: usize = 32;
 
@@ -394,7 +495,27 @@ pub fn join(sheets: &[&Drawing], names: Option<&[&str]>, scope: Scope) -> Joined
             m
         })
         .collect();
-    let mut dsu = Dsu((0..total).collect());
+    // Buses carry their members whether or not a wire takes them off: a
+    // node for each member of each bus, after the nets.
+    let buses: Vec<Buses> = sheets.iter().map(|d| Buses::of(d)).collect();
+    let mut nodes = Vec::with_capacity(out.instances.len());
+    let mut all = total;
+    for inst in &out.instances {
+        nodes.push(all);
+        all += buses[inst.sheet].count;
+    }
+    let mut dsu = Dsu((0..all).collect());
+    for (ii, inst) in out.instances.iter().enumerate() {
+        let b = &buses[inst.sheet];
+        for (name, k) in b.of_tag.iter().flatten() {
+            if let Some(&n) = named[inst.sheet].get(name) {
+                dsu.join(first[ii] + n, nodes[ii] + k);
+            }
+        }
+        for &(p, q) in &b.same {
+            dsu.join(nodes[ii] + p, nodes[ii] + q);
+        }
+    }
     let mut global: HashMap<String, usize> = HashMap::new();
     let mut by_global = |dsu: &mut Dsu, text: &str, g: usize| {
         let k = text.trim().to_ascii_uppercase();
@@ -432,15 +553,11 @@ pub fn join(sheets: &[&Drawing], names: Option<&[&str]>, scope: Scope) -> Joined
                 // Labels, ports and power ports share names, as Altium
                 // joins a label to the power net it names.
                 by_global(&mut dsu, &tag.text, first[ii] + ni);
+                // A bus carries its members too, and a port its harness's.
+                for (m, k) in &buses[s].of_tag[t] {
+                    by_global(&mut dsu, m, nodes[ii] + k);
+                }
                 if tag.kind == TagKind::Port {
-                    // A bus or harness port carries its members too.
-                    if let Some(ms) = bus_members(tag.text.trim()) {
-                        for m in ms {
-                            if let Some(&n) = named[s].get(&m.to_ascii_uppercase()) {
-                                by_global(&mut dsu, &m, first[ii] + n);
-                            }
-                        }
-                    }
                     if let Some(b) = bundle_of(sheets[s], t as u32) {
                         for (m, n) in &b.members {
                             let q = format!("{}.{m}", tag.text.trim());
@@ -507,6 +624,11 @@ pub fn join(sheets: &[&Drawing], names: Option<&[&str]>, scope: Scope) -> Joined
                         if a != usize::MAX && b != usize::MAX {
                             dsu.join(first[pi] + a, first[ci] + b);
                         }
+                        // A bus: D[0..7] carries D0 to D7.
+                        let (ma, mb) = (&buses[s].of_tag[t], &buses[c].of_tag[p]);
+                        for ((_, x), (_, y)) in ma.iter().zip(mb) {
+                            dsu.join(nodes[pi] + x, nodes[ci] + y);
+                        }
                         // A harness: its members, entry name by entry name.
                         if let (Some(ba), Some(bb)) = (
                             bundle_of(sheets[s], t as u32),
@@ -518,15 +640,6 @@ pub fn join(sheets: &[&Drawing], names: Option<&[&str]>, scope: Scope) -> Joined
                                 {
                                     dsu.join(first[pi] + *na as usize, first[ci] + *nb as usize);
                                 }
-                            }
-                        }
-                    }
-                    // A bus: D[0..7] carries D0 to D7, each by its name.
-                    if let Some(ms) = bus_members(tag.text.trim()) {
-                        for m in ms {
-                            let k = m.to_ascii_uppercase();
-                            if let (Some(&na), Some(&nb)) = (named[s].get(&k), named[c].get(&k)) {
-                                dsu.join(first[pi] + na, first[ci] + nb);
                             }
                         }
                     }
@@ -1001,6 +1114,10 @@ mod tests {
         assert_eq!(bus_members("D[0..3]").unwrap(), ["D0", "D1", "D2", "D3"]);
         assert_eq!(bus_members("A[2..0]_N").unwrap(), ["A2_N", "A1_N", "A0_N"]);
         assert!(bus_members("CLK").is_none());
+        let usb = ["USB.DP", "USB.D0", "USB.D1"];
+        assert_eq!(bus_members("USB{DP D[0..1]}").unwrap(), usb);
+        assert_eq!(bus_members("{A B}").unwrap(), ["A", "B"]);
+        assert!(bus_members("V_{IN}").is_none());
         assert!(bus_members("X[a..b]").is_none());
     }
 

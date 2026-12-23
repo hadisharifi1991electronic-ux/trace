@@ -108,10 +108,17 @@ fn attach_console() {
 fn attach_console() {}
 
 /// The board of a KiCad project: the `.kicad_pcb` named as its
-/// `.kicad_pro`, or the only one in a folder.
+/// `.kicad_pro`, or the only one in a folder; its schematic where it has
+/// no board.
 fn kicad_board(p: &std::path::Path) -> Option<PathBuf> {
     if libfiles::ext(p) == "kicad_pro" {
-        return Some(p.with_extension("kicad_pcb"));
+        let board = p.with_extension("kicad_pcb");
+        let sheets = p.with_extension("kicad_sch");
+        return Some(if !board.exists() && sheets.exists() {
+            sheets
+        } else {
+            board
+        });
     }
     if !p.is_dir() {
         return None;
@@ -218,7 +225,9 @@ pub struct App {
     marker: Option<[f32; 2]>,
     overlays: overlay::Overlays,
     search: String,
-    message: Option<(String, bool)>, // text, is_error
+    message: Option<(String, bool)>,
+    /// The sheets' last note shown in the status bar.
+    schem_told: Option<String>, // text, is_error
     recent: Vec<PathBuf>,
     show_pairs: bool,
     pair_sort_skew: bool,
@@ -396,6 +405,7 @@ impl App {
             overlays: overlay::Overlays::default(),
             search: String::new(),
             message: None,
+            schem_told: None,
             recent,
             show_pairs: true,
             pair_sort_skew: true,
@@ -769,7 +779,7 @@ impl App {
             }
             return;
         }
-        if ext == "schdoc" || ext == "prjpcb" || ext == "tracesch" {
+        if ["schdoc", "prjpcb", "tracesch", "kicad_sch"].contains(&ext.as_str()) {
             self.mode_fp = false;
             self.schem.open_path(&path, &self.ctx);
             self.mode_sch = true;
@@ -778,7 +788,7 @@ impl App {
             self.recent.retain(|p| p != &path);
             self.recent.insert(0, path.clone());
             self.recent.truncate(8);
-            if ext == "prjpcb" {
+            if ext == "prjpcb" || ext == "kicad_sch" {
                 if let Some(board) = schview::project_boards(&path)
                     .into_iter()
                     .find(|b| b.exists())
@@ -908,6 +918,7 @@ impl App {
             "BRD",
             "tracepcb",
             "kicad_pcb",
+            "kicad_sch",
             "SchDoc",
             "schdoc",
             "PrjPcb",
@@ -926,7 +937,7 @@ impl App {
             .add_filter("Altium schematic", &["SchDoc", "schdoc"])
             .add_filter("Trace schematic", &["tracesch"])
             .add_filter("Footprint library", &libfiles::FOOTPRINTS)
-            .add_filter("KiCad board", &["kicad_pcb"])
+            .add_filter("KiCad board or schematic", &["kicad_pcb", "kicad_sch"])
             .add_filter("KiCad symbols and footprints", &["kicad_sym", "kicad_mod"])
             .add_filter("Allegro board", &["brd", "BRD"])
             .add_filter("Gerber, drill or ODB++", &gerber)
@@ -984,6 +995,7 @@ impl App {
             "tracelib",
             "schlib",
             "kicad_pcb",
+            "kicad_sch",
             "kicad_mod",
             "kicad_sym",
         ];
@@ -1006,7 +1018,7 @@ impl App {
             })
             .or_else(|| find(&["tracesch"]))
             .or_else(|| find(&["pcbdoc", "tracepcb", "brd", "kicad_pcb"]))
-            .or_else(|| find(&["schdoc"]))
+            .or_else(|| find(&["schdoc", "kicad_sch"]))
             .or_else(|| find(&["pcblib", "intlib", "tracelib", "kicad_mod"]))
             .or_else(|| find(&["schlib", "kicad_sym"]));
         // Trace sheets and a board given together: both open, the sheets
@@ -4977,12 +4989,7 @@ impl eframe::App for App {
                 return;
             }
             if self.mode_sch && !self.schem.is_empty() {
-                let note = self.schem.note.clone();
                 let pick = self.schem.show(ui, self.selected, self.scene.as_ref());
-                // What the sheet has to say also shows in the status bar.
-                if let Some(n) = (self.schem.note.clone()).filter(|n| note.as_ref() != Some(n)) {
-                    self.message = Some((n, false));
-                }
                 match pick {
                     Some(schview::Pick::BoardNet(n)) => {
                         self.selected = Some(n);

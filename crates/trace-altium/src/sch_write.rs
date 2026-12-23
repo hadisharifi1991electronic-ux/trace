@@ -371,6 +371,12 @@ pub fn port_drawing(at: Pt, name: &str, width: f64) -> Drawing {
     port_as(at, name, width, 100.0, 3, false, 0)
 }
 
+/// As `port_drawing`, with its arrows as in [`TagLook::Port`], standing up
+/// or not, and `align` as Altium's ALIGNMENT.
+pub fn port_look(at: Pt, name: &str, width: f64, arrows: i64, up: bool, align: i64) -> Drawing {
+    port_as(at, name, width, 100.0, arrows, up, align)
+}
+
 /// A port from `at` (its left or bottom end), with arrows as in
 /// [`TagLook::Port`] and `align` as Altium's ALIGNMENT.
 fn port_as(

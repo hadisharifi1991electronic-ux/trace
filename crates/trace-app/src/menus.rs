@@ -729,6 +729,7 @@ impl App {
             match &self.scene {
                 Some(s) => {
                     self.schem.update_board(s, &self.fped.lib.footprints);
+                    self.schem_told = None;
                     self.go_schematic();
                 }
                 None => self.new_board_window(),

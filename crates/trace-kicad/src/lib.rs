@@ -10,6 +10,7 @@ mod geom;
 mod items;
 mod package;
 mod project;
+mod schematic;
 mod sexp;
 mod symbol;
 
@@ -158,4 +159,14 @@ pub fn read_symbols(path: impl AsRef<Path>) -> Result<Vec<SymbolDef>> {
 /// Reads a symbol library's text.
 pub fn read_symbols_text(text: &str) -> std::result::Result<Vec<SymbolDef>, String> {
     symbol::read(text, &|_| None)
+}
+
+/// Reads a `.kicad_sch` and every sheet below it as a Trace schematic, one
+/// sheet for each place it is used, with that place's designators.
+pub fn read_schematic(path: impl AsRef<Path>) -> Result<trace_core::SchFile> {
+    let path = path.as_ref();
+    schematic::read(path, &|p| text_of(p)).map_err(|e| match e {
+        schematic::Fail::Error(e) => e,
+        schematic::Fail::Why(why) => wrong(path)(why),
+    })
 }

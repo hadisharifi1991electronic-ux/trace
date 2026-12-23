@@ -384,7 +384,7 @@ impl App {
             }
             "schlib" | "kicad_sym" | "kicad_symdir" => u.contains(&Doc::Symbols),
             "schdoc" | "tracesch" => sheets,
-            "prjpcb" => {
+            "prjpcb" | "kicad_sch" => {
                 sheets
                     || (u.contains(&Doc::Board)
                         && crate::schview::project_boards(path)

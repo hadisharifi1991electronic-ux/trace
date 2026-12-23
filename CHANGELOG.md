@@ -10,6 +10,16 @@ is moved to the Recycle Bin.
   beside it), symbol libraries (`.kicad_sym`) and footprints (`.kicad_mod`,
   or a whole `.pretty` folder). A project folder can be dropped on the app.
   Symbols save as an Altium `.SchLib`, footprints as a `.PcbLib`.
+- **KiCad schematics open** (`.kicad_sch`, KiCad 6 to 10), every sheet of the
+  project with its board: parts, wires, buses, labels, sheet pins, pictures
+  and notes. A sheet used several times opens once per use, with that use's
+  designators. On the KiCad demo projects every pad's net matches the board.
+  ERC, netlist, PDF, Altium sheets and Update PCB work on them; saving keeps
+  a Trace schematic beside the original, which is never written.
+- **Buses between sheets**: a bus carries its members through sheets where no
+  wire takes them off, two names on one bus join member by member, and
+  KiCad's bus groups (`USB{DP DN}`) are read.
+- "Update PCB" and files that cannot be read now say so in the status bar.
 - 3D models of KiCad boards come from the project or an installed KiCad;
   chips and standard packages without one get a plain body.
 - **3D models turned the wrong way** when a part on the top was rotated in

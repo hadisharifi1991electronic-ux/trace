@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+## 0.124.6 (2026-12-23)
+
 - Dimensions in Altium boards are read: linear ones and radii show, and can
   be picked and edited like any other. Saving a board as Altium writes linear
   dimensions as Altium's own, no longer as loose lines and text; saving over

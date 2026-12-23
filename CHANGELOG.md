@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+## 0.124.5 (2026-12-23)
+
 - KiCad boards bring their custom rules (`.kicad_dru`): clearance, track
   width, via and hole sizes, pair gap, length and more, with conditions on
   nets, classes, pairs, layers, parts and named rule areas (which come as

@@ -22,6 +22,7 @@ mod erc;
 mod graphic;
 mod harness_form;
 mod params;
+mod part_form;
 mod sheet_form;
 mod spicewin;
 mod tag_form;
@@ -481,6 +482,7 @@ pub struct Schematics {
     edit_name: String,
     edit_value: String,
     edit_desc: String,
+    edit_foot: String,
     /// Datasheet searches for selected parts.
     datasheet: crate::datasheet::Lookup,
     edit_tag: String,
@@ -542,15 +544,39 @@ fn synced(d: &Drawing) -> Drawing {
 }
 
 /// The smallest part box holding `p`.
+/// Whether `p` is on the body of part `i`: between the ends of its pins
+/// that touch the body, not on their leads.
+fn on_body(d: &Drawing, i: usize, p: [f64; 2]) -> bool {
+    let mut b: Option<([f64; 2], [f64; 2])> = None;
+    for q in d.pins.iter().filter(|q| q.part as usize == i) {
+        let (lo, hi) = b.get_or_insert((q.base, q.base));
+        for k in 0..2 {
+            lo[k] = lo[k].min(q.base[k]);
+            hi[k] = hi[k].max(q.base[k]);
+        }
+    }
+    b.is_some_and(|(lo, hi)| {
+        (0..2).all(|k| {
+            // A two-pin body has no height between its pins.
+            let more = if hi[k] - lo[k] < 1.0 { 40.0 } else { 0.0 };
+            p[k] >= lo[k] - more && p[k] <= hi[k] + more
+        })
+    })
+}
+
 fn part_at(d: &Drawing, p: [f64; 2]) -> Option<usize> {
+    // A two-pin part's box runs from pin to pin and has no width: every
+    // part is at least 80 mil across to click on.
+    let size = |q: &trace_core::SchPart, k: usize| (q.max[k] - q.min[k]).max(80.0);
+    let over = |q: &trace_core::SchPart, k: usize| {
+        (p[k] - (q.min[k] + q.max[k]) / 2.0).abs() <= size(q, k) / 2.0
+    };
     d.parts
         .iter()
         .enumerate()
-        .filter(|(_, q)| {
-            p[0] >= q.min[0] && p[0] <= q.max[0] && p[1] >= q.min[1] && p[1] <= q.max[1]
-        })
+        .filter(|(_, q)| over(q, 0) && over(q, 1))
         .min_by(|a, b| {
-            let area = |q: &trace_core::SchPart| (q.max[0] - q.min[0]) * (q.max[1] - q.min[1]);
+            let area = |q: &trace_core::SchPart| size(q, 0) * size(q, 1);
             area(a.1).total_cmp(&area(b.1))
         })
         .map(|(i, _)| i)
@@ -1746,6 +1772,7 @@ impl Schematics {
                 self.select_sheet(i);
             }
         }
+        self.edit_for = None;
         self.pick_sel(SchSel::default());
         for i in touched {
             self.after_edit(i);
@@ -2552,175 +2579,8 @@ impl Schematics {
         }
         ui.separator();
         let cur = self.current;
-        // Name and value of the selected part, which can be changed.
-        if let Some(pi) = self.sel_part {
-            let found = self
-                .slots
-                .get(cur)
-                .and_then(|s| s.sheet.as_ref())
-                .and_then(|sheet| {
-                    let p = sheet.drawing.parts.get(pi)?;
-                    let sym = sheet.symbols.get(p.symbol)?;
-                    Some((
-                        p.designator.clone(),
-                        sym.value.clone().unwrap_or_default(),
-                        sym.library_ref.clone(),
-                        sym.description.clone(),
-                    ))
-                });
-            if let Some((name, value, lib, desc)) = found {
-                if self.edit_for != Some((cur, pi)) {
-                    self.edit_for = Some((cur, pi));
-                    self.edit_name = name.clone();
-                    self.edit_value = value.clone();
-                    self.edit_desc = desc.clone();
-                }
-                ui.label(RichText::new(&name).strong().size(16.0));
-                let mut apply = false;
-                egui::Grid::new("part_fields")
-                    .num_columns(2)
-                    .show(ui, |ui| {
-                        ui.label("Designator");
-                        let r = ui.text_edit_singleline(&mut self.edit_name);
-                        apply |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        ui.end_row();
-                        ui.label("Value");
-                        let r = ui.text_edit_singleline(&mut self.edit_value);
-                        apply |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        ui.end_row();
-                        ui.label("Description");
-                        let r = ui.add(
-                            egui::TextEdit::multiline(&mut self.edit_desc)
-                                .desired_rows(2)
-                                .hint_text("what the part does, notes…"),
-                        );
-                        apply |= r.lost_focus()
-                            && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.ctrl);
-                        ui.end_row();
-                    });
-                let changed = self.edit_name.trim() != name
-                    || self.edit_value.trim() != value
-                    || self.edit_desc.trim() != desc.trim();
-                let mut copy = false;
-                ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(changed, egui::Button::new("Apply"))
-                        .clicked()
-                    {
-                        apply = true;
-                    }
-                    copy = ui
-                        .button("Copy part")
-                        .on_hover_text("A copy beside it with the next free designator and the same footprint (Ctrl+D)")
-                        .clicked();
-                });
-                if copy {
-                    self.copy_part(pi, scene);
-                }
-                if apply && changed {
-                    let (new_name, new_value) = (
-                        self.edit_name.trim().to_string(),
-                        self.edit_value.trim().to_string(),
-                    );
-                    let taken = new_name != name
-                        && self.slots.iter().filter_map(|s| s.sheet.as_ref()).any(|s| {
-                            s.drawing
-                                .parts
-                                .iter()
-                                .any(|p| p.designator.eq_ignore_ascii_case(&new_name))
-                        });
-                    if new_name.is_empty() || taken {
-                        self.note = Some(format!(
-                            "{new_name} is already used; pick another designator."
-                        ));
-                    } else {
-                        if new_name != name {
-                            // Every unit of a multi-part component shares the name.
-                            let was = self
-                                .renames
-                                .remove(&name.to_ascii_uppercase())
-                                .unwrap_or_else(|| name.to_ascii_uppercase());
-                            self.renames.insert(new_name.to_ascii_uppercase(), was);
-                            let first = self
-                                .original_renames
-                                .remove(&name.to_ascii_uppercase())
-                                .unwrap_or_else(|| name.to_ascii_uppercase());
-                            self.original_renames
-                                .insert(new_name.to_ascii_uppercase(), first);
-                        }
-                        let (n2, v2, old) = (new_name.clone(), new_value.clone(), name.clone());
-                        let d2 = self.edit_desc.trim().to_string();
-                        self.edit(move |sheet| {
-                            let units: Vec<usize> = sheet
-                                .drawing
-                                .parts
-                                .iter()
-                                .enumerate()
-                                .filter(|(_, p)| p.designator == old)
-                                .map(|(i, _)| i)
-                                .collect();
-                            for i in units {
-                                if n2 != old {
-                                    sheet.drawing.rename_part(i, &n2);
-                                }
-                                sheet.set_value(i, &v2);
-                                let k = sheet.drawing.parts[i].symbol;
-                                if let Some(y) = sheet.symbols.get_mut(k) {
-                                    y.description = d2.clone();
-                                }
-                            }
-                        });
-                        self.edit_for = None;
-                        self.note = Some(
-                            "Changed on the sheet. Update PCB carries it to the board.".into(),
-                        );
-                    }
-                }
-                ui.label(RichText::new(&lib).weak());
-                // The datasheet, searched on the web for the selected part.
-                ui.separator();
-                ui.label(RichText::new("Datasheet").strong());
-                match crate::datasheet::part_number(&value, &lib) {
-                    Some(pn) => {
-                        let ctx = ui.ctx().clone();
-                        let mut retry = false;
-                        match self.datasheet.get(&pn, &ctx) {
-                            None => {
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    ui.label(format!("Searching the web for {pn}…"));
-                                });
-                            }
-                            Some(Ok(found)) => {
-                                for f in found {
-                                    let t = if f.title.is_empty() { &f.url } else { &f.title };
-                                    ui.hyperlink_to(t, &f.url).on_hover_text(&f.url);
-                                }
-                            }
-                            Some(Err(e)) => {
-                                ui.label(RichText::new(format!("{pn}: {e}")).weak());
-                                retry = ui.small_button("Search again").clicked();
-                            }
-                        }
-                        if retry {
-                            self.datasheet.retry(&pn);
-                        }
-                        ui.hyperlink_to(
-                            format!("Search for {pn} in the browser"),
-                            crate::datasheet::search_url(&pn),
-                        );
-                    }
-                    None => {
-                        ui.label(
-                            RichText::new("No part number in its value or library name.")
-                                .weak()
-                                .small(),
-                        );
-                        let q = if value.is_empty() { &lib } else { &value };
-                        ui.hyperlink_to("Search in the browser", crate::datasheet::search_url(q));
-                    }
-                }
-            }
+        if self.sel_part.is_some() {
+            self.part_form(ui, "navigator", scene);
         } else if let Some(t) = self.sel_tag {
             let found = self
                 .slots
@@ -3912,7 +3772,8 @@ impl Schematics {
             let hit_pin = d
                 .pins
                 .iter()
-                .position(|pin| seg_dist(p, pin.at, pin.base) < tol);
+                .position(|pin| seg_dist(p, pin.at, pin.base) < tol)
+                .filter(|&i| !on_body(d, d.pins[i].part as usize, p));
             let hit_wire = d
                 .wires
                 .iter()
@@ -4375,6 +4236,22 @@ impl Schematics {
             if save {
                 act = Some(Act::Save);
             }
+        } else if !typing && act.is_none() && !self.symedit.open {
+            // The same with the pointer over a panel, such as Properties.
+            use egui::{Key, Modifiers};
+            act = ui.input_mut(|i| {
+                if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
+                    || i.consume_key(Modifiers::COMMAND, Key::Y)
+                {
+                    Some(Act::Redo)
+                } else if i.consume_key(Modifiers::COMMAND, Key::Z) {
+                    Some(Act::Undo)
+                } else if i.consume_key(Modifiers::COMMAND, Key::S) {
+                    Some(Act::Save)
+                } else {
+                    None
+                }
+            });
         }
 
         self.draw_erc(&painter, view);
@@ -4998,5 +4875,23 @@ mod tests {
         assert_eq!(s.save_altium(&out), Ok(1));
         assert!(out.join("Main.SchDoc.bak").exists());
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod hit_tests {
+    #[test]
+    fn a_two_pin_part_can_be_clicked_beside_its_pin_line() {
+        let part = trace_core::SchPart {
+            min: [100.0, 0.0],
+            max: [100.0, 200.0],
+            ..Default::default()
+        };
+        let d = trace_core::Drawing {
+            parts: vec![part],
+            ..Default::default()
+        };
+        assert_eq!(super::part_at(&d, [130.0, 100.0]), Some(0));
+        assert_eq!(super::part_at(&d, [150.0, 100.0]), None);
     }
 }

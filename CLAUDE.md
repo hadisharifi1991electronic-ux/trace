@@ -673,6 +673,11 @@ makes the first save ask for a file. `plan` treats a board with no parts and
 nets as one that has seen no sheets. `symlib` keeps the built-in library under
 the path `stdparts::NAME`, which is never stored or closed.
 
+Part properties on a sheet (2026-12-23): `schview/part_form.rs` (`part_form`
+is drawn in Properties and in the Navigator; `sheet_summary` with no part).
+`SchPart` boxes run from pin to pin, so a two-pin part's has no width:
+`part_at` widens it, `on_body` lets a click on the body win over its leads.
+
 Thick lines and harnesses (2026-12-22): `sch_line.rs` reshapes buses and
 signal harnesses (`drag_thick_segment` / `_corner`) and puts a changed
 connector back (`set_harness`, told which entry each one was so wires

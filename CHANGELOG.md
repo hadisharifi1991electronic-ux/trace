@@ -17,6 +17,13 @@ is moved to the Recycle Bin.
 - Fit also shows the parts that wait beside the board, and the rule check
   reports such a part once ("U9 is not on the board yet"), not per pad.
 - What the sheet has to say also shows in the status bar.
+- **Properties over a sheet**: the selected part's designator, value,
+  footprint (with a list of those that fit its pins) and description; the
+  pins of a selected net; or the sheet's paper and counts.
+- Resistors, capacitors and other two-pin parts could not be picked by a
+  click on the sheet: a part is now at least 80 mil wide to click on.
+- Ctrl+Z, Ctrl+Y and Ctrl+S act on the sheet with the pointer over a panel
+  too, not only over the sheet.
 
 - **Airlines**: thin lines show what is still to be connected, over the whole
   board; the net being routed shows its line from the end of the route to

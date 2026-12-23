@@ -921,11 +921,17 @@ impl App {
             self.schem.symbol_form(ui, "pane");
             return;
         }
-        if self.mode_sch || self.mode_fp || self.studio.home {
+        if self.mode_sch && !self.studio.home && !self.mode_fp {
+            if self.schem.part_selected() {
+                self.schem.part_form(ui, "pane", self.scene.as_ref());
+            } else {
+                self.schem.sheet_summary(ui);
+            }
+            return;
+        }
+        if self.mode_fp || self.studio.home {
             let what = if self.studio.home {
                 "the Home page"
-            } else if self.mode_sch {
-                "the schematic; its tools are in the Navigator panel"
             } else {
                 "the footprint editor; its settings are in the Navigator panel"
             };

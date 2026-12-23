@@ -15,6 +15,11 @@ is moved to the Recycle Bin.
 - Width, hole size and via style rules can name a room (`TouchesRoom`,
   `WithinRoom`); width rules can name a layer. Scopes take `Net Like
   '*USB*'` and `Net = 'GND'`.
+- The rule check lists every connection still to be made, from pad to pad
+  and with its length, at the place where it is missing. Nets with pours
+  are checked too; before, a pad the ground pour missed was not told.
+- Boards with large ground pours open and update faster: working out what
+  is joined no longer looks at every pour edge for every area.
 - The rule check is 4 to 9 times faster on large boards (16 s to 2 s on
   one of 12 layers).
 - Fixed: a clearance rule for one layer was applied to a via, a

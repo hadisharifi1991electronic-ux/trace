@@ -1,6 +1,7 @@
 //! Works out which copper pieces of each net touch, so we can tell whether a
 //! net is fully routed and how much via barrel its signal really travels.
 
+use crate::drc::Strips;
 use crate::{Board, LayerRef, Length, PadShape};
 use std::collections::HashMap;
 
@@ -33,7 +34,14 @@ impl Capsule {
         )
     }
     fn touches(&self, o: &Capsule) -> bool {
-        seg_seg_dist(self, o) <= self.r + o.r + 0.05
+        // Extents first: most pairs are far apart.
+        let reach = self.r + o.r + 0.05;
+        let apart = |a1: f64, a2: f64, b1: f64, b2: f64| {
+            a1.min(a2) - b1.max(b2) > reach || b1.min(b2) - a1.max(a2) > reach
+        };
+        !apart(self.x1, self.x2, o.x1, o.x2)
+            && !apart(self.y1, self.y2, o.y1, o.y2)
+            && seg_seg_dist(self, o) <= reach
     }
 }
 
@@ -398,20 +406,6 @@ fn trace_nets(board: &Board) -> Traced {
         let item = add(Some(net), vec![layer], shapes, Kind::Area, Src::Polygon(pi));
         areas.entry(net).or_default().push((item, layer, pi));
     }
-    let inside = |x: f64, y: f64, ring: &[crate::Point]| {
-        let mut c = false;
-        let mut j = ring.len() - 1;
-        for i in 0..ring.len() {
-            let (a, b) = (ring[i], ring[j]);
-            let (ax, ay, bx, by) = (a.x.mil(), a.y.mil(), b.x.mil(), b.y.mil());
-            if (ay > y) != (by > y) && x < (bx - ax) * (y - ay) / (by - ay) + ax {
-                c = !c;
-            }
-            j = i;
-        }
-        c
-    };
-
     let mut via_layers: HashMap<usize, (u8, u8)> = HashMap::new();
     let mut islands: HashMap<u32, Vec<Vec<usize>>> = HashMap::new();
     let mut all_groups: Vec<Group> = Vec::new();
@@ -425,7 +419,15 @@ fn trace_nets(board: &Board) -> Traced {
                     let cell = grid.entry((f.layer, gx, gy)).or_default();
                     for &other in cell.iter() {
                         let o = &features[other];
-                        if o.item != f.item && f.shape.touches(&o.shape) {
+                        if o.item == f.item {
+                            continue;
+                        }
+                        // Joined already; a via's layers are still wanted.
+                        let via = |k: Kind| matches!(k, Kind::Via(_));
+                        if !via(f.kind) && !via(o.kind) && uf.find(f.item) == uf.find(o.item) {
+                            continue;
+                        }
+                        if f.shape.touches(&o.shape) {
                             uf.union(f.item, o.item);
                             for (via, layer) in [(f.kind, o.layer), (o.kind, f.layer)] {
                                 if let Kind::Via(vi) = via {
@@ -439,6 +441,14 @@ fn trace_nets(board: &Board) -> Traced {
                 }
             }
         }
+        // What may lie in an area, by layer: an area's own edges are most of
+        // a poured net's features.
+        let mut lying: HashMap<u8, Vec<&Feature>> = HashMap::new();
+        if areas.contains_key(net) {
+            for f in features.iter().filter(|f| f.kind != Kind::Area) {
+                lying.entry(f.layer).or_default().push(f);
+            }
+        }
         for &(area, layer, pi) in areas.get(net).map(Vec::as_slice).unwrap_or(&[]) {
             let p = &g.polygons[pi];
             let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
@@ -448,15 +458,13 @@ fn trace_nets(board: &Board) -> Traced {
                 x1 = x1.max(q.x.mil());
                 y1 = y1.max(q.y.mil());
             }
-            for f in features
-                .iter()
-                .filter(|f| f.layer == layer && f.kind != Kind::Area)
-            {
+            let mut strips: Option<Strips> = None;
+            for f in lying.get(&layer).into_iter().flatten() {
                 let (x, y) = (f.shape.x1, f.shape.y1);
                 if x < x0 || x > x1 || y < y0 || y > y1 || uf.find(f.item) == uf.find(area) {
                     continue;
                 }
-                if inside(x, y, &p.outline) && !p.holes.iter().any(|h| inside(x, y, h)) {
+                if (strips.get_or_insert_with(|| Strips::of(p))).holds([x, y]) {
                     uf.union(f.item, area);
                 }
             }

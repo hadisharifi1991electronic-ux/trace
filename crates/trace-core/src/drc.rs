@@ -2359,28 +2359,40 @@ pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
         }
     }
 
-    // Nets whose pads are not all joined (nets with pours are left to the
-    // pours, which this check does not trace through).
-    for (n, net) in board.nets.iter().enumerate() {
-        if net.pieces > 1 && !net.has_pour {
-            let at = g
-                .pads
-                .iter()
-                .find(|p| p.net == Some(n as u32))
-                .map(|p| pt(p.at))
-                .unwrap_or([0.0, 0.0]);
-            out.push(Violation {
-                kind: Kind::Unrouted,
-                layer: None,
-                at,
-                nets: [Some(n as u32), None],
-                items: [None, None],
-                objects: [None, None],
-                found: net.pieces as f64,
-                need: 1.0,
-                rule: format!("{} separate pieces", net.pieces),
+    // Connections still to be made, each where the pieces come nearest.
+    for a in crate::airlines::open_ends(board) {
+        let long = (a.ends[0][0] - a.ends[1][0]).hypot(a.ends[0][1] - a.ends[1][1]);
+        let end = |k: usize| {
+            let named = a.pads[k].map(|i| &g.pads[i]).and_then(|p| {
+                let c = board.components.get(p.component? as usize)?;
+                Some(format!("{}-{}", c.designator, p.name))
             });
-        }
+            named.unwrap_or_else(|| format!("({:.1}, {:.1})", a.ends[k][0], a.ends[k][1]))
+        };
+        let obj = |k: usize| {
+            a.pads[k].map(|i| match g.pads[i].hole.0 > 0 {
+                true => Obj::ThPad,
+                false => Obj::SmdPad,
+            })
+        };
+        out.push(Violation {
+            kind: Kind::Unrouted,
+            layer: None,
+            at: a.ends[1],
+            nets: [Some(a.net), None],
+            items: [a.pads[1].map(Item::Pad), a.pads[0].map(Item::Pad)],
+            objects: [obj(1), obj(0)],
+            found: long,
+            need: 0.0,
+            rule: if long < 0.5 {
+                format!(
+                    "not joined at {}: its copper there is on two layers",
+                    end(1)
+                )
+            } else {
+                format!("not joined from {} to {}, {long:.0} mil", end(0), end(1))
+            },
+        });
     }
 
     fab::check(board, &info, &items, &mut out);

@@ -15,6 +15,8 @@ pub struct Airline {
     pub ends: [P; 2],
     /// The parts whose pads it ends on.
     pub parts: [Option<u32>; 2],
+    /// Those pads, by index.
+    pub pads: [Option<usize>; 2],
 }
 
 /// A place on a piece of copper that a track could start from.
@@ -22,6 +24,7 @@ pub struct Airline {
 struct Spot {
     at: P,
     part: Option<u32>,
+    pad: Option<usize>,
     piece: usize,
 }
 
@@ -34,9 +37,16 @@ fn mil(p: Point) -> P {
 fn spots(board: &Board, g: &Group, piece: usize) -> Vec<Spot> {
     let b = &board.geometry;
     let mut out: Vec<Spot> = Vec::new();
-    let mut add = |at: P, part| out.push(Spot { at, part, piece });
+    let mut add = |at: P, pad: Option<usize>| {
+        out.push(Spot {
+            at,
+            part: pad.and_then(|i| b.pads[i].component),
+            pad,
+            piece,
+        })
+    };
     for &i in &g.pads {
-        add(mil(b.pads[i].at), b.pads[i].component);
+        add(mil(b.pads[i].at), Some(i));
     }
     for &i in &g.vias {
         add(mil(b.vias[i].at), None);
@@ -67,11 +77,21 @@ fn spots(board: &Board, g: &Group, piece: usize) -> Vec<Spot> {
 
 /// Every airline of the board, net by net.
 pub fn airlines(board: &Board) -> Vec<Airline> {
+    lines(board, |_| true)
+}
+
+/// The airlines between copper with pads on it: what is left to route,
+/// without loose ends of track or stray vias.
+pub fn open_ends(board: &Board) -> Vec<Airline> {
+    lines(board, |g| !g.pads.is_empty())
+}
+
+fn lines(board: &Board, takes: impl Fn(&Group) -> bool) -> Vec<Airline> {
     let mut nets: BTreeMap<u32, Vec<Group>> = BTreeMap::new();
     for g in groups(board) {
         // A copper area on its own, reaching nothing, asks for nothing.
         let bare = g.pads.is_empty() && g.vias.is_empty();
-        if !(bare && g.tracks.is_empty() && g.arcs.is_empty()) {
+        if !(bare && g.tracks.is_empty() && g.arcs.is_empty()) && takes(&g) {
             nets.entry(g.net).or_default().push(g);
         }
     }
@@ -98,17 +118,36 @@ fn join(net: u32, pieces: usize, all: &[Spot], out: &mut Vec<Airline>) {
     loop {
         done[next] = true;
         let fresh = (0..all.len()).filter(|&i| all[i].piece == next);
-        let fresh: Vec<usize> = fresh.collect();
+        let mut fresh: Vec<usize> = fresh.collect();
+        // By x, to look only at those that may be nearer than the best.
+        fresh.sort_by(|&i, &j| all[i].at[0].total_cmp(&all[j].at[0]));
         let mut best: Option<(f64, usize)> = None;
         for (i, s) in all.iter().enumerate() {
             if done[s.piece] {
                 continue;
             }
-            for &j in &fresh {
+            let mid = fresh.partition_point(|&j| all[j].at[0] < s.at[0]);
+            let mut look = |j: usize| {
                 let q = all[j].at;
-                let d = (s.at[0] - q[0]).powi(2) + (s.at[1] - q[1]).powi(2);
-                if d < near[i].0 {
+                let dx = (s.at[0] - q[0]).powi(2);
+                if dx > near[i].0 {
+                    return false;
+                }
+                let d = dx + (s.at[1] - q[1]).powi(2);
+                // Of equals the first, whichever side it is found on.
+                if d < near[i].0 || (d == near[i].0 && j < near[i].1) {
                     near[i] = (d, j);
+                }
+                true
+            };
+            for &j in &fresh[mid..] {
+                if !look(j) {
+                    break;
+                }
+            }
+            for &j in fresh[..mid].iter().rev() {
+                if !look(j) {
+                    break;
                 }
             }
             if near[i].0 < best.map_or(f64::MAX, |b| b.0) {
@@ -121,6 +160,7 @@ fn join(net: u32, pieces: usize, all: &[Spot], out: &mut Vec<Airline>) {
             net,
             ends: [all[j].at, all[i].at],
             parts: [all[j].part, all[i].part],
+            pads: [all[j].pad, all[i].pad],
         });
         next = all[i].piece;
     }
@@ -190,6 +230,21 @@ mod tests {
         });
         let a = airlines(&b);
         assert_eq!(a[0].ends, [[60.0, 50.0], [100.0, 0.0]]);
+
+        // The rule check tells each, at the pad still to be reached.
+        let v = crate::drc::check(&b, 10);
+        let v: Vec<_> = (v.iter())
+            .filter(|v| v.kind == crate::drc::Kind::Unrouted)
+            .collect();
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0].at, [100.0, 0.0]);
+        assert_eq!(v[0].items[0], Some(crate::drc::Item::Pad(1)));
+        // A loose piece of track is not something left to route.
+        let mut loose = b.clone();
+        loose.geometry.pads.truncate(1);
+        loose.geometry.tracks[0].start = Point::mil(500.0, 500.0);
+        assert_eq!(airlines(&loose).len(), 1);
+        assert!(open_ends(&loose).is_empty());
 
         // Joined up to the second pad: one line left.
         b.geometry.tracks[0].end = Point::mil(100.0, 0.0);

@@ -2160,9 +2160,15 @@ mod new_board_tests {
         // The same copper gives the same findings.
         let found = |b: &Board| {
             let v = trace_core::drc::check(b, 10_000);
-            let mut v: Vec<String> = (v.iter())
-                .map(|v| trace_core::drc::describe(b, v))
-                .collect();
+            // Of links equally short, rounding settles which is named.
+            let tell = |v: &trace_core::drc::Violation| match v.kind {
+                trace_core::drc::Kind::Unrouted => {
+                    let net = v.nets[0].map(|n| &b.nets[n as usize].name);
+                    format!("unrouted {net:?} {:.0} mil", v.found)
+                }
+                _ => trace_core::drc::describe(b, v),
+            };
+            let mut v: Vec<String> = v.iter().map(tell).collect();
             v.sort();
             v
         };
@@ -2170,5 +2176,6 @@ mod new_board_tests {
         let more: Vec<_> = y.iter().filter(|t| !x.contains(t)).collect();
         let less: Vec<_> = x.iter().filter(|t| !y.contains(t)).collect();
         assert!(more.is_empty() && less.is_empty(), "{more:#?} {less:#?}");
+        assert_eq!(x.len(), y.len());
     }
 }

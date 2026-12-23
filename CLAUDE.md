@@ -730,6 +730,10 @@ item before they are told. `Strips` answers "is this point in the pour" and
 points against pours. `Seen` keys hold the layer (and the place, for room
 scopes).
 
+Unrouted reports (2026-12-23): one per missing connection, from
+`airlines::open_ends` (pieces with pads only), placed at the pad still to be
+reached, nets with pours included.
+
 Thick lines and harnesses (2026-12-22): `sch_line.rs` reshapes buses and
 signal harnesses (`drag_thick_segment` / `_corner`) and puts a changed
 connector back (`set_harness`, told which entry each one was so wires

@@ -115,6 +115,7 @@ pub mod stdparts;
 pub mod stitch;
 pub mod swap;
 pub mod symbol;
+mod symfac;
 pub mod teardrop;
 pub mod testpoint;
 pub mod thermal;

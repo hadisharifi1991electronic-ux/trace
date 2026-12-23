@@ -5,11 +5,12 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
-- The 3D EM solver is two to four times faster, with the same
+- The 3D EM solver is four to eleven times faster, with the same
   S-parameters: a 2.45 GHz patch at 180k unknowns with its sweep takes
-  2 min 40 s in place of 7 min 25 s, a via 56 s in place of 226 s (four
-  cores). Each new frequency starts from the fields already solved, and
-  often needs no solve at all; the iteration now uses all cores.
+  1 min 22 s in place of 7 min 24 s, a via 26 s in place of 226 s (four
+  cores). Matrices are factored by Trace's own code, on all cores and in
+  under half the memory; each new frequency starts from the fields already
+  solved, and often needs no solve at all.
 - Points at a few tens of MHz solve without falling back to the slow
   direct solver as often.
 

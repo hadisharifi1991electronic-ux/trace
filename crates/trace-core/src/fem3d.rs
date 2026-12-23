@@ -37,6 +37,8 @@ use faer::linalg::solvers::Solve;
 use faer::sparse::{SparseColMat, Triplet};
 use rayon::prelude::*;
 
+use crate::symfac::{Cx, SymFactor};
+
 const C0: f64 = 299_792_458.0;
 /// A PML's attenuation across and back at normal incidence, in nepers
 /// (7: -61 dB before discretisation).
@@ -186,6 +188,14 @@ const ITER_MIN: usize = 20_000;
 /// iterative solver starts much lower: a direct order-2 factor at 140k
 /// unknowns took 7 GB.
 const PMG_MIN: usize = 40_000;
+/// Up to this many order-2 unknowns the whole matrix is factored in single
+/// precision instead (3 GMRES steps; p-multigrid 50-100): patch245 at 179k
+/// 82 s against 106, at 417k 45 s a pass against 35. A slot antenna in a
+/// PML, which p-multigrid must factor whole, took it 310 steps at 100k.
+const FULL_MAX: usize = 200_000;
+/// Free memory an unknown that takes, without and with a PML (patch245
+/// 2.1 GB at 179k, 7 GB at 417k; the slot 7.2 GB at 275k).
+const FULL_BYTES: [f64; 2] = [18_000.0, 27_000.0];
 
 /// What a solid is made of.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1069,13 +1079,15 @@ impl Model {
             hard[a].push(self.lo[a]);
             hard[a].push(self.hi[a]);
         }
-        // A PML: its inner face and two lines through it (three cells
-        // across, whatever the air's grid step).
+        // A PML: its inner face and one line through it, 0.3 of the way
+        // (two cells across, whatever the air's grid step). In a waveguide
+        // that sends back -46 dB, three equal cells -45 (order 1: -42 and
+        // -43), and a small antenna's mesh is mostly PML.
         for f in 0..6 {
             let d = self.walls[f].pml();
             if d > 0.0 {
                 let a = f / 2;
-                for t in [1.0, 2.0 / 3.0, 1.0 / 3.0] {
+                for t in [1.0, 0.7] {
                     hard[a].push(if f % 2 == 0 {
                         self.lo[a] + d * t
                     } else {
@@ -4081,7 +4093,15 @@ fn build_at(
         Q_TET2.to_vec()
     };
     let nb = if order >= 2 { 20 } else { 6 };
-    let pmg = order >= 2 && std::env::var("TRACE_FEM_PRE").as_deref() != Ok("full");
+    let pmg = order >= 2
+        && match std::env::var("TRACE_FEM_PRE").as_deref() {
+            Ok("full") => false,
+            Ok("pmg") => true,
+            _ => {
+                let each = FULL_BYTES[asm.pml.contains(&true) as usize];
+                n > FULL_MAX || free_memory().is_some_and(|b| (b as f64) < n as f64 * each)
+            }
+        };
     // TRACE_FEM_DIRECT=1 (debug): the direct solver at any size.
     let direct = std::env::var_os("TRACE_FEM_DIRECT").is_some();
     let iter = !direct && iterative.unwrap_or(n > if pmg { PMG_MIN } else { ITER_MIN });
@@ -4352,7 +4372,8 @@ fn solve_at(
     } else if iter {
         let kp = 2.0 * std::f64::consts::PI * fp * 1e9 / C0;
         let shift = c64::new(k0 * k0 - kp * kp, 0.0);
-        let full = std::env::var("TRACE_FEM_PRE").is_ok_and(|v| v == "full");
+        // As `build_at` chose: only the full factor needs ε·mass.
+        let full = !emass.is_empty();
         if asm.order >= 2 && !full {
             // First-order unknowns: each tetrahedron's six Whitney functions.
             let mut is_w = vec![false; n];
@@ -4885,243 +4906,19 @@ fn copper_loss(
 
 /// The factor's number type: f64, or f32 for half the memory (then
 /// polished by GMRES).
-trait Real: faer::traits::RealField + Copy {
-    fn of(x: f64) -> Self;
-    fn to(self) -> f64;
-}
-
-impl Real for f64 {
-    fn of(x: f64) -> Self {
-        x
-    }
-    fn to(self) -> f64 {
-        self
-    }
-}
-
-impl Real for f32 {
-    fn of(x: f64) -> Self {
-        x as f32
-    }
-    fn to(self) -> f64 {
-        self as f64
-    }
-}
-
-/// A factorised complex symmetric matrix, kept for many solves. It is
-/// factorised as the real symmetric indefinite system [[Re, Im], [Im, −Re]]
-/// (unknowns Re x and −Im x side by side), with a minimum-degree ordering
-/// and supernodal Bunch-Kaufman LBLᵀ: about half the memory of a general
-/// LU with column ordering on FEM matrices.
-struct SymFactor<T: Real> {
-    n: usize,
-    sym: faer::sparse::linalg::cholesky::SymbolicCholesky<usize>,
-    lv: Vec<T>,
-    sub: Vec<T>,
-    pf: Vec<usize>,
-    pi: Vec<usize>,
-}
-
-impl<T: Real> SymFactor<T> {
-    /// From (row, col, value) entries, both triangles given (duplicates
-    /// add up).
-    fn new(n: usize, trip: &[Triplet<usize, usize, c64>]) -> Result<SymFactor<T>, String> {
-        let a = Csr::new(n, trip.to_vec());
-        Self::from_csr(n, &a, |_, v| v)
-    }
-
-    /// From a symmetric matrix by rows (both triangles), each value `v`
-    /// at position k of `a.val` taken as `val(k, v)`. The lower triangle
-    /// of the real [[Re, Im], [Im, −Re]] form is built column by column
-    /// straight from the rows (row j's entries right of the diagonal are
-    /// column j's below it).
-    fn from_csr(
-        n: usize,
-        csr: &Csr,
-        val: impl Fn(usize, c64) -> c64,
-    ) -> Result<SymFactor<T>, String> {
-        use faer::dyn_stack::{MemBuffer, MemStack};
-        use faer::sparse::linalg::cholesky::{
-            factorize_symbolic_cholesky, CholeskySymbolicParams, SymmetricOrdering,
-        };
-        use faer::sparse::{SparseColMatRef, SymbolicSparseColMatRef};
-        let t0 = std::time::Instant::now();
-        let m = 2 * n;
-        let mut cp = Vec::with_capacity(m + 1);
-        cp.push(0usize);
-        let mut ri: Vec<usize> = Vec::new();
-        let mut vs: Vec<T> = Vec::new();
-        let upper = |j: usize| -> usize {
-            let (a, b) = (csr.ptr[j], csr.ptr[j + 1]);
-            a + csr.col[a..b].partition_point(|&c| (c as usize) < j)
-        };
-        let nnz: usize = (0..n).map(|j| csr.ptr[j + 1] - upper(j)).sum();
-        ri.try_reserve_exact(4 * nnz)
-            .map_err(|_| "out of memory for the matrix".to_string())?;
-        vs.try_reserve_exact(4 * nnz)
-            .map_err(|_| "out of memory for the matrix".to_string())?;
-        for j in 0..n {
-            let (a, b) = (upper(j), csr.ptr[j + 1]);
-            for k in a..b {
-                let v = val(k, csr.val[k]);
-                let c = csr.col[k] as usize;
-                ri.push(2 * c);
-                vs.push(T::of(v.re));
-                ri.push(2 * c + 1);
-                vs.push(T::of(v.im));
-            }
-            cp.push(ri.len());
-            for k in a..b {
-                let v = val(k, csr.val[k]);
-                let c = csr.col[k] as usize;
-                if c > j {
-                    ri.push(2 * c);
-                    vs.push(T::of(v.im));
-                }
-                ri.push(2 * c + 1);
-                vs.push(T::of(-v.re));
-            }
-            cp.push(ri.len());
-        }
-        let sy = SymbolicSparseColMatRef::new_checked(m, m, &cp, None, &ri);
-        let a = SparseColMatRef::new(sy, &vs);
-        // Nested dissection on the n unknowns, each one's two real rows
-        // kept together (TRACE_FEM_ORDER=amd for faer's minimum degree).
-        let amd_only = std::env::var("TRACE_FEM_ORDER").is_ok_and(|v| v == "amd");
-        let (fwd, inv) = if amd_only {
-            (Vec::new(), Vec::new())
-        } else {
-            let p = nd_order(csr);
-            let mut fwd = vec![0usize; m];
-            let mut inv = vec![0usize; m];
-            for (k, &v) in p.iter().enumerate() {
-                for h in 0..2 {
-                    fwd[2 * k + h] = 2 * v + h;
-                    inv[2 * v + h] = 2 * k + h;
-                }
-            }
-            (fwd, inv)
-        };
-        let t1 = t0.elapsed().as_secs_f64();
-        let ordering = if amd_only {
-            SymmetricOrdering::Amd
-        } else {
-            SymmetricOrdering::Custom(faer::perm::PermRef::new_checked(&fwd, &inv, m))
-        };
-        let sym = factorize_symbolic_cholesky(
-            a.symbolic(),
-            faer::Side::Lower,
-            ordering,
-            CholeskySymbolicParams::default(),
-        )
-        .map_err(|e| format!("symbolic factorisation failed: {e:?}"))?;
-        let t2 = t0.elapsed().as_secs_f64();
-        // A small factor's fronts keep the threads waiting on each other:
-        // at 10M entries four of them take eight times as long as one, at
-        // 40M as long, at 235M three quarters of it.
-        let par = if sym.len_val() < 100_000_000 {
-            faer::Par::Seq
-        } else {
-            faer::Par::rayon(0)
-        };
-        let mut mem = MemBuffer::try_new(
-            sym.factorize_numeric_intranode_lblt_scratch::<T>(par, Default::default()),
-        )
-        .map_err(|_| "out of memory for the factorisation".to_string())?;
-        let stack = MemStack::new(&mut mem);
-        let mut lv = Vec::new();
-        lv.try_reserve_exact(sym.len_val()).map_err(|_| {
-            format!(
-                "out of memory: the factor needs {:.1} GB",
-                sym.len_val() as f64 * std::mem::size_of::<T>() as f64 * 1e-9
-            )
-        })?;
-        lv.resize(sym.len_val(), T::of(0.0));
-        if std::env::var_os("TRACE_FEM_TIME").is_some() {
-            eprintln!(
-                "  factor: {} unknowns, matrix {} entries, factor {:.2} GB",
-                n,
-                vs.len(),
-                sym.len_val() as f64 * std::mem::size_of::<T>() as f64 * 1e-9
-            );
-        }
-        let mut sub = vec![T::of(0.0); m];
-        let mut pf = vec![0usize; m];
-        let mut pi = vec![0usize; m];
-        sym.factorize_numeric_intranode_lblt(
-            &mut lv,
-            &mut sub,
-            &mut pf,
-            &mut pi,
-            a.as_ref(),
-            faer::Side::Lower,
-            par,
-            stack,
-            Default::default(),
-        );
-        if std::env::var_os("TRACE_FEM_TIME").is_some() {
-            let t3 = t0.elapsed().as_secs_f64();
-            eprintln!(
-                "  factor: ordering {t1:.2} s, symbolic {:.2} s, numeric {:.2} s",
-                t2 - t1,
-                t3 - t2
-            );
-        }
-        Ok(SymFactor {
-            n,
-            sym,
-            lv,
-            sub,
-            pf,
-            pi,
-        })
-    }
-
-    /// Solves for each column of `x` in place, each on its own thread: a
-    /// solve split over threads itself waits more than it works.
-    fn solve(&self, x: &mut faer::Mat<c64>) {
-        let n = self.n;
-        let cols: Vec<Vec<c64>> = (0..x.ncols())
-            .into_par_iter()
-            .map(|c| {
-                let mut one = faer::Mat::from_fn(n, 1, |r, _| x[(r, c)]);
-                self.solve_seq(&mut one);
-                (0..n).map(|r| one[(r, 0)]).collect()
-            })
-            .collect();
-        for (c, col) in cols.iter().enumerate() {
-            for (r, v) in col.iter().enumerate() {
-                x[(r, c)] = *v;
-            }
-        }
-    }
-
-    fn solve_seq(&self, x: &mut faer::Mat<c64>) {
-        use faer::dyn_stack::{MemBuffer, MemStack};
-        use faer::sparse::linalg::cholesky::IntranodeLbltRef;
-        let (n, k) = (self.n, x.ncols());
-        let par = faer::Par::Seq;
-        let mut mem = MemBuffer::new(self.sym.solve_in_place_scratch::<T>(k, par));
-        let stack = MemStack::new(&mut mem);
-        let perm = faer::perm::PermRef::new_checked(&self.pf, &self.pi, 2 * n);
-        let lblt = IntranodeLbltRef::new(&self.sym, &self.lv, &self.sub, perm);
-        let mut y = faer::Mat::<T>::from_fn(2 * n, k, |r, c| {
-            let v = x[(r / 2, c)];
-            T::of(if r % 2 == 0 { v.re } else { v.im })
-        });
-        lblt.solve_in_place_with_conj(faer::Conj::No, y.as_mut(), par, stack);
-        for c in 0..k {
-            for r in 0..n {
-                x[(r, c)] = c64::new(y[(2 * r, c)].to(), -y[(2 * r + 1, c)].to());
-            }
-        }
-    }
+/// The factor of a symmetric matrix by rows (both triangles), each value
+/// `v` at position k of `a.val` taken as `val(k, v)`.
+fn factor<T: Cx>(a: &Csr, val: impl Fn(usize, c64) -> c64) -> Result<SymFactor<T>, String> {
+    let v: Vec<T> = (a.val.iter().enumerate())
+        .map(|(k, &v)| T::of(val(k, v)))
+        .collect();
+    SymFactor::new(&a.ptr, &a.col, &v, &nd_order(a))
 }
 
 /// Solves the complex symmetric system (`trip`, both triangles given) for
 /// each column of `rhs`, directly.
 fn sym_solve(n: usize, trip: Csr, rhs: &faer::Mat<c64>) -> Result<Vec<Vec<c64>>, String> {
-    let f = SymFactor::<f64>::from_csr(n, &trip, |_, v| v)?;
+    let f = factor::<c64>(&trip, |_, v| v)?;
     drop(trip);
     let mut x = rhs.clone();
     f.solve(&mut x);
@@ -5132,8 +4929,7 @@ fn sym_solve(n: usize, trip: Csr, rhs: &faer::Mat<c64>) -> Result<Vec<Vec<c64>>,
 
 /// A fill-reducing order of a symmetric pattern (rows of `csr`, both
 /// triangles) by nested dissection: each part is split by a BFS level set
-/// from a far node (a separator one element thick through the middle),
-/// the two halves ordered first and the separator last; parts under
+/// from a far node, thinned (`thin_separator`), the two halves ordered first and the separator last; parts under
 /// `ND_LEAF` unknowns take faer's minimum degree. On 3D meshes this
 /// fills far less than minimum degree over the whole matrix.
 /// Returns new -> old.
@@ -5143,6 +4939,8 @@ fn nd_order(csr: &Csr) -> Vec<usize> {
     let mut out = vec![0usize; n];
     let mut stamp = vec![0u32; n];
     let mut level = vec![u32::MAX; n];
+    // While a part is cut: its halves 0 and 1, the separator 2, else 3.
+    let mut side = vec![3u8; n];
     let mut next_id = 1u32;
     // (nodes, first position)
     let mut stack: Vec<(Vec<u32>, usize)> = vec![((0..n as u32).collect(), 0)];
@@ -5216,16 +5014,26 @@ fn nd_order(csr: &Csr) -> Vec<usize> {
         for &v in &queue {
             count[level[v as usize] as usize] += 1;
         }
-        // The level where half the part is reached.
-        let half = nodes.len() / 2;
+        // The smallest level that leaves neither side under a third.
+        let third = nodes.len() / 3;
         let mut cum = 0;
         let mut cut = 0;
+        let mut least = usize::MAX;
         for (l, &c) in count.iter().enumerate() {
-            if cum + c > half {
-                cut = l;
-                break;
+            if cum.max(third) == cum && cum + c <= nodes.len() - third && c < least {
+                (cut, least) = (l, c);
             }
             cum += c;
+        }
+        if cut == 0 {
+            // None: the level where half the part is reached.
+            let mut cum = 0;
+            cut = (count.iter())
+                .position(|&c| {
+                    cum += c;
+                    cum > nodes.len() / 2
+                })
+                .unwrap_or(0);
         }
         if cut == 0 || cut >= depth {
             clear(&mut level, &queue);
@@ -5254,6 +5062,26 @@ fn nd_order(csr: &Csr) -> Vec<usize> {
             }
         }
         clear(&mut level, &queue);
+        for &v in &left {
+            side[v as usize] = 0;
+        }
+        for &v in &right {
+            side[v as usize] = 1;
+        }
+        for &v in &sep {
+            side[v as usize] = 2;
+        }
+        crate::symfac::thin_separator(&csr.ptr, &csr.col, &nodes, &mut side);
+        left.clear();
+        right.clear();
+        sep.clear();
+        for &v in &queue {
+            match std::mem::replace(&mut side[v as usize], 3) {
+                0 => left.push(v),
+                1 => right.push(v),
+                _ => sep.push(v),
+            }
+        }
         let (nl, nr) = (left.len(), right.len());
         for (k, &v) in sep.iter().enumerate() {
             out[lo + nl + nr + k] = v as usize;
@@ -5948,7 +5776,7 @@ pub struct Precond {
     f: f64,
     n: usize,
     d: Vec<f64>,
-    m: SymFactor<f32>,
+    m: SymFactor<c32>,
     /// The factor is of the first-order (Whitney) unknowns only: the
     /// p-multigrid preconditioner (`pmg_solve`).
     pmg: bool,
@@ -6170,7 +5998,7 @@ fn anchor(f: f64, f_adapt: f64) -> f64 {
 }
 
 /// The factor a sweep point uses: the one held when its frequency is
-/// within a quarter of the point's (few GMRES steps), else a new one at
+/// within a tenth of the point's (few GMRES steps), else a new one at
 /// the point itself. A factor far off (the 6 GHz one at 0.1 GHz) costs
 /// many times its own price in iterations (DAC39RF12 EVM cut-out: 470 s
 /// against about 20 s to factor). TRACE_FEM_ANCHOR=1 keeps the older
@@ -6180,7 +6008,7 @@ fn near_anchor(f: f64, f_adapt: f64, held: Option<f64>) -> f64 {
         return anchor(f, f_adapt);
     }
     match held {
-        Some(h) if h > 0.0 && f > 0.0 && (f / h) > 0.75 && (f / h) < 1.34 => h,
+        Some(h) if h > 0.0 && f > 0.0 && (f / h) > 0.9 && (f / h) < 1.12 => h,
         // Never below the older low anchor (0.4 of the adaptive
         // frequency): lower, the single-precision factor breaks down (the
         // DAC cut-out's 0.1 and 0.66 GHz points: residual NaN, then a
@@ -6251,7 +6079,7 @@ fn iter_solve(
         let mut made = None;
         for alpha in [0.0, 0.02, 0.1, 0.5] {
             let sh = shift - c64::new(0.0, alpha * kp * kp);
-            let m = SymFactor::<f32>::from_csr(n, &trip, |k, v| {
+            let m = factor::<c32>(&trip, |k, v| {
                 (v + sh * em(k)) * (d[row_of(k)] * d[trip.col[k] as usize])
             })?;
             let mut t = faer::Mat::<c64>::from_fn(n, 1, |r, _| c64::new(1.0, (r % 7) as f64 * 0.1));
@@ -6327,11 +6155,10 @@ fn iter_solve(
     };
     tlog("factor+csr+coarse matrix");
     let sf = if ng > 0 {
-        Some(SymFactor::<f64>::new(ng, &st)?)
+        Some(factor::<c64>(&Csr::new(ng, st), |_, v| v)?)
     } else {
         None
     };
-    drop(st);
     // G S⁻¹ Gᵀ on a batch, added into zs.
     let coarse = |rs: &[&[c64]], zs: &mut [Vec<c64>]| {
         let Some(sf) = &sf else { return };
@@ -6626,7 +6453,7 @@ fn pmg_solve(
         let mut made = None;
         for alpha in [0.0, 0.02, 0.1, 0.5] {
             let sh = shift - c64::new(0.0, alpha * kp * kp);
-            let m = SymFactor::<f32>::from_csr(nw, &block, |q, v| {
+            let m = factor::<c32>(&block, |q, v| {
                 let k = wat[q];
                 let (r, c) = (wl[block.row_of(q)] as usize, a.col[k] as usize);
                 let v = (v + sh * em(k)) * (d[r] * d[c]);
@@ -6708,11 +6535,10 @@ fn pmg_solve(
     drop(owner);
     let ng = g.len();
     let sf = if ng > 0 {
-        Some(SymFactor::<f64>::new(ng, &st)?)
+        Some(factor::<c64>(&Csr::new(ng, st), |_, v| v)?)
     } else {
         None
     };
-    drop(st);
     tlog("p-multigrid factors");
     let coarse = |rs: &[Vec<c64>], zs: &mut [Vec<c64>]| {
         let Some(sf) = &sf else { return };

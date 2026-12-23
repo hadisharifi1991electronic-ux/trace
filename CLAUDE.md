@@ -552,7 +552,7 @@ from 40k unknowns (f32 factor of the Whitney block at each frequency,
 nodal-gradient coarse solve, 2 Gauss-Seidel sweeps on the rest, GMRES
 restart 25) and a nested-dissection order (`nd_order`). patch245 603k
 unknowns peak 3.2 GB (dip 2.475 GHz -18.3 dB), patch5 609k 3.9 GB (5.000
-GHz -25.8 dB). Old paths: TRACE_FEM_PRE=full, TRACE_FEM_ORDER=amd;
+GHz -25.8 dB). Old paths: TRACE_FEM_PRE=full;
 TRACE_FEM_GS, TRACE_FEM_RESTART tune it. Speed (2026-12-17): GMRES
 tolerance 1e-7 (was 1e-9; TRACE_FEM_TOL), ~30% fewer iterations, S the
 same to 3e-8. Where the time goes (TRACE_FEM_TIME): the Whitney block's
@@ -572,6 +572,22 @@ own threads lose on small work: triangular solves are one thread a column,
 factors under 100M entries one thread (8x faster at 10M). GMRES's basis is
 f32, its products and vectors threaded. Order 1 is iterative from 20k
 unknowns (one factor for the points near it), was 150k.
+`symfac.rs` (later that day; faer's sparse factor is gone): multifrontal
+complex symmetric L D Lt in f32 or f64, tree-parallel. Pivot blocks'
+inverses stay in f64 with every product with them: rounded to f32, GMRES
+went from 4 steps to 77. Order: smallest breadth-first level that leaves
+each side a third, thinned by Fiduccia-Mattheyses (`thin_separator`):
+patch245 at 179k 729 -> 162 G products, 2.2 -> 0.94 GB. With that the whole
+order-2 matrix in f32 beats p-multigrid up to 200k unknowns (`FULL_MAX`,
+memory allowing by `FULL_BYTES`; TRACE_FEM_PRE=full|pmg forces). The PML is
+two cells deep (0.3 of it, then the rest), as good as three equal ones.
+Tried and dropped: PML left out of p-multigrid's factored block (residual
+stays 1.0).
+Antennas need unknowns, not a smarter start (2026-12-23): under 200k their
+S11 is noise (PIFA 5.8 GHz -1.6 or -14 dB by the mesh's luck, -6.3 at
+385k with dS falling to 0.010); judge them at 350k or more. Tried and
+dropped: grading element size about the copper, and moving nodes onto
+sheet outlines (Vivaldi a little better, probe patch a little worse).
 
 Dip depth is not a mesh question (2026-12-11, cloud, 15 GB): patch245
 with radiation walls at maxdof=1.15M converged to dS 0.020 in 6 passes

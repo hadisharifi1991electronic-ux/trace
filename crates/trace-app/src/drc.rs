@@ -159,6 +159,12 @@ impl Drc {
         self.checked = None;
     }
 
+    /// Whether the board checked has no clearance rule, so that a clean
+    /// result says little.
+    pub fn no_rules(&self) -> bool {
+        self.no_rules
+    }
+
     pub fn checking(&self) -> bool {
         self.running.is_some()
     }
@@ -220,10 +226,7 @@ impl Drc {
     }
 
     fn run(&mut self, board: &mut Board, revision: u64, ctx: &egui::Context, batch: bool) {
-        self.no_rules = !board
-            .rules
-            .iter()
-            .any(|r| r.enabled && r.kind.eq_ignore_ascii_case("Clearance"));
+        self.no_rules = !trace_core::rules::has_clearance(board);
         // A copy without the 3D models, which the check does not need.
         let models = std::mem::take(&mut board.geometry.models);
         let copy = board.clone();
@@ -415,7 +418,7 @@ impl Drc {
         if self.no_rules {
             ui.label(
                 RichText::new(
-                    "This board has no clearance rules of its own (Gerber, ODB++ and Allegro boards have none), so only copper of different nets that overlaps is reported.",
+                    "This board has no clearance rules of its own (Gerber, ODB++ and Allegro boards have none), so only copper of different nets that overlaps is reported. Design > Add the usual rules gives it a set.",
                 )
                 .weak(),
             );

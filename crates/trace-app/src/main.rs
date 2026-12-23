@@ -2413,6 +2413,20 @@ impl App {
         }
     }
 
+    /// Gives the board the usual rules of every kind it has none of.
+    pub(crate) fn add_usual_rules(&mut self) {
+        let Some(s) = &self.scene else { return };
+        let before = s.board.rules.clone();
+        let after = trace_core::rules::filled(&s.board);
+        let n = after.len() - before.len();
+        if n == 0 {
+            self.message = Some(("The board has rules of every usual kind.".into(), false));
+            return;
+        }
+        let edit = trace_core::edit::Edit::Rules { before, after };
+        self.apply_edits(&format!("Added {n} usual rules"), vec![edit]);
+    }
+
     /// The last message, for a while after it came, in what is left of the
     /// status bar.
     fn said(&self, ui: &mut egui::Ui) {
@@ -4616,6 +4630,7 @@ impl eframe::App for App {
         if self.scene.is_some() || !self.schem.is_empty() || !self.fped.is_empty() {
             egui::TopBottomPanel::top("tools").show(ctx, |ui| self.toolbar(ui));
         }
+        let mut usual = false;
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if let Some([x, y]) = self.cursor {
@@ -4675,6 +4690,20 @@ impl eframe::App for App {
                         }
                         if self.drc.checking() {
                             ui.label(RichText::new("checking rules…").weak());
+                        } else if self.drc.count() == Some(0) && self.drc.no_rules() {
+                            let t = RichText::new("No clearance rule")
+                                .color(Color32::from_rgb(255, 180, 84));
+                            ui.menu_button(t, |ui| {
+                                ui.label("Spacing is not checked on this board.");
+                                if ui.button("Add the usual rules").clicked() {
+                                    ui.close_menu();
+                                    usual = true;
+                                }
+                                if ui.button("Edit the rules…").clicked() {
+                                    ui.close_menu();
+                                    self.rules_win.open_at(None);
+                                }
+                            });
                         } else if let Some(n) = self.drc.count() {
                             let (text, c) = if n == 0 {
                                 (
@@ -4724,6 +4753,9 @@ impl eframe::App for App {
                 });
             });
         });
+        if usual {
+            self.add_usual_rules();
+        }
         self.show_docks(ctx);
         self.doc_tabs(ctx);
         if self.show_pairs

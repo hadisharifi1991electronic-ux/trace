@@ -15,6 +15,12 @@ is moved to the Recycle Bin.
 - Properties sets the side, rotation and lock of several parts at once.
 - What the app says about a step now shows in the status bar; before, it was
   only in the Find and Messages panels.
+- **The rule check sees unused pins.** A track, via or another part's pad on
+  or too near a pin without a net is now reported; before, copper without a
+  net was skipped altogether.
+- A board without a clearance rule no longer shows a green "No DRC
+  violations": the status bar says "No clearance rule" and can add the usual
+  rules (also Design > Add the usual rules).
 - **DXF import** (File > Import > DXF, or drop the file on the board): a
   mechanical drawing becomes the board's shape with its cutouts, or lines
   on a layer. Lines, arcs, circles, polylines, ellipses, splines and blocks

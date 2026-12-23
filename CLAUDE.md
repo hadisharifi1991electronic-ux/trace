@@ -654,7 +654,10 @@ through it) and `App::apply_edits` refuses a `PlaceComponent` of one.
 `array.rs` builds rows/columns and circles out of `select::paste`; with parts
 it becomes one `Edit::Parts`, vias apart. App side in `selact.rs`: the canvas
 right-click menu sets `sel_todo`, done after drawing. `App::said` shows the
-last message in the status bar.
+last message in the status bar. `rules::filled` adds the default rules of the
+kinds a board lacks; `rules::has_clearance` decides whether the status bar may
+say "No DRC violations". `drc::strangers` decides which copper must keep apart:
+a part's pad without a net counts against everything but its own part.
 
 Thick lines and harnesses (2026-12-22): `sch_line.rs` reshapes buses and
 signal harnesses (`drag_thick_segment` / `_corner`) and puts a changed

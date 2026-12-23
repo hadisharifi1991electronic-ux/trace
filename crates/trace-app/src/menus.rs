@@ -661,6 +661,15 @@ impl App {
         if item(
             ui,
             has,
+            "Add the usual rules",
+            "",
+            "A starting set, sized from the board's own copper, for every kind of rule it has none of",
+        ) {
+            self.add_usual_rules();
+        }
+        if item(
+            ui,
+            has,
             "Rules and constraints (Constraint Manager)…",
             "C",
             "Length, match, skew and via limits, by net, class and pair",

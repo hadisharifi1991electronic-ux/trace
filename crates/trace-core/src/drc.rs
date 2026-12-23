@@ -1301,6 +1301,26 @@ struct Copper {
 
 const CELL: f64 = 100.0;
 
+/// A part's pad with no net: an unused pin, which nothing may touch.
+fn free_pin(c: &Copper) -> bool {
+    c.net.is_none() && c.component.is_some() && matches!(c.item, Item::Pad(_))
+}
+
+/// Whether two pieces of copper must keep apart: they are on different
+/// nets, or one is another part's unused pin. Other copper without a net
+/// (a free fill, a logo) joins whatever it touches, as Altium has it.
+fn strangers(a: &Copper, c: &Copper) -> bool {
+    match (a.net, c.net) {
+        (Some(x), Some(y)) => x != y,
+        // Two unused pins, as of parts put one on the other.
+        (None, None) => free_pin(a) && free_pin(c) && a.component != c.component,
+        _ => {
+            let pin = if a.net.is_none() { a } else { c };
+            free_pin(pin) && a.component != c.component
+        }
+    }
+}
+
 /// Pairs of parts placed on top of one another as alternatives, as boards
 /// do for a choice of footprints (a balun of one maker or another): two or
 /// more pads of one overlap pads of the other on the same net.
@@ -1679,7 +1699,7 @@ pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
                         continue;
                     }
                     let c = &items[j];
-                    if a.item == c.item || a.net == c.net {
+                    if a.item == c.item || !strangers(a, c) {
                         continue;
                     }
                     // Pads of two footprints placed one on the other as
@@ -1698,12 +1718,6 @@ pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
                                 continue;
                             }
                         }
-                    }
-                    // Copper without a net (a free fill, a logo) is not
-                    // checked against nets, as Altium has it join whatever
-                    // it touches.
-                    if a.net.is_none() || c.net.is_none() {
-                        continue;
                     }
                     let Some((gap_need, rule)) = need(a, c) else {
                         continue;
@@ -1765,7 +1779,7 @@ pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
                 continue;
             }
             let f = &board.geometry.polygons[*ai];
-            if f.net == a.net || f.net.is_none() || a.net.is_none() {
+            if f.net == a.net || f.net.is_none() || (a.net.is_none() && !free_pin(a)) {
                 continue;
             }
             if inside(p, &rings[0]) && !rings[1..].iter().any(|h| inside(p, h)) {
@@ -2770,5 +2784,33 @@ mod tests {
         b.edge_plating[0].from = p(100.0, 500.0);
         b.edge_plating[0].to = p(900.0, 500.0);
         assert!(kinds(&b, Kind::EdgePlating).iter().any(|v| v.found < 0.0));
+    }
+
+    /// A track or another part's pad on an unused pin is a fault; free
+    /// copper on it is not.
+    #[test]
+    fn unused_pins_are_kept_clear() {
+        let copper = |net, component, item| Copper {
+            layer: Some(0),
+            net,
+            obj: Obj::Track,
+            shape: Shape::Poly(Vec::new()),
+            item,
+            component,
+        };
+        let pin = copper(None, Some(3), Item::Pad(0));
+        for (other, apart) in [
+            (copper(Some(1), None, Item::Track(0)), true),
+            (copper(None, None, Item::Track(0)), false),
+            (copper(None, Some(4), Item::Pad(1)), true),
+            (copper(None, Some(3), Item::Pad(1)), false),
+            (copper(Some(1), Some(3), Item::Pad(1)), false),
+        ] {
+            assert_eq!(strangers(&pin, &other), apart);
+            assert_eq!(strangers(&other, &pin), apart);
+        }
+        // A logo without a net may lie on a net's copper.
+        let logo = copper(None, Some(5), Item::Polygon(0));
+        assert!(!strangers(&logo, &copper(Some(1), None, Item::Track(0))));
     }
 }

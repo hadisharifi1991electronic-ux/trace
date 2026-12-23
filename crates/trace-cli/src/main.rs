@@ -3507,6 +3507,9 @@ fn drc(file: &str, show: usize) -> Res {
         }
     }
     println!("{} violations in {:.2} s", found.len(), took.as_secs_f64());
+    if !trace_core::rules::has_clearance(&b) {
+        println!("The board has no clearance rule: only overlapping nets were looked for.");
+    }
     Ok(())
 }
 

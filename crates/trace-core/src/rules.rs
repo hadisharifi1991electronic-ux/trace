@@ -1168,6 +1168,21 @@ pub fn problems(rules: &[Rule]) -> Vec<(usize, String)> {
     out
 }
 
+/// Whether the board says how far apart copper must be. Without it only
+/// overlaps of different nets are found.
+pub fn has_clearance(board: &Board) -> bool {
+    (board.rules.iter()).any(|r| r.enabled && r.kind.eq_ignore_ascii_case("Clearance"))
+}
+
+/// The board's rules with those of [`defaults`] added for every kind that
+/// it has none of.
+pub fn filled(board: &Board) -> Vec<Rule> {
+    let mut out = board.rules.clone();
+    let has = |k: &str| (board.rules.iter()).any(|r| r.enabled && r.kind.eq_ignore_ascii_case(k));
+    out.extend(defaults(board).into_iter().filter(|r| !has(&r.kind)));
+    out
+}
+
 /// A starting set for a board that has no rules (as from Allegro or
 /// Gerbers): Altium's defaults, sized from the board's own copper where it
 /// tells (its narrowest track and its most common via).
@@ -2033,6 +2048,15 @@ mod tests {
         assert!(d
             .iter()
             .all(|r| info(&r.kind).is_some_and(|k| k.altium_id.is_some())));
+        // Only the kinds it lacks are added.
+        assert!(!has_clearance(&b));
+        let mut one = d[0].clone();
+        set_param(&mut one, "GAP", "5mil");
+        b.rules = vec![one];
+        assert!(has_clearance(&b));
+        let f = filled(&b);
+        assert_eq!(f.len(), d.len());
+        assert_eq!(f[0].params, b.rules[0].params);
         b.rules = d;
         let r = Resolver::new(&b);
         assert_eq!(r.clearance(0).unwrap().0, 8.0);

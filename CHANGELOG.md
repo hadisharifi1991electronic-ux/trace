@@ -5,6 +5,15 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Keepouts: choose the layer they count on and what they keep out (vias,
+  tracks, pours, pads) before drawing. The status line names what was drawn,
+  and a new region or keepout is picked, with its settings in Properties.
+- A picked region or keepout stays picked when pours are poured again;
+  before, the pick was lost or could land on another area.
+- Shape options stand in tidy rows in Properties.
+- The Nets panel, the board's summary, the constraints and `trace inspect`
+  count open nets by the copper that is there, nets with pours included.
+
 ## 0.124.5 (2026-12-23)
 
 - KiCad boards bring their custom rules (`.kicad_dru`): clearance, track

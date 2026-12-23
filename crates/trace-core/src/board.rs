@@ -380,8 +380,8 @@ pub struct Net {
     pub pads: usize,
     /// Separate copper islands joining this net's pads; 1 means fully routed.
     pub pieces: usize,
-    /// Net is connected partly through copper pours, which are not imported
-    /// yet, so `pieces` overstates how open it is.
+    /// A pour of this net had no copper when the board was read, so the
+    /// net may be open only until it is poured.
     pub has_pour: bool,
 }
 
@@ -403,6 +403,11 @@ impl Net {
     pub fn total_length(&self) -> Length {
         Length(self.routed_length.0 + self.via_length.0)
     }
+    /// True when some of the net's pads are still to be joined.
+    pub fn is_open(&self) -> bool {
+        !self.is_complete()
+    }
+
     /// True when every pad of the net is joined by copper.
     pub fn is_complete(&self) -> bool {
         self.pads < 2 || self.pieces <= 1

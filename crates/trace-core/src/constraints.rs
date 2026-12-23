@@ -417,7 +417,7 @@ impl Board {
                 delay_ps: delay(*n),
                 off,
                 skew,
-                open: net.pieces > 1 && !net.has_pour,
+                open: net.is_open(),
                 problems,
             });
         }

@@ -296,6 +296,23 @@ pub fn shapes(board: &Board, layer: Option<u8>) -> Vec<ShapeRef> {
     out
 }
 
+/// Which of the drawn regions and keepouts `r` is. Pouring again renumbers
+/// areas but keeps the drawn ones in order: `nth_area` finds it afterwards.
+pub fn area_place(board: &Board, r: ShapeRef) -> Option<usize> {
+    let ShapeRef::Area(i) = r else { return None };
+    let areas = &board.geometry.polygons;
+    let before = areas.iter().take(i).filter(|p| drawn(p)).count();
+    areas.get(i).is_some_and(drawn).then_some(before)
+}
+
+pub fn nth_area(board: &Board, n: usize) -> Option<ShapeRef> {
+    let mut all = board.geometry.polygons.iter().enumerate();
+    all.by_ref()
+        .filter(|(_, p)| drawn(p))
+        .nth(n)
+        .map(|(i, _)| ShapeRef::Area(i))
+}
+
 /// The shape at `p` (mil): one whose edge passes within `tol`, the nearest
 /// edge first; otherwise the smallest one around it (the board outline only
 /// by its edge).
@@ -438,6 +455,19 @@ pub fn add(
     layer: u8,
     net: Option<u32>,
 ) -> Option<(Vec<Edit>, ShapeRef)> {
+    add_as(board, kind, ring, layer, net, LayerRef::Keepout)
+}
+
+/// `add`, with the layer a keepout goes on (`LayerRef::keep`): where it
+/// counts and what it bars.
+pub fn add_as(
+    board: &Board,
+    kind: Kind,
+    ring: &[P],
+    layer: u8,
+    net: Option<u32>,
+    keep: LayerRef,
+) -> Option<(Vec<Edit>, ShapeRef)> {
     let mut ring = open(ring.to_vec());
     if ring.len() < 3 || signed_area(&ring).abs() < 1.0 {
         return None;
@@ -480,7 +510,7 @@ pub fn add(
             let p = if kind == Kind::Region {
                 polygon(LayerRef::Copper(layer), net)
             } else {
-                polygon(LayerRef::Keepout, None)
+                polygon(keep, None)
             };
             let e = swap(board, area, |s| s.polygons.push(p));
             (e, ShapeRef::Area(g.polygons.len()))
@@ -954,5 +984,23 @@ mod tests {
         assert_eq!(ring_from_segments(&segs, 0.5).unwrap().len(), 4);
         assert!(ring_from_segments(&segs[..3], 0.5).is_none());
         assert_eq!(b7.geometry.slots.len(), b4.geometry.slots.len());
+    }
+
+    #[test]
+    fn a_keepout_is_drawn_for_one_layer_and_kind() {
+        let mut b = Board::default();
+        let keep = LayerRef::keep(Some(1), crate::geometry::bars::VIA);
+        let ring = rect_ring([0.0, 0.0], [100.0, 50.0]);
+        let (e, r) = add_as(&b, Kind::Keepout, &ring, 0, None, keep.clone()).unwrap();
+        crate::edit::apply_all(&mut b, &e);
+        assert_eq!(r.layer(&b), Some(keep));
+        assert_eq!(r.kind(&b), Kind::Keepout);
+        // A pour's copper put before it moves it on; it is found again.
+        let place = area_place(&b, r).unwrap();
+        let mut copper = b.geometry.polygons[0].clone();
+        copper.pour = Some(0);
+        b.geometry.polygons.insert(0, copper);
+        assert_eq!(area_place(&b, ShapeRef::Area(0)), None);
+        assert_eq!(nth_area(&b, place), Some(ShapeRef::Area(1)));
     }
 }

@@ -1750,7 +1750,12 @@ impl App {
         let Some(scene) = self.scene.as_mut() else {
             return;
         };
+        let place =
+            (self.shape.picked).and_then(|r| trace_core::shape::area_place(&scene.board, r));
         self.router.history.append(&mut scene.board, edit);
+        if let Some(n) = place {
+            self.shape.picked = trace_core::shape::nth_area(&scene.board, n);
+        }
         scene.rebuild();
         self.drc.invalidate();
         self.router.board_changed();
@@ -1991,19 +1996,16 @@ impl App {
             None
         };
         let layer = shapetool::layer_of(self.active).unwrap_or(0);
-        let Some((edits, r)) = trace_core::shape::add(board, kind, &ring, layer, net) else {
+        let keep = trace_core::LayerRef::keep(self.shape.keep_on, self.shape.keep_out);
+        let Some((edits, r)) = trace_core::shape::add_as(board, kind, &ring, layer, net, keep)
+        else {
             self.message = Some((
                 "A shape needs three corners that enclose some area.".into(),
                 true,
             ));
             return;
         };
-        let what = r.describe(board);
-        let label = match (kind, r) {
-            (trace_core::shape::Kind::Outline, _) => "Drew a new board outline".to_string(),
-            _ => format!("Drew a {}", what.to_lowercase()),
-        };
-        let mut label = label;
+        let mut label = self.shape.drew(board, layer, net);
         if kind == trace_core::shape::Kind::Pour && net.is_none() {
             label.push_str(" (no net: pick a net first, or type one in the bar)");
         }
@@ -2860,7 +2862,9 @@ impl App {
                 return;
             }
             if self.tool == Tool::Shape {
-                self.shape.bar(ui);
+                if let Some(s) = &self.scene {
+                    self.shape.bar(ui, &s.board, false);
+                }
                 return;
             }
             let hint = match (self.tool, self.measure) {
@@ -3864,11 +3868,7 @@ impl App {
             .unwrap_or_default();
         ui.add_space(6.0);
         ui.heading(name);
-        let open = b
-            .nets
-            .iter()
-            .filter(|n| n.pads >= 2 && !n.has_pour && !n.is_complete())
-            .count();
+        let open = b.nets.iter().filter(|n| n.is_open()).count();
         let thickness = b.stackup.total_thickness();
         ui.label(
             RichText::new(format!(
@@ -4002,12 +4002,10 @@ impl App {
                 ui.label(RichText::new("Routing").weak());
                 let (text, bad) = if net.pads < 2 {
                     ("single pad".to_string(), false)
-                } else if net.has_pour {
-                    ("uses a pour, not checked".to_string(), false)
-                } else if net.routed_length.0 == 0 {
-                    ("not routed".to_string(), true)
                 } else if net.pieces <= 1 {
                     (format!("complete, {} pads", net.pads), false)
+                } else if net.pieces == net.pads {
+                    ("not routed".to_string(), true)
                 } else {
                     (format!("open: {} separate pieces", net.pieces), true)
                 };

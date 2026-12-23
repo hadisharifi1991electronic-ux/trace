@@ -45,6 +45,10 @@ pub struct ShapeTool {
     pub pts: Vec<P>,
     /// Net of a new pour or region, by name.
     pub net: String,
+    /// The copper layer a new keepout counts on; every one for none.
+    pub keep_on: Option<u8>,
+    /// What a new keepout bars (`bars`).
+    pub keep_out: u8,
     pub picked: Option<ShapeRef>,
     /// A drag under way: what it holds and where it started.
     pub grab: Option<(Grab, P)>,
@@ -65,6 +69,8 @@ impl Default for ShapeTool {
             snap45: true,
             pts: Vec::new(),
             net: String::new(),
+            keep_on: None,
+            keep_out: bars::ALL,
             picked: None,
             grab: None,
             edit_net: String::new(),
@@ -85,6 +91,57 @@ fn kind_color(k: Kind) -> Color32 {
         Kind::Outline => Color32::from_rgb(217, 194, 122),
         Kind::BoardCutout => Color32::from_rgb(255, 230, 0),
     }
+}
+
+/// What a keepout can bar.
+const BARS: [(&str, u8); 5] = [
+    ("Vias", bars::VIA),
+    ("Tracks", bars::TRACK),
+    ("Pours and copper areas", bars::COPPER),
+    ("Surface pads", bars::SMD_PAD),
+    ("Through-hole pads", bars::TH_PAD),
+];
+
+fn bars_ui(ui: &mut egui::Ui, what: &mut u8) {
+    for (name, bit) in BARS {
+        let mut on = *what & bit != 0;
+        if ui.checkbox(&mut on, name).changed() {
+            *what ^= bit;
+        }
+    }
+}
+
+fn bars_text(what: u8) -> String {
+    let on: Vec<&str> = (BARS.iter().filter(|b| what & b.1 != 0))
+        .map(|b| b.0)
+        .collect();
+    match on[..] {
+        [one] => one.to_lowercase(),
+        _ if on.len() == BARS.len() => "everything".into(),
+        [a, b] => format!("{} and {}", a.to_lowercase(), b.to_lowercase()),
+        _ => format!("{} kinds of item", on.len()),
+    }
+}
+
+/// The copper layer something counts on, by name.
+fn reach_name(board: &Board, l: Option<u8>) -> String {
+    let named = |l: u8| board.stackup.copper_layers().nth(l as usize);
+    match l {
+        None => "every copper layer".into(),
+        Some(l) => named(l).map_or("?".into(), |l| l.name.clone()),
+    }
+}
+
+fn reach_ui(ui: &mut egui::Ui, board: &Board, id: &str, to: &mut Option<u8>) {
+    ui.label("Counts on");
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(reach_name(board, *to))
+        .show_ui(ui, |ui| {
+            let count = board.stackup.copper_layers().count() as u8;
+            for l in std::iter::once(None).chain((0..count).map(Some)) {
+                ui.selectable_value(to, l, reach_name(board, l));
+            }
+        });
 }
 
 fn mid(a: P, b: P) -> P {
@@ -320,46 +377,95 @@ impl ShapeTool {
         }
     }
 
-    /// Options in the tool bar.
-    pub fn bar(&mut self, ui: &mut egui::Ui) {
-        ui.selectable_value(&mut self.mode, Mode::Draw, "Draw");
-        ui.selectable_value(&mut self.mode, Mode::Edit, "Edit");
-        ui.separator();
-        if self.mode == Mode::Draw {
-            egui::ComboBox::from_id_salt("shape_kind")
-                .selected_text(self.kind.label())
-                .show_ui(ui, |ui| {
-                    for k in Kind::ALL {
-                        ui.selectable_value(&mut self.kind, k, k.label());
-                    }
-                });
-            if matches!(self.kind, Kind::Pour | Kind::Region) {
+    /// Options in the tool bar, in one line, or in Properties, in rows.
+    pub fn bar(&mut self, ui: &mut egui::Ui, board: &Board, rows: bool) {
+        let row = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
+            if rows {
+                ui.horizontal(|ui| add(ui));
+            } else {
+                add(ui);
+            }
+        };
+        row(ui, &mut |ui| {
+            ui.selectable_value(&mut self.mode, Mode::Draw, "Draw");
+            ui.selectable_value(&mut self.mode, Mode::Edit, "Edit");
+            ui.separator();
+            if self.mode == Mode::Draw {
+                egui::ComboBox::from_id_salt("shape_kind")
+                    .selected_text(self.kind.label())
+                    .show_ui(ui, |ui| {
+                        for k in Kind::ALL {
+                            ui.selectable_value(&mut self.kind, k, k.label());
+                        }
+                    });
+            }
+        });
+        if self.mode == Mode::Edit {
+            let hint = "Click a shape to pick it. Drag a corner, or an edge's middle to add one; Ctrl+click a corner to take it away; drag inside to move; Delete removes it.";
+            ui.label(RichText::new(hint).weak());
+            return;
+        }
+        if matches!(self.kind, Kind::Pour | Kind::Region) {
+            row(ui, &mut |ui| {
                 ui.label("Net");
                 ui.add(
                     egui::TextEdit::singleline(&mut self.net)
                         .hint_text("selected net")
                         .desired_width(110.0),
                 );
-            }
+            });
+        }
+        if self.kind == Kind::Keepout {
+            // Another board may have fewer layers.
+            let count = board.stackup.copper_layers().count();
+            self.keep_on = self.keep_on.filter(|&l| (l as usize) < count);
+            row(ui, &mut |ui| {
+                reach_ui(ui, board, "new_reach", &mut self.keep_on)
+            });
+            ui.menu_button(format!("Keeps out: {}", bars_text(self.keep_out)), |ui| {
+                let mut to = self.keep_out;
+                bars_ui(ui, &mut to);
+                if to != 0 {
+                    self.keep_out = to;
+                }
+            });
+        }
+        row(ui, &mut |ui| {
             ui.checkbox(&mut self.rect, "Rectangle");
             if !self.rect {
                 ui.checkbox(&mut self.snap45, "45°");
             }
-            let hint = if self.rect {
-                "Click two opposite corners, or drag."
-            } else if self.pts.len() < 3 {
-                "Drag a rectangle, or click each corner, on the current layer."
-            } else {
-                "Click the first corner, double-click or Enter to close; Backspace takes the last corner back."
-            };
-            ui.label(RichText::new(hint).weak());
+        });
+        let hint = if self.rect {
+            "Click two opposite corners, or drag."
+        } else if self.pts.len() >= 3 {
+            "Click the first corner, double-click or Enter to close; Backspace takes the last corner back."
+        } else if matches!(self.kind, Kind::Pour | Kind::Region | Kind::Cutout) {
+            "Drag a rectangle, or click each corner, on the current layer."
         } else {
-            ui.label(
-                RichText::new(
-                    "Click a shape to pick it. Drag a corner, or an edge's middle to add one; Ctrl+click a corner to take it away; drag inside to move; Delete removes it.",
+            "Drag a rectangle, or click each corner."
+        };
+        ui.label(RichText::new(hint).weak());
+    }
+
+    /// What was drawn, for the status line.
+    pub fn drew(&self, board: &Board, layer: u8, net: Option<u32>) -> String {
+        let what = self.kind.label().to_lowercase();
+        match self.kind {
+            Kind::Outline => "Drew a new board outline".into(),
+            Kind::BoardCutout => format!("Drew a {what}"),
+            Kind::Keepout => {
+                let on = reach_name(board, self.keep_on);
+                format!(
+                    "Drew a {what} on {on} that keeps out {}",
+                    bars_text(self.keep_out)
                 )
-                .weak(),
-            );
+            }
+            Kind::Pour | Kind::Region | Kind::Cutout => {
+                let net = net.and_then(|n| board.nets.get(n as usize));
+                let net = net.map_or(String::new(), |n| format!(" for {}", n.name));
+                format!("Drew a {what}{net} on {}", reach_name(board, Some(layer)))
+            }
         }
     }
 
@@ -443,31 +549,11 @@ impl ShapeTool {
                 Some(LayerRef::Copper(l)) => Some(l),
                 l => l.and_then(|l| l.keepout().flatten()),
             };
-            let names: Vec<&str> = (board.stackup.copper_layers())
-                .map(|l| l.name.as_str())
-                .collect();
-            let name = |l: Option<u8>| match l {
-                None => "Every copper layer",
-                Some(l) => names.get(l as usize).copied().unwrap_or("?"),
-            };
             let mut to = now;
-            ui.horizontal(|ui| {
-                ui.label("Counts on");
-                egui::ComboBox::from_id_salt("reach")
-                    .selected_text(name(now))
-                    .show_ui(ui, |ui| {
-                        for l in std::iter::once(None).chain((0..names.len() as u8).map(Some)) {
-                            ui.selectable_value(&mut to, l, name(l));
-                        }
-                    });
-            });
+            ui.horizontal(|ui| reach_ui(ui, board, "reach", &mut to));
             if to != now {
                 out = Some((
-                    format!(
-                        "{} now on {}",
-                        kind.label(),
-                        to.map_or("every copper layer", |l| name(Some(l)))
-                    ),
+                    format!("{} now on {}", kind.label(), reach_name(board, to)),
                     shape::set_reach(board, r, to),
                 ));
             }
@@ -476,18 +562,7 @@ impl ShapeTool {
             let now = r.layer(board).map_or(0, |l| l.bars());
             let mut to = now;
             ui.label("Keeps out");
-            for (name, bit) in [
-                ("Vias", bars::VIA),
-                ("Tracks", bars::TRACK),
-                ("Pours and copper areas", bars::COPPER),
-                ("Surface pads", bars::SMD_PAD),
-                ("Through-hole pads", bars::TH_PAD),
-            ] {
-                let mut on = now & bit != 0;
-                if ui.checkbox(&mut on, name).changed() {
-                    to ^= bit;
-                }
-            }
+            bars_ui(ui, &mut to);
             if to == 0 && now != 0 {
                 let why = "A keepout must bar something: delete it instead";
                 out = Some((why.into(), Vec::new()));

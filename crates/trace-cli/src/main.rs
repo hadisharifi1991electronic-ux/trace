@@ -1588,19 +1588,14 @@ fn print_board(b: &Board) {
         top,
         b.components.len() - top
     );
-    let multi: Vec<_> = b
-        .nets
-        .iter()
-        .filter(|n| n.pads >= 2 && !n.has_pour)
-        .collect();
+    let multi: Vec<_> = b.nets.iter().filter(|n| n.pads >= 2).collect();
     let open = multi.iter().filter(|n| !n.is_complete()).count();
     println!(
-        "Nets: {} ({} join two or more pads: {} fully routed, {} still open; {} use copper pours, not checked yet)",
+        "Nets: {} ({} join two or more pads: {} fully routed, {} still open)",
         b.nets.len(),
         multi.len(),
         multi.len() - open,
-        open,
-        b.nets.iter().filter(|n| n.has_pour).count()
+        open
     );
     println!(
         "Net classes: {}   Differential pairs: {} in {} classes",

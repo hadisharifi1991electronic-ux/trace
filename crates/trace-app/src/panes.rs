@@ -301,7 +301,7 @@ impl App {
                         for &i in &rows[range] {
                             let n = &b.nets[i];
                             ui.horizontal(|ui| {
-                                let open = n.pads >= 2 && !n.has_pour && !n.is_complete();
+                                let open = n.is_open();
                                 let text = if open {
                                     RichText::new(&n.name).color(Color32::from_rgb(255, 180, 84))
                                 } else {
@@ -960,6 +960,9 @@ impl App {
         };
         if let Some(t) = tool {
             caption(ui, t);
+            if let (Tool::Shape, Some(s)) = (self.tool, &self.scene) {
+                self.shape.bar(ui, &s.board, true);
+            }
             ui.horizontal_wrapped(|ui| match self.tool {
                 Tool::Route => self.route_bar(ui),
                 Tool::Tune => self.tune_bar(ui),
@@ -967,7 +970,6 @@ impl App {
                 Tool::Dimension => self.edit.dim_bar(ui, true),
                 Tool::Line => self.lines.bar(ui, true),
                 Tool::Via | Tool::Pad => self.drop_bar(ui, true),
-                Tool::Shape => self.shape.bar(ui),
                 _ => {}
             });
             ui.separator();
@@ -1022,11 +1024,7 @@ impl App {
                 let r = scene.bounds;
                 ((r[2] - r[0]) as f64, (r[3] - r[1]) as f64)
             };
-            let open = b
-                .nets
-                .iter()
-                .filter(|n| n.pads >= 2 && !n.has_pour && !n.is_complete())
-                .count();
+            let open = b.nets.iter().filter(|n| n.is_open()).count();
             egui::Grid::new("prop_board")
                 .num_columns(2)
                 .spacing([10.0, 4.0])

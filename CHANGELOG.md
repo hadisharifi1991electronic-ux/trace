@@ -25,6 +25,10 @@ is moved to the Recycle Bin.
 - **Place component on a board** (P, C): the footprints on the board, the
   standard parts and those of open libraries, with a search, a preview and a
   value. Each click puts one down and brings the next; Escape ends.
+- **Properties of a part on the board**: designator and value can be typed
+  (their silkscreen is rewritten), and its pads are listed with their nets.
+  Type or pick a net; a new name makes a new net, so a board can be drawn
+  without a schematic.
 - The click that drops a new part no longer selects the net under it.
 - Ctrl+Z, Ctrl+Y and Ctrl+S act on the sheet with the pointer over a panel
   too, not only over the sheet.

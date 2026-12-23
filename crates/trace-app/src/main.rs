@@ -41,6 +41,7 @@ mod overlay;
 mod pairwin;
 mod panelize;
 mod panes;
+mod partform;
 mod partwin;
 mod pathwin;
 mod pdnwin;

@@ -34,6 +34,8 @@ pub struct PaneState {
     /// Typed values of the Properties fields, by field, until committed;
     /// cleared when the selection changes.
     pub(crate) fields: HashMap<&'static str, String>,
+    /// The same for the nets of a part's pads, by pad.
+    pub(crate) pad_nets: HashMap<usize, String>,
     /// A text was double clicked: its words take the cursor.
     pub(crate) focus_text: bool,
     fields_for: String,
@@ -1003,6 +1005,7 @@ impl App {
         );
         if sig != self.panes.fields_for {
             self.panes.fields.clear();
+            self.panes.pad_nets.clear();
             self.panes.fields_for = sig;
         }
         let mut edits: Vec<Edit> = Vec::new();
@@ -1042,7 +1045,12 @@ impl App {
                     row(ui, "Parts", b.components.len().to_string());
                     row(ui, "Nets", format!("{} ({} open)", b.nets.len(), open));
                     row(ui, "Pairs", b.diff_pairs.len().to_string());
-                    row(ui, "Tracks", b.geometry.tracks.len().to_string());
+                    // Not silkscreen, nor the strokes of texts.
+                    let copper = |t: &&trace_core::Track| {
+                        matches!(t.layer, trace_core::LayerRef::Copper(_)) && !t.text
+                    };
+                    let tracks = b.geometry.tracks.iter().filter(copper).count();
+                    row(ui, "Tracks", tracks.to_string());
                     row(ui, "Vias", b.geometry.vias.len().to_string());
                     row(ui, "Rules", b.rules.len().to_string());
                 });
@@ -1083,18 +1091,16 @@ impl App {
             let from = Placement::of(b, i);
             let mut to = from;
             let mut lock = None;
+            let mut words = None;
             egui::Grid::new("prop_part")
                 .num_columns(2)
                 .spacing([10.0, 4.0])
                 .show(ui, |ui| {
-                    row(ui, "Designator", RichText::new(&c.designator).strong());
+                    words = self.part_words(ui, i);
                     ui.label(RichText::new("Label").weak());
                     ui.horizontal(|ui| self.label_buttons(ui, i));
                     ui.end_row();
                     row(ui, "Footprint", c.footprint.clone());
-                    if let Some(v) = c.param(&["Value", "Comment"]) {
-                        row(ui, "Value", v.to_string());
-                    }
                     if let Some(v) = c.param(&[
                         "Manufacturer Part Number",
                         "MPN",
@@ -1160,6 +1166,11 @@ impl App {
                     }
                     ui.end_row();
                 });
+            if let Some((what, e)) = words.or_else(|| self.part_pads(ui, i)) {
+                self.apply_edits(&what, e);
+                self.drc.invalidate();
+                return;
+            }
             let others: Vec<(String, String)> = c
                 .params
                 .iter()

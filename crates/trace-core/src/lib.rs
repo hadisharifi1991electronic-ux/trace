@@ -68,6 +68,7 @@ pub mod outjob;
 pub mod pairopt;
 pub mod panel;
 pub mod params;
+pub mod part_edit;
 pub mod part_text;
 pub mod pathloss;
 pub mod pcb_script;

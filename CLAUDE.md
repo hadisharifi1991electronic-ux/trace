@@ -682,6 +682,9 @@ Place component (2026-12-23): `partwin.rs`; `PartWin::again` brings the next
 part after a drop (`canvas.rs` sets `next`), cleared by Escape and by
 `place_footprint`. `fpview::paint_footprint` draws previews through `Pen`.
 
+Parts edited on the board (2026-12-23): core `part_edit` (`connect`, `rename`,
+`set_value`), app `partform.rs` (Properties). `Edit::Netlist` carries new nets.
+
 Thick lines and harnesses (2026-12-22): `sch_line.rs` reshapes buses and
 signal harnesses (`drag_thick_segment` / `_corner`) and puts a changed
 connector back (`set_harness`, told which entry each one was so wires

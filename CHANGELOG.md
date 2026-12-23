@@ -5,6 +5,20 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- KiCad boards bring their custom rules (`.kicad_dru`): clearance, track
+  width, via and hole sizes, pair gap, length and more, with conditions on
+  nets, classes, pairs, layers, parts and named rule areas (which come as
+  rooms). A rule Trace cannot follow is kept switched off with what it said.
+- A KiCad part's own clearance is kept, and checks the KiCad project has
+  switched off are off here too. Trace no longer invents a greatest via or
+  track size for KiCad boards.
+- Width, hole size and via style rules can name a room (`TouchesRoom`,
+  `WithinRoom`); width rules can name a layer. Scopes take `Net Like
+  '*USB*'` and `Net = 'GND'`.
+- The rule check tells a problem between vias or through-hole pads once,
+  not once per copper layer, and no longer reports gaps short by less than
+  a micron from rounding.
+
 - **KiCad files open**: boards (`.kicad_pcb`, KiCad 5 to 10) with their
   stack-up, zones, keepouts, texts, classes and rules (from the `.kicad_pro`
   beside it), symbol libraries (`.kicad_sym`) and footprints (`.kicad_mod`,

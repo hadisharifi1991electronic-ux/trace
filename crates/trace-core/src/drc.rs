@@ -751,6 +751,15 @@ impl Parser<'_> {
                 _ => None,
             };
         }
+        // `Net Like '*USB*'`, `Net = 'GND'`.
+        if w.eq_ignore_ascii_case("net") {
+            return match op {
+                "like" => Some(glob(v, s.net)),
+                "=" => Some(v.eq_ignore_ascii_case(s.net)),
+                "<>" => Some(!v.eq_ignore_ascii_case(s.net)),
+                _ => None,
+            };
+        }
         if s.obj != Obj::Part {
             return None;
         }
@@ -1789,7 +1798,8 @@ pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
                     } else if a.obj == Obj::Arc || c.obj == Obj::Arc {
                         0.03
                     } else {
-                        0.01
+                        // Half a micron: what a file's own rounding makes.
+                        0.025
                     };
                     if gap >= gap_need - slack {
                         continue;
@@ -2022,14 +2032,25 @@ pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
         .collect();
     widths.sort_by_key(|r| r.priority);
     type Limits = Option<(f64, f64, String)>;
-    let mut width_rule: HashMap<(Option<u32>, Obj), Limits> = HashMap::new();
-    let mut width_of = |net: Option<u32>, obj: Obj| {
+    type Drawn = (Option<u32>, Obj, Option<u8>, [i64; 4]);
+    let mut width_rule: HashMap<Drawn, Limits> = HashMap::new();
+    // Where an object lies matters only when a rule names a room.
+    let by_place = widths.iter().any(|r| fab::asks_place(r));
+    let mut width_of = |net: Option<u32>, obj: Obj, layer: Option<u8>, bb: [f64; 4]| {
+        let place = if by_place {
+            bb.map(|v| (v * 1e3).round() as i64)
+        } else {
+            [0; 4]
+        };
         width_rule
-            .entry((net, obj))
+            .entry((net, obj, layer, place))
             .or_insert_with(|| {
+                let mut s = info.subject(net, obj);
+                s.layer = layer.and_then(|l| Some(info.layers.get(l as usize)?.as_str()));
+                s.bbox = Some(bb);
                 widths.iter().find_map(|r| {
                     let scope = r.scope.first().map(String::as_str).unwrap_or("All");
-                    if judge(scope, &info.subject(net, obj)) != Some(true) {
+                    if judge(scope, &s) != Some(true) {
                         return None;
                     }
                     let min = param(r, "MINLIMIT")
@@ -2052,8 +2073,16 @@ pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
                            w: f64,
                            layer: Option<u8>,
                            at: P,
+                           run: &[P],
                            out: &mut Vec<Violation>| {
-        if let Some((min, max, rule)) = width_of(net, obj) {
+        let mut bb = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+        for p in run {
+            for k in 0..2 {
+                bb[k] = bb[k].min(p[k] - w / 2.0);
+                bb[k + 2] = bb[k + 2].max(p[k] + w / 2.0);
+            }
+        }
+        if let Some((min, max, rule)) = width_of(net, obj, layer, bb) {
             let need = if w < min - 0.01 {
                 min
             } else if w > max + 0.01 {
@@ -2084,19 +2113,27 @@ pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
                 t.width.mil(),
                 Some(l),
                 [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0],
+                &[a, b],
                 &mut out,
             );
         }
     }
     for (i, a) in g.arcs.iter().enumerate() {
         if let LayerRef::Copper(l) = a.layer {
+            let (c, r) = (pt(a.center), a.radius.mil());
+            let turn = (a.end_deg - a.start_deg).rem_euclid(360.0);
+            let on = |k: usize| {
+                let (y, x) = (a.start_deg + turn * k as f64 / 8.0).to_radians().sin_cos();
+                [c[0] + r * x, c[1] + r * y]
+            };
             width_check(
                 Item::Arc(i),
                 a.net,
                 Obj::Arc,
                 a.width.mil(),
                 Some(l),
-                pt(a.center),
+                c,
+                &std::array::from_fn::<P, 9, _>(on),
                 &mut out,
             );
         }
@@ -2162,6 +2199,7 @@ pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
                 .unwrap_or(std::cmp::Ordering::Equal),
         )
     });
+    once_per_barrel(&mut out);
     // At most `limit` of each kind, so thousands of one kind do not hide
     // the others.
     let mut seen: HashMap<Kind, usize> = HashMap::new();
@@ -2171,6 +2209,40 @@ pub fn check(board: &Board, limit: usize) -> Vec<Violation> {
         *n <= limit
     });
     out
+}
+
+/// Vias and through-hole pads meet alike on every layer: what is found of
+/// them on several layers is told once, on none in particular.
+fn once_per_barrel(out: &mut Vec<Violation>) {
+    type Same = (Kind, [Option<Item>; 2], i64, String);
+    let key = |v: &Violation| -> Option<Same> {
+        let through = |o: &Option<Obj>| matches!(o, None | Some(Obj::Via | Obj::ThPad));
+        let fits = v.layer.is_some() && v.items[0].is_some() && v.objects.iter().all(through);
+        fits.then(|| {
+            let mut items = v.items;
+            items.sort();
+            let found = (v.found * 100.0).round() as i64;
+            (v.kind, items, found, v.rule.clone())
+        })
+    };
+    let mut count: HashMap<Same, usize> = HashMap::new();
+    for k in out.iter().filter_map(key) {
+        *count.entry(k).or_default() += 1;
+    }
+    out.retain_mut(|v| {
+        let Some(n) = key(v).and_then(|k| count.get_mut(&k)) else {
+            return true;
+        };
+        match *n {
+            0 => false,
+            1 => true,
+            _ => {
+                *n = 0;
+                v.layer = None;
+                true
+            }
+        }
+    });
 }
 
 /// One line for a violation, with net names.

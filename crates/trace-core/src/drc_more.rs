@@ -380,6 +380,8 @@ fn vias(board: &Board, info: &NetInfo, out: &mut Vec<Violation>) {
     }
     if !style.list.is_empty() {
         for (vi, v) in g.vias.iter().enumerate() {
+            let (c, e) = (pt(v.at), v.diameter.mil() / 2.0);
+            style.place = Some([c[0] - e, c[1] - e, c[0] + e, c[1] + e]);
             let Some(r) = rule_for(&mut style, (v.net, Obj::Via, None)) else {
                 continue;
             };

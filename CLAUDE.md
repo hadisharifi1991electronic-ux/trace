@@ -708,6 +708,20 @@ out in the tag's text. Hidden pins are pins with nothing drawn. `cargo run
 with `X.kicad_pcb`; the 17 demo projects all match. The `_loose` placing calls
 in core skip `connect` for readers. `hier.rs` `Buses`: a node per member of
 each bus run, joined to nets by name and through sheet entries.
+KiCad custom rules (2026-12-23): `trace-kicad/src/custom.rs` reads
+`X.kicad_dru` beside the board. Conditions are parsed to `Ask` (terms by
+side A/B), written as scopes; the last rule in the file wins, so they are
+reversed and put before the project's own (priorities shifted in
+`board.rs::rules`). Not followed (kept disabled, `COMMENT` says why):
+`fromTo`, one-sided OR across A and B, properties without a scope term.
+Named rule areas used by rules become disabled `RoomDefinition` rules (they
+still name a place); they must go through `shift()`. `A.Layer == B.Layer`
+means neither is a via or through-hole pad. Local clearances: footprint
+level, or all pads alike -> `IsPad And (InComponent(..))`, before pours.
+`rule_severities` ignore -> rule disabled. In the checks `Rules::place`
+(drc_fab) gives the object's extent to rules whose scope names a room
+(not cached); `once_per_barrel` merges via/TH reports over layers.
+
 Thick lines and harnesses (2026-12-22): `sch_line.rs` reshapes buses and
 signal harnesses (`drag_thick_segment` / `_corner`) and puts a changed
 connector back (`set_harness`, told which entry each one was so wires

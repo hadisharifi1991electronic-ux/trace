@@ -189,3 +189,72 @@ fn a_footprint_file_becomes_a_library_part() {
     assert!(read_mod_text("(kicad_pcb)").is_err());
     assert!(read_mod_text("(footprint \"x\" (pad").is_err());
 }
+
+/// An area with rules of its own, a part with a clearance of its own and a
+/// check the project has switched off.
+#[test]
+fn custom_rules_local_clearances_and_ignored_checks() {
+    let dir = std::env::temp_dir().join(format!("trace-kicad-dru-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pad = |n: u32, x: f64, net: u32, name: &str| {
+        format!(
+            r#"(pad "{n}" smd rect (at {x} 0) (size 0.3 0.3) (layers "F.Cu") (net {net} "{name}"))"#
+        )
+    };
+    let via = |x: f64, y: f64, net: u32| {
+        format!(r#"(via (at {x} {y}) (size 0.4) (drill 0.2) (layers "F.Cu" "B.Cu") (net {net}))"#)
+    };
+    let track = |y: f64, w: f64, layer: &str| {
+        format!(r#"(segment (start 2 {y}) (end 8 {y}) (width {w}) (layer "{layer}") (net 1))"#)
+    };
+    let board = format!(
+        r#"(kicad_pcb (version 20240108) (generator "pcbnew")
+(general (thickness 1.6))
+(layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+(net 0 "") (net 1 "A") (net 2 "B")
+(gr_rect (start 0 0) (end 40 30) (stroke (width 0.1) (type solid)) (layer "Edge.Cuts"))
+(footprint "x:two" (layer "F.Cu") (at 10 20) (clearance 0.1)
+(property "Reference" "U1" (at 0 0) (layer "F.SilkS"))
+{} {})
+(zone (net 0) (net_name "") (layers "F.Cu" "B.Cu") (name "dense") (hatch edge 0.5)
+(keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed))
+(polygon (pts (xy 20 5) (xy 30 5) (xy 30 15) (xy 20 15))))
+{} {} {} {} {})
+"#,
+        pad(1, 0.0, 1, "A"),
+        pad(2, 0.45, 2, "B"),
+        via(25.0, 10.0, 1),
+        via(25.55, 10.0, 2),
+        via(35.0, 10.0, 1),
+        track(3.0, 0.2, "F.Cu"),
+        track(3.0, 0.2, "B.Cu"),
+    );
+    let project = r#"{"board":{"design_settings":{
+"rule_severities":{"courtyards_overlap":"ignore"},
+"rules":{"min_clearance":0.0,"min_track_width":0.1,"min_via_diameter":0.6,"min_through_hole_diameter":0.3}}},
+"net_settings":{"classes":[{"name":"Default","clearance":0.2,"track_width":0.25,"via_diameter":0.6,"via_drill":0.3}]}}"#;
+    let custom = r#"(version 1)
+(rule "dense" (condition "A.intersectsArea('dense')")
+  (constraint clearance (min 0.1mm)) (constraint via_diameter (min 0.4mm)) (constraint hole_size (min 0.2mm)))
+(rule "bottom" (layer "B.Cu") (constraint track_width (min 0.3mm)))"#;
+    let file = dir.join("b.kicad_pcb");
+    std::fs::write(&file, board).unwrap();
+    std::fs::write(dir.join("b.kicad_pro"), project).unwrap();
+    std::fs::write(dir.join("b.kicad_dru"), custom).unwrap();
+    let b = trace_kicad::read_pcb(&file).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let mut parts = b.rules.iter().filter(|r| r.kind == "ComponentClearance");
+    assert!(parts.all(|r| !r.enabled));
+    let found = trace_core::drc::check(&b, 1000);
+    let kinds = |k: trace_core::drc::Kind| found.iter().filter(|v| v.kind == k).collect::<Vec<_>>();
+    use trace_core::drc::Kind;
+    assert!(kinds(Kind::Clearance).is_empty(), "{found:?}");
+    // Only the via outside the area is too small.
+    let v = kinds(Kind::ViaStyle);
+    assert_eq!(v.len(), 1);
+    assert!(near(v[0].at[0], 35.0 / 0.0254), "{:?}", v[0].at);
+    assert_eq!(kinds(Kind::HoleSize).len(), 1);
+    let w = kinds(Kind::Width);
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert_eq!((w[0].layer, w[0].rule.as_str()), (Some(1), "bottom"));
+}

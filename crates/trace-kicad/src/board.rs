@@ -1,5 +1,6 @@
 //! `.kicad_pcb` boards.
 
+use crate::custom::World;
 use crate::geom::*;
 use crate::items::*;
 use crate::project::{Class, Project};
@@ -11,10 +12,16 @@ use trace_core::*;
 const NAMES: [&str; 1] = ["kicad_pcb"];
 
 /// Reads a board from its text and, when there is one, its project's
-/// (`.kicad_pro`) for classes and rules. `dir` is where 3D models beside
-/// the board are looked for.
-pub fn read(text: &str, project: Option<&str>, dir: Option<&Path>) -> Result<Board, String> {
+/// (`.kicad_pro`) for classes and rules, and its custom rules
+/// (`.kicad_dru`). `dir` is where 3D models beside the board are looked for.
+pub fn read(
+    text: &str,
+    project: Option<&str>,
+    custom: Option<&str>,
+    dir: Option<&Path>,
+) -> Result<Board, String> {
     let mut b = Build {
+        custom: custom.unwrap_or_default().to_string(),
         project: project.map(Project::read).unwrap_or_default(),
         ctx: Ctx::two_layers(),
         ..Default::default()
@@ -58,6 +65,12 @@ struct Build {
     bare_pads: Vec<Bare>,
     /// Zone clearance (mm) by net.
     gaps: Vec<(Option<u32>, f64)>,
+    /// The text of the `.kicad_dru`.
+    custom: String,
+    /// Zones and rule areas with a name, for custom rules.
+    areas: Vec<(String, Vec<Point>)>,
+    /// Parts whose pads all have a clearance of their own (mm).
+    local: Vec<(String, f64)>,
     models: HashMap<String, Option<u32>>,
     wanted: Vec<(u32, Module)>,
 }
@@ -211,6 +224,12 @@ impl Build {
 
     fn part(&mut self, n: &Node) {
         let mut m = Module::read(n, &mut self.ctx, false);
+        let own = |n: &Node| n.value("clearance").filter(|v| *v > 0.0);
+        let whole = own(n);
+        let gaps = n.all("pad").filter(|p| p.get("net").is_some());
+        let gaps: Vec<Option<f64>> = gaps.map(|p| whole.or(own(p))).collect();
+        let first_gap = gaps.first().copied().flatten();
+        let local_gap = first_gap.filter(|g| gaps.iter().all(|x| *x == Some(*g)));
         let index = self.board.components.len() as u32;
         let me = Some(index);
         let first = self.items.pads.len();
@@ -261,6 +280,9 @@ impl Build {
                     .tracks
                     .extend(font::text_tracks(&l.text, &p, t.layer.clone(), me));
             }
+        }
+        if let Some(g) = local_gap {
+            self.local.push((m.reference.clone(), g));
         }
         self.items.pads.append(&mut items.pads);
         self.items.tracks.append(&mut items.tracks);
@@ -375,6 +397,11 @@ impl Build {
             .map(|p| points(&ring(p, &f)))
             .filter(|r| r.len() >= 3)
             .collect();
+        if let Some(name) = n.string("name").filter(|s| !s.trim().is_empty()) {
+            if component.is_none() {
+                (self.areas).extend(rings.first().map(|r| (name, r.clone())));
+            }
+        }
         if let Some(k) = n.get("keepout") {
             let barred = |s: &str| k.string(s).as_deref() == Some("not_allowed");
             let mut what = 0;
@@ -794,6 +821,7 @@ impl Build {
             p.holes.iter_mut().for_each(all);
         }
         g.pours.iter_mut().for_each(|p| all(&mut p.outline));
+        self.areas.iter_mut().for_each(|a| all(&mut a.1));
         g.bodies.iter_mut().for_each(|b| go(&mut b.at));
         for n in &mut g.notes {
             match &mut n.what {
@@ -904,6 +932,14 @@ impl Build {
             }
             out.push(r);
         };
+        // KiCad sets no greatest size: nothing on the board is over it.
+        let g = &b.geometry;
+        let most = [
+            (g.tracks.iter().map(|t| t.width.0)).max(),
+            (g.vias.iter().map(|v| v.diameter.0)).max(),
+            (g.vias.iter().map(|v| v.hole.0)).max(),
+        ]
+        .map(|v| Length(v.unwrap_or(0)).mil() * 0.0254);
         let floor = &project.least;
         let over = |v: Option<f64>, low: Option<f64>| v.map(|v| v.max(low.unwrap_or(0.0)));
         // The least sizes are the board's own; a class only prefers.
@@ -988,7 +1024,7 @@ impl Build {
                     &[
                         ("MINLIMIT", min_or(floor.track, pw)),
                         ("PREFEREDWIDTH", pw),
-                        ("MAXLIMIT", pw.map(|w| w.max(5.0))),
+                        ("MAXLIMIT", pw.map(|w| w.max(5.0).max(most[0]))),
                     ],
                 );
             }
@@ -1000,7 +1036,7 @@ impl Build {
                 &[
                     ("MINLIMIT", min_or(floor.track, w)),
                     ("PREFEREDWIDTH", w),
-                    ("MAXLIMIT", w.map(|w| w.max(5.0))),
+                    ("MAXLIMIT", w.map(|w| w.max(5.0).max(most[0]))),
                 ],
             );
             add(
@@ -1010,10 +1046,10 @@ impl Build {
                 &[
                     ("MINWIDTH", min_or(floor.via, c.via)),
                     ("WIDTH", c.via),
-                    ("MAXWIDTH", c.via.map(|v| v.max(1.27))),
+                    ("MAXWIDTH", c.via.map(|v| v.max(1.27).max(most[1]))),
                     ("MINHOLEWIDTH", min_or(floor.drill, c.drill)),
                     ("HOLEWIDTH", c.drill),
-                    ("MAXHOLEWIDTH", c.drill.map(|v| v.max(0.7112))),
+                    ("MAXHOLEWIDTH", c.drill.map(|v| v.max(0.7112).max(most[2]))),
                 ],
             );
         }
@@ -1095,9 +1131,88 @@ impl Build {
         ] {
             add(kind, None, None, &[(key, v)]);
         }
+        // A part's pads may have a clearance of their own, which stands
+        // before the class's and the pours'.
+        let mut local: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+        for (part, gap) in &self.local {
+            let of = local.entry((gap * 1e4).round() as i64).or_default();
+            of.push(rules::scope_of("InComponent", part));
+        }
+        for (k, (gap, parts)) in local.iter().rev().enumerate() {
+            let gap = over(Some(*gap as f64 / 1e4), floor.clearance);
+            let s = format!("IsPad And ({})", parts.join(" Or "));
+            add(
+                "Clearance",
+                Some(format!("Clearance_Pads_{}", k + 1)),
+                Some(vec![s, "All".into()]),
+                &[("GAP", gap), ("GENERICCLEARANCE", gap)],
+            );
+        }
         order_rules(&mut out);
+        // The project's custom rules go before them all.
+        let world = World {
+            classes: b.net_classes.iter().map(|c| c.name.clone()).collect(),
+            layers: (0..self.ctx.copper)
+                .map(|k| {
+                    let name = match k {
+                        0 => "F.Cu".to_string(),
+                        k if k + 1 == self.ctx.copper => "B.Cu".to_string(),
+                        k => format!("In{k}.Cu"),
+                    };
+                    let own = self.layer_names.get(k as usize).filter(|s| !s.is_empty());
+                    let own = own.unwrap_or(&name).clone();
+                    (name, own)
+                })
+                .collect(),
+            areas: self.areas.iter().map(|a| a.0.clone()).collect(),
+        };
+        let custom = crate::custom::read(&self.custom, &world);
+        for r in &mut out {
+            r.priority += custom.iter().filter(|c| c.kind == r.kind).count() as i64;
+        }
+        // The areas they name are rooms.
+        for (name, ring) in &self.areas {
+            let term = |t: &str| rules::scope_of(t, name);
+            let (a, b) = (term("TouchesRoom"), term("WithinRoom"));
+            if !(custom.iter().flat_map(|r| &r.scope)).any(|s| s.contains(&a) || s.contains(&b)) {
+                continue;
+            }
+            let mut r = rules::new_rule(&out, "RoomDefinition");
+            r.name = name.clone();
+            // It only names a place: parts may lie across its edge.
+            r.enabled = false;
+            for (i, p) in ring.iter().chain(ring.first()).enumerate() {
+                rules::set_param(&mut r, &format!("VX{i}"), rules::fmt_mil(p.x.mil()));
+                rules::set_param(&mut r, &format!("VY{i}"), rules::fmt_mil(p.y.mil()));
+            }
+            out.push(r);
+        }
+        out.splice(0..0, custom);
+        // What the project does not check is off here too.
+        let ignored = |kind: &str| {
+            let k = match kind {
+                "Clearance" => "clearance",
+                "Width" => "track_width",
+                "ComponentClearance" => "courtyards_overlap",
+                "SilkToSolderMaskClearance" => "silk_over_copper",
+                "SilkToSilkClearance" => "silk_overlap",
+                "MinimumSolderMaskSliver" => "solder_mask_bridge",
+                "MinimumAnnularRing" => "annular_width",
+                "HoleToHoleClearance" => "hole_to_hole",
+                "BoardOutlineClearance" => "copper_edge_clearance",
+                "HoleSize" => "drill_out_of_range",
+                "Length" => "length_out_of_range",
+                "MaximumViaCount" => "too_many_vias",
+                "UnRoutedNet" => "unconnected_items",
+                _ => return false,
+            };
+            project.ignored.iter().any(|i| i == k)
+        };
         b.rules = out;
         b.rules = rules::filled(b);
+        for r in b.rules.iter_mut().filter(|r| ignored(&r.kind)) {
+            r.enabled = false;
+        }
     }
 }
 
@@ -1118,6 +1233,7 @@ fn order_rules(rules: &mut [Rule]) {
                     "InPolygon" => 2,
                     _ if s.starts_with("InNetClass") => 3,
                     "IsKeepout" => 0,
+                    _ if s.starts_with("IsPad And") => 0,
                     _ => 1,
                 },
                 i,

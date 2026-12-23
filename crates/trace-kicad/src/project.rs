@@ -41,6 +41,8 @@ pub struct Project {
     pub assigned: HashMap<String, Vec<String>>,
     /// Pattern and class.
     pub patterns: Vec<(String, String)>,
+    /// Checks the project has switched off, by KiCad's name.
+    pub ignored: Vec<String>,
 }
 
 impl Project {
@@ -97,7 +99,13 @@ impl Project {
                 out.patterns.push((plain(k), c.to_string()));
             }
         }
-        let r = &v["board"]["design_settings"]["rules"];
+        let set = &v["board"]["design_settings"];
+        for (k, s) in set["rule_severities"].as_object().into_iter().flatten() {
+            if s.as_str() == Some("ignore") {
+                out.ignored.push(k.clone());
+            }
+        }
+        let r = &set["rules"];
         out.least = Least {
             clearance: num(r, "min_clearance"),
             track: num(r, "min_track_width"),

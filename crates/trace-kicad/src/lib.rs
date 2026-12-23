@@ -6,6 +6,7 @@
 //! angles counter-clockwise, y down.
 
 mod board;
+mod custom;
 mod geom;
 mod items;
 mod package;
@@ -49,12 +50,14 @@ fn wrong(path: &Path) -> impl Fn(String) -> Error + '_ {
 }
 
 /// Reads a `.kicad_pcb` board, with the classes and rules of the project
-/// (`.kicad_pro`) beside it when there is one.
+/// (`.kicad_pro`, `.kicad_dru`) beside it when there is one.
 pub fn read_pcb(path: impl AsRef<Path>) -> Result<trace_core::Board> {
     let path = path.as_ref();
     let text = text_of(path)?;
     let project = std::fs::read_to_string(path.with_extension("kicad_pro")).ok();
-    board::read(&text, project.as_deref(), path.parent()).map_err(wrong(path))
+    let custom = std::fs::read_to_string(path.with_extension("kicad_dru")).ok();
+    let dir = path.parent();
+    board::read(&text, project.as_deref(), custom.as_deref(), dir).map_err(wrong(path))
 }
 
 /// Reads a board from its text and its project's.
@@ -62,7 +65,7 @@ pub fn read_pcb_text(
     text: &str,
     project: Option<&str>,
 ) -> std::result::Result<trace_core::Board, String> {
-    board::read(text, project, None)
+    board::read(text, project, None, None)
 }
 
 /// Reads a footprint file's text.

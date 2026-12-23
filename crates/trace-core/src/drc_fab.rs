@@ -67,6 +67,10 @@ pub(super) struct Rules<'a> {
     pub(super) list: Vec<&'a Rule>,
     info: &'a NetInfo,
     cache: HashMap<(usize, usize, Who), Tri>,
+    /// Which rules ask where an object lies.
+    placed: Vec<bool>,
+    /// The extent (mil) of the object being judged, for those.
+    pub(super) place: Option<[f64; 4]>,
 }
 
 impl<'a> Rules<'a> {
@@ -78,6 +82,8 @@ impl<'a> Rules<'a> {
             .collect();
         list.sort_by_key(|r| r.priority);
         Rules {
+            placed: list.iter().map(|r| asks_place(r)).collect(),
+            place: None,
             list,
             info,
             cache: HashMap::new(),
@@ -87,6 +93,12 @@ impl<'a> Rules<'a> {
     pub(super) fn one(&mut self, r: usize, k: usize, w: Who) -> Tri {
         let rule = self.list[r];
         let info = self.info;
+        if self.placed[r] {
+            let scope = rule.scope.get(k).map(String::as_str).unwrap_or("All");
+            let mut s = info.subject_in(w.0, w.1, w.2);
+            s.bbox = self.place;
+            return judge(scope, &s);
+        }
         *self.cache.entry((r, k, w)).or_insert_with(|| {
             let scope = rule.scope.get(k).map(String::as_str).unwrap_or("All");
             judge(scope, &info.subject_in(w.0, w.1, w.2))
@@ -129,6 +141,13 @@ impl<'a> Rules<'a> {
             .and_then(Length::parse)
             .map(Length::mil)
     }
+}
+
+/// Whether a rule's scopes name a room.
+pub(super) fn asks_place(r: &Rule) -> bool {
+    r.scope
+        .iter()
+        .any(|s| s.to_ascii_lowercase().contains("room"))
 }
 
 fn and(x: Tri, y: Tri) -> Tri {
@@ -246,6 +265,9 @@ fn drills(board: &Board, info: &NetInfo, holes: &[Hole], out: &mut Vec<Violation
     let mut size = Rules::new(board, info, "HoleSize");
     if !size.list.is_empty() {
         for h in holes {
+            let (lo, hi) = ([0, 1].map(|k| h.a[k].min(h.b[k]) - h.r), [0, 1]);
+            let hi = hi.map(|k| h.a[k].max(h.b[k]) + h.r);
+            size.place = Some([lo[0], lo[1], hi[0], hi[1]]);
             let rules = size.deciding(|s, r| s.one(r, 0, h.who));
             let d = h.r * 2.0;
             let hit = fails(&rules, |r| {
@@ -1152,7 +1174,9 @@ fn edge(board: &Board, info: &NetInfo, items: &[Copper], out: &mut Vec<Violation
         let list = rules.deciding(|s, r| s.one(r, 0, who));
         let hit = fails(&list, |r| {
             let need = gaps[r].1.get(&c.obj).copied().unwrap_or(gaps[r].0);
-            (d < need - 0.01).then_some(need)
+            // A pour's edge is flattened into chords, as for clearances.
+            let slack = if c.obj == Obj::Pour { 0.35 } else { 0.025 };
+            (d < need - slack).then_some(need)
         });
         let Some((r, need)) = hit else { continue };
         if let Some(p) = waiting {

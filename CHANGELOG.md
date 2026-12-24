@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+## 0.124.11 (2026-12-24)
+
 - **Net card**: Ctrl+click on a track or via also opens a card in the
   corner with the net's length and widths on each layer, its impedance
   range, delay and resistance from end to end, and how much of it runs with

@@ -789,6 +789,8 @@ pub struct Plan {
     pub unknowns: usize,
     pub order: usize,
     pub seed: u64,
+    /// Refine up to `unknowns`, not until S settles: the last checks.
+    pub fine: bool,
 }
 
 impl Plan {
@@ -803,6 +805,7 @@ impl Plan {
             vary: e.offers(),
             method: Method::Bayes,
             budget: 40,
+            fine: false,
             unknowns: 100_000,
             order: 2,
             seed: 11,
@@ -826,6 +829,8 @@ impl Plan {
             // a tenth of a dB no matter.
             interp_tol: 0.01,
             interp_max: 9,
+            fill: self.fine,
+            delta_s: if self.fine { 0.002 } else { 0.02 },
             ..Setup::default()
         }
     }
@@ -919,7 +924,7 @@ pub fn run(
         plan.seed,
         &mut objective,
     );
-    // The best few again, and the launch as given, on nearly twice the mesh:
+    // The best few again, and the launch as given, on a finer mesh:
     // on the search's own a design can look a dB or two better than it is.
     let value = |t: &Trial| t.fit.as_ref().map_or(f64::MIN, |f| f.value());
     found.sort_by(|a, b| value(b).total_cmp(&value(a)));
@@ -929,16 +934,16 @@ pub fn run(
         return Ok(None);
     }
     let fine = Plan {
-        unknowns: plan.unknowns * 19 / 10,
+        unknowns: plan.unknowns * 2,
+        fine: true,
         ..plan.clone()
     };
     let mut best: Option<Trial> = None;
     let mut given = first.clone();
     for (i, t) in std::iter::once(&first).chain(&found).enumerate() {
         go(&format!(
-            "checking {} of {} on a finer mesh",
-            i + 1,
-            found.len() + 1
+            "checking {} on a finer mesh",
+            ["the given", "the best", "the second", "the third"][i]
         ));
         let c = trial(&t.launch, &fine, go);
         if c.fit.is_none() {
@@ -946,8 +951,15 @@ pub fn run(
         }
         if i == 0 {
             given = c;
-        } else if best.as_ref().is_none_or(|b| value(&c) > value(b)) {
+            continue;
+        }
+        // It holds up: no need to try the next.
+        let holds = value(&c) >= found.get(i).map_or(f64::MIN, value);
+        if best.as_ref().is_none_or(|b| value(&c) > value(b)) {
             best = Some(c);
+        }
+        if holds {
+            break;
         }
     }
     let best = match best {

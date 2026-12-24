@@ -191,8 +191,10 @@ const PMG_MIN: usize = 40_000;
 /// Up to this many order-2 unknowns the whole matrix is factored in single
 /// precision instead (3 GMRES steps; p-multigrid 50-100): patch245 at 179k
 /// 82 s against 106, at 417k 45 s a pass against 35. A slot antenna in a
-/// PML, which p-multigrid must factor whole, took it 310 steps at 100k.
-const FULL_MAX: usize = 200_000;
+/// PML, which p-multigrid must factor whole, took it 310 steps at 100k,
+/// and an edge-mount SMA at 201k 198 s against 17. Above 200k it is no
+/// loss worth the risk, so the limit is where memory runs short.
+const FULL_MAX: usize = 400_000;
 /// Free memory an unknown that takes, without and with a PML (patch245
 /// 2.1 GB at 179k, 7 GB at 417k; the slot 7.2 GB at 275k).
 const FULL_BYTES: [f64; 2] = [18_000.0, 27_000.0];
@@ -397,6 +399,10 @@ pub struct Setup {
     pub refine: f64,
     /// Starting mesh: cells per wavelength (in the densest dielectric).
     pub per_lambda: f64,
+    /// When a pass will not fit under `max_unknowns`, refine the field's
+    /// worst cells without the ports' own (whose lines alone can triple a
+    /// small mesh) instead of stopping on the mesh there is.
+    pub fill: bool,
     /// Stop refining past this many unknowns.
     pub max_unknowns: usize,
     /// Renormalise to this impedance (None: each port's own Z0).
@@ -582,6 +588,7 @@ impl Default for Setup {
             delta_s: 0.02,
             refine: 0.3,
             per_lambda: 6.0,
+            fill: false,
             max_unknowns: 650_000,
             z_ref: Some(50.0),
             order: 2,
@@ -7787,6 +7794,9 @@ pub fn solve(
                 break;
             }
             mesh = before.clone();
+            if setup.fill {
+                edges.clear();
+            }
             marked.iter_mut().for_each(|m| *m = false);
             for &i in order.iter().take(take) {
                 marked[i] = true;

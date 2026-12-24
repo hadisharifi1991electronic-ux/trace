@@ -370,6 +370,8 @@ impl LaunchWindow {
                 let n = self.trials.lock().map_or(0, |t| t.len());
                 ui.weak(if n == 0 {
                     "the launch as set".to_string()
+                } else if n > self.plan.budget {
+                    "checking the best on a finer mesh".to_string()
                 } else {
                     format!("solve {n} of {}", self.plan.budget)
                 });

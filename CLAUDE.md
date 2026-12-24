@@ -215,8 +215,10 @@ commit; it also writes a `.gitattributes` that is not needed: delete it).
    dielectric box). `model(true)` is the whole round connector, for looking
    at: its coarse coax port reads 55-65 ohm, so never optimise on it. The
    pour's opening widens one gap before a wide step (`openings`), or the
-   step's corner touches the pour. The best 3 and the given one are solved
-   again on 1.9x the mesh. TRACE_OPEN=launch:LO/HI:BUDGET:STEPS runs it.
+   step's corner touches the pour. The given one and the best (then the next
+   two, if it does not hold) are solved again at 2x the unknowns with
+   `Setup.fill`: without it a pass that does not fit is dropped whole, as
+   the ports' own refinement alone triples these meshes. TRACE_OPEN=launch:LO/HI:BUDGET:STEPS runs it.
    Port rules it needed (fem3d `port_2d`): a rim inside a conducting wall is
    ground, a rim on the box's own side is not; a mesh side is metal only if
    both its ends are on the same conductor (`spans`).

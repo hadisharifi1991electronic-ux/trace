@@ -949,3 +949,6 @@ Pairs' way ahead: `autoroute::pair_way_on` runs the search for one wide track
 them at a via), `Active::fits` checks them; `ahead::pair_on` picks the best.
 Before and after: `sinceview.rs` diffs the prims of two `Scene`s by slot, net
 name and rounded shape; the older board is kept from `take_scene`.
+Return current: `trace_core::returns::Map` (planes from `drc::si::Planes`,
+A* through plane cells with vias and two-pin capacitors as hops); drawn by
+`returnview.rs`, worked out on a thread per scene stamp and net.

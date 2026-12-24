@@ -1219,6 +1219,22 @@ impl App {
         if item(
             ui,
             has,
+            "Return current",
+            "R",
+            "Where the return current of the net lit by Ctrl+click flows in the planes, and where a gap or a layer change sends it round",
+        ) {
+            self.go_board();
+            self.mode3d = false;
+            self.returns.on = !self.returns.on;
+            // The net picked is the one lit.
+            self.whole_net = self.selected;
+            if self.returns.on && self.selected.is_none() {
+                self.message = Some(("Ctrl+click a track to see its return current".into(), false));
+            }
+        }
+        if item(
+            ui,
+            has,
             "Before and after",
             "",
             "What changed since the board was opened, on the board itself: gone in red, new in green",

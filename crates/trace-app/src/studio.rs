@@ -1200,6 +1200,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("Ctrl+W", "Interactive routing"),
     ("Ctrl+M", "Measure distance"),
     ("K", "Cut: the board's cross-section under the pointer"),
+    ("R", "Return current of the net lit by Ctrl+click"),
     ("X", "Route on and off"),
     ("V / Shift+V", "Via down / up while routing"),
     ("T", "Length tuning"),

@@ -90,6 +90,8 @@ USAGE:
                                                 holes, annular rings, mask slivers, silk on pads, silk to silk,
                                                 part clearance, board edge, return paths over plane voids
                                                 and splits, crosstalk between parallel tracks (also broadside)
+    trace returns <board> [net]                 Where return currents leave their track: the nets with the longest
+                                                detours at gaps and layer changes, or every one of a net
     trace impedance <board> [--field]           Stack-up, widths for 50/100 ohm, and the impedance of each pair;
                                                 with --field, nets from the field solver, pour beside tracks
                                                 counted as coplanar ground
@@ -899,6 +901,8 @@ pub fn main() -> ExitCode {
             })
         }
         ["check", file] => check(file),
+        ["returns", file] => returns(file, None),
+        ["returns", file, net] => returns(file, Some(net)),
         ["drc", file] => drc(file, 15),
         ["drc", file, "--all"] => drc(file, usize::MAX),
         ["impedance", file] => impedance(file, false),
@@ -3832,6 +3836,51 @@ fn impedance(file: &str, field: bool) -> Res {
                 r.z0,
                 r.zdiff.unwrap_or(0.0),
                 r.length
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Where the return currents cannot stay under their tracks.
+fn returns(file: &str, only: Option<&str>) -> Res {
+    let board = board(file)?;
+    let map = trace_core::returns::Map::new(&board);
+    if !map.any() {
+        return Err("no layer of this board is a plane".into());
+    }
+    let mut rows = Vec::new();
+    for (i, n) in board.nets.iter().enumerate() {
+        if only.is_some_and(|o| !o.eq_ignore_ascii_case(&n.name)) {
+            continue;
+        }
+        let Some(r) = map.of(&board, i as u32) else {
+            continue;
+        };
+        if only.is_some() && r.breaks.is_empty() {
+            println!(
+                "{}: the return current stays under the track all along",
+                n.name
+            );
+        }
+        let extra = r.breaks.iter().map(|b| b.extra()).fold(0.0, f64::max);
+        let lost = r.breaks.iter().filter(|b| b.way.is_none()).count();
+        if !r.breaks.is_empty() {
+            rows.push((lost, extra, &n.name, r));
+        }
+    }
+    rows.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)));
+    if only.is_none() {
+        println!("{} nets whose return current leaves the track", rows.len());
+    }
+    for (_, _, name, r) in rows.iter().take(40) {
+        println!("{name}");
+        for b in r.breaks.iter().take(if only.is_some() { 1000 } else { 3 }) {
+            println!(
+                "    ({:.0}, {:.0}) {}",
+                b.from[0],
+                b.from[1],
+                b.words(&|v| format!("{v:.0} mil"))
             );
         }
     }

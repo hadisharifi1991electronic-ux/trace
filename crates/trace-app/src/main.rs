@@ -59,6 +59,7 @@ mod placing;
 mod polywin;
 mod power;
 mod quick;
+mod returnview;
 mod reusewin;
 mod review;
 mod rfwin;
@@ -347,6 +348,7 @@ pub struct App {
     /// The Cut tool's line and section.
     cut: cutview::CutView,
     since: sinceview::SinceView,
+    returns: returnview::ReturnView,
     map: mapview::MapView,
     /// The layer whose tab the pointer is on this frame, and since when.
     over_tab: Option<Slot>,
@@ -522,6 +524,7 @@ impl App {
             map: Default::default(),
             over_tab: None,
             since: Default::default(),
+            returns: Default::default(),
             peek: None,
             glide: None,
             glided: None,
@@ -4901,11 +4904,17 @@ impl eframe::App for App {
             let go = self.router.active.is_some()
                 && self.tool == Tool::Route
                 && ctx.input_mut(|i| plain_key(i, egui::Key::G));
+            let lit = self.net_card.is_some() && !self.mode3d;
+            if lit && ctx.input_mut(|i| plain_key(i, egui::Key::R)) {
+                self.returns.on = !self.returns.on;
+            }
             // With a net lit by Ctrl+click: where it has no plane.
-            if self.net_card.is_some()
-                && !self.mode3d
-                && ctx.input_mut(|i| plain_key(i, egui::Key::G))
-            {
+            let g = lit && ctx.input_mut(|i| plain_key(i, egui::Key::G));
+            let round = (g && self.returns.on).then(|| self.returns.go(self.studio.mm));
+            if let Some(Some((at, words))) = round {
+                self.focus = Some(Focus::Area(at.map(|v| v as f32)));
+                self.message = Some((words, false));
+            } else if g {
                 let stop = self.net_card.as_mut().and_then(|c| c.1.go());
                 self.message = Some(match stop {
                     Some((p, i, n)) => {

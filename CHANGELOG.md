@@ -24,6 +24,12 @@ is moved to the Recycle Bin.
   side by side, so it can be routed as a pair. A pair's tracks join their
   pads at 45 degrees.
 - Refilled pours keep out of keepout areas, as they did of keepout lines.
+- **Return current** (R, with a net lit by Ctrl+click): where the net's
+  return current flows in the planes, as moving dashes. Blue is right under
+  the track; orange is the way round a gap, down a stitching via or through a
+  capacitor after a layer change, with its length; red is where there is no
+  way. G steps through the places and says what happens there.
+  `trace returns <board> [net]` lists them for a whole board.
 - **Before and after** (Review strip, Reports menu): what changed since the
   board was opened, on the board itself. Gone is red, new is green, a part
   that moved has an arrow; a slider or a slow fade goes from one to the

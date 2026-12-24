@@ -208,7 +208,7 @@ fn diff(before: &Scene, now: &Scene) -> Diff {
 impl SinceView {
     /// Compares with `board` from here on.
     pub fn from(&mut self, board: &Board, name: &str) {
-        self.before = Some(crate::sinceview::bare(board));
+        self.before = Some(bare(board));
         self.name = name.to_string();
         self.kept = None;
         self.at = None;
@@ -350,7 +350,7 @@ impl SinceView {
 }
 
 /// The board without its 3D models, which are large and not looked at.
-fn bare(board: &Board) -> Board {
+pub fn bare(board: &Board) -> Board {
     let mut b = board.clone();
     b.geometry.models = Default::default();
     b

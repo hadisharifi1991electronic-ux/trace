@@ -1813,7 +1813,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 marks.push(Shape::line_segment(ends, Stroke::new(w, c)));
             }
         }
-        crate::netcard::show(ui, rect, marks, &c.lines);
+        let mut lines = c.lines.clone();
+        if let Some(n) = lit {
+            if app.returns.on {
+                app.returns.keep(ui.ctx(), &scene.board, scene.stamp, n);
+                marks = app.returns.draw(ui, &view, (scene.stamp, n), app.studio.mm);
+                lines.retain(|l| l.0 != crate::netcard::GO);
+            }
+            lines.extend(app.returns.lines(scene.stamp, n, app.studio.mm));
+        }
+        crate::netcard::show(ui, rect, marks, &lines);
     }
 
     // A track under way: its length, what is left, and what is wrong here.

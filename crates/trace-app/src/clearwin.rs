@@ -108,13 +108,27 @@ impl ClearWindow {
     }
 
     /// The parts the one being moved would meet where it is.
-    pub fn meets(&self, m: &crate::placing::Moving) -> Vec<usize> {
+    /// A group goes along with it.
+    pub fn meets(
+        &self,
+        m: &crate::placing::Moving,
+        with: &std::collections::BTreeSet<usize>,
+    ) -> Vec<usize> {
         let to = |p: [f64; 2]| {
             (m.to.to_board(m.from.to_local(p.map(|v| v / 0.0254)))).map(|v| v * 0.0254)
         };
         let reach = if self.open { self.goal.clearance } else { 0.0 };
         let bottom = m.to.side == trace_core::Side::Bottom;
-        meets(&self.solids, m.index, bottom, to, reach)
+        let mut out = meets(&self.solids, m.index, bottom, to, reach);
+        for &p in with.iter().filter(|p| **p != m.index) {
+            let of = self.solids.iter().find(|s| s.component == p);
+            let bottom = of.is_some_and(|s| s.bottom);
+            out.extend(meets(&self.solids, p, bottom, to, reach));
+        }
+        out.retain(|p| !with.contains(p));
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     pub fn show(

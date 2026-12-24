@@ -77,6 +77,7 @@ mod simwin;
 mod sinceview;
 mod smithwin;
 mod snipwin;
+mod split;
 mod stitchwin;
 mod studio;
 mod swapwin;
@@ -343,11 +344,14 @@ pub struct App {
     ahead: ahead::Ahead,
     /// The net lit by Ctrl+click.
     whole_net: Option<u32>,
+    /// What goes along with the part being moved in 3D.
+    moving_with: Option<trace_core::select::Sel>,
     /// Its card, and the net, board and units it was made for.
     net_card: netcard::Kept,
     /// The Cut tool's line and section.
     cut: cutview::CutView,
     since: sinceview::SinceView,
+    split: split::Split,
     returns: returnview::ReturnView,
     map: mapview::MapView,
     /// The layer whose tab the pointer is on this frame, and since when.
@@ -519,11 +523,13 @@ impl App {
             array: Default::default(),
             ahead: Default::default(),
             whole_net: None,
+            moving_with: None,
             net_card: None,
             cut: Default::default(),
             map: Default::default(),
             over_tab: None,
             since: Default::default(),
+            split: Default::default(),
             returns: Default::default(),
             peek: None,
             glide: None,
@@ -2394,6 +2400,9 @@ impl App {
 
     /// The 3D view, with the same net and parts lit as on the board.
     fn show_3d(&mut self, ui: &mut egui::Ui) {
+        if self.moving.is_none() {
+            self.moving_with = None;
+        }
         let Some(scene) = &self.scene else {
             return;
         };
@@ -2405,10 +2414,21 @@ impl App {
         };
         self.clear3d.mark(&scene.board, &mut lit);
         if let Some(m) = self.moving.as_ref().filter(|m| !m.floating) {
-            let near = self.clear3d.meets(m);
+            let none = Default::default();
+            let with = self.moving_with.as_ref().map_or(&none, |s| &s.parts);
+            // Moved in the 2D view beside it, that one tells.
+            let near = match self.split.idle {
+                true => Vec::new(),
+                false => self.clear3d.meets(m, with),
+            };
             let name = |i: &usize| scene.board.components[*i].designator.clone();
-            let me = name(&m.index);
-            self.message = Some(if near.is_empty() {
+            let me = match with.len() {
+                0 => name(&m.index),
+                n => format!("{} and {} more", name(&m.index), n - 1),
+            };
+            self.message = Some(if near.is_empty() && !with.is_empty() {
+                (format!("Moving {me}: Escape puts them back."), false)
+            } else if near.is_empty() {
                 (format!("Moving {me}: Space turns it, Ctrl drags its tracks along, Escape puts it back."), false)
             } else {
                 let list: Vec<String> = near.iter().map(name).collect();
@@ -2416,15 +2436,23 @@ impl App {
             });
             lit.moving = Some(view3d::Shift {
                 part: m.index,
+                with: with.clone(),
                 from: m.from,
                 to: m.to,
                 meets: !near.is_empty(),
-                rats: m.ratsnest(&scene.board),
+                rats: match with.is_empty() {
+                    true => m.ratsnest(&scene.board),
+                    false => Vec::new(),
+                },
             });
         }
         let area = ui.available_rect_before_wrap();
-        let act = view3d::show(&mut self.view3d, scene, ui, &lit, self.focus, mm);
-        if let Some(n) = lit.net {
+        // Beside the 2D view it goes where that one goes, which has the card.
+        self.view3d.beside = !self.mode3d;
+        let focus = self.focus.filter(|_| self.mode3d);
+        let act = view3d::show(&mut self.view3d, scene, ui, &lit, focus, mm);
+        if !self.mode3d {
+        } else if let Some(n) = lit.net {
             let key = (n, scene.stamp, mm);
             let c = netcard::keep(&mut self.net_card, key, &scene.board, self.imp.stackup());
             let lines: Vec<_> = (c.lines.iter().filter(|l| l.0 != netcard::GO).cloned()).collect();
@@ -2496,12 +2524,21 @@ impl App {
                 self.sel_todo = Some(selact::SelAct::Say);
                 return;
             }
-            if let Some(u) = trace_core::union::of_part(&scene.board, part) {
-                let name = &scene.board.unions[u].name;
-                let text = format!("This part belongs to {name}: move the union on the board (3)");
-                self.message = Some((text, true));
+            // Its union comes along, or all of the parts picked.
+            let sel = &self.edit.sel;
+            let group = match trace_core::union::of_part(&scene.board, part) {
+                Some(u) => Some(trace_core::union::select(&scene.board, u)),
+                None => (sel.parts.len() > 1 && sel.parts.contains(&part)).then(|| sel.clone()),
+            };
+            if let Some(g) = &group {
+                self.edit.sel = g.clone();
+            }
+            let locked = |p: &usize| selact::is_locked(&scene.board, *p);
+            if group.as_ref().is_some_and(|g| g.parts.iter().any(locked)) {
+                self.sel_todo = Some(selact::SelAct::Say);
                 return;
             }
+            self.moving_with = group;
             self.clear3d.pick_up(&scene.board, &mut self.view3d);
             self.moving = placing::Moving::start(&scene.board, part, at);
             return;
@@ -2512,15 +2549,36 @@ impl App {
         if how == view3d::Hold::Go {
             let mods = ui.input(|i| i.modifiers);
             let free = mods.alt || !self.studio.guides;
+            if self.moving_with.is_some() {
+                // As it is, by whole steps of the grid.
+                (m.to.rotation_deg, m.to.side) = (m.from.rotation_deg, m.from.side);
+                m.follow(at);
+                let step = self.grid_snap as f64;
+                let by = |a: trace_core::Length, b: trace_core::Length| {
+                    trace_core::Length::from_mil(
+                        a.mil() + placing::on_grid([b.mil() - a.mil(), 0.0], step)[0],
+                    )
+                };
+                (m.to.x, m.to.y) = (by(m.from.x, m.to.x), by(m.from.y, m.to.y));
+                return;
+            }
             m.follow(at);
             m.line_up(self.grid_snap as f64, if free { -1.0 } else { tol });
             m.stretch = mods.command;
             return;
         }
+        let with = self.moving_with.take();
         let Some(m) = self.moving.take().filter(|m| m.moved()) else {
             self.message = None;
             return;
         };
+        if let Some(g) = with {
+            let (dx, dy) = (m.to.x.mil() - m.from.x.mil(), m.to.y.mil() - m.from.y.mil());
+            let edits = trace_core::select::move_by(&scene.board, &g, dx, dy);
+            let what = trace_core::note::describe(&scene.board, &g);
+            self.apply_edits(&format!("Moved {what}"), edits);
+            return;
+        }
         let name = scene.board.components[m.index].designator.clone();
         let edits = m.edits(&scene.board);
         self.apply_edits(&format!("Moved {name}"), edits);
@@ -3157,7 +3215,8 @@ impl App {
             Area3d,
         }
         let mut act: Option<Act> = None;
-        let rect = self.view.rect;
+        let both = self.split.with.and(self.split.whole);
+        let rect = both.unwrap_or(self.view.rect);
         let t = self.tool;
         let pairs = self.router.pairs;
         let routing = self.router.active.is_some();
@@ -4595,6 +4654,9 @@ impl eframe::App for App {
                 self.set_tool(Tool::Measure);
             }
             let board = self.scene.is_some() && !self.mode_sch && !self.mode_fp && !self.mode3d;
+            if board && ctx.input_mut(|i| plain_key(i, egui::Key::Backslash)) {
+                self.split_next();
+            }
             if board && ctx.input_mut(|i| plain_key(i, egui::Key::K)) {
                 self.cut.clear();
                 self.set_tool(match self.tool {
@@ -5398,6 +5460,8 @@ impl eframe::App for App {
             }
             if self.mode3d {
                 self.show_3d(ui);
+            } else if let Some(with) = self.split.with {
+                self.show_split(ui, with);
             } else {
                 let back = self.peek_layer(ui.ctx());
                 canvas::show(self, ui);

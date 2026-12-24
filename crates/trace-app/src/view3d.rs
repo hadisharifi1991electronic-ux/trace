@@ -2680,6 +2680,10 @@ pub struct View3d {
     lit_built: Option<Lit>,
     /// The 2D view's focus as last seen, to follow a new one.
     pub focus: Option<crate::Focus>,
+    /// Shown beside the 2D view, which has the keys.
+    pub beside: bool,
+    /// Where the pointer is in that view, mil.
+    pub cross: Option<[f32; 2]>,
     /// Camera set from `apply_spec`, applied once the board is fitted:
     /// yaw, pitch (degrees), zoom and target (mm).
     pending_cam: Option<(f32, f32, f32, [f32; 3])>,
@@ -2702,6 +2706,8 @@ impl Default for View3d {
                 flip: false,
             },
             hidden: [false; 64],
+            beside: false,
+            cross: None,
             built: None,
             loader: None,
             models: None,
@@ -3032,6 +3038,20 @@ unsafe fn upload(gl: &glow::Context, b: &mut Buffers, m: &Mesh) {
     b.count = m.idx.len() as i32;
 }
 
+/// Draws all but some runs of triangles, given in order.
+unsafe fn draw_but(gl: &glow::Context, b: &Buffers, but: &[(usize, usize)]) {
+    let mut from = 0;
+    gl.bind_vertex_array(Some(b.vao));
+    for (a, z) in but.iter().copied().chain([(b.count as usize, 0)]) {
+        if a > from {
+            let n = (a - from) as i32;
+            gl.draw_elements(glow::TRIANGLES, n, glow::UNSIGNED_INT, (from * 4) as i32);
+        }
+        from = z;
+    }
+    gl.bind_vertex_array(None);
+}
+
 unsafe fn draw(gl: &glow::Context, b: &Buffers) {
     if b.count > 0 {
         gl.bind_vertex_array(Some(b.vao));
@@ -3214,6 +3234,15 @@ pub fn show(
         .iter()
         .map(|&h| if h { 1.0 } else { 0.0 })
         .collect();
+    // A part on its way is drawn where it is, not where it was.
+    let mut gone: Vec<(usize, usize)> = (v.touch.bodies.iter())
+        .filter(|b| {
+            let p = b.part.map(|p| p as usize);
+            (lit.moving.as_ref().zip(p)).is_some_and(|(m, p)| m.part == p || m.with.contains(&p))
+        })
+        .map(|b| b.run)
+        .collect();
+    gone.sort_unstable();
     let cb = eframe::egui_glow::CallbackFn::new(move |_info, painter| {
         let gl = painter.gl();
         let Ok(mut s) = shared.lock() else { return };
@@ -3260,7 +3289,7 @@ pub fn show(
             };
             mode(if xray { 1.0 } else { 0.0 });
             set_clip(true);
-            draw(gl, &gpu.board);
+            draw_but(gl, &gpu.board, &gone);
             if clip[3] > 0.0 {
                 set_clip(false);
                 draw(gl, &gpu.caps);
@@ -3272,7 +3301,7 @@ pub fn show(
                 gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
                 gl.depth_mask(false);
                 mode(2.0);
-                draw(gl, &gpu.board);
+                draw_but(gl, &gpu.board, &gone);
                 gl.depth_mask(true);
                 gl.disable(glow::BLEND);
             }
@@ -3330,7 +3359,7 @@ pub fn show(
         })
         .collect();
     egui::Area::new(egui::Id::new("view3d_opts"))
-        .fixed_pos(rect.left_top() + egui::vec2(10.0, 10.0))
+        .fixed_pos(rect.left_top() + egui::vec2(10.0, if v.beside { 52.0 } else { 10.0 }))
         .order(egui::Order::Foreground)
         .show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
@@ -3408,12 +3437,15 @@ pub fn show(
                             .on_hover_text("Rigid-flex: bend the flex at its bends, by this share of each bend's angle");
                     });
                 }
-                ui.label(
+                let hint = !v.beside;
+                if hint {
+                    ui.label(
                     RichText::new(
                         "Drag to turn, right-drag to pan, scroll to zoom.\nClick a part or a track to light it, double-click to go to it.\nDrag a lit part to move it: Space turns it, Ctrl takes its tracks along.\nT top, B flip over, X X-ray, M measure, F whole board.",
                     )
                     .small(),
                 );
+                }
                 if let Some(l) = &v.loader {
                     ui.label(
                         RichText::new(format!(

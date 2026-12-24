@@ -16,6 +16,8 @@ pub struct Body {
     pub hi: P3,
     verts: Vec<Vert>,
     idx: Vec<u32>,
+    /// Where its triangles are in the board's: from, to.
+    pub run: (usize, usize),
 }
 
 /// What is under the pointer.
@@ -76,6 +78,8 @@ pub struct Spot {
 #[derive(Clone, PartialEq)]
 pub struct Shift {
     pub part: usize,
+    /// Parts of its union or of the selection, which go as far as it does.
+    pub with: BTreeSet<usize>,
     pub from: trace_core::place::Placement,
     pub to: trace_core::place::Placement,
     pub meets: bool,
@@ -150,6 +154,7 @@ impl Builder {
             hi,
             verts,
             idx,
+            run: (from.1, self.m.idx.len()),
         });
     }
 }
@@ -292,6 +297,43 @@ impl View3d {
             }
         }
         self.fly_to(now, (yaw, pitch, dist, [c[0], c[1], 0.0]));
+    }
+
+    /// The place on the board the camera looks at, the height it shows there
+    /// (mil), and whether it looks from below. None before the first frame.
+    pub fn seen(&self, scene: &Scene) -> Option<([f32; 2], f32, bool)> {
+        self.built?;
+        let (bld, cam) = (plain(scene), &self.camera);
+        let at = [
+            cam.target[0] / MM_PER_MIL + bld.cx,
+            cam.target[1] / MM_PER_MIL + bld.cy,
+        ];
+        let h = 2.0 * cam.dist * (FOV / 2.0).tan() / MM_PER_MIL;
+        Some((at, h, cam.pitch < 0.0))
+    }
+
+    /// The place on the board's surface under a point of the view, mil.
+    pub fn place(&self, scene: &Scene, rect: Rect, at: Pos2) -> Option<[f32; 2]> {
+        let half = stack(&scene.board, scene.copper_count.max(1) as usize).half;
+        let z = if self.camera.pitch < 0.0 { -half } else { half };
+        let (o, d) = self.camera.ray(rect, at);
+        let k = (z - o[2]) / d[2];
+        let (q, bld) = (add(o, d, k), plain(scene));
+        let on = k > 0.0 && k.is_finite() && len(q) < 1.5 * self.radius;
+        on.then(|| [q[0] / MM_PER_MIL + bld.cx, q[1] / MM_PER_MIL + bld.cy])
+    }
+
+    /// Looks there from now on, turned as it is.
+    pub fn see(&mut self, scene: &Scene, (at, h, below): ([f32; 2], f32, bool)) {
+        let c = plain(scene).pt(at[0], at[1]);
+        self.touch.fly = None;
+        let cam = &mut self.camera;
+        cam.target = [c[0], c[1], 0.0];
+        cam.dist = h * MM_PER_MIL / (2.0 * (FOV / 2.0).tan());
+        if below != (cam.pitch < 0.0) {
+            cam.pitch = -cam.pitch;
+            cam.yaw += std::f32::consts::PI;
+        }
     }
 
     /// Whether the section plane has cut a point away.
@@ -507,7 +549,7 @@ impl View3d {
             }
         }
         // Keys, and a double click on nothing.
-        if ui.ctx().wants_keyboard_input() {
+        if ui.ctx().wants_keyboard_input() || self.beside {
             return;
         }
         let key = |k| ui.input(|i| i.modifiers.is_none() && i.key_pressed(k));
@@ -723,6 +765,18 @@ impl View3d {
     pub(super) fn marks(&self, scene: &Scene, painter: &egui::Painter, rect: Rect, lit: &Lit) {
         let bld = plain(scene);
         let half = stack(&scene.board, scene.copper_count.max(1) as usize).half;
+        // Where the pointer is in the 2D view beside this one.
+        if let Some([x, y]) = self.cross {
+            let c = bld.pt(x, y);
+            let z = if self.camera.pitch < 0.0 { -half } else { half };
+            if let Some(c) = self.camera.project(rect, [c[0], c[1], z]) {
+                for d in [egui::vec2(9.0, 0.0), egui::vec2(0.0, 9.0)] {
+                    for (w, k) in [(4.0_f32, Color32::BLACK), (1.6, Color32::WHITE)] {
+                        painter.line_segment([c - d, c + d], egui::Stroke::new(w, k));
+                    }
+                }
+            }
+        }
         for (i, s) in lit.spots.iter().enumerate() {
             let c = bld.pt(s.at[0], s.at[1]);
             let below = (s.parts.first())
@@ -1004,7 +1058,8 @@ impl View3d {
             let Some(part) = b.part.map(|p| p as usize) else {
                 continue;
             };
-            let shift = lit.moving.as_ref().filter(|m| m.part == part);
+            let of = |m: &&Shift| m.part == part || m.with.contains(&part);
+            let shift = lit.moving.as_ref().filter(of);
             // Red or amber where the clearance check found fault.
             let tint = match (shift, lit.fault.get(&part)) {
                 (Some(m), _) if m.meets => [255u16, 50, 40],

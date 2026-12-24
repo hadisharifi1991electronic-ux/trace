@@ -173,7 +173,14 @@ pub(crate) fn grow(g: &Geom, e: f32) -> Geom {
 }
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
+    // The pane not worked in, in a split view: looked at, and no more.
+    let idle = app.split.idle;
     let (rect, resp) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+    let resp = if idle {
+        ui.interact(Rect::NOTHING, ui.id().with("idle"), egui::Sense::hover())
+    } else {
+        resp
+    };
     app.view.rect = rect;
     // The Find panel and the look's colours reach the scene.
     let allegro = app.studio.allegro;
@@ -1682,7 +1689,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if app.studio.ahead {
         let first = (app.router.active.as_ref()).map_or([0.0; 2], |a| a.first_point());
         let goal = |n| app.air.goal(n, first);
-        (app.ahead).tick(&mut app.router, &scene.board, goal, ui.ctx());
+        if !idle {
+            (app.ahead).tick(&mut app.router, &scene.board, goal, ui.ctx());
+        }
         if let Some((way, now)) = app.ahead.shown(&app.router) {
             draw_ahead(&mut shapes, scene, &view, &app.router, way, now);
         }
@@ -1727,7 +1736,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if app.since.on {
         let now = ui.input(|i| i.time);
         app.since.draw(&mut shapes, &view, scene, now);
-        if app.tool != Tool::Cut {
+        if app.tool != Tool::Cut && !idle {
             if let Some(b) = app.since.strip(ui, rect, scene) {
                 app.focus = Some(crate::Focus::Area(b));
             }
@@ -1747,16 +1756,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 .follow(scene, [x as f64, y as f64], app.active, near, span);
         }
         app.cut.draw(&mut shapes, &view);
-        if let Some(n) = app
-            .cut
-            .strip(ui, rect, scene, app.imp.stackup(), app.studio.mm)
-        {
-            app.selected = Some(n);
+        if !idle {
+            let stack = app.imp.stackup();
+            if let Some(n) = app.cut.strip(ui, rect, scene, stack, app.studio.mm) {
+                app.selected = Some(n);
+            }
         }
     }
     // The whole board in the corner while zoomed in.
     let (mut go, mut map) = (None, Vec::new());
-    if app.studio.map && app.tool != Tool::Cut {
+    if app.studio.map && app.tool != Tool::Cut && !idle {
         go = app.map.show(ui, &mut map, rect, &view, scene, app.selected);
     }
 
@@ -1798,13 +1807,23 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // The net lit by Ctrl+click: its card in the corner, and where it runs
     // with no plane next to it.
     let lit = (app.whole_net).filter(|n| app.selected == Some(*n) && app.router.active.is_none());
-    if let Some(n) = lit {
+    if let (true, Some([x, y])) = (idle, app.split.cross) {
+        let c = view.to_screen(x, y);
+        for d in [egui::vec2(9.0, 0.0), egui::vec2(0.0, 9.0)] {
+            for (w, k) in [(4.0_f32, Color32::BLACK), (1.6, Color32::WHITE)] {
+                shapes.push(Shape::line_segment([c - d, c + d], Stroke::new(w, k)));
+            }
+        }
+    }
+    if idle {
+        // The card is in the other pane.
+    } else if let Some(n) = lit {
         let key = (n, scene.stamp, app.studio.mm);
         crate::netcard::keep(&mut app.net_card, key, &scene.board, app.imp.stackup());
     } else {
         app.net_card = None;
     }
-    if let Some((_, c)) = &app.net_card {
+    if let Some((_, c)) = app.net_card.as_ref().filter(|_| !idle) {
         let mut marks = Vec::new();
         for [a, b] in &c.gaps {
             let ends = [*a, *b].map(|p| view.to_screen(p[0] as f32, p[1] as f32));
@@ -2227,7 +2246,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     painter.extend(holes);
     painter.extend(labels);
     painter.extend(map);
-    app.overlays.legend(ui, rect);
+    if !idle {
+        app.overlays.legend(ui, rect);
+    }
     if let Some(p) = go {
         let scale = app.view.scale;
         app.view.center_on(p, scale);

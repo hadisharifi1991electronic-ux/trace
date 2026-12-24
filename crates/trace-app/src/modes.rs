@@ -749,6 +749,8 @@ pub fn card_at(
         .map(|(sx, sy)| {
             let x = place(at.x, w, sx, area.left(), area.right());
             let y = place(at.y, h, sy, area.top(), area.bottom());
+            // Whole in a narrow view, if need be under the pointer.
+            let x = x.min(area.right() - w).max(area.left());
             egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h))
         })
         .into_iter()

@@ -24,6 +24,11 @@ is moved to the Recycle Bin.
   side by side, so it can be routed as a pair. A pair's tracks join their
   pads at 45 degrees.
 - Refilled pours keep out of keepout areas, as they did of keepout lines.
+- **Split view** (`\`, View menu): two layers side by side, or the layout
+  and the 3D board, moving together. Either side can be worked in; the other
+  shows a cross where the pointer is. Each side's layer is picked on its tag.
+- 3D: a part on its way is no longer drawn at its old place as well. A union,
+  or all the parts picked, moves as one.
 - **Return current** (R, with a net lit by Ctrl+click): where the net's
   return current flows in the planes, as moving dashes. Blue is right under
   the track; orange is the way round a gap, down a stitching via or through a

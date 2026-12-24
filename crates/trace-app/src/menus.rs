@@ -452,6 +452,24 @@ impl App {
             self.go_board();
             self.mode3d = true;
         }
+        use crate::split::With;
+        for (with, name, tip) in [
+            (
+                With::Layer,
+                "Split: two layers",
+                "Two layers side by side that move together",
+            ),
+            (
+                With::Solid,
+                "Split: 2D and 3D",
+                "The layout and the assembled board side by side, moving together",
+            ),
+        ] {
+            if item(ui, board, name, "\\", tip) {
+                let on = self.split.with == Some(with);
+                self.split_with((!on).then_some(with));
+            }
+        }
         let via = self.edit.sel.vias.iter().next().copied();
         if item(
             ui,

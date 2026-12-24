@@ -1199,6 +1199,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("D", "Design Rule Check"),
     ("Ctrl+W", "Interactive routing"),
     ("Ctrl+M", "Measure distance"),
+    ("\\", "Split: two layers, 2D and 3D, one view"),
     ("K", "Cut: the board's cross-section under the pointer"),
     ("R", "Return current of the net lit by Ctrl+click"),
     ("X", "Route on and off"),

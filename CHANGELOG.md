@@ -5,6 +5,20 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **Cut** (K): the board's cross-section, live under the pointer. Over a
+  track it cuts square across it and says its width, the gap on each side
+  and the dielectric to the plane under or over it; vias, holes and pours
+  are cut where they are. A click keeps the cut, a drag cuts along any line
+  (Shift for 45° steps), and a click on copper in the cut lights its net.
+- **Board map**: while zoomed in, the whole board in the corner with the
+  parts, the lit net and where you are. Click or drag on it to go there.
+  "Board map" in the Options panel turns it off.
+- **Views glide**: going to a part, a net, a finding or the whole board
+  moves the view there instead of jumping.
+- **Rounder pours**: a pour refilled after an edit keeps round corners
+  round pads and follows a pad's own outline, instead of square boxes, and
+  its circles are smooth.
+
 ## 0.124.11 (2026-12-24)
 
 - **Net card**: Ctrl+click on a track or via also opens a card in the

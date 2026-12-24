@@ -101,6 +101,7 @@ pub mod sch_style;
 pub mod sch_tag;
 pub mod sch_tidy;
 pub mod schematic;
+pub mod section;
 pub mod select;
 pub mod shape;
 pub mod sheet_template;

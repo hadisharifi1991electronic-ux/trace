@@ -1216,6 +1216,18 @@ impl App {
         if item(ui, has, "Design rule violations", "", "") {
             self.drc.open = true;
         }
+        if item(
+            ui,
+            has,
+            "Cut across the board",
+            "K",
+            "The cross-section under the pointer: tracks, gaps, planes and vias in the layer stack",
+        ) {
+            self.go_board();
+            self.mode3d = false;
+            self.cut.clear();
+            self.set_tool(Tool::Cut);
+        }
         if item(ui, has, "Measure distance", "Ctrl+M", "") {
             self.go_board();
             self.set_tool(Tool::Measure);

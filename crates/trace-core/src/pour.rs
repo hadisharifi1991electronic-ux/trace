@@ -54,10 +54,17 @@ fn overlaps(a: [f64; 4], b: [f64; 4]) -> bool {
     a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]
 }
 
+/// Straight pieces for an arc of radius `r` over `sweep`: none strays more
+/// than a quarter mil from the arc.
+fn steps(r: f64, sweep: f64) -> usize {
+    let each = 2.0 * (1.0 - 0.25 / r.max(1.0)).acos();
+    ((sweep / each).ceil() as usize).clamp(2, 48)
+}
+
 /// Polygon around the segment `a`-`b` at distance `r`, circumscribing the
 /// true round ends so the cut is never short of the clearance.
 fn capsule(a: P, b: P, r: f64) -> Vec<P> {
-    let n = 8;
+    let n = steps(r, std::f64::consts::PI);
     let r = r / (std::f64::consts::PI / (2.0 * n as f64)).cos();
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let base = dy.atan2(dx);
@@ -86,9 +93,39 @@ fn rect(c: P, sx: f64, sy: f64, deg: f64) -> Vec<P> {
         .collect()
 }
 
-/// Land of a pad grown by `e`: rectangles keep square corners (a little
-/// more clearance than needed at the corners), round and oval lands stay
-/// round.
+/// A rectangle grown by `e` on every side, its corners round, and never
+/// nearer than `e`.
+fn round_rect(c: P, sx: f64, sy: f64, deg: f64, e: f64) -> Vec<P> {
+    if e < 0.5 {
+        return rect(c, sx + 2.0 * e, sy + 2.0 * e, deg);
+    }
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let n = steps(e, quarter);
+    let half = quarter / (2.0 * n as f64);
+    // The corners lie outside the arc, their edges on it; the sides start
+    // and end where the arc meets them.
+    let out = e / half.cos();
+    let (s, co) = deg.to_radians().sin_cos();
+    let mut ring = Vec::with_capacity(4 * (n + 2));
+    for (k, (u, v)) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let from = quarter * k as f64;
+        let mut put = |r: f64, t: f64| {
+            let (x, y) = (u * sx / 2.0 + r * t.cos(), v * sy / 2.0 + r * t.sin());
+            ring.push([c[0] + x * co - y * s, c[1] + x * s + y * co]);
+        };
+        put(e, from);
+        for i in 0..n {
+            put(out, from + half * (2 * i + 1) as f64);
+        }
+        put(e, from + quarter);
+    }
+    ring
+}
+
+/// Land of a pad grown by `e`, with round corners.
 fn land(c: P, sx: f64, sy: f64, deg: f64, shape: PadShape, e: f64) -> Vec<P> {
     match shape {
         PadShape::Round => {
@@ -101,7 +138,7 @@ fn land(c: P, sx: f64, sy: f64, deg: f64, shape: PadShape, e: f64) -> Vec<P> {
                 sx.min(sy) / 2.0 + e,
             )
         }
-        _ => rect(c, sx + 2.0 * e, sy + 2.0 * e, deg),
+        _ => round_rect(c, sx, sy, deg, e),
     }
 }
 
@@ -721,17 +758,19 @@ fn pour_among(board: &Board, areas: &[Polygon], index: usize) -> Vec<Polygon> {
             continue;
         }
         if !p.outline.is_empty() && !through {
-            let ring: Vec<P> = p.outline.iter().map(|&q| mil(q)).collect();
-            let bb = bbox(&ring);
-            add(
-                rect(
-                    [(bb[0] + bb[2]) / 2.0, (bb[1] + bb[3]) / 2.0],
-                    bb[2] - bb[0] + 2.0 * gaps.smd,
-                    bb[3] - bb[1] + 2.0 * gaps.smd,
-                    0.0,
-                ),
-                &mut cuts,
-            );
+            // Its own outline, grown.
+            let mut ring: Vec<P> = p.outline.iter().map(|&q| mil(q)).collect();
+            if ring.len() < 3 || !overlaps(bbox(&ring), reach) {
+                continue;
+            }
+            if area(&ring) < 0.0 {
+                ring.reverse();
+            }
+            // Arcs of 0.25 rad, drawn inside the true ones by this much.
+            let style = OutlineStyle::new(gaps.smd / 0.125f64.cos());
+            for grown in vec![ring].outline(&style.line_join(LineJoin::Round(0.25))) {
+                cuts.extend(grown);
+            }
             continue;
         }
         // The land, and the hole kept back by its own gap.
@@ -1111,6 +1150,29 @@ pub fn repour_after(board: &Board, edits: &[Edit]) -> Option<Edit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rounded_lands_keep_the_gap_and_no_more() {
+        let c = [100.0, 50.0];
+        for e in [0.2, 4.0, 8.0, 60.0] {
+            let ring = super::round_rect(c, 40.0, 20.0, 30.0, e);
+            // Distance from the pad to each corner and edge of the ring.
+            let (s, co) = 30f64.to_radians().sin_cos();
+            let far = |p: P| {
+                let d = [p[0] - c[0], p[1] - c[1]];
+                let (x, y) = ((d[0] * co + d[1] * s).abs(), (d[1] * co - d[0] * s).abs());
+                (x - 20.0).max(0.0).hypot((y - 10.0).max(0.0))
+            };
+            for i in 0..ring.len() {
+                let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+                for t in [0.0, 0.5] {
+                    let d = far([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+                    assert!(d > e - 1e-6 && d < e + 0.3, "{e}: {d}");
+                }
+            }
+            assert!(area(&ring) > 0.0);
+        }
+    }
     use crate::*;
 
     fn p(x: f64, y: f64) -> Point {

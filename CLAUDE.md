@@ -933,3 +933,10 @@ picked while a rigid-flex board is folded.
 are keyed by it. `App::move_in_3d` runs the same `Moving` as the canvas;
 `clear3d::meets` compares outlines and heights while dragging (an overhang
 can make it say too much), `clear3d::check` decides after the drop.
+
+2D view (2026-12-24): `trace_core::section` cuts the board along a line
+(`section`) or square across the track under a point (`across`); the app's
+Cut tool is `cutview.rs` (heights in the strip are not to scale, on
+purpose). `mapview.rs` holds the corner map and `Glide`; setting
+`app.focus` or `needs_fit` glides, a board just opened jumps (`glided`).
+Pours grow pads with `round_rect` and `steps` (0.25 mil from the arc).

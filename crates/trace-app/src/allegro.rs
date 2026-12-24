@@ -466,6 +466,7 @@ impl App {
         let tool = match self.tool {
             Tool::Select => "Select",
             Tool::Measure => "Measure",
+            Tool::Cut => "Cut",
             Tool::Route => "Add connect (route)",
             Tool::Tune => "Delay tune",
             Tool::Text => "Add text",
@@ -569,6 +570,11 @@ impl App {
             ui.label("Way ahead");
             ui.checkbox(&mut self.studio.ahead, "").on_hover_text(
                 "While a track is routed, a clear way from the pointer to the pin; G takes it",
+            );
+            ui.end_row();
+            ui.label("Board map");
+            ui.checkbox(&mut self.studio.map, "").on_hover_text(
+                "The whole board in the corner while zoomed in: click or drag on it to go there",
             );
             ui.end_row();
             ui.label("Off board");

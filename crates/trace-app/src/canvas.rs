@@ -188,14 +188,43 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // A point typed on the command line is a click there.
     let typed = app.cmd.pick.take();
     let Some(scene) = &app.scene else { return };
+    // A new place to look at: glided to, but for a board just opened.
+    let mut there = None;
     if app.needs_fit {
-        app.view.fit_rect(scene.fit_box(), 0.92);
+        let mut v = app.view;
+        v.fit_rect(scene.fit_box(), 0.92);
+        there = Some(v);
         app.needs_fit = false;
     }
-    match app.focus.take() {
-        Some(crate::Focus::Point(p, s)) => app.view.center_on(p, s),
-        Some(crate::Focus::Area(b)) => app.view.fit_rect(b, 0.7),
-        None => {}
+    if let Some(f) = app.focus.take() {
+        let mut v = app.view;
+        match f {
+            crate::Focus::Point(p, s) => v.center_on(p, s),
+            crate::Focus::Area(b) => v.fit_rect(b, 0.7),
+        }
+        there = Some(v);
+    }
+    let now = ui.input(|i| i.time);
+    if let Some(v) = there {
+        let shown = app.glided == Some((scene.path.clone(), app.view.flip));
+        app.glide = if shown {
+            crate::mapview::Glide::new(&app.view, &v, now)
+        } else {
+            None
+        };
+        if app.glide.is_none() {
+            app.view = v;
+        }
+    }
+    app.glided = Some((scene.path.clone(), app.view.flip));
+    // The hand on the wheel or the mouse has the say.
+    let hand = ui.input(|i| i.pointer.any_pressed() || i.smooth_scroll_delta.y != 0.0);
+    if let Some(g) = app.glide {
+        if hand || g.step(&mut app.view, now) {
+            app.glide = None;
+        } else {
+            ui.ctx().request_repaint();
+        }
     }
 
     // Zoom about the cursor, pan by dragging.
@@ -449,6 +478,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         // Ctrl + right drag draws a stroke (Allegro's), not a pan.
         if let Some(p) = resp.interact_pointer_pos() {
             app.stroke.get_or_insert_with(Vec::new).push([p.x, p.y]);
+        }
+    } else if app.tool == Tool::Cut && resp.dragged_by(egui::PointerButton::Primary) {
+        let from = ui.input(|i| i.pointer.press_origin());
+        if let (Some(a), Some(b)) = (from, resp.interact_pointer_pos()) {
+            let [a, b] = [a, b].map(|p| app.view.to_board(p).map(|v| v as f64));
+            let square = ui.input(|i| i.modifiers.shift);
+            app.cut.drag(a, b, square);
         }
     } else if resp.dragged() && !app.shape.pulling {
         let d = resp.drag_delta();
@@ -805,6 +841,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         Some(f) => app.bond_from = Some(f),
                     }
                 }
+                Tool::Cut => app.cut.click(),
                 Tool::Measure => {
                     app.measure = match app.measure {
                         Some(Measure { a, b: None }) => Some(Measure { a, b: Some(at) }),
@@ -1683,6 +1720,29 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
     }
 
+    // The Cut tool: its line on the board, and the section under it.
+    if app.tool == Tool::Cut {
+        if resp.drag_stopped() {
+            app.cut.drop();
+        }
+        if let Some([x, y]) = pointer {
+            // As long as a third of the view, so zooming in cuts closer.
+            let span = ((visible[2] - visible[0]) as f64 / 3.0).clamp(30.0, 4000.0);
+            let near = 5.0 / view.scale as f64;
+            app.cut
+                .follow(scene, [x as f64, y as f64], app.active, near, span);
+        }
+        app.cut.draw(&mut shapes, &view);
+        if let Some(n) = app.cut.strip(ui, rect, scene, app.studio.mm) {
+            app.selected = Some(n);
+        }
+    }
+    // The whole board in the corner while zoomed in.
+    let (mut go, mut map) = (None, Vec::new());
+    if app.studio.map && app.tool != Tool::Cut {
+        go = app.map.show(ui, &mut map, rect, &view, scene, app.selected);
+    }
+
     // The net lens: the pointer at rest over copper.
     if let (true, true, Some(at), Some(p)) = (
         app.studio.lens && view.scale > 0.1,
@@ -2122,7 +2182,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     painter.extend(shapes);
     painter.extend(holes);
     painter.extend(labels);
+    painter.extend(map);
     app.overlays.legend(ui, rect);
+    if let Some(p) = go {
+        let scale = app.view.scale;
+        app.view.center_on(p, scale);
+        app.glide = None;
+    }
     if let Some(ring) = shape_ring {
         app.add_shape(ring);
     }

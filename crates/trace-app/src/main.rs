@@ -14,6 +14,7 @@ mod canvas;
 mod clearwin;
 mod cm;
 mod comparewin;
+mod cutview;
 mod datasheet;
 mod drc;
 mod dropping;
@@ -36,6 +37,7 @@ mod labelwin;
 mod launchwin;
 mod libfiles;
 mod linetool;
+mod mapview;
 mod mbwin;
 mod mechwin;
 mod menus;
@@ -182,6 +184,8 @@ fn app_main() -> eframe::Result {
 pub enum Tool {
     Select,
     Measure,
+    /// The board's cross-section under the pointer.
+    Cut,
     Route,
     Tune,
     Text,
@@ -338,6 +342,13 @@ pub struct App {
     whole_net: Option<u32>,
     /// Its card, and the net, board and units it was made for.
     net_card: netcard::Kept,
+    /// The Cut tool's line and section.
+    cut: cutview::CutView,
+    map: mapview::MapView,
+    /// The board view on its way to another place, and which board (and
+    /// side) it last showed.
+    glide: Option<mapview::Glide>,
+    glided: Option<(PathBuf, bool)>,
     /// Asked for on the canvas, done once it is drawn.
     sel_todo: Option<selact::SelAct>,
     /// Which layers each board was left showing.
@@ -501,6 +512,10 @@ impl App {
             ahead: Default::default(),
             whole_net: None,
             net_card: None,
+            cut: Default::default(),
+            map: Default::default(),
+            glide: None,
+            glided: None,
             air: airlines::Airlines::new(
                 cc.storage.and_then(|s| s.get_string(airlines::STORE_KEY)),
             ),
@@ -3062,6 +3077,7 @@ impl App {
                 return;
             }
             let hint = match (self.tool, self.measure) {
+                (Tool::Cut, _) => "Point at a track to see the board cut across it, click to keep the cut, drag to cut along a line.",
                 (Tool::Measure, None) => "Click the first point.",
                 (Tool::Measure, Some(Measure { b: None, .. })) => "Click the second point.",
                 (Tool::Measure, Some(_)) => "Click to start a new measurement, Esc to clear.",
@@ -3293,8 +3309,9 @@ impl App {
                                 *a = Some(Act::Tool(Tool::Line));
                             }
                             // 14. Measure and bond wires.
-                            if group(ui, Icon::Measure, matches!(t, Tool::Measure | Tool::Bond), true, "Measure distance (M)", |ui| {
+                            if group(ui, Icon::Measure, matches!(t, Tool::Measure | Tool::Bond | Tool::Cut), true, "Measure distance (M)", |ui| {
                                 mi(ui, a, true, "Measure distance", Act::Tool(Tool::Measure));
+                                mi(ui, a, true, "Cut across the board (K)", Act::Tool(Tool::Cut));
                                 mi(ui, a, true, "Bond wire", Act::Tool(Tool::Bond));
                             }) {
                                 *a = Some(Act::Tool(Tool::Measure));
@@ -4512,6 +4529,13 @@ impl eframe::App for App {
                 self.set_tool(Tool::Measure);
             }
             let board = self.scene.is_some() && !self.mode_sch && !self.mode_fp && !self.mode3d;
+            if board && ctx.input_mut(|i| plain_key(i, egui::Key::K)) {
+                self.cut.clear();
+                self.set_tool(match self.tool {
+                    Tool::Cut => Tool::Select,
+                    _ => Tool::Cut,
+                });
+            }
             if board && ctx.input_mut(|i| plain_key(i, egui::Key::N)) {
                 use airlines::Which;
                 self.air.which = match self.air.which {
@@ -4957,7 +4981,10 @@ impl eframe::App for App {
                 self.set_tool(Tool::Select);
             } else if self.measure.is_some() {
                 self.measure = None;
-            } else if self.tool == Tool::Measure {
+            } else if self.tool == Tool::Cut && self.cut.pinned {
+                self.cut.pinned = false;
+            } else if matches!(self.tool, Tool::Measure | Tool::Cut) {
+                self.cut.clear();
                 self.set_tool(Tool::Select);
             } else if self.tool == Tool::Dimension && !self.edit.dim.is_empty() {
                 self.edit.dim.clear();

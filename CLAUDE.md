@@ -197,6 +197,16 @@ commit; it also writes a `.gitattributes` that is not needed: delete it).
    formula's). In the Antenna window too (Optimise: method, budget, band,
    dimensions with limits, two resonances; the best is solved in full
    at the end); TRACE_OPEN=antenna:KIND:GHZ:N:opt=KEY,BUDGET tries it.
+   Connector pads (2026-12-24, `padopt`, app `padwin.rs`, `trace optimize
+   pad`): w, l, void, depth, via; the board as drawn is solved first. The
+   port strip is the pad's whole side (a narrower one adds grid lines and
+   doubles the tetrahedra). Order 2 at 180k: under the 200k full-factor
+   limit, and a -30 dB low-frequency floor where order 1 at 150k has -20
+   to -28. Test board, 0.5-10 GHz, as drawn / best (w 56.5, void 11, depth
+   2): -7.43 / -27.57; order 2 90k -6.82 / -29.35; order 1 300k -6.58 /
+   -22.61: trust the ranking, not the last dB. Not checked against HFSS.
+   Through-hole pins (coax model), pairs and the connector's body are to
+   do. TRACE_OPEN=pad:REF.PAD:LO/HI:BUDGET runs it.
 
 Then, from the README's "Limits to know" (Hadi, 2026-11-28), in this
 order first:

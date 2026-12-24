@@ -1443,7 +1443,9 @@ impl Model {
                     g[2].len()
                 );
             }
-            if tets <= budget || hc > widest {
+            // (A step wider than the box from the start is no reason to stop:
+            // a pad's 4.6 mm window at 10 GHz kept 272k unknowns of 180k.)
+            if tets <= budget || hc > widest.max(h) {
                 break g;
             }
             if d > ext {

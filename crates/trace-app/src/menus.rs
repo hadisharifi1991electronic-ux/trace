@@ -980,6 +980,9 @@ impl App {
                 if item(ui, true, "Antenna…", "", "A patch, stacked patch, dipole or monopole from its starting dimensions, solved with the 3D FEM: S11, gain, pattern cuts, arrays, HFSS and openEMS scripts") {
                     self.antenna.open = true;
                 }
+                if item(ui, true, "Optimise pad…", "", "A connector's signal pad: its size, the ground cut-out under it and its ground vias, solved in 3D against an S11 goal. Right-click the pad on the board to start") {
+                    self.padopt.open = true;
+                }
                 if item(ui, true, "Pair cross-sections…", "", "Track widths and gaps on a layer that give the target Zdiff, ranked by loss") {
                     self.pairs.open = true;
                 }

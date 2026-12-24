@@ -23,6 +23,15 @@ USAGE:
                                                 Optimise an antenna's dimensions with the 3D FEM: the worst return
                                                 loss over the band (plus a fifth of its mean), two=1 rewarding two
                                                 resonances; Bayesian (GP, UCB) by default
+    trace optimize pad <board> REF.PAD band=LO:HI [goal=DB] [vary=KEY[:LO:HI[:STEP]],...]
+                    [try=KEY:V,...] [method=...] [budget=N] [maxdof=N] [order=1|2] [out=board]
+                                                Optimise a connector's signal pad on the board with the 3D FEM, to
+                                                S11 at or below goal (-20 dB) over the band (GHz). Keys, mil: w and l
+                                                (the pad across and along its line), void (ground cut-out past the
+                                                pad's edges), depth (copper layers it goes through), via (pad edge to
+                                                the nearest ground vias). try= solves one design beside the board as
+                                                drawn; out= saves the board with the best one. The connector is a
+                                                50 ohm port from the pad to the ground beside it, not its real shape
     trace fem antenna <patch_inset|patch_probe|stacked_patch|dipole|monopole|pifa|slot|vivaldi>
                     f=GHZ [key=value ...]
                                                 A parametric antenna: starting dimensions for f from the textbook
@@ -831,6 +840,7 @@ pub fn main() -> ExitCode {
         ["pairs", file] => pairs(file, "5mil"),
         ["pairs", file, skew] => pairs(file, skew),
         ["fem", kind, rest @ ..] => fem(kind, rest),
+        ["optimize" | "optimise", "pad", file, pad, rest @ ..] => optimize_pad(file, pad, rest),
         ["optimize" | "optimise", "antenna", kind, rest @ ..] => {
             optimize_antenna(kind, rest).map_err(|e| e.into())
         }
@@ -1719,6 +1729,164 @@ fn pairs(file: &str, max_skew: &str) -> Res {
         over,
         open
     );
+    Ok(())
+}
+
+/// trace optimize pad <board> REF.PAD band=LO:HI ...: see `padopt`.
+fn optimize_pad(file: &str, which: &str, rest: &[&str]) -> Res {
+    use trace_core::optimize::Method;
+    use trace_core::padopt::{self, Design, PadJob, Plan, Trial};
+    let b = board(file)?;
+    let (part, name) = which
+        .rsplit_once('.')
+        .ok_or("which pad: REF.PAD, such as J1.1")?;
+    let ci = (b.components.iter())
+        .position(|c| c.designator.eq_ignore_ascii_case(part))
+        .ok_or_else(|| format!("no part {part}"))?;
+    let pi = (b.geometry.pads.iter())
+        .position(|p| p.component == Some(ci as u32) && p.name.eq_ignore_ascii_case(name))
+        .ok_or_else(|| format!("{part} has no pad {name}"))?;
+    let job = PadJob::new(&b, pi)?;
+    let (mut lo, mut hi) = (0.0, 0.0);
+    let num = |k: &str, v: &str| -> Result<f64, String> {
+        v.parse().map_err(|_| format!("{k}: {v} is not a number"))
+    };
+    let mut plan = Plan::new(&job, &b, 0.1, 6.0);
+    let (mut tried, mut out) = (None, None);
+    for a in rest {
+        let (k, v) = a
+            .split_once('=')
+            .ok_or_else(|| format!("expected key=value, got {a}"))?;
+        match k {
+            "band" => {
+                let (x, y) = v.split_once(':').ok_or("band=LO:HI (GHz)")?;
+                (lo, hi) = (num(k, x)?, num(k, y)?);
+            }
+            "goal" => plan.goals[0].db = -num(k, v)?.abs(),
+            "budget" => plan.budget = num(k, v)? as usize,
+            "maxdof" => plan.unknowns = num(k, v)? as usize,
+            "order" => match v {
+                "1" | "2" => plan.order = num(k, v)? as usize,
+                _ => return Err("order: 1 or 2".into()),
+            },
+            "seed" => plan.seed = num(k, v)? as u64,
+            "method" => {
+                plan.method = Method::parse(v).ok_or("method: bo, nm, cmaes, ga, pso or pattern")?
+            }
+            "vary" => {
+                plan.vary.iter_mut().for_each(|x| x.on = false);
+                for item in v.split(',') {
+                    let p: Vec<&str> = item.split(':').collect();
+                    let x = (plan.vary.iter_mut())
+                        .find(|x| x.key == p[0])
+                        .ok_or_else(|| {
+                            format!("vary: no {} here (keys: {})", p[0], Design::KEYS.join(", "))
+                        })?;
+                    x.on = true;
+                    if p.len() >= 3 {
+                        (x.lo, x.hi) = (num(k, p[1])?, num(k, p[2])?);
+                    }
+                    if p.len() > 3 {
+                        x.step = num(k, p[3])?;
+                    }
+                }
+            }
+            "try" => {
+                let mut d = job.now;
+                let mut vias = false;
+                for item in v.split(',') {
+                    let (q, x) = item.split_once(':').ok_or("try=KEY:VALUE,...")?;
+                    if !d.set(q, num(k, x)?) {
+                        return Err(
+                            format!("try: no key {q} (keys: {})", Design::KEYS.join(", ")).into(),
+                        );
+                    }
+                    vias |= q == "via";
+                }
+                if !vias {
+                    job.leave_vias(&mut d);
+                }
+                tried = Some(d);
+            }
+            "out" => out = Some(v),
+            _ => return Err(format!("unknown key {k}").into()),
+        }
+    }
+    if hi <= lo || lo <= 0.0 {
+        return Err("give band=LO:HI (GHz)".into());
+    }
+    (plan.goals[0].lo, plan.goals[0].hi) = (lo, hi);
+    let text = |d: &Design| {
+        Design::KEYS
+            .iter()
+            .filter(|k| **k != "via" || job.has_vias())
+            .map(|k| format!("{k}={:.1}", d.get(k).unwrap_or(0.0)))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    println!(
+        "{which}: {} (mil), S11 at or below {} dB over {lo}-{hi} GHz",
+        text(&job.now),
+        plan.goals[0].db
+    );
+    let mut n = 0;
+    let mut on = |t: &Trial| {
+        let what = match &t.design {
+            None => "as drawn".to_string(),
+            Some(d) => {
+                n += 1;
+                format!("{n:3} {}", text(d))
+            }
+        };
+        match (&t.fit, &t.error) {
+            (Some(f), _) => println!("{what}: worst S11 {:.2} dB ({:.0} s)", f.worst[0], t.secs),
+            (_, e) => println!("{what}: {}", e.as_deref().unwrap_or("no result")),
+        }
+    };
+    let go = |m: &str| {
+        if !m.is_empty() {
+            eprintln!("  {m}");
+        }
+        true
+    };
+    let best = if let Some(d) = tried {
+        let ts = padopt::solve_both(&b, &job, &plan, d, &go);
+        for t in &ts {
+            on(t);
+        }
+        println!("  GHz     as drawn   this design (S11, dB)");
+        for (p, q) in ts[0].curve.iter().zip(&ts[1].curve) {
+            println!("  {:6.2}  {:8.2}  {:8.2}", p.0, p.1, q.1);
+        }
+        ts[1].fit.is_some().then_some(d)
+    } else {
+        println!(
+            "varying {} with {}, {} solves at most",
+            (plan.vary.iter().filter(|v| v.on))
+                .map(|v| format!("{} {}-{}", v.key, v.lo, v.hi))
+                .collect::<Vec<_>>()
+                .join(", "),
+            plan.method.name(),
+            plan.budget
+        );
+        let o = padopt::run(&b, &job, &plan, &go, &mut on)?;
+        match &o.best {
+            Some((d, f)) => println!("best: {}: worst S11 {:.2} dB", text(d), f.worst[0]),
+            None => println!("nothing beat the pad as drawn"),
+        }
+        o.best.map(|b| b.0)
+    };
+    let Some(d) = best else {
+        return Ok(());
+    };
+    for w in job.warnings(&b, &d) {
+        println!("Note: {w}");
+    }
+    if let Some(out) = out {
+        let edits = job.edits(&b, &d)?;
+        save_edits(b, edits, out)?;
+        println!("saved {out}");
+    }
     Ok(())
 }
 

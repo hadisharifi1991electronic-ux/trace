@@ -94,6 +94,24 @@ pub fn partner(board: &Board, id: u32) -> Option<u32> {
         .map(|n| n as u32)
 }
 
+/// Which nets are ground: the net with the most poured copper, and nets
+/// named GND or VSS.
+pub(crate) fn ground_nets(board: &Board) -> Vec<bool> {
+    let mut poured: BTreeMap<u32, usize> = BTreeMap::new();
+    for p in &board.geometry.polygons {
+        if let (LayerRef::Copper(_), Some(n)) = (&p.layer, p.net) {
+            *poured.entry(n).or_insert(0) += p.outline.len();
+        }
+    }
+    let most = poured.into_iter().max_by_key(|x| x.1).map(|x| x.0);
+    (board.nets.iter().enumerate())
+        .map(|(i, n)| {
+            let u = n.name.to_ascii_uppercase();
+            Some(i as u32) == most || u.contains("GND") || u.contains("VSS")
+        })
+        .collect()
+}
+
 /// The nets a via study drives: the via's own and its pair partner's.
 pub fn via_nets(board: &Board, via: usize) -> Vec<u32> {
     let Some(id) = board.geometry.vias.get(via).and_then(|v| v.net) else {
@@ -173,25 +191,8 @@ pub fn model(
             },
         });
     }
-    // Ground: the net with the most poured copper, and nets named GND/VSS.
-    let mut poured: HashMap<u32, usize> = HashMap::new();
-    for p in &geo.polygons {
-        if matches!(p.layer, LayerRef::Copper(_)) {
-            if let Some(n) = p.net {
-                *poured.entry(n).or_insert(0) += p.outline.len();
-            }
-        }
-    }
-    let ref_net = poured.into_iter().max_by_key(|x| x.1).map(|x| x.0);
-    let is_gnd = |n: Option<u32>| -> bool {
-        n.is_some_and(|n| {
-            Some(n) == ref_net
-                || board.nets.get(n as usize).is_some_and(|x| {
-                    let u = x.name.to_ascii_uppercase();
-                    u.contains("GND") || u.contains("VSS")
-                })
-        })
-    };
+    let ground = ground_nets(board);
+    let is_gnd = |n: Option<u32>| n.is_some_and(|n| ground.get(n as usize) == Some(&true));
     let mnet = |n: Option<u32>| -> u32 {
         match n {
             _ if is_gnd(n) => 0,

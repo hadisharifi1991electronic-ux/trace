@@ -483,6 +483,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         let tol = 4.0 / app.view.scale as f64;
         via_at(&scene.board, [x as f64, y as f64], tol)
     });
+    let pad_here = app.menu_at.and_then(|[x, y]| {
+        let active = match app.active {
+            Slot::Copper(l) => Some(l),
+            _ => None,
+        };
+        crate::padwin::pad_at(&scene.board, [x as f64, y as f64], active)
+    });
     let routing = app.router.active.is_some();
     let mut route_act: Option<u8> = None;
     resp.context_menu(|ui| {
@@ -515,6 +522,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ui.close_menu();
         }
         if ui
+            .add_enabled(pad_here.is_some(), egui::Button::new("Optimise this pad…"))
+            .on_hover_text(
+                "A connector's signal pad: its size, the ground cut-out under it and its \
+                 ground vias, solved in 3D against an S11 goal",
+            )
+            .clicked()
+        {
+            want = pad_here.map(Want3d::Pad);
+            ui.close_menu();
+        }
+        if ui
             .add_enabled(
                 app.last_box.is_some(),
                 egui::Button::new("3D model of the box drawn"),
@@ -539,6 +557,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
     match want {
         Some(Want3d::Via(v)) => app.message = Some(app.model3d.open_via(&scene.board, v)),
+        Some(Want3d::Pad(p)) => {
+            app.message = Some(app.padopt.open_pad(&scene.board, p, app.generation))
+        }
         Some(Want3d::Box(b)) => app.message = Some(app.model3d.open_cutout(&scene.board, b, None)),
         Some(Want3d::Arm) => {
             app.box3d = true;
@@ -3202,6 +3223,7 @@ pub fn select_hint(board: &trace_core::Board, sel: &trace_core::select::Sel) -> 
 }
 
 enum Want3d {
+    Pad(usize),
     Via(usize),
     Box([f64; 4]),
     Arm,

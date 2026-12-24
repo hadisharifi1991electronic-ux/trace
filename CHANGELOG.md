@@ -5,6 +5,20 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **Optimise pad**: right-click a connector's signal pad and choose
+  "Optimise this pad…". Give an S11 goal and a band; Trace varies the
+  pad's size, the ground cut-out under it (how far past the pad, through
+  how many layers) and the ground vias' distance, solving each in 3D, and
+  puts the best on the board as one undoable step with the pours poured
+  again. A 60 mil pad on a four-layer test board went from -7.4 dB to
+  -27.6 dB (worst, 0.5 to 10 GHz) in three solves of about 90 s; much
+  finer meshes give -6.6 and -22.6 dB. Surface pads only, one line at a
+  time, and the connector is a 50 ohm port, not its own shape. Also
+  `trace optimize pad board REF.PAD band=LO:HI`.
+- A 3D solve of a small board cut-out at a high frequency could start on
+  a mesh over its unknowns limit (272k of 180k) and take four times as
+  long; it now keeps to the limit.
+
 ## 0.124.7 (2026-12-24)
 
 - The 3D EM solver is four to eleven times faster, with the same

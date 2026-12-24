@@ -107,12 +107,12 @@ struct Opt {
 }
 
 /// One optimiser solve, for the goal view.
-struct Trial {
-    dims: String,
+pub(crate) struct Trial {
+    pub dims: String,
     /// Against the goals; None when the solve failed.
-    fit: Option<GoalFit>,
+    pub fit: Option<GoalFit>,
     /// S11 (GHz, dB).
-    curve: Vec<(f64, f64)>,
+    pub curve: Vec<(f64, f64)>,
 }
 
 struct OptRun {
@@ -1473,7 +1473,7 @@ fn demo_trials(goals: &[S11Goal], vars: &[(String, f64, f64)], n: usize) -> Vec<
 }
 
 /// A rounded panel with a title, for the Optimise section's parts.
-fn card(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn card(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     let v = ui.visuals();
     egui::Frame::none()
         .fill(v.faint_bg_color)
@@ -1504,7 +1504,7 @@ fn pill(ui: &mut egui::Ui, text: &str, c: Color32) {
 }
 
 /// A variable's range as a slim bar, with its best value marked.
-fn range_bar(ui: &mut egui::Ui, lo: f64, hi: f64, best: Option<f64>) {
+pub(crate) fn range_bar(ui: &mut egui::Ui, lo: f64, hi: f64, best: Option<f64>) {
     let (r, resp) = ui.allocate_exact_size(egui::vec2(140.0, 14.0), egui::Sense::hover());
     let p = ui.painter_at(r);
     let track = egui::Rect::from_center_size(r.center(), egui::vec2(r.width(), 5.0));
@@ -1570,7 +1570,7 @@ fn goal_colour(miss: f64) -> Color32 {
 /// The optimiser against its goals, as ADS shows it: a coloured meter
 /// (green met, red far), the trend, the S11 of the best and latest solves
 /// with each goal over its band, and every solve's distance to the goals.
-fn goal_view(ui: &mut egui::Ui, t: &[Trial], goals: &[S11Goal]) {
+pub(crate) fn goal_view(ui: &mut egui::Ui, t: &[Trial], goals: &[S11Goal]) {
     let ok: Vec<(usize, &Trial, &GoalFit)> = t
         .iter()
         .enumerate()

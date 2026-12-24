@@ -39,6 +39,7 @@ mod menus;
 mod model3d;
 mod newdoc;
 mod overlay;
+mod padwin;
 mod pairwin;
 mod panelize;
 mod panes;
@@ -239,6 +240,7 @@ pub struct App {
     /// The 3D model window for vias and cut-outs picked on the board.
     model3d: model3d::Model3dWindow,
     antenna: antwin::AntennaWindow,
+    padopt: padwin::PadWindow,
     /// View > 3D model of an area: the next drag on the board is the box.
     box3d: bool,
     /// The last box drawn on the board (mil) and where the board's context
@@ -416,6 +418,7 @@ impl App {
             view3d: view3d::View3d::default(),
             model3d: Default::default(),
             antenna: Default::default(),
+            padopt: Default::default(),
             box3d: false,
             last_box: None,
             menu_at: None,
@@ -539,6 +542,12 @@ impl App {
                 // 3d[:spec]: the 3D view, set as `View3d::apply_spec` reads.
                 app.mode3d = true;
                 app.view3d.apply_spec(rest.trim_start_matches(':'));
+            } else if let Some(spec) = w.strip_prefix("pad:") {
+                // pad:REF.PAD[:LO/HI[:BUDGET]]: that pad in Optimise pad,
+                // running when a band is given.
+                if let Some(scene) = &app.scene {
+                    app.message = Some(app.padopt.open_spec(&scene.board, spec, app.generation));
+                }
             } else if let Some(net) = w.strip_prefix("via3d:") {
                 // via3d:NET: the 3D model about NET's first via.
                 if let Some(scene) = &app.scene {
@@ -5064,6 +5073,13 @@ impl eframe::App for App {
         if let Some((m, title, f, ff)) = self.antenna.take_3d() {
             self.model3d.set_model(m, &title, f);
             self.model3d.set_pattern(ff);
+        }
+        self.padopt.show(ctx, self.generation);
+        if let Some((m, title, f)) = self.padopt.take_3d() {
+            self.model3d.set_model(m, &title, f);
+        }
+        if let Some((label, edits)) = self.padopt.take_apply() {
+            self.apply_edits(&label, edits);
         }
         self.model3d.show(ctx);
         // The Smith chart needs no board (Touchstone files alone).

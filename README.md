@@ -404,6 +404,7 @@ trace step board.PcbDoc out.step [--vias] [--no-parts] [--min-hole 0.3]   STEP (
 trace field board.PcbDoc         2D field solver on each layer (50/100 ohm widths, delay, loss)
 trace field board.PcbDoc 1 11 --ground 6 out.svg   One cross-section, with its field drawn
 trace ir board.PcbDoc DVDD --source U19 --volts 1.0 --load U1=2A out.svg   IR drop over a supply net, drop maps per layer
+trace optimize pad board.PcbDoc J1.1 band=0.5:6 goal=-20 [vary=w,void,depth,via] [out=best.tracepcb]   connector pad size and ground cut-out for the S11 goal
 trace pdn board.brd VDD_SOC --amps 3 --optimise [--add 2] [--die-c 20n] [--csv z.csv] [z.svg]   PDN impedance vs target, decap optimiser
 trace via board.PcbDoc 1 7 --returns 2@30mil via.s2p via.svg   3D full-wave via solve: S-parameters, stub resonance
 trace via board.PcbDoc 1 7 --pair 40 --optimise 10 best.s2p   tune a pair's antipad (round or oval) and return vias and pads (--free-pitch: the pitch too; --try-backdrill)

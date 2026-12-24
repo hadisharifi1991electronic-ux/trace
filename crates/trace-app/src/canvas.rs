@@ -1724,6 +1724,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
     }
 
+    if app.since.on {
+        let now = ui.input(|i| i.time);
+        app.since.draw(&mut shapes, &view, scene, now);
+        if app.tool != Tool::Cut {
+            if let Some(b) = app.since.strip(ui, rect, scene) {
+                app.focus = Some(crate::Focus::Area(b));
+            }
+        }
+    }
+
     // The Cut tool: its line on the board, and the section under it.
     if app.tool == Tool::Cut {
         if resp.drag_stopped() {
@@ -2029,7 +2039,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // Design rule violations, as Altium shows them: the objects in
     // violation overlaid in green, and at each violation a detail ring with
     // what was found against what the rule asks, once zoomed in.
-    if app.drc.markers && !app.drc.list.is_empty() {
+    if app.drc.markers && !app.since.on && !app.drc.list.is_empty() {
         use trace_core::drc::Item;
         let shown = |v: &trace_core::drc::Violation| {
             !v.layer

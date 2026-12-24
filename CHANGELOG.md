@@ -24,6 +24,11 @@ is moved to the Recycle Bin.
   side by side, so it can be routed as a pair. A pair's tracks join their
   pads at 45 degrees.
 - Refilled pours keep out of keepout areas, as they did of keepout lines.
+- **Before and after** (Review strip, Reports menu): what changed since the
+  board was opened, on the board itself. Gone is red, new is green, a part
+  that moved has an arrow; a slider or a slow fade goes from one to the
+  other, and Previous and Next step through the places. Compare boards has
+  "Show on the board" for another version of the board.
 - **Names that fit**: net names follow the way a pad lies and are sized to
   it, shortened to their last part when tight ("/CM5/PWM" as "PWM"), with
   the pin's number beside them; a track's name stays on the part of it in

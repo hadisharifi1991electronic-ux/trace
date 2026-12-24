@@ -21,6 +21,8 @@ pub struct CompareWindow {
     error: Option<String>,
     filter: String,
     hide: Vec<&'static str>,
+    /// The other board, to be drawn over the open one.
+    pub onto: Option<(String, Board)>,
     /// A path typed in instead of picked.
     typed: String,
 }
@@ -37,6 +39,7 @@ impl Default for CompareWindow {
             error: None,
             filter: String::new(),
             hide: Vec::new(),
+            onto: None,
             typed: String::new(),
         }
     }
@@ -153,6 +156,13 @@ impl CompareWindow {
                     }
                     if self.other.is_some() && ui.button("Compare again").clicked() {
                         self.run(board);
+                    }
+                    if let Some((p, other)) = &self.other {
+                        let tip = "What this board has that the other has not in green, and the other way round in red";
+                        if ui.button("Show on the board").on_hover_text(tip).clicked() {
+                            let name = p.file_name().map_or("the other".into(), |n| n.to_string_lossy());
+                            self.onto = Some((name.to_string(), other.clone()));
+                        }
                     }
                 });
                 if let Some(e) = &self.error {

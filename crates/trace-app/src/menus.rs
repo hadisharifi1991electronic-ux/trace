@@ -1219,6 +1219,17 @@ impl App {
         if item(
             ui,
             has,
+            "Before and after",
+            "",
+            "What changed since the board was opened, on the board itself: gone in red, new in green",
+        ) {
+            self.go_board();
+            self.mode3d = false;
+            self.since.on = !self.since.on;
+        }
+        if item(
+            ui,
+            has,
             "Cut across the board",
             "K",
             "The cross-section under the pointer: tracks, gaps, planes and vias in the layer stack",

@@ -73,6 +73,7 @@ mod selact;
 mod shapetool;
 mod shown;
 mod simwin;
+mod sinceview;
 mod smithwin;
 mod snipwin;
 mod stitchwin;
@@ -345,6 +346,7 @@ pub struct App {
     net_card: netcard::Kept,
     /// The Cut tool's line and section.
     cut: cutview::CutView,
+    since: sinceview::SinceView,
     map: mapview::MapView,
     /// The layer whose tab the pointer is on this frame, and since when.
     over_tab: Option<Slot>,
@@ -519,6 +521,7 @@ impl App {
             cut: Default::default(),
             map: Default::default(),
             over_tab: None,
+            since: Default::default(),
             peek: None,
             glide: None,
             glided: None,
@@ -922,6 +925,8 @@ impl App {
             p.extension()
                 .is_some_and(|e| e.eq_ignore_ascii_case(trace_core::file::EXTENSION))
         });
+        self.since = Default::default();
+        self.since.from(&scene.board, "it was opened");
         self.scene = Some(scene);
         self.overlays = overlay::Overlays::default();
         self.drc.reset();
@@ -5535,6 +5540,12 @@ impl eframe::App for App {
             ),
             None => None,
         };
+        if let Some((name, board)) = self.compare.onto.take() {
+            self.since.from(&board, &name);
+            self.since.on = true;
+            self.go_board();
+            self.mode3d = false;
+        }
         if let Some((at, text)) = shown.or(compared) {
             let p = [at[0] as f32, at[1] as f32];
             self.focus = Some(Focus::Point(p, 3.0));

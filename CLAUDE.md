@@ -947,3 +947,5 @@ Pairs' way ahead: `autoroute::pair_way_on` runs the search for one wide track
 (`PairRest`: half widths, way out, way in; own copper is an obstacle),
 `Active::carried_on` lays the two tracks and vias along it (`Twist` swaps
 them at a via), `Active::fits` checks them; `ahead::pair_on` picks the best.
+Before and after: `sinceview.rs` diffs the prims of two `Scene`s by slot, net
+name and rounded shape; the older board is kept from `take_scene`.

@@ -912,3 +912,8 @@ that the file has no model or body of. Keep it so.
 Ctrl+click on a track or via sets `App::whole_net` and `selected`, with
 nothing in `edit.sel`; Shift+click toggles the selection.
 `Obstacles::with_rules` (net clearances too) is what routing uses.
+
+Net card (2026-12-24): `netcard::card` for `App::whole_net`, made once per
+net and `generation`. Planes are other nets' fills within two layers
+(`routecard::Planes`); gaps under 20 mil, and round the net's own vias and
+pins, are not told. Single-ended formulas, vias not in delay or resistance.

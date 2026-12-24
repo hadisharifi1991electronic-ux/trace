@@ -35,28 +35,56 @@ fn holds(ring: &[Point], p: P) -> bool {
     inside
 }
 
+fn bounds(ring: &[Point]) -> [f64; 4] {
+    ring.iter()
+        .fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| {
+            let (x, y) = (p.x.mil(), p.y.mil());
+            [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)]
+        })
+}
+
 fn size(ring: &[Point]) -> f64 {
-    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
-    for p in ring {
-        for (k, v) in [p.x.mil(), p.y.mil()].into_iter().enumerate() {
-            lo[k] = lo[k].min(v);
-            hi[k] = hi[k].max(v);
-        }
+    let b = bounds(ring);
+    (b[2] - b[0]).max(0.0) * (b[3] - b[1]).max(0.0)
+}
+
+/// The filled copper on the layers next to one, where a plane is.
+pub struct Planes<'a> {
+    /// Each with the box round it: x0, y0, x1, y1.
+    fills: Vec<(&'a trace_core::Polygon, [f64; 4])>,
+}
+
+impl Planes<'_> {
+    /// None when no layer within two of `layer` has a plane. A plane of the
+    /// net's `own` does not count.
+    pub fn near(board: &Board, layer: u8, own: Option<u32>) -> Option<Planes<'_>> {
+        let whole = size(&board.geometry.outline);
+        let near =
+            |l: &LayerRef| matches!(l, LayerRef::Copper(k) if (1..=2).contains(&k.abs_diff(layer)));
+        let fills: Vec<_> = (board.geometry.polygons.iter())
+            .filter(|q| !q.teardrop && near(&q.layer) && (own.is_none() || q.net != own))
+            .map(|q| (q, bounds(&q.outline)))
+            .collect();
+        (fills.iter())
+            .any(|q| size(&q.0.outline) > PLANE_SHARE * whole)
+            .then_some(Planes { fills })
     }
-    (hi[0] - lo[0]).max(0.0) * (hi[1] - lo[1]).max(0.0)
+
+    /// Whether some of it lies over or under `p`.
+    pub fn cover(&self, p: P) -> bool {
+        self.fills.iter().any(|(q, b)| {
+            (b[0]..=b[2]).contains(&p[0])
+                && (b[1]..=b[3]).contains(&p[1])
+                && holds(&q.outline, p)
+                && !q.holes.iter().any(|h| holds(h, p))
+        })
+    }
 }
 
 /// Whether plane copper lies over or under `p` on the layers next to
 /// `layer` that have a plane. None when no layer near has one.
 fn over_plane(board: &Board, layer: u8, p: P) -> Option<bool> {
-    let whole = size(&board.geometry.outline);
-    let near =
-        |l: &LayerRef| matches!(l, LayerRef::Copper(k) if (1..=2).contains(&k.abs_diff(layer)));
-    let pours = || (board.geometry.polygons.iter()).filter(|q| !q.teardrop && near(&q.layer));
-    if !pours().any(|q| size(&q.outline) > PLANE_SHARE * whole) {
-        return None;
-    }
-    Some(pours().any(|q| holds(&q.outline, p) && !q.holes.iter().any(|h| holds(h, p))))
+    Some(Planes::near(board, layer, None)?.cover(p))
 }
 
 /// The length limits of a net: the tightest of the groups it is in, and the

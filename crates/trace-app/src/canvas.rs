@@ -1713,6 +1713,36 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
     }
 
+    // The net lit by Ctrl+click: its card in the corner, and where it runs
+    // with no plane next to it.
+    let lit = (app.whole_net).filter(|n| app.selected == Some(*n) && app.router.active.is_none());
+    if let Some(n) = lit {
+        let key = (n, app.generation, app.studio.mm);
+        if app.net_card.as_ref().is_none_or(|c| c.0 != key) {
+            let c = crate::netcard::card(&scene.board, app.imp.stackup(), n, app.studio.mm);
+            app.net_card = Some((key, c));
+        }
+    } else {
+        app.net_card = None;
+    }
+    if let Some((_, c)) = &app.net_card {
+        let mut marks = Vec::new();
+        for [a, b] in &c.gaps {
+            let ends = [*a, *b].map(|p| view.to_screen(p[0] as f32, p[1] as f32));
+            let mark = Color32::from_rgb(255, 230, 0);
+            for (w, c) in [(11.0_f32, Color32::BLACK), (6.0, mark)] {
+                marks.push(Shape::line_segment(ends, Stroke::new(w, c)));
+            }
+        }
+        let corner = rect.left_bottom() + egui::vec2(-10.0, 10.0);
+        crate::modes::lens_card(ui, &mut marks, rect, corner, &c.lines);
+        let top = egui::LayerId::new(egui::Order::Middle, egui::Id::new("net_card"));
+        ui.ctx()
+            .layer_painter(top)
+            .with_clip_rect(rect)
+            .extend(marks);
+    }
+
     // A track under way: its length, what is left, and what is wrong here.
     if let (true, Some(a), Some(at)) = (app.studio.lens, &app.router.active, resp.hover_pos()) {
         let to =

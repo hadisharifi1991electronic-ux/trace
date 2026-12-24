@@ -41,6 +41,7 @@ mod mechwin;
 mod menus;
 mod model3d;
 mod modes;
+mod netcard;
 mod newdoc;
 mod overlay;
 mod padwin;
@@ -335,6 +336,8 @@ pub struct App {
     ahead: ahead::Ahead,
     /// The net lit by Ctrl+click.
     whole_net: Option<u32>,
+    /// Its card, and the net, board and units it was made for.
+    net_card: Option<((u32, u64, bool), netcard::Card)>,
     /// Asked for on the canvas, done once it is drawn.
     sel_todo: Option<selact::SelAct>,
     /// Which layers each board was left showing.
@@ -497,6 +500,7 @@ impl App {
             array: Default::default(),
             ahead: Default::default(),
             whole_net: None,
+            net_card: None,
             air: airlines::Airlines::new(
                 cc.storage.and_then(|s| s.get_string(airlines::STORE_KEY)),
             ),
@@ -4654,6 +4658,18 @@ impl eframe::App for App {
             let go = self.router.active.is_some()
                 && self.tool == Tool::Route
                 && ctx.input_mut(|i| plain_key(i, egui::Key::G));
+            // With a net lit by Ctrl+click: where it has no plane.
+            if self.net_card.is_some() && ctx.input_mut(|i| plain_key(i, egui::Key::G)) {
+                let stop = self.net_card.as_mut().and_then(|c| c.1.go());
+                self.message = Some(match stop {
+                    Some((p, i, n)) => {
+                        let scale = self.view.scale.max(2.0);
+                        self.view.center_on([p[0] as f32, p[1] as f32], scale);
+                        (format!("No plane next to it here ({i} of {n})"), false)
+                    }
+                    None => ("This net has no such gap to go to".into(), false),
+                });
+            }
             if undo && self.router.active.is_none() {
                 self.undo();
             }

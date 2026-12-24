@@ -5,6 +5,12 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **Net card**: Ctrl+click on a track or via also opens a card in the
+  corner with the net's length and widths on each layer, its impedance
+  range, delay and resistance from end to end, and how much of it runs with
+  no plane over or under it. Those places are marked yellow on the board. G
+  goes from one to the next.
+
 ## 0.124.10 (2026-12-24)
 
 - **3D view: no made-up parts.** Only the 3D models and bodies in the file

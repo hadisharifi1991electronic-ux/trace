@@ -1717,7 +1717,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // with no plane next to it.
     let lit = (app.whole_net).filter(|n| app.selected == Some(*n) && app.router.active.is_none());
     if let Some(n) = lit {
-        let key = (n, app.generation, app.studio.mm);
+        let key = (n, scene.stamp, app.studio.mm);
         crate::netcard::keep(&mut app.net_card, key, &scene.board, app.imp.stackup());
     } else {
         app.net_card = None;

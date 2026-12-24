@@ -15,7 +15,7 @@ use trace_core::{LayerKind, LayerRef, PadShape, Side};
 
 #[path = "touch3d.rs"]
 mod touch;
-pub use touch::{Act, Lit};
+pub use touch::{Act, Hold, Lit, Shift, Spot};
 
 const MM_PER_MIL: f32 = 0.0254;
 
@@ -486,6 +486,7 @@ impl Builder {
         top: [u8; 3],
         side: [u8; 3],
         layer: Option<usize>,
+        drills: Option<&Drills>,
     ) {
         self.skin(verts, tris, z0, z1, top, side, layer);
         for ring in std::iter::once(&poly.outline).chain(&poly.holes) {
@@ -493,7 +494,16 @@ impl Builder {
                 .map(|q| self.pt(q.x.mil() as f32, q.y.mil() as f32))
                 .collect();
             for i in 0..p.len() {
-                self.wall(p[i], p[(i + 1) % p.len()], z0, z1, side);
+                let (a, b) = (p[i], p[(i + 1) % p.len()]);
+                // An edge across a drilled hole ends at the hole.
+                let left = match (drills, layer) {
+                    (Some(d), Some(l)) => d.outside(a, b, l as u8),
+                    _ => vec![[0.0, 1.0]],
+                };
+                let at = |t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                for [s, e] in left {
+                    self.wall(at(s), at(e), z0, z1, side);
+                }
             }
         }
     }
@@ -686,6 +696,38 @@ impl Drills {
                 }
             }
         }
+    }
+
+    /// The shares of the line from `a` to `b` outside every hole on `layer`.
+    fn outside(&self, a: [f32; 2], b: [f32; 2], layer: u8) -> Vec<[f32; 2]> {
+        let mut left = vec![[0.0f32, 1.0f32]];
+        let mut hit = Vec::new();
+        let area = [
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[0].max(b[0]),
+            a[1].max(b[1]),
+        ];
+        self.near(area, layer, &mut hit);
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let dd = d[0] * d[0] + d[1] * d[1];
+        for k in hit {
+            let (c, r, ..) = self.holes[k];
+            let q = [a[0] - c[0], a[1] - c[1]];
+            // Where the line meets the circle: dd t² + 2 h t + g = 0.
+            let h = q[0] * d[0] + q[1] * d[1];
+            let g = q[0] * q[0] + q[1] * q[1] - r * r;
+            let disc = h * h - dd * g;
+            if dd <= 0.0 || disc <= 0.0 {
+                continue;
+            }
+            let (s, e) = ((-h - disc.sqrt()) / dd, (-h + disc.sqrt()) / dd);
+            left = (left.into_iter())
+                .flat_map(|[x, y]| [[x, y.min(s)], [x.max(e), y]])
+                .filter(|[x, y]| x < y)
+                .collect();
+        }
+        left
     }
 
     /// Copper triangles with the holes on `layer` taken out, or None when
@@ -982,7 +1024,7 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
                         None => (&pts, tris),
                     };
                     let poly = &g.polygons[f.poly];
-                    bld.pour(poly, pts, tris, st.cu[i], top, side, Some(i));
+                    bld.pour(poly, pts, tris, st.cu[i], top, side, Some(i), Some(&drills));
                     bld.tag = TAG_MISC;
                     bld.shine = MATTE;
                 }
@@ -2625,7 +2667,7 @@ pub struct View3d {
     pub section: Section,
     /// Copper layers hidden, by index.
     pub hidden: [bool; 64],
-    built: Option<(Options, bool, u64)>,
+    built: Option<(Options, bool, u64, u64)>,
     loader: Option<Arc<Loader>>,
     models: Option<Arc<Vec<Option<Arc<trace_step::Mesh>>>>>,
     model_count: usize,
@@ -3044,7 +3086,8 @@ pub fn show(
         }
         h.finish() | 1
     };
-    if v.built != Some((v.options, with_models, fold_sig)) {
+    let key = (v.options, with_models, fold_sig, scene.stamp);
+    if v.built != Some(key) {
         let first = v.built.is_none();
         let none: Vec<Option<Arc<trace_step::Mesh>>> = Vec::new();
         let models = v.models.clone();
@@ -3081,7 +3124,7 @@ pub fn show(
         if let Ok(mut s) = v.shared.lock() {
             s.upload = Some(mesh);
         }
-        v.built = Some((v.options, with_models, fold_sig));
+        v.built = Some(key);
     }
     let cutting = v.options.section && v.options.fold == 0;
     if let (true, Some(src)) = (cutting, v.cut_src.clone()) {
@@ -3102,14 +3145,17 @@ pub fn show(
         v.focus = focus;
         let now = ui.input(|i| i.time);
         match focus {
-            Some(crate::Focus::Area(b)) => v.look_at(scene, now, b),
-            Some(crate::Focus::Point([x, y], _)) => {
-                v.look_at(scene, now, [x - 100.0, y - 100.0, x + 100.0, y + 100.0])
-            }
+            Some(crate::Focus::Area(b)) => v.look_at(scene, now, b, lit),
+            Some(crate::Focus::Point([x, y], _)) => v.look_at(
+                scene,
+                now,
+                [x - 100.0, y - 100.0, x + 100.0, y + 100.0],
+                lit,
+            ),
             None => {}
         }
     }
-    v.steer(scene, ui, &resp);
+    v.steer(scene, ui, &resp, lit);
     if v.lit_built.as_ref() != Some(lit) {
         let m = v.lit_mesh(scene, lit);
         if let Ok(mut s) = v.shared.lock() {
@@ -3263,7 +3309,8 @@ pub fn show(
         );
     }
 
-    let act = v.point(scene, ui, &resp, mm);
+    v.marks(scene, &ui.painter_at(rect), rect, lit);
+    let mut act = v.point(scene, ui, &resp, mm, lit);
     v.cube(ui, rect);
 
     // Options in the corner.
@@ -3334,6 +3381,9 @@ pub fn show(
                     if ui.selectable_label(on, "Measure").on_hover_text("The distance between two points, and the height (M)").clicked() {
                         v.touch.start_measuring(!on);
                     }
+                    if ui.button("Clearance…").on_hover_text("Parts that run into each other, come too close, are too tall or hang over the edge").clicked() {
+                        act = Some(Act::Clearance);
+                    }
                 });
                 if opt.section && opt.fold == 0 {
                     ui.horizontal(|ui| {
@@ -3360,7 +3410,7 @@ pub fn show(
                 }
                 ui.label(
                     RichText::new(
-                        "Drag to turn, right-drag to pan, scroll to zoom.\nClick a part or a track to light it, double-click to go to it.\nT top, B flip over, X X-ray, M measure, F whole board.",
+                        "Drag to turn, right-drag to pan, scroll to zoom.\nClick a part or a track to light it, double-click to go to it.\nDrag a lit part to move it: Space turns it, Ctrl takes its tracks along.\nT top, B flip over, X X-ray, M measure, F whole board.",
                     )
                     .small(),
                 );
@@ -3405,6 +3455,19 @@ pub fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_edge_across_a_hole_ends_at_the_hole() {
+        let mut d = Drills::default();
+        d.add([5.0, 0.0], 1.0, 0, 1);
+        let cut = d.outside([0.0, 0.0], [10.0, 0.0], 0);
+        assert_eq!(cut, [[0.0, 0.4], [0.6, 1.0]]);
+        // Not on a layer the hole does not reach, nor beside it.
+        assert_eq!(d.outside([0.0, 0.0], [10.0, 0.0], 3), [[0.0, 1.0]]);
+        assert_eq!(d.outside([0.0, 2.0], [10.0, 2.0], 0), [[0.0, 1.0]]);
+        // All inside: nothing is left.
+        assert!(d.outside([4.5, 0.0], [5.5, 0.0], 0).is_empty());
+    }
 
     #[test]
     fn a_section_cuts_laminate_copper_and_barrel() {

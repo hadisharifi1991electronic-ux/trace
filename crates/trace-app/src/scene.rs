@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use trace_core::{Board, LayerRef, PadShape};
 
 /// Where a primitive is drawn. Copper layers are 0 (top) to n-1 (bottom).
+static STAMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Slot {
     Copper(u8),
@@ -236,6 +238,9 @@ pub struct Scene {
     pub path: PathBuf,
     /// Update PCB has carried schematic edits to this board since it was read.
     pub from_sheets: bool,
+    /// Another number each time the scene is made from its board, for
+    /// what is drawn or worked out from it to know it is old.
+    pub stamp: u64,
     pub board: Board,
     pub prims: Vec<Prim>,
     pub layers: Vec<Layer>,
@@ -687,6 +692,7 @@ impl Scene {
 
         Scene {
             from_sheets: false,
+            stamp: STAMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             path,
             fills,
             fill_verts,

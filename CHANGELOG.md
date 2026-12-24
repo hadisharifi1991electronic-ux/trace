@@ -21,6 +21,17 @@ is moved to the Recycle Bin.
   the corner shows the side you look at and takes you to another.
 - **3D measure** (M): the distance between two points, across and in
   height, snapping to corners, pads and vias.
+- **Move parts in 3D**: click a part to light it, then drag it along the
+  board. It snaps and lines up as on the board, shows its connections, and
+  turns red while it would meet another part. Space turns it, L flips it,
+  Ctrl takes its tracks along, Escape puts it back, Ctrl+Z undoes it.
+- **3D clearance on the board**: a button in the 3D view runs the check and
+  marks each finding with a numbered pin and its parts in red or amber.
+  Click one to fly to it. It looks again by itself after every change.
+  Altium's simple bodies are now checked too, and boxes for parts without
+  a model are used only when asked for.
+- **3D view kept up to date**: it now follows every change of the board;
+  before, a part moved on the board stayed where it was in 3D.
 - **X-ray fixed**: pours no longer show dark dashes along their inner
   seams, and the copper on the far side is drawn in full instead of as
   outlines.

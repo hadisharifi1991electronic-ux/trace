@@ -48,6 +48,39 @@ pub enum Act {
     Part(u32, bool),
     Net(u32),
     Clear,
+    /// A part dragged along the board: which, how, the pointer on the
+    /// board and how much a few pixels are there (mil).
+    Move(u32, Hold, [f64; 2], f64),
+    /// Opens the clearance window.
+    Clearance,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hold {
+    Start,
+    Go,
+    Drop,
+}
+
+/// A spot the clearance check found.
+#[derive(Clone, PartialEq)]
+pub struct Spot {
+    /// On the board, mil.
+    pub at: [f32; 2],
+    pub parts: Vec<usize>,
+    pub bad: bool,
+    pub shown: bool,
+}
+
+/// A part on its way: from where, to where, and whether it meets another.
+#[derive(Clone, PartialEq)]
+pub struct Shift {
+    pub part: usize,
+    pub from: trace_core::place::Placement,
+    pub to: trace_core::place::Placement,
+    pub meets: bool,
+    /// Its connections, mil.
+    pub rats: Vec<([f64; 2], [f64; 2])>,
 }
 
 /// What is lit, the same as in the 2D view.
@@ -55,6 +88,10 @@ pub enum Act {
 pub struct Lit {
     pub net: Option<u32>,
     pub parts: BTreeSet<usize>,
+    /// Parts the clearance check found at fault, and whether badly.
+    pub fault: std::collections::BTreeMap<usize, bool>,
+    pub spots: Vec<Spot>,
+    pub moving: Option<Shift>,
 }
 
 /// Where the camera is, and where it is going.
@@ -73,6 +110,8 @@ pub struct Touch {
     pub fly: Option<Flight>,
     /// The point the board turns about in this drag.
     pivot: Option<P3>,
+    /// The part held, at which height, and whether just now.
+    held: Option<(u32, f32, bool)>,
     pub measuring: bool,
     tape: Vec<P3>,
 }
@@ -234,13 +273,25 @@ impl View3d {
     }
 
     /// Goes to a box of the board (mil), from the side it is seen from now.
-    pub(super) fn look_at(&mut self, scene: &Scene, now: f64, b: [f32; 4]) {
+    pub(super) fn look_at(&mut self, scene: &Scene, now: f64, b: [f32; 4], lit: &Lit) {
         let bld = plain(scene);
         let c = bld.pt((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
         let size = (b[2] - b[0]).hypot(b[3] - b[1]) * MM_PER_MIL;
         let dist = (size / (FOV / 2.0).tan()).clamp(self.radius * 0.05, self.radius * 3.0);
         let cam = &self.camera;
-        self.fly_to(now, (cam.yaw, cam.pitch, dist, [c[0], c[1], 0.0]));
+        // From the side the parts sought are on.
+        let below =
+            |p: &usize| (scene.board.components.get(*p)).is_some_and(|c| c.side == Side::Bottom);
+        let (mut yaw, mut pitch) = (cam.yaw, cam.pitch);
+        let away = |p: &usize| below(p) != (pitch < 0.0);
+        if !lit.parts.is_empty() && lit.parts.iter().all(away) {
+            yaw += std::f32::consts::PI;
+            pitch = if pitch.abs() < 0.2 { 0.95 } else { pitch.abs() };
+            if lit.parts.iter().all(below) {
+                pitch = -pitch;
+            }
+        }
+        self.fly_to(now, (yaw, pitch, dist, [c[0], c[1], 0.0]));
     }
 
     /// Whether the section plane has cut a point away.
@@ -383,7 +434,7 @@ impl View3d {
     }
 
     /// Turning, panning and zooming, about what is under the pointer.
-    pub(super) fn steer(&mut self, scene: &Scene, ui: &egui::Ui, resp: &egui::Response) {
+    pub(super) fn steer(&mut self, scene: &Scene, ui: &egui::Ui, resp: &egui::Response, lit: &Lit) {
         let rect = resp.rect;
         let (mods, scroll, now) = ui.input(|i| (i.modifiers, i.smooth_scroll_delta.y, i.time));
         if self.flying(now) {
@@ -415,6 +466,22 @@ impl View3d {
         if resp.drag_started() {
             let at = ui.input(|i| i.pointer.press_origin());
             self.touch.pivot = at.map(|a| hold(self, a));
+            // A lit part comes along instead of the board turning.
+            let hit = at.and_then(|a| self.under(scene, rect, a));
+            self.touch.held = match hit {
+                Some(Hit {
+                    thing: Thing::Part(p),
+                    at,
+                    ..
+                }) if lit.parts.contains(&(p as usize))
+                    && !self.touch.measuring
+                    && !mods.shift
+                    && resp.drag_started_by(egui::PointerButton::Primary) =>
+                {
+                    Some((p, at[2], true))
+                }
+                _ => None,
+            };
         }
         if pan {
             let (s, u) = self.camera.basis();
@@ -425,7 +492,7 @@ impl View3d {
                 .max(self.camera.dist * 0.05);
             let k = 2.0 * depth * (FOV / 2.0).tan() / rect.height().max(1.0);
             self.camera.target = add(add(self.camera.target, s, -d.x * k), u, d.y * k);
-        } else if resp.dragged_by(egui::PointerButton::Primary) {
+        } else if resp.dragged_by(egui::PointerButton::Primary) && self.touch.held.is_none() {
             let about = self.touch.pivot.unwrap_or(self.camera.target);
             self.camera.turn(-d.x * 0.008, d.y * 0.008, about);
         }
@@ -485,10 +552,44 @@ impl View3d {
         ui: &egui::Ui,
         resp: &egui::Response,
         mm: bool,
+        lit: &Lit,
     ) -> Option<Act> {
         let rect = resp.rect;
         let painter = ui.painter_at(rect);
         let (mods, now) = ui.input(|i| (i.modifiers, i.time));
+        if let Some((p, z, first)) = self.touch.held {
+            let at = ui.input(|i| {
+                let p = &i.pointer;
+                if first {
+                    p.press_origin()
+                } else {
+                    p.latest_pos()
+                }
+            });
+            let done = !resp.dragged();
+            self.touch.held = (!done).then_some((p, z, false));
+            // The pointer at the height the part was taken.
+            let on = |a: Pos2| {
+                let (o, d) = self.camera.ray(rect, a);
+                let k = (z - o[2]) / d[2];
+                let q = add(o, d, k);
+                let far = len(sub(q, self.camera.target)) > 4.0 * self.radius;
+                (k > 0.0 && !far).then_some(q)
+            };
+            ui.ctx().request_repaint();
+            let bld = plain(scene);
+            let q = at.and_then(on)?;
+            let mil = [q[0] / MM_PER_MIL + bld.cx, q[1] / MM_PER_MIL + bld.cy];
+            let px = 2.0 * len(sub(q, self.camera.eye())) * (FOV / 2.0).tan()
+                / rect.height().max(1.0)
+                / MM_PER_MIL;
+            let how = match (first, done) {
+                (true, _) => Hold::Start,
+                (_, true) => Hold::Drop,
+                _ => Hold::Go,
+            };
+            return Some(Act::Move(p, how, mil.map(f64::from), 7.0 * px as f64));
+        }
         let still = !resp.dragged() && self.touch.fly.is_none();
         let at = resp.hover_pos().filter(|_| still);
         let hit = at.and_then(|a| self.under(scene, rect, a));
@@ -507,7 +608,7 @@ impl View3d {
             match hit.map(|h| h.thing) {
                 Some(Thing::Part(p)) => {
                     if let Some(b) = scene.part_bounds(p) {
-                        self.look_at(scene, now, b);
+                        self.look_at(scene, now, b, lit);
                     }
                 }
                 Some(_) => {
@@ -528,7 +629,10 @@ impl View3d {
                     self.draw_box(&painter, rect, b.lo, b.hi);
                 }
             }
-            let lines = self.say(scene, h.thing, mm);
+            let mut lines = self.say(scene, h.thing, mm);
+            if matches!(h.thing, Thing::Part(p) if lit.parts.contains(&(p as usize))) {
+                lines.push(("Drag it to move it".into(), QUIET));
+            }
             if !lines.is_empty() {
                 let mut shapes = Vec::new();
                 crate::modes::lens_card(ui, &mut shapes, rect, a, &lines);
@@ -611,6 +715,65 @@ impl View3d {
                 out
             }
             Thing::Other => Vec::new(),
+        }
+    }
+
+    /// The numbered spots of the clearance check, and the connections of a
+    /// part on its way.
+    pub(super) fn marks(&self, scene: &Scene, painter: &egui::Painter, rect: Rect, lit: &Lit) {
+        let bld = plain(scene);
+        let half = stack(&scene.board, scene.copper_count.max(1) as usize).half;
+        for (i, s) in lit.spots.iter().enumerate() {
+            let c = bld.pt(s.at[0], s.at[1]);
+            let below = (s.parts.first())
+                .and_then(|p| scene.board.components.get(*p))
+                .is_some_and(|c| c.side == Side::Bottom);
+            // On a stalk, clear of the parts it is about.
+            let up = (self.touch.bodies.iter())
+                .filter(|b| b.part.is_some_and(|p| s.parts.contains(&(p as usize))))
+                .map(|b| if below { -b.lo[2] } else { b.hi[2] })
+                .fold(half, f32::max)
+                + 1.0;
+            let sign = if below { -1.0 } else { 1.0 };
+            let foot = self.camera.project(rect, [c[0], c[1], half * sign]);
+            let head = self.camera.project(rect, [c[0], c[1], up * sign]);
+            let (Some(a), Some(b)) = (foot, head) else {
+                continue;
+            };
+            let b = b - egui::vec2(0.0, 16.0);
+            let color = if s.bad {
+                Color32::from_rgb(225, 45, 40)
+            } else {
+                Color32::from_rgb(215, 135, 0)
+            };
+            painter.line_segment([a, b], Stroke::new(4.0_f32, Color32::WHITE));
+            painter.line_segment([a, b], Stroke::new(2.0_f32, color));
+            let r = if s.shown { 14.0 } else { 10.0 };
+            painter.circle(b, r, color, Stroke::new(1.5_f32, Color32::WHITE));
+            painter.text(
+                b,
+                egui::Align2::CENTER_CENTER,
+                format!("{}", i + 1),
+                egui::FontId::proportional(r + 2.0),
+                Color32::WHITE,
+            );
+        }
+        if let Some(m) = &lit.moving {
+            let z = if m.to.side == Side::Top { half } else { -half };
+            for (a, b) in &m.rats {
+                let ends = [a, b].map(|p| {
+                    let q = bld.pt(p[0] as f32, p[1] as f32);
+                    self.camera.project(rect, [q[0], q[1], z])
+                });
+                if let [Some(a), Some(b)] = ends {
+                    for (w, c) in [
+                        (3.0_f32, Color32::BLACK),
+                        (1.4, Color32::from_rgb(255, 230, 0)),
+                    ] {
+                        painter.line_segment([a, b], Stroke::new(w, c));
+                    }
+                }
+            }
         }
     }
 
@@ -835,16 +998,47 @@ impl View3d {
             let (top, side) = (color(i), shade(color(i), 0.8));
             let poly = &g.polygons[f.poly];
             let tris = &scene.fill_tris[f.tris.clone()];
-            bld.pour(poly, &pts, tris, z(i), top, side, None);
+            bld.pour(poly, &pts, tris, z(i), top, side, None, None);
         }
         for b in &self.touch.bodies {
-            if !b.part.is_some_and(|p| lit.parts.contains(&(p as usize))) {
+            let Some(part) = b.part.map(|p| p as usize) else {
                 continue;
-            }
+            };
+            let shift = lit.moving.as_ref().filter(|m| m.part == part);
+            // Red or amber where the clearance check found fault.
+            let tint = match (shift, lit.fault.get(&part)) {
+                (Some(m), _) if m.meets => [255u16, 50, 40],
+                (Some(_), _) => [20, 215, 255],
+                (_, Some(true)) => [255, 50, 40],
+                (_, Some(false)) => [255, 165, 20],
+                _ if lit.parts.contains(&part) => [20, 215, 255],
+                _ => continue,
+            };
+            let (mid, size) = ([bld.cx, bld.cy], MM_PER_MIL);
+            let place = |p: P3, turn: bool| {
+                let Some(m) = shift else { return p };
+                let o = if turn { [0.0; 2] } else { mid };
+                let q = [p[0] / size + o[0], p[1] / size + o[1]].map(f64::from);
+                let (mut from, mut to) = (m.from, m.to);
+                if turn {
+                    for t in [&mut from, &mut to] {
+                        (t.x, t.y) = (trace_core::Length(0), trace_core::Length(0));
+                    }
+                }
+                let q = to.to_board(from.to_local(q));
+                let z = if from.side == to.side { p[2] } else { -p[2] };
+                [(q[0] as f32 - o[0]) * size, (q[1] as f32 - o[1]) * size, z]
+            };
             let i0 = bld.m.verts.len() as u32;
             bld.m.verts.extend(b.verts.iter().map(|v| {
                 let mut v = *v;
-                for (k, t) in [20u16, 215, 255].into_iter().enumerate() {
+                v.p = place(v.p, false);
+                let n = place([0, 1, 2].map(|k| v.n[k] as f32), true);
+                let [x, y, z] = n.map(|k| k.round().clamp(-127.0, 127.0) as i8);
+                v.n = [x, y, z, v.n[3]];
+                // Painted, not plated: a metal shell would look gold.
+                v.c[3] = BODY_GLOSS;
+                for (k, t) in tint.into_iter().enumerate() {
                     v.c[k] = ((v.c[k] as u16 + 2 * t) / 3) as u8;
                 }
                 v

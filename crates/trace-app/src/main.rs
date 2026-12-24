@@ -2369,14 +2369,34 @@ impl App {
             return;
         };
         let mm = self.studio.mm;
-        let lit = view3d::Lit {
+        let mut lit = view3d::Lit {
             net: self.selected,
             parts: self.edit.sel.parts.clone(),
+            ..Default::default()
         };
+        self.clear3d.mark(&scene.board, &mut lit);
+        if let Some(m) = self.moving.as_ref().filter(|m| !m.floating) {
+            let near = self.clear3d.meets(m);
+            let name = |i: &usize| scene.board.components[*i].designator.clone();
+            let me = name(&m.index);
+            self.message = Some(if near.is_empty() {
+                (format!("Moving {me}: Space turns it, Ctrl drags its tracks along, Escape puts it back."), false)
+            } else {
+                let list: Vec<String> = near.iter().map(name).collect();
+                (format!("{me} would meet {} here", list.join(", ")), true)
+            });
+            lit.moving = Some(view3d::Shift {
+                part: m.index,
+                from: m.from,
+                to: m.to,
+                meets: !near.is_empty(),
+                rats: m.ratsnest(&scene.board),
+            });
+        }
         let area = ui.available_rect_before_wrap();
         let act = view3d::show(&mut self.view3d, scene, ui, &lit, self.focus, mm);
         if let Some(n) = lit.net {
-            let key = (n, self.generation, mm);
+            let key = (n, scene.stamp, mm);
             let c = netcard::keep(&mut self.net_card, key, &scene.board, self.imp.stackup());
             let lines: Vec<_> = (c.lines.iter().filter(|l| l.0 != netcard::GO).cloned()).collect();
             netcard::show(ui, area, Vec::new(), &lines);
@@ -2384,6 +2404,13 @@ impl App {
             self.net_card = None;
         }
         let Some(act) = act else { return };
+        if act == view3d::Act::Clearance {
+            self.clear3d.run();
+            return;
+        }
+        if let view3d::Act::Move(p, how, at, tol) = act {
+            return self.move_in_3d(ui, p as usize, how, at, tol);
+        }
         self.marker = None;
         self.picked = None;
         self.message = None;
@@ -2408,6 +2435,7 @@ impl App {
                 (self.selected, self.whole_net) = (n, n);
                 n.and_then(|n| scene.net_bounds(n))
             }
+            view3d::Act::Move(..) | view3d::Act::Clearance => None,
             view3d::Act::Clear => {
                 self.edit.sel.clear();
                 (self.selected, self.whole_net) = (None, None);
@@ -2421,6 +2449,52 @@ impl App {
             self.needs_fit = false;
         }
         ui.ctx().request_repaint();
+    }
+
+    /// A part dragged in the 3D view, as `canvas` does it on the board.
+    fn move_in_3d(
+        &mut self,
+        ui: &egui::Ui,
+        part: usize,
+        how: view3d::Hold,
+        at: [f64; 2],
+        tol: f64,
+    ) {
+        let Some(scene) = &self.scene else { return };
+        self.cursor = Some(at.map(|v| v as f32));
+        if how == view3d::Hold::Start {
+            if selact::is_locked(&scene.board, part) {
+                self.sel_todo = Some(selact::SelAct::Say);
+                return;
+            }
+            if let Some(u) = trace_core::union::of_part(&scene.board, part) {
+                let name = &scene.board.unions[u].name;
+                let text = format!("This part belongs to {name}: move the union on the board (3)");
+                self.message = Some((text, true));
+                return;
+            }
+            self.clear3d.pick_up(&scene.board, &mut self.view3d);
+            self.moving = placing::Moving::start(&scene.board, part, at);
+            return;
+        }
+        let Some(m) = self.moving.as_mut().filter(|m| !m.floating) else {
+            return;
+        };
+        if how == view3d::Hold::Go {
+            let mods = ui.input(|i| i.modifiers);
+            let free = mods.alt || !self.studio.guides;
+            m.follow(at);
+            m.line_up(self.grid_snap as f64, if free { -1.0 } else { tol });
+            m.stretch = mods.command;
+            return;
+        }
+        let Some(m) = self.moving.take().filter(|m| m.moved()) else {
+            self.message = None;
+            return;
+        };
+        let name = scene.board.components[m.index].designator.clone();
+        let edits = m.edits(&scene.board);
+        self.apply_edits(&format!("Moved {name}"), edits);
     }
 
     fn select_net(&mut self, net: u32, zoom: bool) {
@@ -4678,6 +4752,21 @@ impl eframe::App for App {
         // Allegro's function keys, in the Allegro look.
         self.allegro_keys(ctx);
         // Editing and routing keys.
+        // Parts move in the 3D view as well, so undo works there.
+        let in_3d = self.mode3d && !self.mode_sch && !self.mode_fp && !self.studio.home;
+        if in_3d && !typing && self.moving.is_none() && self.router.active.is_none() {
+            let (undo, redo) = ctx.input_mut(|i| {
+                let both = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+                let redo = i.consume_key(both, egui::Key::Z)
+                    || i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y);
+                (i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z), redo)
+            });
+            if redo {
+                self.redo();
+            } else if undo {
+                self.undo();
+            }
+        }
         if board2d && self.scene.is_some() && !typing {
             let (cycle, smaller, larger, mode_key) = ctx.input_mut(|i| {
                 (
@@ -5537,7 +5626,11 @@ impl eframe::App for App {
             None => {}
         }
         let shown = match &self.scene {
-            Some(scene) => self.clear3d.show(ctx, &scene.board, &mut self.view3d),
+            Some(scene) => {
+                let stamp = scene.stamp;
+                self.clear3d
+                    .show(ctx, &scene.board, &mut self.view3d, stamp)
+            }
             None => None,
         };
         if let Some(clearwin::ShowParts(parts, at, text)) = shown {

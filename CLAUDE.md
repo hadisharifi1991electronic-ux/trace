@@ -927,3 +927,9 @@ followed by the 3D one (set `view3d.focus = None` to fly there again).
 Pours get their walls from the polygon's rings (`Builder::pour`), never
 from triangle edges: their triangles meet in T-junctions. Nothing is
 picked while a rigid-flex board is folded.
+
+3D moves and clearance (2026-12-24): `Scene::stamp` is new at every
+(re)build of the scene; the 3D mesh, the net card and the clearance report
+are keyed by it. `App::move_in_3d` runs the same `Moving` as the canvas;
+`clear3d::meets` compares outlines and heights while dragging (an overhang
+can make it say too much), `clear3d::check` decides after the drop.

@@ -200,7 +200,7 @@ impl Report {
 
     pub fn summary(&self) -> String {
         format!(
-            "{} bodies from models, {} estimated: {} collisions, {} too close, {} too tall, {} too low, {} over the edge",
+            "{} bodies from the file, {} estimated: {} collisions, {} too close, {} too tall, {} too low, {} over the edge",
             self.models,
             self.estimated,
             self.count("Collision"),
@@ -423,6 +423,26 @@ pub fn solids(board: &Board, meshes: &[Option<ModelMesh>], estimate: bool) -> Ve
         if c >= board.components.len() || !variant::fitted(board, c) || body.opacity <= 0.05 {
             continue;
         }
+        // Altium's simple body: its outline between two heights.
+        if let Some(e) = &body.extruded {
+            let (s, k) = body.rotation_deg.to_radians().sin_cos();
+            let at = |q: &[f64; 2]| {
+                let (x, y) = (q[0] * k - q[1] * s, q[0] * s + q[1] * k);
+                [body.at.x.mm() + x * 0.0254, body.at.y.mm() + y * 0.0254]
+            };
+            let h = hull(e.outline.iter().map(at).collect());
+            if h.len() >= 3 && e.hi.mm() > 0.01 {
+                has_model[c] = true;
+                out.push(Solid {
+                    component: c,
+                    bottom: body.bottom,
+                    hull: h,
+                    z: (e.lo.mm().max(0.0), e.hi.mm()),
+                    body: Some(bi),
+                });
+            }
+            continue;
+        }
         let Some(Some(mesh)) = meshes.get(body.model as usize) else {
             continue;
         };
@@ -466,6 +486,36 @@ pub fn solids(board: &Board, meshes: &[Option<ModelMesh>], estimate: bool) -> Ve
         }
     }
     out
+}
+
+/// The parts whose outlines `part` would meet, at heights they share, were
+/// its own outlines moved by `to` onto that side: quick enough to ask while
+/// it is dragged. An overhang can make it say too much; [`check`] decides.
+pub fn meets(
+    solids: &[Solid],
+    part: usize,
+    bottom: bool,
+    to: impl Fn([f64; 2]) -> [f64; 2],
+    reach: f64,
+) -> Vec<usize> {
+    let mut out = std::collections::BTreeSet::new();
+    for a in solids.iter().filter(|s| s.component == part) {
+        let h = hull(a.hull.iter().map(|p| to(*p)).collect());
+        let ba = bbox(&h);
+        for b in solids.iter().filter(|s| s.component != part) {
+            let bb = bbox(&b.hull);
+            let apart = (0..2).any(|k| ba[k] > bb[k + 2] + reach || bb[k] > ba[k + 2] + reach);
+            let level = a.z.0 < b.z.1 - 0.01 && b.z.0 < a.z.1 - 0.01;
+            if b.bottom == bottom
+                && level
+                && !apart
+                && (overlap(&h, &b.hull) || (reach > 0.0 && gap(&h, &b.hull) < reach))
+            {
+                out.insert(b.component);
+            }
+        }
+    }
+    out.into_iter().collect()
 }
 
 /// The height range of a body at a cell, if it covers it.
@@ -790,6 +840,39 @@ mod tests {
             extruded: None,
         });
         c
+    }
+
+    #[test]
+    fn simple_bodies_count_and_a_dragged_part_says_what_it_meets() {
+        let mut b = Board::default();
+        for (d, x) in [("U1", 5.0), ("U2", 6.5), ("U3", 20.0)] {
+            let c = part(&mut b, d, x, 5.0, 0);
+            // 2 mm square and 1 mm tall, turned a quarter.
+            let r = 1.0 / 0.0254;
+            let body = &mut b.geometry.bodies[c];
+            body.model = u32::MAX;
+            body.rotation_deg = 90.0;
+            body.extruded = Some(crate::Extrusion {
+                outline: vec![[-r, -r], [r, -r], [r, r], [-r, r]],
+                lo: Length::from_mm(0.0),
+                hi: Length::from_mm(1.0),
+                color: [0; 3],
+            });
+        }
+        let r = check(&b, &[], &Goal::default());
+        assert_eq!(r.models, 3);
+        assert!(matches!(
+            r.issues[..],
+            [Issue::Collision { a: 0, b: 1, .. }]
+        ));
+        let s = solids(&b, &[], false);
+        let by = |d: f64| move |p: [f64; 2]| [p[0] + d, p[1]];
+        assert_eq!(meets(&s, 0, false, by(0.0), 0.0), [1]);
+        assert_eq!(meets(&s, 0, false, by(14.0), 0.0), [2]);
+        assert!(meets(&s, 0, false, by(6.0), 0.0).is_empty());
+        // Within 0.5 mm of U3, and clear of it on the other side.
+        assert_eq!(meets(&s, 0, false, by(12.7), 0.5), [2]);
+        assert!(meets(&s, 0, true, by(14.0), 0.0).is_empty());
     }
 
     #[test]

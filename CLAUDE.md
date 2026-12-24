@@ -943,3 +943,7 @@ Pours grow pads with `round_rect` and `steps` (0.25 mil from the arc).
 `names.rs` writes nets and pin numbers on copper (`Taken` keeps text off
 text); `modes::faults` words the violations under the pointer;
 `App::peek_layer` swaps the shown layers for one frame's drawing.
+Pairs' way ahead: `autoroute::pair_way_on` runs the search for one wide track
+(`PairRest`: half widths, way out, way in; own copper is an obstacle),
+`Active::carried_on` lays the two tracks and vias along it (`Twist` swaps
+them at a via), `Active::fits` checks them; `ahead::pair_on` picks the best.

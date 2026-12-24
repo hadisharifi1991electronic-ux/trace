@@ -88,6 +88,7 @@ impl Mode {
     pub const ALL: [Mode; 4] = [Mode::Walkaround, Mode::Push, Mode::HugPush, Mode::Stop];
 }
 
+#[derive(Clone)]
 pub struct Active {
     pub net: Option<u32>,
     pub pair: Option<PairInfo>,
@@ -112,6 +113,8 @@ pub struct Active {
     /// Tracks and vias the preview pushes aside, shown moved and placed
     /// with the next click.
     pub shove: Option<Pushed>,
+    /// The bends that swap a pair's tracks at a change of layer.
+    twist: Vec<(u8, Option<u32>, P, P)>,
 }
 
 /// A piece of copper the route will place.
@@ -182,6 +185,178 @@ impl Active {
         (self.lanes.len().max(1) as f64 - 1.0) / 2.0 * (w + gap) + w / 2.0
     }
 
+    /// For a pair under way: which way round its lanes go, and the way it
+    /// runs at the tip.
+    pub fn heading(&self) -> Option<(f64, P)> {
+        let run = self.runs.last()?;
+        let from = run.from.as_ref()?;
+        let mut centre: Vec<Piece> = run.clicks.iter().flatten().copied().collect();
+        centre.extend(self.preview.iter().copied());
+        let (a, b) = (centre.iter().rev())
+            .find(|p| p.length() > 1e-6)
+            .and_then(|p| p.chords().last().copied())?;
+        let l = (b[0] - a[0]).hypot(b[1] - a[1]);
+        let side = bus::side(&centre, run.start, from);
+        (l > 1e-9).then(|| (side, [(b[0] - a[0]) / l, (b[1] - a[1]) / l]))
+    }
+
+    /// Half the width of the pair on each of `n` layers, and how far apart
+    /// its vias go.
+    pub fn pair_room(&self, n: u8, single: f64, via: f64, clearance: f64) -> (Vec<f64>, f64) {
+        let sizes = (0..n).map(|l| self.size(l, single));
+        // A track is to keep off the other net's via as well.
+        let step = sizes.fold(via + clearance, |s, (w, g)| {
+            s.max(w + g).max(via + 2.0 * clearance - g + 0.1)
+        });
+        ((0..n).map(|l| self.half_width(l, single)).collect(), step)
+    }
+
+    /// The pair carried on along `way`, the centre line from the tip to
+    /// midway between its far pads `ends`, with two vias `step` apart at
+    /// each change of layer. At change `twist`, run straight through, the
+    /// vias stand one behind the other and the tracks swap sides.
+    pub fn carried_on(
+        &self,
+        way: &[(u8, Vec<P>)],
+        ends: &[P],
+        via: ViaKind,
+        [step, single, clearance]: [f64; 3],
+        twist: Option<usize>,
+    ) -> Option<Active> {
+        let (mut side, mut along) = self.heading()?;
+        let mut a = self.clone();
+        a.shove = None;
+        a.fix_preview();
+        let dir = |p: P, q: P| {
+            let l = (q[0] - p[0]).hypot(q[1] - p[1]).max(1e-9);
+            [(q[0] - p[0]) / l, (q[1] - p[1]) / l]
+        };
+        let mut skip = None;
+        for (k, (layer, run)) in way.iter().enumerate() {
+            let mut run = run.clone();
+            if let Some(p) = skip.take() {
+                run[0] = p;
+            }
+            // Room for the bends into a twist at the end of this run.
+            let twisted = twist.filter(|t| *t == k + 1 && k + 1 < way.len());
+            let swap = match twisted {
+                Some(_) => {
+                    let n = run.len();
+                    let (from, at) = (run[n.checked_sub(2)?], run[n - 1]);
+                    let next = way[k + 1].1.get(1)?;
+                    let (d, o) = (dir(from, at), dir(at, *next));
+                    if d[0] * o[0] + d[1] * o[1] < 0.9999 {
+                        return None;
+                    }
+                    let layers = [*layer, way[k + 1].0];
+                    let sizes = layers.map(|l| a.size(l, single));
+                    let t = Twist::new(sizes, via.diameter, clearance);
+                    let far = |p: P, q: P| (p[0] - q[0]).hypot(p[1] - q[1]);
+                    if far(from, at) < t.reach[0] || far(at, *next) < t.reach[1] {
+                        return None;
+                    }
+                    let on = move |x: f64, y: f64| {
+                        [at[0] + d[0] * x - d[1] * y, at[1] + d[1] * x + d[0] * y]
+                    };
+                    let back = t.reach[0];
+                    run[n - 1] = [at[0] - d[0] * back, at[1] - d[1] * back];
+                    Some((t, layers, on))
+                }
+                None => None,
+            };
+            let run = &run;
+            let came = along;
+            if let [.., p, q] = run[..] {
+                along = dir(p, q);
+            }
+            if k > 0 && twist != Some(k) {
+                let (at, i) = (run[0], came);
+                let o = dir(at, *run.get(1)?);
+                // The row lies evenly across the way in and the way out.
+                let d = dir([0.0; 2], [i[0] + o[0], i[1] + o[1]]);
+                let spots: Vec<P> = (0..a.lanes.len())
+                    .map(|j| side * bus::slot(j, a.lanes.len()) * step)
+                    .map(|s| [at[0] - d[1] * s, at[1] + d[0] * s])
+                    .collect();
+                for (&p, &net) in spots.iter().zip(&a.lanes) {
+                    a.vias.push((p, net, via));
+                }
+                a.via_groups.push(spots.len());
+                a.runs.last_mut()?.to = Some(spots.clone());
+                a.runs.push(Run {
+                    layer: *layer,
+                    start: at,
+                    clicks: Vec::new(),
+                    from: Some(spots),
+                    to: None,
+                });
+            }
+            let lines = run.windows(2).map(|w| Piece::Line(w[0], w[1])).collect();
+            a.runs.last_mut()?.clicks.push(lines);
+            if let Some((t, layers, on)) = swap {
+                let s = side * bus::slot(0, 2).signum();
+                let mut starts = Vec::new();
+                for (i, l) in layers.into_iter().enumerate() {
+                    let lanes = t.lanes(i, s).map(|v| v.map(|[x, y]| on(x, y)));
+                    for (pts, &net) in lanes.iter().zip(&a.lanes) {
+                        for w in pts.windows(2) {
+                            a.twist.push((l, net, w[0], w[1]));
+                        }
+                    }
+                    starts.push(lanes.map(|v| v[0]).to_vec());
+                }
+                a.runs.last_mut()?.to = Some(starts.swap_remove(0));
+                for (x, &net) in [t.apart / 2.0, -t.apart / 2.0].iter().zip(&a.lanes) {
+                    a.vias.push((on(*x, 0.0), net, via));
+                }
+                a.via_groups.push(2);
+                let start = on(t.reach[1], 0.0);
+                skip = Some(start);
+                side = -side;
+                a.runs.push(Run {
+                    layer: way[k + 1].0,
+                    start,
+                    clicks: Vec::new(),
+                    from: starts.pop(),
+                    to: None,
+                });
+            }
+        }
+        a.runs.last_mut()?.to = Some(ends.to_vec());
+        Some(a)
+    }
+
+    /// Whether a pair's copper keeps clear of the board's, and its two nets
+    /// of each other.
+    pub fn fits(&self, o: &Obstacles, single: f64, clearance: f64) -> bool {
+        let all: Vec<_> = (self.layout(single).iter())
+            .flat_map(|p| {
+                let (l, w, n) = (p.layer, p.width / 2.0, p.net);
+                (p.piece.chords().into_iter()).map(move |(a, b)| (l, a, b, w, n))
+            })
+            .collect();
+        let near = |l: u8| clearance.min(self.size(l, single).1) - 0.1;
+        all.iter().enumerate().all(|(i, &(l, a, b, r, n))| {
+            let own = [n];
+            let mut ok = o
+                .check_pair_track(l, a, b, 2.0 * r, &self.lanes, clearance)
+                .is_none();
+            // The partner's pads and other copper on the board.
+            o.hits(Some(l), a, b, r, &own, clearance, &mut |_, m, gap| {
+                ok &= !(self.lanes.contains(&m) && gap < near(l));
+            });
+            ok && (all[i + 1..].iter())
+                .filter(|q| q.0 == l && q.4 != n)
+                .all(|q| route::seg_seg(a, b, q.1, q.2) - r - q.3 >= near(l))
+                && (self.vias.iter().filter(|v| v.1 != n)).all(|v| {
+                    route::point_seg(v.0, a, b) - r - v.2.diameter / 2.0 >= clearance - 0.1
+                })
+        }) && (self.vias.iter()).all(|(p, _, k)| {
+            o.check_span_via(*p, k.diameter, &self.lanes, clearance, k.from, k.to)
+                .is_none()
+        })
+    }
+
     /// Every piece of copper the route would place now, including the part
     /// that follows the cursor.
     pub fn layout(&self, single: f64) -> Vec<Placed> {
@@ -216,11 +391,10 @@ impl Active {
                     }
                     let n = self.lanes.len();
                     let side = bus::side(&centre, run.start, from);
-                    let fan = self.is_bus();
                     for (i, &net) in self.lanes.iter().enumerate() {
                         let k = side * bus::slot(i, n) * (w + gap);
                         let t = to.as_ref().and_then(|t| t.get(i).copied());
-                        for p in bus::lane(&centre, k, from[i], t, fan) {
+                        for p in bus::lane(&centre, k, from[i], t, true) {
                             push(net, p);
                         }
                     }
@@ -232,7 +406,65 @@ impl Active {
                 }
             }
         }
+        out.extend(self.twist.iter().map(|&(layer, net, a, b)| Placed {
+            layer,
+            net,
+            piece: Piece::Line(a, b),
+            width: self.size(layer, single).0,
+            live: true,
+        }));
         out
+    }
+}
+
+/// How a pair's tracks swap sides where it changes layer: the vias stand in
+/// line, the first net's ahead. Before them the first track passes the
+/// second's via on its own side; after them the second passes the first's
+/// on that same side, and comes out there.
+struct Twist {
+    /// Between the via centres.
+    apart: f64,
+    /// Per layer: the pair's pitch, and how far a track's middle keeps from
+    /// the other net's via.
+    sizes: [(f64, f64); 2],
+    /// Per layer: from the middle to where the lanes run as ever.
+    reach: [f64; 2],
+}
+
+impl Twist {
+    fn new(sizes: [(f64, f64); 2], via: f64, clearance: f64) -> Twist {
+        let r2 = std::f64::consts::SQRT_2;
+        let sizes = sizes.map(|(w, g)| (w + g, via / 2.0 + clearance + w / 2.0 + 0.1));
+        let off = sizes[0].1.max(sizes[1].1);
+        let apart = (via + clearance).max(r2 * off);
+        Twist {
+            apart,
+            sizes,
+            reach: sizes.map(|(p, off)| apart / 2.0 + (r2 * off).max(p) - p / 2.0),
+        }
+    }
+
+    /// Both nets' bends on the first (`i` 0) or second layer, from where
+    /// their lanes end to their vias: along and across the pair. `s` is the
+    /// side the first net comes in on.
+    fn lanes(&self, i: usize, s: f64) -> [[P; 4]; 2] {
+        let (p, off) = self.sizes[i];
+        let (h, t) = (self.apart / 2.0, self.reach[i]);
+        let r = off * (std::f64::consts::SQRT_2 - 1.0);
+        let x = if i == 0 { 1.0 } else { -1.0 };
+        let far = [[-t, p / 2.0], [-h - r, off], [h - off, off], [h, 0.0]];
+        let near = [
+            [-t, -p / 2.0],
+            [-h - p / 2.0, -p / 2.0],
+            [-h, 0.0],
+            [-h, 0.0],
+        ];
+        let [far, near] = [far, near].map(|v| v.map(|q| [x * q[0], s * q[1]]));
+        if i == 0 {
+            [far, near]
+        } else {
+            [near, far]
+        }
     }
 }
 
@@ -628,8 +860,13 @@ impl Router {
 
     /// Goes on along `way` from the tip and ends the route there. Returns
     /// the edits that place it all.
-    pub fn go_on(&mut self, board: &Board, way: &crate::ahead::Way) -> Option<Vec<Edit>> {
+    pub fn go_on(&mut self, board: &Board, found: &crate::ahead::Found) -> Option<Vec<Edit>> {
         self.seen = None;
+        if let Some(p) = &found.pair {
+            self.active = Some(p.clone());
+            return self.finish(board);
+        }
+        let way = &found.way;
         let n = board.stackup.copper_layers().count().max(1) as u8;
         let via = self.through(n);
         let a = self.active.as_mut()?;
@@ -744,6 +981,7 @@ impl Router {
             landing: None,
             hit: None,
             shove: None,
+            twist: Vec::new(),
         });
     }
 
@@ -1472,6 +1710,94 @@ mod tests {
             })
             .collect();
         assert_eq!(spans, vec![(0, 1, 10.0), (1, 2, 10.0), (2, 3, 16.0)]);
+    }
+
+    #[test]
+    fn a_pair_finds_its_way_on_without_crossing() {
+        let ctx = eframe::egui::Context::default();
+        let try_ = |wall: Option<[f64; 2]>, swapped: bool| {
+            let mut b = Board::default();
+            for i in 0..2 {
+                b.stackup.layers.push(StackLayer {
+                    name: format!("L{i}"),
+                    altium_id: None,
+                    kind: LayerKind::Copper,
+                    thickness: Length::from_mil(1.4),
+                    dielectric_constant: None,
+                    loss_tangent: None,
+                    roughness_um: None,
+                    material: None,
+                    spec_ghz: None,
+                    etch_factor: None,
+                });
+            }
+            for name in ["D_P", "D_N", "WALL"] {
+                b.nets.push(Net {
+                    name: name.into(),
+                    ..Default::default()
+                });
+            }
+            let y = if swapped { -10.0 } else { 10.0 };
+            b.geometry.pads = vec![
+                pad(0, 0.0, 10.0),
+                pad(1, 0.0, -10.0),
+                pad(0, 900.0, y),
+                pad(1, 900.0, -y),
+            ];
+            if let Some([y0, y1]) = wall {
+                b.geometry.tracks.push(Track {
+                    component: None,
+                    layer: LayerRef::Copper(0),
+                    net: Some(2),
+                    start: Point::mil(450.0, y0),
+                    end: Point::mil(450.0, y1),
+                    width: Length::from_mil(10.0),
+                    text: false,
+                });
+            }
+            let mut r = Router::new();
+            let info = PairInfo {
+                name: "D".into(),
+                partner: Some(1),
+                sizes: vec![(5.0, 5.0), (4.0, 6.0)],
+            };
+            r.start([0.0, 10.0], Some(0), 0, Some((info, [0.0, -10.0])));
+            r.update(&b, [150.0, 0.0], None, |_, _| None);
+            let mut ahead = crate::ahead::Ahead::default();
+            let goal = |n: u32| Some([900.0, if n == 0 { y } else { -y }]);
+            for _ in 0..2000 {
+                ahead.tick(&mut r, &b, goal, &ctx);
+                if ahead.shown(&r).is_some_and(|s| s.1) || ahead.stuck(&r).is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let stuck = ahead.stuck(&r);
+            let edits = ahead.take(&r).and_then(|w| r.go_on(&b, &w));
+            if let Some(e) = &edits {
+                trace_core::edit::History::default().apply(&mut b, "t", e.clone());
+                let bad = trace_core::drc::check(&b, 50);
+                assert!(bad.is_empty(), "{bad:?}");
+                for n in [0, 1] {
+                    let end = Point::mil(900.0, if n == 0 { y } else { -y });
+                    let on = |t: &&Track| {
+                        t.net == Some(n)
+                            && (t.end.x.mil() - end.x.mil()).abs() < 0.01
+                            && (t.end.y.mil() - end.y.mil()).abs() < 0.01
+                    };
+                    assert!(b.geometry.tracks.iter().any(|t| on(&t)), "net {n}");
+                }
+            }
+            (stuck, edits.map(|_| b.geometry.vias.len()))
+        };
+        assert_eq!(try_(None, false), (None, Some(0)));
+        // Round a short wall, and under a long one.
+        assert_eq!(try_(Some([-60.0, 60.0]), false), (None, Some(0)));
+        assert_eq!(try_(Some([-3000.0, 3000.0]), false), (None, Some(4)));
+        // Far pads the other way round: from behind them; with a layer change
+        // on the way anyway, swapped there.
+        assert_eq!(try_(None, true), (None, Some(0)));
+        assert_eq!(try_(Some([-3000.0, 3000.0]), true), (None, Some(4)));
     }
 
     #[test]

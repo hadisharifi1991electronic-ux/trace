@@ -15,6 +15,15 @@ is moved to the Recycle Bin.
   "Board map" in the Options panel turns it off.
 - **Views glide**: going to a part, a net, a finding or the whole board
   moves the view there instead of jumping.
+- **Way ahead for differential pairs**: routing a pair now shows a clear way
+  for both tracks to the far pads, vias side by side, and G takes it. It
+  comes into the pads from the side that keeps P and N from crossing; where
+  the far pads are the other way round it swaps the two at a layer change,
+  or says that there is no room to.
+- KiCad boards: a pair not routed yet is known by its names and its pads
+  side by side, so it can be routed as a pair. A pair's tracks join their
+  pads at 45 degrees.
+- Refilled pours keep out of keepout areas, as they did of keepout lines.
 - **Names that fit**: net names follow the way a pad lies and are sized to
   it, shortened to their last part when tight ("/CM5/PWM" as "PWM"), with
   the pin's number beside them; a track's name stays on the part of it in

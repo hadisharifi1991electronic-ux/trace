@@ -215,6 +215,19 @@ pub fn plane_gap(board: &Board, layer: &LayerRef) -> Option<f64> {
     Some(gap)
 }
 
+/// What a clearance rule of the board asks round keepouts, if one does:
+/// nothing on KiCad's boards, whose pours fill right up to them.
+fn keepout_gap(board: &Board) -> Option<f64> {
+    let keep = |s: &String| s.trim().eq_ignore_ascii_case("IsKeepout");
+    let rule = (board.rules.iter())
+        .filter(|r| r.enabled && r.kind.eq_ignore_ascii_case("Clearance"))
+        .filter(|r| r.scope.iter().any(keep))
+        .min_by_key(|r| r.priority)?;
+    let gap = |k: &str| (rule.params.iter()).find(|p| p.0.eq_ignore_ascii_case(k));
+    let v = &gap("GENERICCLEARANCE").or_else(|| gap("GAP"))?.1;
+    Length::parse(v).map(|l| l.mil())
+}
+
 /// The gaps for a pour of `net`: from the highest-priority clearance rule
 /// scoped to polygons that covers the net, else the board's catch-all
 /// clearance rule (the lowest priority). A rule's per-object polygon gaps
@@ -786,10 +799,12 @@ fn pour_among(board: &Board, areas: &[Polygon], index: usize) -> Vec<Polygon> {
         }
     }
     // Other copper areas on the layer: other pours' copper and fixed
-    // regions, kept clear by growing their outlines.
+    // regions, kept clear by growing their outlines; and keepout areas.
+    let keepouts = g.areas.iter().filter(|f| f.layer.keeps_out(layer));
     for f in areas
         .iter()
         .filter(|f| bars(&f.layer) && f.pour != Some(index as u32))
+        .chain(keepouts)
     {
         let ring: Vec<P> = f.outline.iter().map(|&q| mil(q)).collect();
         if ring.len() < 3 || !overlaps(bbox(&ring), reach) {
@@ -813,7 +828,15 @@ fn pour_among(board: &Board, areas: &[Polygon], index: usize) -> Vec<Polygon> {
                 shape.push(h);
             }
         }
-        let style = OutlineStyle::new(gaps.area).line_join(LineJoin::Round(0.25));
+        let gap = match f.layer.keepout() {
+            Some(_) => keepout_gap(board).unwrap_or(gaps.area),
+            None => gaps.area,
+        };
+        if gap <= 0.0 {
+            cuts.extend(shape);
+            continue;
+        }
+        let style = OutlineStyle::new(gap).line_join(LineJoin::Round(0.25));
         for grown in shape.outline(&style) {
             cuts.extend(grown);
         }
@@ -1473,6 +1496,37 @@ mod tests {
         // Only the surface pad, which has no hole, keeps its relief.
         let one = relief(&b);
         assert!(one > 1000.0 && both - one > 2000.0, "{both} {one}");
+    }
+
+    #[test]
+    fn a_pour_stays_out_of_a_keepout_area() {
+        let mut b = board();
+        let size = |b: &Board| -> f64 {
+            let ring = |r: &Vec<Point>| area(&r.iter().map(|&q| mil(q)).collect::<Vec<_>>()).abs();
+            (pour(b, 0).iter())
+                .map(|p| ring(&p.outline) - p.holes.iter().map(ring).sum::<f64>())
+                .sum()
+        };
+        let before = size(&b);
+        let at = |x, y| Point::mil(x, y);
+        b.geometry.areas.push(Polygon {
+            layer: LayerRef::KeepoutOn(0),
+            outline: vec![
+                at(400.0, 400.0),
+                at(600.0, 400.0),
+                at(600.0, 600.0),
+                at(400.0, 600.0),
+            ],
+            net: None,
+            holes: Vec::new(),
+            pour: None,
+            component: None,
+            teardrop: false,
+        });
+        assert!(before - size(&b) >= 200.0 * 200.0 - 1.0);
+        // One that bars only tracks lets it by.
+        b.geometry.areas[0].layer = LayerRef::keep(Some(0), crate::geometry::bars::TRACK);
+        assert!((before - size(&b)).abs() < 1.0);
     }
 
     #[test]

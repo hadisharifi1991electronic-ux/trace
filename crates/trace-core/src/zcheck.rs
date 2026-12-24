@@ -190,7 +190,8 @@ pub fn name_pairs(board: &Board) -> Vec<crate::DiffPair> {
                 .iter()
                 .filter(|t| t.net == Some(i) && !t.text)
                 .collect();
-            if tracks.is_empty() {
+            // Not routed yet: with pads next to each other at both ends.
+            if tracks.is_empty() && side_by_side(board, i, j) < 2 {
                 continue;
             }
             let coupled = tracks
@@ -216,6 +217,19 @@ pub fn name_pairs(board: &Board) -> Vec<crate::DiffPair> {
         }
     }
     out
+}
+
+/// How many pads of net `a` have one of `b` on the same part within 80 mil.
+fn side_by_side(board: &Board, a: u32, b: u32) -> usize {
+    let of = |n: u32| (board.geometry.pads.iter()).filter(move |p| p.net == Some(n));
+    of(a)
+        .filter(|p| {
+            of(b).any(|q| {
+                let (dx, dy) = (p.at.x.mil() - q.at.x.mil(), p.at.y.mil() - q.at.y.mil());
+                p.component.is_some() && p.component == q.component && dx.hypot(dy) < 80.0
+            })
+        })
+        .count()
 }
 
 /// The board with the pairs found by name added (when the goal asks for
@@ -946,6 +960,43 @@ fn vias(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unrouted_pairs_go_by_their_names_and_pads() {
+        let mut b = Board::default();
+        for n in ["TX_P", "TX_N", "V_P", "V_N"] {
+            b.nets.push(crate::Net {
+                name: n.into(),
+                ..Default::default()
+            });
+        }
+        let mut pad = |net, component, x: f64, y: f64| {
+            b.geometry.pads.push(crate::Pad {
+                layer: crate::LayerRef::Copper(0),
+                net: Some(net),
+                component: Some(component),
+                name: String::new(),
+                at: crate::Point::mil(x, y),
+                size_x: crate::Length::from_mil(8.0),
+                size_y: crate::Length::from_mil(8.0),
+                hole: crate::Length(0),
+                shape: crate::PadShape::Round,
+                rotation_deg: 0.0,
+                outline: Vec::new(),
+                stack: Vec::new(),
+                fab: Default::default(),
+            });
+        };
+        for (part, x) in [(0, 0.0), (1, 900.0)] {
+            pad(0, part, x, 0.0);
+            pad(1, part, x, 20.0);
+            pad(2, part, x, 200.0);
+            pad(3, part, x, 500.0);
+        }
+        let got = name_pairs(&b);
+        assert_eq!(got.len(), 1);
+        assert_eq!((&*got[0].positive, &*got[0].negative), ("TX_P", "TX_N"));
+    }
 
     #[test]
     fn pair_targets_by_name() {

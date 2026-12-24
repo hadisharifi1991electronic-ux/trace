@@ -244,6 +244,8 @@ struct Search<'a> {
     /// Other spots a via keeps off, with how far.
     keep: &'a [(P, f64)],
     quiet: Option<Quiet<'a>>,
+    /// The two tracks of a pair, routed as one wide one.
+    pair: Option<&'a PairRest>,
 }
 
 /// Room kept to the copper of differential pairs (the 3W rule), so that a
@@ -293,18 +295,37 @@ fn straighten(run: &[P], ok: impl Fn(P, P) -> bool) -> Vec<P> {
     out
 }
 
+/// A run of points on one layer.
+pub type Leg = (u8, Vec<P>);
 /// A routed path: runs of points per layer, joined by vias.
 type Path = Vec<(u8, Vec<P>)>;
 
 impl Search<'_> {
-    fn nets(&self) -> [Option<u32>; 1] {
-        [Some(self.net)]
+    /// Half the width on layer `l`.
+    fn half(&self, l: u8) -> f64 {
+        (self.pair.and_then(|p| p.half.get(l as usize).copied())).unwrap_or(self.r)
     }
 
     fn clear(&self, l: u8, a: P, b: P, r: f64) -> bool {
-        self.obstacles
-            .clear(l, a, b, r, &self.nets(), self.clearance, &|_| false)
-            && self.quiet(l, a, b, r)
+        let see = |nets: &[Option<u32>]| {
+            (self.obstacles).clear(l, a, b, r, nets, self.clearance, &|_| false)
+        };
+        match self.pair {
+            // Under a pair, copper of either net would join the two.
+            Some(p) => see(&[Some(self.net), Some(p.partner)]) && see(&[]),
+            None => see(&[Some(self.net)]) && self.quiet(l, a, b, r),
+        }
+    }
+
+    /// Whether a pair can follow `run`, coming in along `from` and leaving
+    /// along `to`: it never doubles back.
+    fn bends(&self, run: &[P], from: Option<P>, to: Option<P>) -> bool {
+        if self.pair.is_none() {
+            return true;
+        }
+        let legs = run.windows(2).filter_map(|w| unit(w[0], w[1]));
+        let all: Vec<P> = from.into_iter().chain(legs).chain(to).collect();
+        (all.windows(2)).all(|w| w[0][0] * w[1][0] + w[0][1] * w[1][1] > -0.05)
     }
 
     fn quiet(&self, l: u8, a: P, b: P, r: f64) -> bool {
@@ -385,6 +406,17 @@ impl Search<'_> {
             if n > cap {
                 break;
             }
+            // The way a pair comes in, across a via too.
+            let along = self.pair.map(|pair| {
+                let mut q = c;
+                while let Some(&b) = came.get(&q) {
+                    if (b.0, b.1) != (q.0, q.1) {
+                        return [(q.0 - b.0) as f64, (q.1 - b.1) as f64];
+                    }
+                    q = b;
+                }
+                pair.out
+            });
             let mut push = |nc: (i32, i32, u8), ng: f64, open: &mut BinaryHeap<Node>| {
                 if ng < best.get(&nc).copied().unwrap_or(f64::MAX) - 1e-9 {
                     best.insert(nc, ng);
@@ -397,22 +429,29 @@ impl Search<'_> {
                 }
             };
             let p = at((c.0, c.1));
+            let back = |d: P, dx: i32, dy: i32| d[0] * dx as f64 + d[1] * dy as f64 <= -1e-6;
             for (k, &(dx, dy)) in DIRS.iter().enumerate() {
                 let nc = (c.0 + dx, c.1 + dy, c.2);
                 let q = at((nc.0, nc.1));
                 if q[0] < lo[0] || q[0] > hi[0] || q[1] < lo[1] || q[1] > hi[1] {
                     continue;
                 }
+                if along.is_some_and(|d| back(d, dx, dy)) {
+                    continue;
+                }
                 let is_goal = (nc.0, nc.1) == goal && lb.contains(&nc.2);
+                if is_goal && self.pair.is_some_and(|p| back(p.into, dx, dy)) {
+                    continue;
+                }
                 let ok = is_goal
                     || *free
                         .entry(nc)
-                        .or_insert_with(|| self.clear(nc.2, q, q, self.r));
+                        .or_insert_with(|| self.clear(nc.2, q, q, self.half(nc.2)));
                 if !ok {
                     continue;
                 }
                 // Diagonal steps must not cut a corner.
-                if k % 2 == 1 && !self.clear(c.2, p, q, self.r) {
+                if k % 2 == 1 && !self.clear(c.2, p, q, self.half(c.2)) {
                     continue;
                 }
                 let cost = if k % 2 == 1 {
@@ -470,15 +509,21 @@ impl Search<'_> {
     /// Pulls each run tight and checks every segment; None when one is not
     /// clear, or two of its vias are too near each other.
     fn tidy(&self, path: Path) -> Option<Path> {
-        let nets = self.nets();
+        let one = [Some(self.net)];
+        // A pair keeps off its own copper too.
+        let nets: &[Option<u32>] = if self.pair.is_some() { &[] } else { &one };
+        let mut along = self.pair.map(|p| p.out);
+        let last = path.len() - 1;
         let (pa, pb) = (*path.first()?.1.first()?, *path.last()?.1.last()?);
         let mut out: Path = Vec::new();
-        for (l, run) in path {
+        for (i, (l, run)) in path.into_iter().enumerate() {
+            let half = self.half(l);
+            let to = self.pair.filter(|_| i == last).map(|p| p.into);
             let ask = Ask {
                 obstacles: self.obstacles,
                 layer: l,
-                r: self.r,
-                nets: &nets,
+                r: half,
+                nets,
                 clearance: self.clearance,
                 extra: &[],
                 skip: &[],
@@ -493,18 +538,30 @@ impl Search<'_> {
             let ok = |r: &[P]| {
                 r.windows(2).all(|w| {
                     // The ends sit in their own pads.
-                    self.clear(l, w[0], w[1], self.r)
-                        || (w.iter().any(|q| *q == pa || *q == pb)
-                            && self.quiet(l, w[0], w[1], self.r))
-                })
+                    self.clear(l, w[0], w[1], half)
+                        || (self.pair.is_none()
+                            && w.iter().any(|q| *q == pa || *q == pb)
+                            && self.quiet(l, w[0], w[1], half))
+                }) && self.bends(r, along, to)
             };
-            if ok(&tight) {
-                out.push((l, tight));
+            let kept = if ok(&tight) {
+                tight
             } else if ok(&run) {
-                out.push((l, straighten(&run, |a, b| self.clear(l, a, b, self.r))));
+                let s = straighten(&run, |a, b| self.clear(l, a, b, half));
+                if self.bends(&s, along, to) {
+                    s
+                } else {
+                    run
+                }
             } else {
                 return None;
+            };
+            if self.pair.is_some() {
+                along = (kept.windows(2).rev())
+                    .find_map(|w| unit(w[0], w[1]))
+                    .or(along);
             }
+            out.push((l, kept));
         }
         // Its own vias must keep their holes apart too.
         let ends: Vec<P> = out[..out.len().saturating_sub(1)]
@@ -539,6 +596,108 @@ pub struct Rest {
     /// Where new vias keep off: the net's vias and small pads, with the
     /// distance to keep from each centre.
     pub keep: Vec<(P, f64)>,
+    /// Both tracks of a pair, along their centre line; `via` is then the
+    /// circle round the two vias.
+    pub pair: Option<PairRest>,
+}
+
+/// What more a pair asks of its way.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PairRest {
+    pub partner: u32,
+    /// Half the width of the two together, per copper layer.
+    pub half: Vec<f64>,
+    /// The way it runs at the tip.
+    pub out: P,
+    /// The way it must come into the far pads for its tracks not to cross.
+    pub into: P,
+}
+
+/// The direction from `a` to `b`.
+fn unit(a: P, b: P) -> Option<P> {
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let l = d[0].hypot(d[1]);
+    (l > 1e-6).then(|| [d[0] / l, d[1] / l])
+}
+
+/// As [`way_on`] for a pair: the centre line from the tip to midway between
+/// the far pads. It runs straight out until it is clear of the pair's own
+/// copper, and straight in from there. `accept` has the last word, on the
+/// tracks and vias the line stands for.
+pub fn pair_way_on(
+    obstacles: &Obstacles,
+    r: &Rest,
+    accept: &dyn Fn(&[Leg]) -> bool,
+) -> Option<Vec<(u8, Vec<P>)>> {
+    let pair = r.pair.as_ref()?;
+    fn over<'a>(obstacles: &'a Obstacles, r: &'a Rest, p: &'a PairRest) -> Search<'a> {
+        Search {
+            obstacles,
+            layers: &r.layers,
+            copper: r.copper,
+            net: r.net,
+            r: r.width / 2.0,
+            via_r: r.via / 2.0,
+            clearance: r.clearance,
+            via_cost: 150.0,
+            own_vias: &[],
+            keep: &r.keep,
+            quiet: None,
+            pair: Some(p),
+        }
+    }
+    // The first place along `d` from `p` with room for the pair.
+    let gate = |p: P, d: P, l: u8| {
+        let s = over(obstacles, r, pair);
+        let at = |k: usize| [p[0] + d[0] * 4.0 * k as f64, p[1] + d[1] * 4.0 * k as f64];
+        (0..60).map(at).find(|&q| s.clear(l, q, q, s.half(l)))
+    };
+    let from = gate(r.from, pair.out, r.layer)?;
+    let k = std::f64::consts::FRAC_1_SQRT_2;
+    let [x, y] = pair.into;
+    for into in [
+        [x, y],
+        [k * (x - y), k * (x + y)],
+        [k * (x + y), k * (y - x)],
+    ] {
+        for &l in &r.to_layers {
+            let Some(to) = gate(r.to, [-into[0], -into[1]], l) else {
+                continue;
+            };
+            let p = PairRest {
+                into,
+                ..pair.clone()
+            };
+            let s = over(obstacles, r, &p);
+            let path = s.run(from, &[r.layer], to, &[l], 0.5, 40_000);
+            let Some(mut path) = path.and_then(|p| s.tidy(p)) else {
+                continue;
+            };
+            path[0].1.insert(0, r.from);
+            path.last_mut()?.1.push(r.to);
+            for (_, run) in &mut path {
+                // Straight on through the gates.
+                run.dedup_by(|a, b| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-6);
+                let mut i = 1;
+                while i + 1 < run.len() {
+                    let (a, b) = (unit(run[i - 1], run[i]), unit(run[i], run[i + 1]));
+                    let on = match (a, b) {
+                        (Some(a), Some(b)) => a[0] * b[0] + a[1] * b[1] > 1.0 - 1e-9,
+                        _ => true,
+                    };
+                    if on {
+                        run.remove(i);
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+            if accept(&path) {
+                return Some(path);
+            }
+        }
+    }
+    None
 }
 
 /// A clear way for the rest of a track: runs of points per layer, with a
@@ -556,6 +715,7 @@ pub fn way_on(obstacles: &Obstacles, r: &Rest) -> Option<Vec<(u8, Vec<P>)>> {
         own_vias: &[],
         keep: &r.keep,
         quiet: None,
+        pair: None,
     };
     let path = s.run(r.from, &[r.layer], r.to, &r.to_layers, 0.5, 60_000)?;
     // Checked strictly here: unlike a pad, the tip may be anywhere.
@@ -699,6 +859,7 @@ pub fn autoroute(board: &Board, goal: &Goal) -> (Vec<Edit>, Report) {
                     gap: (2.0 * width).max(clearance),
                     ends: [pa, pb],
                 }),
+                pair: None,
             };
             let found = if la.is_empty() || lb.is_empty() {
                 None
@@ -853,6 +1014,7 @@ mod tests {
             clearance: 8.0,
             via: 20.0,
             keep: vec![([200.0, 500.0], 60.0)],
+            pair: None,
         };
         // A short wall: round it on the same layer.
         let o = Obstacles::new(&b);

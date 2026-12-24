@@ -1680,9 +1680,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         },
     );
     if app.studio.ahead {
-        let a = app.router.active.as_ref();
-        let to = a.and_then(|a| app.air.goal(a.net?, a.first_point()));
-        (app.ahead).tick(&mut app.router, &scene.board, to, ui.ctx());
+        let first = (app.router.active.as_ref()).map_or([0.0; 2], |a| a.first_point());
+        let goal = |n| app.air.goal(n, first);
+        (app.ahead).tick(&mut app.router, &scene.board, goal, ui.ctx());
         if let Some((way, now)) = app.ahead.shown(&app.router) {
             draw_ahead(&mut shapes, scene, &view, &app.router, way, now);
         }
@@ -1826,9 +1826,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     crate::routecard::way_text(way, app.studio.mm),
                     crate::modes::GOOD,
                 ));
-                on_to = way[0].1.get(1).copied().or(to);
-            } else if app.ahead.stuck(&app.router) {
-                lines.push(("No clear way on found".into(), crate::modes::WARN));
+                on_to = way.way[0].1.get(1).copied().or(to);
+            } else if let Some(why) = app.ahead.stuck(&app.router) {
+                let text = match why {
+                    crate::ahead::Stuck::Blocked => "No clear way on found",
+                    crate::ahead::Stuck::Swapped => {
+                        "The far pads are the other way round, with no room found to swap P and N"
+                    }
+                };
+                lines.push((text.into(), crate::modes::WARN));
             }
         }
         // Clear of the track behind the cursor and of the way ahead.
@@ -3095,16 +3101,42 @@ fn draw_ahead(
     scene: &Scene,
     view: &View,
     r: &crate::router::Router,
-    way: &crate::ahead::Way,
+    found: &crate::ahead::Found,
     now: bool,
 ) {
     let k = if now { 1.0 } else { 0.45 };
     let w = r.current_width() as f32 * view.scale;
     let at = |p: &[f64; 2]| view.to_screen(p[0] as f32, p[1] as f32);
-    for (i, (layer, run)) in way.iter().enumerate() {
-        let c = (scene.layers.iter())
-            .find(|l| l.slot == Slot::Copper(*layer))
-            .map_or([220, 220, 220], |l| l.color);
+    let color = |layer: u8| {
+        (scene.layers.iter())
+            .find(|l| l.slot == Slot::Copper(layer))
+            .map_or([220, 220, 220], |l| l.color)
+    };
+    if let Some(pair) = &found.pair {
+        for p in pair.layout(r.width) {
+            let pts: Vec<Pos2> = (p.piece.chords().iter())
+                .flat_map(|(a, b)| [at(a), at(b)])
+                .collect();
+            let w = (p.width as f32 * view.scale).max(1.5);
+            shapes.push(Shape::line(
+                pts,
+                Stroke::new(w, rgba(color(p.layer), 0.45 * k)),
+            ));
+        }
+        for (p, d, _) in pair.via_shapes() {
+            let st = Stroke::new(1.5_f32, Color32::WHITE.gamma_multiply(0.8 * k));
+            let r = (d as f32 * view.scale / 2.0).max(3.0);
+            shapes.push(Shape::circle_stroke(at(&p), r, st));
+        }
+        let st = Stroke::new(1.0_f32, Color32::WHITE.gamma_multiply(0.7 * k));
+        for (_, run) in &found.way {
+            let pts: Vec<Pos2> = run.iter().map(at).collect();
+            shapes.extend(Shape::dashed_line(&pts, st, 6.0, 6.0));
+        }
+        return;
+    }
+    for (i, (layer, run)) in found.way.iter().enumerate() {
+        let c = color(*layer);
         let pts: Vec<Pos2> = run.iter().map(at).collect();
         let body = Stroke::new(w.max(2.0), rgba(c, 0.30 * k));
         shapes.push(Shape::line(pts.clone(), body));

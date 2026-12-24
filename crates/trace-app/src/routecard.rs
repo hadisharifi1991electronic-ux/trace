@@ -126,17 +126,21 @@ fn goal(board: &Board, set: &ConstraintSet, net: u32) -> Goal {
 }
 
 /// What taking the way ahead would add.
-pub fn way_text(way: &crate::ahead::Way, mm: bool) -> String {
-    let (l, vias) = crate::ahead::size(way);
+pub fn way_text(found: &crate::ahead::Found, mm: bool) -> String {
+    let (l, changes) = crate::ahead::size(&found.way);
+    let (vias, end) = match found.pair {
+        Some(_) => (2 * changes, "pads"),
+        None => (changes, "pin"),
+    };
     let l = if mm {
         format!("{:.2} mm", l * 0.0254)
     } else {
         format!("{l:.0} mil")
     };
     match vias {
-        0 => format!("G goes on to the pin: {l}"),
-        1 => format!("G goes on to the pin: {l}, 1 via"),
-        n => format!("G goes on to the pin: {l}, {n} vias"),
+        0 => format!("G goes on to the {end}: {l}"),
+        1 => format!("G goes on to the {end}: {l}, 1 via"),
+        n => format!("G goes on to the {end}: {l}, {n} vias"),
     }
 }
 

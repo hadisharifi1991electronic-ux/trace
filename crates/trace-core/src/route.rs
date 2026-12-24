@@ -1959,7 +1959,7 @@ fn closest_on(a: P, b: P, c: P, d: P) -> P {
         .unwrap_or(c)
 }
 
-pub(crate) fn point_seg(p: P, a: P, b: P) -> f64 {
+pub fn point_seg(p: P, a: P, b: P) -> f64 {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let l = dx * dx + dy * dy;
     let t = if l > 0.0 {
@@ -1974,7 +1974,7 @@ fn cross(o: P, a: P, b: P) -> f64 {
     (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
 }
 
-pub(crate) fn seg_seg(a: P, b: P, c: P, d: P) -> f64 {
+pub fn seg_seg(a: P, b: P, c: P, d: P) -> f64 {
     let (d1, d2) = (cross(c, d, a), cross(c, d, b));
     let (d3, d4) = (cross(a, b, c), cross(a, b, d));
     if d1 * d2 < 0.0 && d3 * d4 < 0.0 {

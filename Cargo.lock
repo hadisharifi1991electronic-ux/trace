@@ -3973,7 +3973,7 @@ dependencies = [
 
 [[package]]
 name = "trace"
-version = "0.124.8"
+version = "0.124.9"
 dependencies = [
  "serde_json",
  "trace-allegro",
@@ -3987,7 +3987,7 @@ dependencies = [
 
 [[package]]
 name = "trace-allegro"
-version = "0.124.8"
+version = "0.124.9"
 dependencies = [
  "thiserror 1.0.69",
  "trace-core",
@@ -3995,7 +3995,7 @@ dependencies = [
 
 [[package]]
 name = "trace-altium"
-version = "0.124.8"
+version = "0.124.9"
 dependencies = [
  "cfb",
  "flate2",
@@ -4007,7 +4007,7 @@ dependencies = [
 
 [[package]]
 name = "trace-app"
-version = "0.124.8"
+version = "0.124.9"
 dependencies = [
  "eframe",
  "i_overlay",
@@ -4028,7 +4028,7 @@ dependencies = [
 
 [[package]]
 name = "trace-core"
-version = "0.124.8"
+version = "0.124.9"
 dependencies = [
  "faer",
  "flate2",
@@ -4040,7 +4040,7 @@ dependencies = [
 
 [[package]]
 name = "trace-export"
-version = "0.124.8"
+version = "0.124.9"
 dependencies = [
  "cfb",
  "flate2",
@@ -4070,7 +4070,7 @@ dependencies = [
 
 [[package]]
 name = "trace-kicad"
-version = "0.124.8"
+version = "0.124.9"
 dependencies = [
  "i_overlay",
  "regex",
@@ -4083,7 +4083,7 @@ dependencies = [
 
 [[package]]
 name = "trace-step"
-version = "0.124.8"
+version = "0.124.9"
 dependencies = [
  "truck-meshalgo",
  "truck-stepio",

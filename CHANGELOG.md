@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+## 0.124.9 (2026-12-24)
+
 - **The PCB studio looks and works differently.** Four modes over the
   board, as Allegro has: **Place** (parts, pins and silkscreen stand
   out), **Route** (the current layer stands out, the others recede),

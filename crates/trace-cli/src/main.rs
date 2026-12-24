@@ -1817,6 +1817,7 @@ fn optimize_antenna(kind: &str, rest: &[&str]) -> Result<(), String> {
     let setup = trace_core::fem3d::Setup {
         f_adapt: (blo + bhi) / 2.0,
         sweep,
+        z_ref: Some(ant.z_port()),
         max_unknowns: num("maxdof", 350_000.0)? as usize,
         max_passes: num("passes", 10.0)? as usize,
         // order=1: first-order elements, a finer mesh for the same
@@ -2221,7 +2222,9 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
     // A waveguide's TE10 port is hundreds of ohms: renormalising it to 50
     // ohm would report a mismatch that is not there (S11 near 0 dB at
     // some lengths), so it keeps its own wave impedance unless asked.
-    let zref = num("zref", if kind == "waveguide" { 0.0 } else { 50.0 })?;
+    // An antenna's is against its own port.
+    let own = ant_vary.as_ref().map_or(50.0, |a| a.z_port());
+    let zref = num("zref", if kind == "waveguide" { 0.0 } else { own })?;
     let setup = fem3d::Setup {
         f_adapt: f,
         sweep,

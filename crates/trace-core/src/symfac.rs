@@ -176,6 +176,9 @@ fn sub_lower<T: Cx>(
     }
 }
 
+/// How a factor too big for the free memory is refused.
+pub(crate) const NO_ROOM: &str = "not enough memory";
+
 impl<T: Cx> SymFactor<T> {
     /// Factors the matrix with rows `ptr`, `col` (both triangles) and
     /// values `val`, taking the unknowns in about the order `order` (new
@@ -189,6 +192,18 @@ impl<T: Cx> SymFactor<T> {
         let t0 = std::time::Instant::now();
         let mut f = Self::symbolic(ptr, col, order);
         let t1 = t0.elapsed().as_secs_f64();
+        // Refused here rather than killed by the system half way: at the
+        // top of the tree the last fronts stand beside most of the factor.
+        let size: f64 = f.roots.iter().map(|&r| f.nodes[r].size).sum();
+        let need = 1.1 * size * std::mem::size_of::<T>() as f64;
+        if let Some(free) = crate::fem3d::free_memory().filter(|&b| (b as f64) < need) {
+            return Err(format!(
+                "{NO_ROOM}: the matrix's factor needs about {:.1} GB, {:.1} GB are free; \
+                 lower the unknowns",
+                need * 1e-9,
+                free as f64 * 1e-9
+            ));
+        }
         let mut place = vec![0u32; f.n];
         for (k, &o) in f.perm.iter().enumerate() {
             place[o] = k as u32;
@@ -202,7 +217,6 @@ impl<T: Cx> SymFactor<T> {
         };
         (f.roots.par_iter()).try_for_each(|&r| f.front(r, &a).map(|_| ()))?;
         if std::env::var_os("TRACE_FEM_TIME").is_some() {
-            let size: f64 = f.roots.iter().map(|&r| f.nodes[r].size).sum();
             let work: f64 = f.roots.iter().map(|&r| f.nodes[r].work).sum();
             eprintln!(
                 "  factor: {} unknowns, matrix {} entries, factor {:.2} GB, {} fronts, {:.1} G products; symbolic {t1:.2} s, numeric {:.2} s",

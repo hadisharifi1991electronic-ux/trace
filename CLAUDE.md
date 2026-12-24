@@ -582,7 +582,12 @@ order-2 matrix in f32 beats p-multigrid up to 200k unknowns (`FULL_MAX`,
 memory allowing by `FULL_BYTES`; TRACE_FEM_PRE=full|pmg forces). The PML is
 two cells deep (0.3 of it, then the rest), as good as three equal ones.
 Tried and dropped: PML left out of p-multigrid's factored block (residual
-stays 1.0).
+stays 1.0). GMRES cycles are 25 to 150 steps, by 1 GB of basis: a Vivaldi in
+a PML (320k) needed 253 steps in cycles of 150 and failed after 600 of 25,
+then fell to a double-precision factor and was killed for memory.
+`SymFactor::new` now refuses a factor over the free memory (`NO_ROOM`), and
+`sym_solve` then takes the f32 one with GMRES. Open models get no start edge
+over half a wave (`no_longer`; merged grids had cells of three waves).
 Antennas need unknowns, not a smarter start (2026-12-23): under 200k their
 S11 is noise (PIFA 5.8 GHz -1.6 or -14 dB by the mesh's luck, -6.3 at
 385k with dS falling to 0.010); judge them at 350k or more. Tried and
@@ -590,10 +595,12 @@ dropped: grading element size about the copper. Long driven outlines of 9
 to 64 corners (`long_outline`: a Vivaldi's taper) get cells 1.4 slot
 widths wide and nodes on the true edge (`snap_sheets`): S11 at 4.4 GHz by
 pass 0.51, 0.42, 0.40 where it was 0.68, 0.66, 0.63, 0.57. For a PIFA or a
-probe patch snapping gained nothing. The Vivaldi's starting sizes are not
-matched: its 0.5 mm slotline on FR4 is about 105 ohm, so S11 swings from
--4 to -30 dB every 1.1 GHz; w0 0.2 mm, a double cavity or a wider margin
-changed little.
+probe patch snapping gained nothing. A Vivaldi's port is
+balanced, 100 ohm (`rp`; `Antenna::z_port` goes to every setup's `z_ref`),
+its margin 0.15 λ: at 0.05 λ the arms beside the mouth rang and S11 peaked
+every 1.1 GHz into any resistance. Now -10 dB or better from f to 2 f at
+2.45 and 5.8 GHz (9 points, 200k unknowns, dS 0.07-0.08). `tune` puts the
+-10 dB edge on f. Sweeps two octaves wide need a factor a point: ~6 min.
 A slot's S11 dip is not its resonance (`Antenna::resonance`: line and stub
 taken off by `z_feed`, then where its susceptance crosses zero): the old
 1.22 length factor was fitted to a chance match at 2.75 GHz while the slot

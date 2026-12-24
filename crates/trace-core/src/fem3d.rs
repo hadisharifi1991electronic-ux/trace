@@ -37,7 +37,7 @@ use faer::linalg::solvers::Solve;
 use faer::sparse::{SparseColMat, Triplet};
 use rayon::prelude::*;
 
-use crate::symfac::{Cx, SymFactor};
+use crate::symfac::{Cx, SymFactor, NO_ROOM};
 
 const C0: f64 = 299_792_458.0;
 /// A PML's attenuation across and back at normal incidence, in nepers
@@ -1321,7 +1321,7 @@ impl Model {
         let count = |g: &[Vec<f64>]| 6 * (g[0].len() - 1) * (g[1].len() - 1) * (g[2].len() - 1);
         let log = std::env::var_os("TRACE_FEM_MESH").is_some();
         let plain = |g: &[Vec<f64>]| {
-            let mut m = kuhn(&g[0], &g[1], &g[2]);
+            let mut m = self.cut(g, f_ghz, max_tets);
             let mut feats = Vec::new();
             if self.sheets.iter().any(|s| self.long_outline(s)) {
                 feats = self.outline_features();
@@ -1459,7 +1459,7 @@ impl Model {
                 h * 1e3
             );
         }
-        let mut m = kuhn(&g[0], &g[1], &g[2]);
+        let mut m = self.cut(&g, f_ghz, max_tets);
         // Up to half the unknowns (not a third): a start that misses its
         // vias is no start at all.
         // The driven copper may take up to half the unknowns (it must
@@ -1585,6 +1585,23 @@ impl Model {
             }
         }
         out
+    }
+
+    /// A grid's mesh, in an open model with no edge past half the free
+    /// wavelength (a grid merged to fit had cells of three wavelengths).
+    fn cut(&self, g: &[Vec<f64>], f_ghz: f64, cap: usize) -> Mesh {
+        let mut m = kuhn(&g[0], &g[1], &g[2]);
+        if self.walls.iter().any(|w| w.is_open()) {
+            let before = m.tets.len();
+            m.no_longer(0.5 * C0 / (f_ghz * 1e9), cap);
+            if std::env::var_os("TRACE_FEM_MESH").is_some() && m.tets.len() > before {
+                eprintln!(
+                    "  no edge over half a wave: {before} -> {} tetrahedra",
+                    m.tets.len()
+                );
+            }
+        }
+        m
     }
 
     /// Where the starting mesh must be fine (board cut-outs): each barrel
@@ -2707,6 +2724,38 @@ impl Mesh {
             }
         }
         true
+    }
+
+    /// Splits every edge longer than `most`, in rounds, while the mesh
+    /// stays within `cap` tetrahedra.
+    fn no_longer(&mut self, most: f64, cap: usize) {
+        for _ in 0..40 {
+            let mut edges: Vec<((u32, u32), f64)> = Vec::new();
+            for t in &self.tets {
+                let long = LOCAL_EDGES
+                    .iter()
+                    .map(|&(a, b)| ekey(t[a], t[b]))
+                    .map(|e| (e, self.len2(e)))
+                    .max_by(|x, y| x.1.total_cmp(&y.1).then(y.0.cmp(&x.0)))
+                    .unwrap();
+                if long.1 > most * most {
+                    edges.push(long);
+                }
+            }
+            if edges.is_empty() {
+                return;
+            }
+            edges.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+            edges.dedup_by_key(|e| e.0);
+            let edges: Vec<(u32, u32)> = edges.into_iter().map(|e| e.0).collect();
+            let before = (self.nodes.len(), self.tets.clone());
+            self.refine_with(&[], &edges, true);
+            if self.tets.len() > cap {
+                self.nodes.truncate(before.0);
+                self.tets = before.1;
+                return;
+            }
+        }
     }
 
     /// Rounds of `refine_about` on these features; false when the budget
@@ -5198,9 +5247,16 @@ fn factor<T: Cx>(a: &Csr, val: impl Fn(usize, c64) -> c64) -> Result<SymFactor<T
 }
 
 /// Solves the complex symmetric system (`trip`, both triangles given) for
-/// each column of `rhs`, directly.
+/// each column of `rhs`, directly. When a double-precision factor does not
+/// fit in memory, on one of half the size with GMRES to make up for it: a
+/// 320k unknown antenna in a PML was killed for memory here.
 fn sym_solve(n: usize, trip: Csr, rhs: &faer::Mat<c64>) -> Result<Vec<Vec<c64>>, String> {
-    let f = factor::<c64>(&trip, |_, v| v)?;
+    let f = match factor::<c64>(&trip, |_, v| v) {
+        Err(e) if e.starts_with(NO_ROOM) => {
+            return iter_solve(n, trip, rhs, &[], &[], czero(), 1.0, None, Vec::new());
+        }
+        f => f?,
+    };
     drop(trip);
     let mut x = rhs.clone();
     f.solve(&mut x);
@@ -5848,7 +5904,13 @@ fn gmres(
     let restart: usize = std::env::var("TRACE_FEM_RESTART")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(25);
+        .unwrap_or_else(|| {
+            // Long cycles, as far as 1 GB of basis goes: a Vivaldi in a PML
+            // took 253 steps in cycles of 150 and did not get there in 600
+            // of 25.
+            let each = a.n() * bs.len() * std::mem::size_of::<c32>();
+            ((1usize << 30) / each.max(1)).clamp(25, 150)
+        });
     struct St {
         /// The basis, in single precision: the restarts' true residuals
         /// make up for it, at half the memory.
@@ -8435,6 +8497,34 @@ mod tests {
 
     /// Wideband dielectrics: a laminate given at 1 GHz reads its own values
     /// there and a lower er at 10 GHz; air stays air.
+    /// Where the double-precision factor has no room, the single one with
+    /// GMRES gives the same fields.
+    #[test]
+    fn a_half_size_factor_solves_as_well() {
+        let n = 400;
+        let dof: Vec<Vec<Option<u32>>> = (0..n as u32 - 3)
+            .map(|i| (i..i + 4).map(Some).collect())
+            .collect();
+        let mut a = Csr::pattern(n, &dof);
+        for r in 0..n {
+            for k in a.ptr[r]..a.ptr[r + 1] {
+                let d = (a.col[k] as f64 - r as f64).abs();
+                a.val[k] = c64::new(if d == 0.0 { 3.0 } else { -1.1 / d }, 0.05 / (1.0 + d));
+            }
+        }
+        let rhs = faer::Mat::<c64>::from_fn(n, 2, |r, c| c64::new((r % 5) as f64, c as f64));
+        let twin = Csr {
+            ptr: a.ptr.clone(),
+            col: a.col.clone(),
+            val: a.val.clone(),
+        };
+        let x = sym_solve(n, a, &rhs).unwrap();
+        let y = iter_solve(n, twin, &rhs, &[], &[], czero(), 1.0, None, Vec::new()).unwrap();
+        for (p, q) in x.iter().flatten().zip(y.iter().flatten()) {
+            assert!((p - q).norm() < 1e-5 * (1.0 + p.norm()), "{p} {q}");
+        }
+    }
+
     /// A dip between samples 100 MHz apart is found there, though the
     /// solver's own points are not among the samples.
     #[test]

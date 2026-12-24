@@ -1237,9 +1237,11 @@ impl Slot {
 /// An exponentially tapered slot (Vivaldi), mm: one metal layer on top of
 /// the laminate, the slot opening from `w0` at the throat (y = 0) to
 /// `wo` at the board's end (y = `lt`), a slotline back to a round cavity
-/// `rc` at y = -`d`, a lumped 50 ohm port across the slotline halfway
+/// `rc` at y = -`d`, a lumped port of `rp` ohm across the slotline halfway
 /// from the cavity to the throat.
-/// For a band upwards of f: the mouth about λ/2, the taper about λ.
+/// For a band upwards of f: the mouth about λ/2, the taper about λ. The
+/// port is balanced and of 100 ohm, a slotline's own impedance: a
+/// differential output drives it as it is, a 50 ohm cable through a balun.
 #[derive(Clone, Copy, Debug)]
 pub struct Vivaldi {
     pub er: f64,
@@ -1252,6 +1254,8 @@ pub struct Vivaldi {
     pub rc: f64,
     /// Metal beside the mouth and behind the cavity.
     pub margin: f64,
+    /// The port's resistance, ohm.
+    pub rp: f64,
     pub air: f64,
 }
 
@@ -1265,6 +1269,7 @@ keyed!(Vivaldi {
     d,
     rc,
     margin,
+    rp,
     air
 });
 
@@ -1272,6 +1277,11 @@ keyed!(Vivaldi {
 const TAPER_STEPS: usize = 12;
 
 impl Vivaldi {
+    /// The throat 0.016 λ and the metal beside the mouth 0.15 λ wide. With
+    /// 0.05 λ there the two arms rang as strips, S11 peaking every 1.1 GHz
+    /// (-7 dB at best into any resistance); at 0.15 λ a 2.45 GHz design on
+    /// FR4 1.6 mm reads -11 dB or better at 100 ohm from 2.7 to 5.7 GHz,
+    /// -9 dB at 2.4.
     pub fn for_freq(f_ghz: f64, er: f64, tand: f64, h: f64) -> Vivaldi {
         let lam = C0 / (f_ghz * 1e9) * 1e3;
         let rc = r1(0.05 * lam);
@@ -1281,17 +1291,18 @@ impl Vivaldi {
             h,
             lt: r1(0.8 * lam),
             wo: r1(0.5 * lam),
-            w0: 0.5,
-            d: r1(rc + 3.0),
+            w0: r1((0.0163 * lam).max(0.3)),
+            d: r1(rc + (0.04 * lam).max(1.5)),
             rc,
-            margin: r1(0.05 * lam),
+            margin: r1(0.15 * lam),
+            rp: 100.0,
             air: (0.25 * lam).round(),
         }
     }
 
     pub fn model(&self) -> Result<Model, String> {
         let c = *self;
-        if c.w0 <= 0.0 || c.wo <= c.w0 || c.lt <= 0.0 || c.rc <= c.w0 || c.h <= 0.0 {
+        if c.rp <= 0.0 || c.w0 <= 0.0 || c.wo <= c.w0 || c.lt <= 0.0 || c.rc <= c.w0 || c.h <= 0.0 {
             return Err("vivaldi: sizes must be positive, wo > w0, rc > w0".into());
         }
         if c.d <= c.rc + 1.0 {
@@ -1341,7 +1352,7 @@ impl Vivaldi {
                 lo: [-c.w0 / 2.0 * MM, (yp - c.w0 / 2.0) * MM],
                 hi: [c.w0 / 2.0 * MM, (yp + c.w0 / 2.0) * MM],
                 dir: 0,
-                r: 50.0,
+                r: c.rp,
             }],
         })
     }
@@ -1529,6 +1540,18 @@ pub fn band_score(sol: &fem3d::Solution, lo: f64, hi: f64, two: bool) -> Option<
         resonances,
         value,
     })
+}
+
+/// The lowest frequency (GHz) of a sweep from which S11 is under -10 dB.
+fn band_edge(f: &[f64], s: &[faer::c64]) -> Option<f64> {
+    let v: Vec<f64> = s.iter().map(|s| s.norm()).collect();
+    let most = 10f64.powf(-0.5);
+    let i = v.iter().position(|&v| v <= most)?;
+    if i == 0 {
+        return Some(f[0]);
+    }
+    let t = (v[i - 1] - most) / (v[i - 1] - v[i]);
+    Some(f[i - 1] + t * (f[i] - f[i - 1]))
 }
 
 impl Antenna {
@@ -1739,6 +1762,7 @@ impl Antenna {
     ) -> Result<Vec<(String, f64, f64)>, String> {
         let setup = fem3d::Setup {
             f_adapt: f_ghz,
+            z_ref: Some(self.z_port()),
             sweep: (0..31).map(|i| f_ghz * (0.85 + 0.01 * i as f64)).collect(),
             fields: None,
             ..base.clone()
@@ -1751,6 +1775,19 @@ impl Antenna {
             let (fd, db) = r.dip(0).ok_or("tune: no sweep points")?;
             out.push((self.describe(), fd, db));
             let s11: Vec<faer::c64> = r.s.iter().map(|s| s[0]).collect();
+            // A Vivaldi has no resonance to move: its band's lower edge.
+            if let Antenna::Vivaldi(_) = self {
+                let Some(edge) = band_edge(&r.f, &s11) else {
+                    return Err("tune: S11 stays over -10 dB in this band; \
+                                a wider margin or another rp may help"
+                        .into());
+                };
+                if (edge / f_ghz - 1.0).abs() < 0.02 {
+                    break;
+                }
+                self.scale_resonant(edge / f_ghz);
+                continue;
+            }
             let (fr, res) = (self.resonance(&r.f, &s11, fd)).ok_or("tune: no sweep points")?;
             let mut probe = *self;
             let can_match = probe.match_feed(res);
@@ -1779,6 +1816,15 @@ impl Antenna {
             }
         }
         Ok(out)
+    }
+
+    /// What its S11 is against, ohm: the port's own resistance (set as the
+    /// setup's `z_ref`, which is 50 by default).
+    pub fn z_port(&self) -> f64 {
+        match self {
+            Antenna::Vivaldi(a) => a.rp,
+            _ => 50.0,
+        }
     }
 
     /// The dimension `match_feed` moves.
@@ -1955,6 +2001,19 @@ impl Antenna {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The band's lower edge, between the samples.
+    #[test]
+    fn a_band_starts_where_s11_passes_10_db() {
+        let s: Vec<faer::c64> = [0.8, 0.416_227_8, 0.216_227_8, 0.1]
+            .map(|v| faer::c64::new(0.0, v))
+            .to_vec();
+        let e = band_edge(&[2.0, 2.2, 2.4, 2.6], &s).unwrap();
+        assert!((e - 2.3).abs() < 1e-6, "{e}");
+        assert!(band_edge(&[2.0], &s[..1]).is_none());
+        let v = Antenna::new("vivaldi", 24.0, 3.5, 0.002, 0.25).unwrap();
+        assert!(v.model().is_ok());
+    }
 
     /// A slot of 230 ohm resonating at 2.4 GHz behind its line and stub:
     /// the resonance is found, not the dip its mismatch makes elsewhere.

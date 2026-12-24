@@ -449,6 +449,7 @@ impl AntennaWindow {
                     spec.weights(0.0).iter().map(|&(x, y, _)| (x, y)).collect();
                 let model = ant.model()?.tiled(&at)?;
                 let setup = fem3d::Setup {
+                    z_ref: Some(ant.z_port()),
                     f_adapt: f,
                     max_unknowns: dof,
                     order,
@@ -828,6 +829,7 @@ impl AntennaWindow {
             ui.label("Export");
             let title = format!("Trace {}", label(self.kind_name()));
             let setup = fem3d::Setup {
+                z_ref: Some(self.ant.z_port()),
                 f_adapt: self.f_ghz,
                 sweep: sweep(self.f_ghz),
                 max_unknowns: self.dof,
@@ -1171,6 +1173,7 @@ impl AntennaWindow {
         let hi = goals.iter().map(|g| g.hi).fold(f64::MIN, f64::max);
         let (base, method, budget) = (self.ant, self.opt.method, self.opt.budget);
         let setup = fem3d::Setup {
+            z_ref: Some(self.ant.z_port()),
             f_adapt: (lo + hi) / 2.0,
             sweep: band_sweep(lo, hi),
             max_unknowns: self.dof,
@@ -1325,6 +1328,7 @@ impl AntennaWindow {
                 };
                 let model = ant.model()?;
                 let setup = fem3d::Setup {
+                    z_ref: Some(ant.z_port()),
                     f_adapt: f,
                     sweep: sweep(f),
                     fields: Some(fem3d::FieldAsk {

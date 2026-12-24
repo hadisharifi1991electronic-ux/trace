@@ -182,7 +182,7 @@ pub fn carried(g: &Geom, c: &trace_core::select::Carry) -> Geom {
     }
 }
 
-fn seg(t: &Track) -> Geom {
+pub fn seg(t: &Track) -> Geom {
     Geom::Seg {
         x1: t.start.x.mil() as f32,
         y1: t.start.y.mil() as f32,

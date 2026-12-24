@@ -51,6 +51,7 @@ pub mod fpwizard;
 pub mod gauge;
 pub mod geometry;
 pub mod gloss;
+pub mod group;
 pub mod hfss;
 pub mod hier;
 pub mod ibis;

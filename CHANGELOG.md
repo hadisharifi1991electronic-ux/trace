@@ -5,6 +5,15 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **A group takes its tracks along**: hold Ctrl while dragging several parts
+  or a union, in the layout or in 3D. Tracks and vias of its own, such as its
+  fanout, go as they are; tracks that run on to other parts stretch. Without
+  Ctrl they stay, as with one part.
+- A dragged group shows the room round its parts and pads, what it comes too
+  close to, and its open connections, as one part does.
+- **Return current: worst places** (Review strip, Reports menu): every place
+  on the board where a return current leaves its track, the worst first, to
+  step through; pairs only if you like.
 - Space turns a group while it is dragged, in the layout about the pointer
   and in 3D about the part held. In the split view the layout shows the
   whole group where it will land. In the layout it now moves by whole steps

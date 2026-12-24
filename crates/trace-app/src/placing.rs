@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use trace_core::edit::Edit;
+use trace_core::group::{on_layer, on_pad, stretch};
 use trace_core::place::{Move, Placement};
 use trace_core::{Board, LayerRef, Length, Point, Side, Track};
 
@@ -54,7 +55,7 @@ pub struct Moving {
 }
 
 /// A poured net with more pins than this is taken as a plane.
-const PLANE_PINS: usize = 60;
+const PLANE_PINS: usize = trace_core::group::PLANE_PINS;
 
 /// What the part's connections make of the place it is at.
 #[derive(Clone, Copy, Debug)]
@@ -82,40 +83,6 @@ fn reach(at: &Placement, mates: &[(P, Vec<P>)]) -> f64 {
         .sum()
 }
 
-/// Where a track from `far` that ran to `was` turns to reach `to`: along
-/// its old direction from `far`, then 45° or 90° off it onto `to` (the
-/// shortest such path). None when the old direction is not a multiple of
-/// 45° or no such path goes forward on both legs.
-pub fn knee(far: P, was: P, to: P) -> Option<P> {
-    let (dx, dy) = (was[0] - far[0], was[1] - far[1]);
-    let len = dx.hypot(dy);
-    if len < 1e-6 {
-        return None;
-    }
-    let ang = dy.atan2(dx).to_degrees();
-    if ((ang / 45.0).round() * 45.0 - ang).abs() > 0.5 {
-        return None;
-    }
-    let d = [dx / len, dy / len];
-    let v = [to[0] - far[0], to[1] - far[1]];
-    let cross = |a: P, b: P| a[0] * b[1] - a[1] * b[0];
-    let mut best: Option<(f64, P)> = None;
-    for turn in [45.0f64, -45.0, 90.0, -90.0] {
-        let (c, s) = (turn.to_radians().cos(), turn.to_radians().sin());
-        let e = [d[0] * c - d[1] * s, d[0] * s + d[1] * c];
-        let det = cross(d, e);
-        let a = cross(v, e) / det;
-        let b = cross(d, v) / det;
-        if a < -1e-6 || b < -1e-6 {
-            continue;
-        }
-        if best.is_none_or(|(l, _)| a + b < l) {
-            best = Some((a + b, [far[0] + a * d[0], far[1] + a * d[1]]));
-        }
-    }
-    best.map(|(_, k)| k)
-}
-
 /// The nearest point of a `step` mil grid (the board origin on it).
 pub fn on_grid(p: P, step: f64) -> P {
     if step <= 0.0 {
@@ -124,13 +91,15 @@ pub fn on_grid(p: P, step: f64) -> P {
     [(p[0] / step).round() * step, (p[1] / step).round() * step]
 }
 
-/// Whether pad `p` has copper on copper layer `l`.
-fn on_layer(p: &trace_core::Pad, l: u8) -> bool {
-    match p.layer {
-        LayerRef::AllCopper => p.stack.is_empty() || p.stack.iter().any(|s| s.layer == l),
-        LayerRef::Copper(i) => i == l,
-        _ => false,
-    }
+/// Each pad's clearance: its net's Clearance rule, else the board's.
+pub fn pad_gaps(board: &Board, pads: &[usize]) -> HashMap<usize, f64> {
+    let resolver = trace_core::rules::Resolver::new(board);
+    let fallback = trace_core::route::board_clearance(board);
+    let of = |i: usize| {
+        let c = (board.geometry.pads[i].net).and_then(|n| resolver.clearance(n));
+        c.map_or(fallback, |c| c.0)
+    };
+    pads.iter().map(|&i| (i, of(i))).collect()
 }
 
 impl Moving {
@@ -153,14 +122,7 @@ impl Moving {
                 let e = xy(e);
                 if let Some(&pi) = pads.iter().find(|&&pi| {
                     let p = &g.pads[pi];
-                    let c = xy(p.at);
-                    // Anywhere on the pad: many tracks end off its middle.
-                    let (sin, cos) = p.rotation_deg.to_radians().sin_cos();
-                    let d = [e[0] - c[0], e[1] - c[1]];
-                    let u = (d[0] * cos + d[1] * sin).abs();
-                    let v = (d[1] * cos - d[0] * sin).abs();
-                    let half = |s: Length| (s.mil() / 2.0).max(0.5);
-                    p.net == t.net && on_layer(p, l) && u < half(p.size_x) && v < half(p.size_y)
+                    p.net == t.net && on_layer(p, l) && on_pad(p, e)
                 }) {
                     ends.push((ti, start, pi));
                 }
@@ -204,19 +166,7 @@ impl Moving {
                 add(t.net, xy(t.end));
             }
         }
-        // Each pad's clearance: its net's Clearance rule, else the board's.
-        let resolver = trace_core::rules::Resolver::new(board);
-        let fallback = trace_core::route::board_clearance(board);
-        let pad_gap = pads
-            .iter()
-            .map(|&i| {
-                let c = g.pads[i]
-                    .net
-                    .and_then(|n| resolver.clearance(n))
-                    .map_or(fallback, |c| c.0);
-                (i, c)
-            })
-            .collect();
+        let pad_gap = pad_gaps(board, &pads);
         let poured: std::collections::HashSet<u32> = (g.polygons.iter())
             .filter_map(|q| q.net)
             .filter(|&n| g.pads.iter().filter(|p| p.net == Some(n)).count() > PLANE_PINS)
@@ -455,32 +405,10 @@ impl Moving {
                 .map(|e| e.1)
                 .collect();
             let [start] = ends[..] else { continue };
-            let old = &g.tracks[*ti];
-            let (far, was, to) = if start {
-                (xy(old.end), xy(old.start), xy(new.start))
-            } else {
-                (xy(old.start), xy(old.end), xy(new.end))
-            };
-            let Some(k) = knee(far, was, to) else {
-                continue;
-            };
-            let kp = Point::mil(k[0], k[1]);
-            // No bend needed: already straight on, or the knee at the far
-            // end (the straight line is itself at 45° or 90°).
-            if (k[0] - to[0]).hypot(k[1] - to[1]) < 0.01
-                || (k[0] - far[0]).hypot(k[1] - far[1]) < 0.01
-            {
-                continue;
-            }
-            let mut b = new.clone();
-            if start {
-                new.start = kp;
-                b.end = kp;
-            } else {
-                new.end = kp;
-                b.start = kp;
-            }
-            bends.push(b);
+            let to = if start { new.start } else { new.end };
+            let (track, bend) = stretch(&g.tracks[*ti], start, to);
+            *new = track;
+            bends.extend(bend);
         }
         (out, bends)
     }
@@ -551,6 +479,7 @@ impl Moving {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use trace_core::group::knee;
     use trace_core::*;
 
     fn pt(x: f64, y: f64) -> Point {

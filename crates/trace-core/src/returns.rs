@@ -135,6 +135,46 @@ fn far(a: P, b: P) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
+/// Every place on the board where a return current leaves its track, with
+/// the net: those without a way first, then the longest ways round.
+/// `done` counts the nets looked at; it stops when `stop` is set.
+pub fn worst(
+    board: &Board,
+    map: &Map,
+    done: &std::sync::atomic::AtomicUsize,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Vec<(u32, Break)> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let some = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let look = || {
+        let mut out = Vec::new();
+        while !stop.load(Relaxed) {
+            let n = next.fetch_add(1, Relaxed);
+            if n >= board.nets.len() {
+                break;
+            }
+            let r = map.of(board, n as u32).unwrap_or_default();
+            out.extend(r.breaks.into_iter().map(|b| (n as u32, b)));
+            done.fetch_add(1, Relaxed);
+        }
+        out
+    };
+    let mut out: Vec<(u32, Break)> = std::thread::scope(|s| {
+        // One is left for the app itself.
+        let jobs: Vec<_> = (1..some.max(2)).map(|_| s.spawn(look)).collect();
+        (jobs.into_iter())
+            .flat_map(|j| j.join().unwrap_or_default())
+            .collect()
+    });
+    out.sort_by(|a, b| {
+        (a.1.way.is_some().cmp(&b.1.way.is_some()))
+            .then(b.1.extra().total_cmp(&a.1.extra()))
+            .then(a.0.cmp(&b.0))
+    });
+    out
+}
+
 /// The planes of a board and the ways between them.
 pub struct Map {
     planes: Planes,

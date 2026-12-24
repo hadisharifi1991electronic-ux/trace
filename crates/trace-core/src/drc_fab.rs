@@ -978,6 +978,9 @@ fn parts(board: &Board, info: &NetInfo, out: &mut Vec<Violation>) {
     }
 }
 
+/// A part's side and outline, mil.
+pub type Outline = Option<(crate::Side, Vec<P>)>;
+
 /// What part `index` must keep from the other parts under the board's
 /// ComponentClearance rules, for showing while it is moved: every part's
 /// outline (the rectangle round its pads, turned with it) and side, and
@@ -986,33 +989,45 @@ fn parts(board: &Board, info: &NetInfo, out: &mut Vec<Violation>) {
 /// rule.
 #[derive(Clone, Debug)]
 pub struct PartRoom {
-    pub outlines: Vec<Option<(crate::Side, Vec<P>)>>,
+    pub outlines: std::sync::Arc<Vec<Outline>>,
     pub need: Vec<Option<(f64, bool)>>,
 }
 
 pub fn part_room(board: &Board, index: usize) -> Option<PartRoom> {
+    part_rooms(board, &[index]).pop()
+}
+
+/// `part_room` of several parts; none without such a rule.
+pub fn part_rooms(board: &Board, parts: &[usize]) -> Vec<PartRoom> {
     let info = NetInfo::new(board);
     let mut rules = Rules::new(board, &info, "ComponentClearance");
     if rules.list.is_empty() {
-        return None;
+        return Vec::new();
     }
-    let outlines = part_outlines(board);
-    let wa = (None, Obj::Part, Some(index as u32));
-    let need = (0..outlines.len())
-        .map(|j| {
-            if j == index || outlines[j].is_none() {
-                return None;
+    let outlines = std::sync::Arc::new(part_outlines(board));
+    (parts.iter())
+        .map(|&index| {
+            let wa = (None, Obj::Part, Some(index as u32));
+            let need = (0..outlines.len())
+                .map(|j| {
+                    if j == index || outlines[j].is_none() {
+                        return None;
+                    }
+                    let wb = (None, Obj::Part, Some(j as u32));
+                    let list = rules.deciding(|s, r| s.pair(r, wa, wb));
+                    let &r = list.last()?;
+                    let gap = rules.mil(r, "GAP")?;
+                    let all = param(rules.list[r], "LAYERKIND")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("AllLayers"));
+                    (gap > 0.0).then_some((gap, all))
+                })
+                .collect();
+            PartRoom {
+                outlines: outlines.clone(),
+                need,
             }
-            let wb = (None, Obj::Part, Some(j as u32));
-            let list = rules.deciding(|s, r| s.pair(r, wa, wb));
-            let &r = list.last()?;
-            let gap = rules.mil(r, "GAP")?;
-            let all = param(rules.list[r], "LAYERKIND")
-                .is_some_and(|v| v.eq_ignore_ascii_case("AllLayers"));
-            (gap > 0.0).then_some((gap, all))
         })
-        .collect();
-    Some(PartRoom { outlines, need })
+        .collect()
 }
 
 /// The gap between two closed outlines, mil (negative when they overlap).

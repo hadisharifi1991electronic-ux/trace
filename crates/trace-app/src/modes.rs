@@ -114,6 +114,7 @@ impl Mode {
                 ("Tools", "Walk through the problems"),
                 ("Reports", "Before and after"),
                 ("Reports", "Return current"),
+                ("Reports", "Return current: worst places…"),
                 ("Tools", "Design Rule Check…"),
                 ("Tools", "Rules and Violations"),
                 ("Tools", "Impedance check…"),

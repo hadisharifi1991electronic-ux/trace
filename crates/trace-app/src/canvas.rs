@@ -64,7 +64,7 @@ impl View {
     }
 }
 
-fn rgba(c: [u8; 3], a: f32) -> Color32 {
+pub fn rgba(c: [u8; 3], a: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c[0], c[1], c[2], (a * 255.0) as u8)
 }
 
@@ -306,6 +306,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 app.edit.boxing = Some([x, y]);
             } else if in_sel && !single_part {
                 app.edit.dragging = Some([x, y]);
+                if !app.edit.sel.parts.is_empty() {
+                    app.message = Some((crate::groupview::HINT.into(), false));
+                }
             } else if let Some(t) = item.clone().filter(|s| s.parts.is_empty() && !s.is_empty()) {
                 // Pressed and dragged: a track slides as Altium's drag of a
                 // segment, a via takes its tracks along, text moves whole.
@@ -322,9 +325,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 app.edit.dragging = Some([x, y]);
                 app.message = Some((
                     format!(
-                        "Moving {} ({}): Edit > Break union to move its parts alone.",
+                        "Moving {}. {} Edit > Break union to move its parts alone.",
                         scene.board.unions[u].name,
-                        app.edit.sel.describe()
+                        crate::groupview::HINT
                     ),
                     false,
                 ));
@@ -463,7 +466,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         })
                         .unwrap_or_else(|| {
                             let c = app.edit.carry(a, by);
-                            trace_core::select::carry(&scene.board, &app.edit.sel, c)
+                            if app.edit.sel.parts.is_empty() {
+                                return trace_core::select::carry(&scene.board, &app.edit.sel, c);
+                            }
+                            let tracks = ui.input(|i| i.modifiers.command);
+                            app.carrying.edits(scene, &app.edit.sel, &c, tracks)
                         })
                 };
                 if !edits.is_empty() {
@@ -1326,7 +1333,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     );
     if let Some(m) = moving {
         match &app.moving_with {
-            Some(g) => draw_group(&mut shapes, scene, &view, g, &m.carry()),
+            Some(g) => {
+                let (c, fonts) = (m.carry(), ui.fonts(|f| f.clone()));
+                let over = (app.carrying).draw(&mut shapes, scene, &view, g, &c, m.stretch, &fonts);
+                draw_group(&mut shapes, scene, &view, g, &c);
+                shapes.extend(over);
+            }
             None => draw_moving(&mut shapes, scene, &view, m, &ui.fonts(|f| f.clone())),
         }
     }
@@ -1426,8 +1438,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 
     // The selection, where it is or where it is being dragged.
     let drag = (app.edit.dragging.zip(pointer)).map(|(a, b)| app.edit.pull(a, b, app.grid_snap));
+    let mut over = Vec::new();
+    if let Some((from, by)) = drag.filter(|_| !app.edit.sel.parts.is_empty()) {
+        let c = app.edit.carry(from, by);
+        let tracks = ui.input(|i| i.modifiers.command);
+        let fonts = ui.fonts(|f| f.clone());
+        let sel = &app.edit.sel;
+        over = (app.carrying).draw(&mut shapes, scene, &view, sel, &c, tracks, &fonts);
+    }
     app.edit
         .draw(&mut shapes, scene, &view, drag, app.picked.is_some());
+    shapes.extend(over);
     if let Some(p) = pointer {
         app.edit.draw_box(&mut shapes, &view, p);
     }
@@ -3082,7 +3103,19 @@ fn draw_moving(
         (q[0] as f32, q[1] as f32)
     };
     // The clearance halo goes under the part, its label over it.
-    let label = draw_clearance(shapes, scene, view, m, &t, fonts);
+    let own = std::collections::BTreeSet::from([m.index]);
+    let halo = Halo {
+        index: m.index,
+        room: m.room.as_ref(),
+        gaps: &m.pad_gap,
+        with: &own,
+        flips: t.flips(),
+        xy: &|p| t.xy(p),
+        angle: &|a| t.angle(a),
+        copper: &|l| t.copper(l),
+        goes: &|q| q.component == Some(m.index as u32),
+    };
+    let label = draw_clearance(shapes, scene, view, &halo, fonts);
     for p in scene
         .prims
         .iter()
@@ -3419,16 +3452,31 @@ fn samples(g: &Geom) -> Vec<[f32; 2]> {
     out
 }
 
+/// A part on its way, for the room drawn round it.
+pub struct Halo<'a> {
+    pub index: usize,
+    pub room: Option<&'a trace_core::drc::PartRoom>,
+    /// Each pad's clearance, mil.
+    pub gaps: &'a std::collections::HashMap<usize, f64>,
+    /// The parts on their way together.
+    pub with: &'a std::collections::BTreeSet<usize>,
+    pub flips: bool,
+    pub xy: &'a dyn Fn([f64; 2]) -> [f64; 2],
+    pub angle: &'a dyn Fn(f64) -> f64,
+    pub copper: &'a dyn Fn(u8) -> u8,
+    /// Whether this goes along too.
+    pub goes: &'a dyn Fn(&Prim) -> bool,
+}
+
 /// The clearance round a part being moved, as Altium shows it: the part's
 /// ComponentClearance zone (red where another part comes too close, with
 /// the gap), and each pad's copper clearance (red where copper of another
 /// net is inside it).
-fn draw_clearance(
+pub fn draw_clearance(
     shapes: &mut Vec<Shape>,
     scene: &Scene,
     view: &View,
-    m: &crate::placing::Moving,
-    t: &trace_core::place::Move,
+    h: &Halo,
     fonts: &egui::epaint::Fonts,
 ) -> Vec<Shape> {
     // Light washes, so the part and its neighbours stay in sight.
@@ -3444,9 +3492,9 @@ fn draw_clearance(
     let visible = view.visible();
 
     // Part to part.
-    if let Some(room) = &m.room {
-        if let Some(Some((side, outline))) = room.outlines.get(m.index) {
-            let side = if t.flips() {
+    if let Some(room) = h.room {
+        if let Some(Some((side, outline))) = room.outlines.get(h.index) {
+            let side = if h.flips {
                 match side {
                     trace_core::Side::Top => trace_core::Side::Bottom,
                     trace_core::Side::Bottom => trace_core::Side::Top,
@@ -3454,7 +3502,7 @@ fn draw_clearance(
             } else {
                 *side
             };
-            let mine: Vec<[f64; 2]> = outline.iter().map(|&q| t.xy(q)).collect();
+            let mine: Vec<[f64; 2]> = outline.iter().map(|&q| (h.xy)(q)).collect();
             let most = room.need.iter().flatten().map(|n| n.0).fold(0.0, f64::max);
             let mut hit = false;
             for (j, need) in room.need.iter().enumerate() {
@@ -3462,7 +3510,7 @@ fn draw_clearance(
                 else {
                     continue;
                 };
-                if *s2 != side && !all {
+                if *s2 != side && !all || h.with.contains(&j) {
                     continue;
                 }
                 let gap = trace_core::drc::outline_gap(&mine, other);
@@ -3520,16 +3568,16 @@ fn draw_clearance(
     // Copper: each pad grown by its clearance, red where other copper is
     // inside. Skipped when the clearance is under a pixel or two.
     let at = |x: f32, y: f32| {
-        let q = t.xy([x as f64, y as f64]);
+        let q = (h.xy)([x as f64, y as f64]);
         (q[0] as f32, q[1] as f32)
     };
     for p in scene
         .prims
         .iter()
-        .filter(|p| p.component == Some(m.index as u32))
+        .filter(|p| p.component == Some(h.index as u32))
     {
         let Source::Pad(pi) = p.source else { continue };
-        let c = m.pad_gap.get(&pi).copied().unwrap_or(0.0) as f32;
+        let c = h.gaps.get(&pi).copied().unwrap_or(0.0) as f32;
         if c * view.scale < 1.5 {
             continue;
         }
@@ -3545,7 +3593,7 @@ fn draw_clearance(
                     y,
                     sx,
                     sy,
-                    rot: t.angle(rot as f64) as f32,
+                    rot: (h.angle)(rot as f64) as f32,
                 }
             }
             Geom::Seg { x1, y1, x2, y2, w } => {
@@ -3559,14 +3607,14 @@ fn draw_clearance(
             continue;
         }
         let slot = match p.slot {
-            Slot::Copper(i) => Slot::Copper(t.copper(i)),
+            Slot::Copper(i) => Slot::Copper((h.copper)(i)),
             s => s,
         };
         let ring = samples(&halo);
         let mut bad = false;
         for qi in scene.near(b) {
             let q = &scene.prims[qi];
-            if q.component == Some(m.index as u32)
+            if (h.goes)(q)
                 || (q.net.is_some() && q.net == p.net)
                 || !(p.all_layers || q.all_layers || q.slot == slot || q.slot == Slot::Vias)
                 || !scene.shows(q) && q.slot != Slot::Vias

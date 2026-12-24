@@ -954,3 +954,7 @@ A* through plane cells with vias and two-pin capacitors as hops); drawn by
 `returnview.rs`, worked out on a thread per scene stamp and net.
 Split view: `split.rs` draws `canvas::show` twice (or with `show_3d`), the
 pane worked in first; `split.idle` marks the other, which takes no input.
+Groups on the move: `trace_core::group::Group` sorts the free copper on a
+selection into its own (`all`) and what stretches (`ends`); `groupview.rs`
+keeps it for the drag (`app.carrying`) and draws it, in 2D and for 3D.
+`returnlist.rs` lists `returns::worst` of the whole board in the background.

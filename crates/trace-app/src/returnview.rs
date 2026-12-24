@@ -6,7 +6,7 @@ use crate::canvas::View;
 use crate::modes::{BAD, GOOD, QUIET, WARN};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Shape, Stroke};
 use std::sync::{mpsc, Arc};
-use trace_core::returns::{Map, Return};
+use trace_core::returns::{Break, Map, Return, Why};
 use trace_core::Board;
 
 const UNDER: Color32 = Color32::from_rgb(72, 208, 255);
@@ -29,6 +29,14 @@ pub struct ReturnView {
 }
 
 impl ReturnView {
+    /// The planes, if they are known for this state of the board.
+    pub fn planes(&self, stamp: u64) -> Option<Arc<Map>> {
+        self.map
+            .as_ref()
+            .filter(|m| m.0 == stamp)
+            .map(|m| m.1.clone())
+    }
+
     /// The return current of `net`, once it is known.
     pub fn keep(&mut self, ctx: &egui::Context, board: &Board, stamp: u64, net: u32) {
         let key = (stamp, net);
@@ -111,27 +119,8 @@ impl ReturnView {
         let i = self.next % n.max(1);
         let b = r.breaks.get(i)?;
         self.next = i + 1;
-        let mut c = [
-            b.from[0].min(b.to[0]),
-            b.from[1].min(b.to[1]),
-            b.from[0].max(b.to[0]),
-            b.from[1].max(b.to[1]),
-        ];
-        for p in b.way.iter().flatten().flat_map(|l| &l.1) {
-            c = [
-                c[0].min(p[0]),
-                c[1].min(p[1]),
-                c[2].max(p[0]),
-                c[3].max(p[1]),
-            ];
-        }
-        let m = 60.0;
-        let c = [c[0] - m, c[1] - m, c[2] + m, c[3] + m];
-        let words = b.words(&|v| length(v, mm));
-        let mut words = words.chars();
-        let first = words.next().map(|c| c.to_uppercase().to_string());
-        let words = first.unwrap_or_default() + words.as_str();
-        Some((c, format!("{words} ({} of {n})", i + 1)))
+        let c = (room(b), says(b, mm));
+        Some((c.0, format!("{} ({} of {n})", c.1, i + 1)))
     }
 
     /// The current over the board: dashes that run along its way.
@@ -216,6 +205,51 @@ impl ReturnView {
         ui.ctx().request_repaint_after(soon);
         out
     }
+}
+
+/// Where a break is, with its way round.
+pub fn room(b: &Break) -> [f64; 4] {
+    let ends = [b.from, b.to];
+    let way = b.way.iter().flatten().flat_map(|l| &l.1);
+    let c = (ends.iter().chain(way)).fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |c, p| {
+        [
+            c[0].min(p[0]),
+            c[1].min(p[1]),
+            c[2].max(p[0]),
+            c[3].max(p[1]),
+        ]
+    });
+    let m = 60.0;
+    [c[0] - m, c[1] - m, c[2] + m, c[3] + m]
+}
+
+/// What happens there, as a sentence.
+pub fn says(b: &Break, mm: bool) -> String {
+    let words = b.words(&|v| length(v, mm));
+    let mut words = words.chars();
+    let first = words.next().map(|c| c.to_uppercase().to_string());
+    first.unwrap_or_default() + words.as_str()
+}
+
+/// The same in a few words, how far it goes round first.
+pub fn brief(b: &Break, net: &str, mm: bool) -> String {
+    let far = match &b.way {
+        None => "no way".to_string(),
+        Some(_) => length(b.long, mm),
+    };
+    let why = match b.why {
+        Why::Gap => "gap",
+        Why::Change => "layer change",
+    };
+    let nets = match b.nets[0] == b.nets[1] {
+        true => String::new(),
+        false => format!(", {} to {}", b.nets[0], b.nets[1]),
+    };
+    let caps = match b.caps.is_empty() {
+        true => String::new(),
+        false => format!(", by {}", b.caps.join(", ")),
+    };
+    format!("{far}   {net}   {why}{nets}{caps}")
 }
 
 fn length(v: f64, mm: bool) -> String {

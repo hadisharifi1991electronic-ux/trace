@@ -27,6 +27,7 @@ mod fieldview;
 mod flexwin;
 mod fpview;
 mod fpwizwin;
+mod groupview;
 mod guides;
 mod imp;
 mod itemform;
@@ -59,6 +60,7 @@ mod placing;
 mod polywin;
 mod power;
 mod quick;
+mod returnlist;
 mod returnview;
 mod reusewin;
 mod review;
@@ -354,6 +356,7 @@ pub struct App {
     whole_net: Option<u32>,
     /// What goes along with the part being moved in 3D.
     moving_with: Option<trace_core::select::Sel>,
+    carrying: groupview::Carrying,
     /// Its card, and the net, board and units it was made for.
     net_card: netcard::Kept,
     /// The Cut tool's line and section.
@@ -361,6 +364,7 @@ pub struct App {
     since: sinceview::SinceView,
     split: split::Split,
     returns: returnview::ReturnView,
+    returnlist: returnlist::ReturnList,
     map: mapview::MapView,
     /// The layer whose tab the pointer is on this frame, and since when.
     over_tab: Option<Slot>,
@@ -532,6 +536,7 @@ impl App {
             ahead: Default::default(),
             whole_net: None,
             moving_with: None,
+            carrying: Default::default(),
             net_card: None,
             cut: Default::default(),
             map: Default::default(),
@@ -539,6 +544,7 @@ impl App {
             since: Default::default(),
             split: Default::default(),
             returns: Default::default(),
+            returnlist: Default::default(),
             peek: None,
             glide: None,
             glided: None,
@@ -2435,10 +2441,7 @@ impl App {
                 n => format!("{} and {} more", name(&m.index), n - 1),
             };
             self.message = Some(if near.is_empty() && !with.is_empty() {
-                (
-                    format!("Moving {me}: Space turns them, Escape puts them back."),
-                    false,
-                )
+                (format!("Moving {me}: {}", groupview::HINT), false)
             } else if near.is_empty() {
                 (format!("Moving {me}: Space turns it, Ctrl drags its tracks along, Escape puts it back."), false)
             } else {
@@ -2451,9 +2454,9 @@ impl App {
                 from: m.from,
                 to: m.to,
                 meets: !near.is_empty(),
-                rats: match with.is_empty() {
-                    true => m.ratsnest(&scene.board),
-                    false => Vec::new(),
+                rats: match &self.moving_with {
+                    None => m.ratsnest(&scene.board),
+                    Some(g) => self.carrying.lines(scene, g, &m.carry(), m.stretch),
                 },
             });
         }
@@ -2563,6 +2566,7 @@ impl App {
             if self.moving_with.is_some() {
                 // By whole steps of the grid.
                 m.follow(at);
+                m.stretch = mods.command;
                 let step = self.grid_snap as f64;
                 let by = |a: trace_core::Length, b: trace_core::Length| {
                     trace_core::Length::from_mil(
@@ -2583,7 +2587,7 @@ impl App {
             return;
         };
         if let Some(g) = with {
-            let edits = trace_core::select::carry(&scene.board, &g, m.carry());
+            let edits = (self.carrying).edits(scene, &g, &m.carry(), m.stretch);
             let what = trace_core::note::describe(&scene.board, &g);
             self.apply_edits(&format!("Moved {what}"), edits);
             return;
@@ -5834,6 +5838,21 @@ impl eframe::App for App {
             self.marker = Some(p);
             self.selected = None;
             self.message = Some((text, false));
+        }
+        let go = (self.scene.as_ref()).and_then(|scene| {
+            let mm = self.studio.mm;
+            (self.returnlist).show(ctx, scene, &self.returns, mm)
+        });
+        if let Some(g) = go {
+            self.go_board();
+            self.mode3d = false;
+            self.returns.on = true;
+            self.selected = Some(g.net);
+            self.whole_net = Some(g.net);
+            self.marker = None;
+            self.focus = Some(Focus::Area(g.area.map(|v| v as f32)));
+            self.needs_fit = false;
+            self.message = Some((g.words, false));
         }
         let var_act = self
             .scene

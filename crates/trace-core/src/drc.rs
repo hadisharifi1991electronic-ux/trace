@@ -23,7 +23,9 @@ mod fab;
 mod more;
 #[path = "drc_si.rs"]
 pub(crate) mod si;
-pub use fab::{height_rules, mask_rule, outline_gap, part_room, HeightRule, MaskRule, PartRoom};
+pub use fab::{
+    height_rules, mask_rule, outline_gap, part_room, part_rooms, HeightRule, MaskRule, PartRoom,
+};
 pub use si::{GAP_RUN, PARALLEL_LIMIT};
 
 /// The kinds of copper object rules tell apart.

@@ -188,7 +188,8 @@ pub fn show(ui: &egui::Ui, area: egui::Rect, marks: Vec<egui::Shape>, lines: &[(
     let mut marks = marks;
     let corner = area.left_bottom() + egui::vec2(-10.0, 10.0);
     crate::modes::lens_card(ui, &mut marks, area, corner, lines);
-    let top = egui::LayerId::new(egui::Order::Middle, egui::Id::new("net_card"));
+    // Over the board and under every window.
+    let top = egui::LayerId::new(egui::Order::PanelResizeLine, egui::Id::new("net_card"));
     ui.ctx()
         .layer_painter(top)
         .with_clip_rect(area)

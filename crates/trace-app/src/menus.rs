@@ -1253,6 +1253,15 @@ impl App {
         if item(
             ui,
             has,
+            "Return current: worst places…",
+            "",
+            "Every place on the board where a return current leaves its track, the worst first, to step through",
+        ) {
+            self.returnlist.open = true;
+        }
+        if item(
+            ui,
+            has,
             "Before and after",
             "",
             "What changed since the board was opened, on the board itself: gone in red, new in green",

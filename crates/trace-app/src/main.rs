@@ -413,7 +413,7 @@ impl App {
             message: None,
             schem_told: None,
             recent,
-            show_pairs: true,
+            show_pairs: false,
             pair_sort_skew: true,
             hover: None,
             cursor: None,

@@ -1079,7 +1079,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
     };
     order.sort_by_key(|(s, _)| if view.flip { -rank(*s) } else { rank(*s) });
-    let dim = if app.selected.is_some() { 0.2 } else { 1.0 };
+    let dim = match app.selected {
+        Some(_) if allegro => 0.3,
+        Some(_) => 0.2,
+        None => 1.0,
+    };
     // Tracks the route is pushing aside are drawn where they will go.
     let shove = app.router.active.as_ref().and_then(|a| a.shove.as_ref());
     let shoved_away: Vec<usize> = shove.map(|s| s.remove.clone()).unwrap_or_default();
@@ -1105,6 +1109,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         .layers
         .iter()
         .any(|l| matches!(l.slot, Slot::Copper(_)) && l.visible);
+    // A pour's colour: strength `k`, or `lit` for the selected net's own.
+    let fill_tint = |color: [u8; 3], k: f32, lit: f32| {
+        let of = |k| {
+            let [r, g, b] = mix(base, color, k);
+            Color32::from_rgb(r, g, b)
+        };
+        let (plain, own) = (of(k), of(lit.max(k)));
+        let selected = app.selected.filter(|_| allegro);
+        move |net: Option<u32>| {
+            if selected.is_some() && net == selected {
+                own
+            } else {
+                plain
+            }
+        }
+    };
     // Planes on the other layers go first, all of them, as solid copper
     // seen through the laminate: drawn opaque so that overlapping pours
     // do not pile up into a pale wash, and under every track so inner
@@ -1114,9 +1134,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         .filter(|(s, _)| matches!(s, Slot::Copper(_)) && *s != app.active)
     {
         let k = if allegro { look.pour } else { 0.2 } * dim;
-        let [r, g, b] = mix(base, *color, k);
+        let c = fill_tint(*color, k, 0.16);
         draw_fills(&mut shapes, scene, &view, visible, |f| {
-            (f.slot == *slot).then_some(Color32::from_rgb(r, g, b))
+            (f.slot == *slot).then(|| c(f.net))
         });
     }
     for (slot, color) in &order {
@@ -1130,9 +1150,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if *slot == app.active {
             // The active layer's pours: solid copper under its tracks.
             let k = if allegro { look.pour_active } else { 0.45 };
-            let [r, g, b] = mix(base, *color, k * dim);
+            let c = fill_tint(*color, k * dim, 0.42);
             draw_fills(&mut shapes, scene, &view, visible, |f| {
-                (f.slot == *slot).then_some(Color32::from_rgb(r, g, b))
+                (f.slot == *slot).then(|| c(f.net))
             });
         }
         // The active layer and the vias are drawn as solid metal: a dark
@@ -1219,10 +1239,40 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         draw_moving(&mut shapes, scene, &view, m, &ui.fonts(|f| f.clone()));
     }
 
+    // The selected net in its layers' own colours, bright, over the rest
+    // faded: its pours a tint with the tracks on them still plain (white
+    // pours blanked the whole board on a click on ground).
+    if let Some(n) = app.selected.filter(|_| allegro) {
+        let copper = order.iter().filter(|(s, _)| matches!(s, Slot::Copper(_)));
+        let (mut under, mut on): (Vec<_>, Vec<_>) = copper.partition(|(s, _)| *s != app.active);
+        under.append(&mut on);
+        let list = scene.by_net.get(&n).map_or(&[][..], |l| &l[..]);
+        let edge = 1.5 / view.scale;
+        let mut paint = |keep: &dyn Fn(&Prim) -> bool, color: [u8; 3]| {
+            let own = || {
+                (list.iter().map(|&i| &scene.prims[i]))
+                    .filter(|p| keep(p) && (scene.shows(p) || p.slot == Slot::Vias))
+                    .filter(|p| overlaps(p.geom.bbox(), visible))
+            };
+            for p in own() {
+                let dark = rgba([8, 10, 13], 1.0);
+                draw(&mut shapes, &view, &grow(&p.geom, edge), dark);
+            }
+            for p in own() {
+                draw(&mut shapes, &view, &p.geom, rgba(color, 1.0));
+            }
+        };
+        let through = |p: &Prim| p.all_layers || p.slot == Slot::Vias;
+        for (slot, color) in &under {
+            let light = tint(*color, if *slot == app.active { 0.35 } else { 0.1 });
+            paint(&|p| p.slot == *slot && !through(p), light);
+        }
+        paint(&|p| through(p), [246, 226, 160]);
+    }
     // Selected net on top, in white with a dark edge, over a veil that
     // darkens the rest; stacked pours on many-layer boards can make the
     // board so pale that white alone would not show.
-    if let Some(n) = app.selected {
+    if let Some(n) = app.selected.filter(|_| !allegro) {
         shapes.push(Shape::rect_filled(
             rect,
             0.0,
@@ -1378,7 +1428,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         let font = egui::FontId::proportional((view.scale * 22.0).clamp(10.0, 14.0));
         let show_top = scene.layer_visible(Slot::Copper(0));
         let show_bottom = scene.layer_visible(Slot::Copper(scene.copper_count.saturating_sub(1)));
-        for c in &scene.board.components {
+        // Drawings kept as parts (logos, notes) have no pads to name.
+        let real: std::collections::HashSet<u32> = (scene.board.geometry.pads.iter())
+            .filter_map(|p| p.component)
+            .collect();
+        for (i, c) in scene.board.components.iter().enumerate() {
+            if !real.contains(&(i as u32)) {
+                continue;
+            }
             let top = c.side == trace_core::Side::Top;
             if (top && !show_top) || (!top && !show_bottom) {
                 continue;
@@ -1393,7 +1450,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 continue;
             }
             let color = if top {
-                Color32::WHITE
+                Color32::from_gray(if allegro && look.silk < 0.5 { 205 } else { 255 })
             } else {
                 Color32::from_rgb(199, 184, 255)
             };
@@ -1777,7 +1834,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 }
             }
         }
-        let fill = Color32::from_rgba_unmultiplied(0, 255, 0, 120);
+        let fill = Color32::from_rgba_unmultiplied(92, 226, 110, 90);
         let edge = Stroke::new(1.0_f32, crate::drc::OVERLAY);
         for p in scene.prims.iter() {
             let hit =

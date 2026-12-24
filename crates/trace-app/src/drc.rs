@@ -74,7 +74,7 @@ pub enum Pick {
 const LENGTH: Color32 = Color32::from_rgb(200, 150, 255);
 
 /// Altium's violation overlay colour.
-pub const OVERLAY: Color32 = Color32::from_rgb(0, 255, 0);
+pub const OVERLAY: Color32 = Color32::from_rgb(92, 226, 110);
 
 pub fn color(kind: Kind) -> Color32 {
     match kind {

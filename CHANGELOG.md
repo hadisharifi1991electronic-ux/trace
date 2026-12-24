@@ -20,6 +20,11 @@ is moved to the Recycle Bin.
 - The Options panel holds the layer stack: click a layer to work on it,
   its colour to hide it, double-click to see it alone.
 - Jumping to a part fits the part, whatever its size.
+- A selected net keeps its layers' own colours, bright, while the rest
+  fades. Clicking a ground pour no longer turns the board white.
+- The differential pairs table is off until asked for ("Pairs table" in
+  Route mode). Logos and notes kept as parts are no longer labelled, and
+  violations are marked in a softer green.
 
 ## 0.124.8 (2026-12-24)
 

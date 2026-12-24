@@ -98,6 +98,7 @@ impl Mode {
                 ("Route", "Interactive routing"),
                 ("Route", "Interactive differential pair routing"),
                 ("Route", "Fanout…"),
+                ("View", "Differential pairs table"),
                 ("Route", "Auto route…"),
                 ("Route", "Gloss…"),
                 ("Place", "Teardrops…"),
@@ -473,6 +474,7 @@ impl App {
                 let short = match *label {
                     "Interactive routing" => "Track",
                     "Interactive differential pair routing" => "Pair",
+                    "Differential pairs table" => "Pairs table",
                     "Polygon pour, region, keepout, cutout" => "Pour",
                     "Rotate selection 90°" => "Turn 90°",
                     "Copy block layout (reuse)…" => "Reuse layout",
@@ -502,9 +504,6 @@ pub fn lens(
     mm: bool,
 ) -> Option<Vec<String>> {
     use crate::scene::Source;
-    let i =
-        (scene.pick(x, y, tol, active, true)).or_else(|| scene.pick(x, y, tol, active, false))?;
-    let p = &scene.prims[i];
     let b = &scene.board;
     let g = &b.geometry;
     let len = |v: f64| {
@@ -519,7 +518,19 @@ pub fn lens(
             .find(|l| l.slot == Slot::Copper(k))
             .map_or(String::new(), |l| l.name.clone())
     };
-    let net = p.net.and_then(|n| b.nets.get(n as usize));
+    // As the eye finds it: the current layer's copper, its pour, then
+    // what lies under them.
+    let prim = |on| scene.pick(x, y, tol, active, on).map(Ok);
+    let fill = |on| scene.pick_fill(x, y, active, on).map(Err);
+    let under = prim(true)
+        .or_else(|| fill(true))
+        .or_else(|| prim(false))
+        .or_else(|| fill(false))?;
+    let (id, slot) = match under {
+        Ok(i) => (scene.prims[i].net, scene.prims[i].slot),
+        Err(f) => (scene.fills[f].net, scene.fills[f].slot),
+    };
+    let net = id.and_then(|n| b.nets.get(n as usize));
     let mut out = vec![net.map_or("No net".to_string(), |n| n.name.clone())];
     let track = |w: f64, slot: Slot, out: &mut Vec<String>| {
         let Slot::Copper(k) = slot else { return };
@@ -532,10 +543,15 @@ pub fn lens(
             out.push(format!("About {z:.0} ohm over a plane"));
         }
     };
-    match p.source {
-        Source::Track(t) => track(g.tracks.get(t)?.width.mil(), p.slot, &mut out),
-        Source::Arc(a) => track(g.arcs.get(a)?.width.mil(), p.slot, &mut out),
-        Source::Via(v) => {
+    match under.map(|i| scene.prims[i].source) {
+        Err(_) => {
+            if let Slot::Copper(k) = slot {
+                out.push(format!("Pour on {}", layer(k)));
+            }
+        }
+        Ok(Source::Track(t)) => track(g.tracks.get(t)?.width.mil(), slot, &mut out),
+        Ok(Source::Arc(a)) => track(g.arcs.get(a)?.width.mil(), slot, &mut out),
+        Ok(Source::Via(v)) => {
             let v = g.vias.get(v)?;
             let (a, z) = (v.from_layer.min(v.to_layer), v.from_layer.max(v.to_layer));
             out.push(format!(
@@ -545,7 +561,7 @@ pub fn lens(
             ));
             out.push(format!("{} to {}", layer(a), layer(z)));
         }
-        Source::Pad(k) => {
+        Ok(Source::Pad(k)) => {
             let k = g.pads.get(k)?;
             let part = (k.component)
                 .and_then(|c| b.components.get(c as usize))
@@ -558,7 +574,7 @@ pub fn lens(
             ));
         }
     }
-    if let (Some(n), Some(id)) = (net, p.net) {
+    if let (Some(n), Some(id)) = (net, id) {
         out.push(format!(
             "Net: {} long, {} pads, {} vias",
             len(b.net_length(id).mil()),

@@ -507,7 +507,15 @@ impl App {
             }
         });
         sub(ui, "Panels", |ui| self.panels_menu(ui));
-        ui.checkbox(&mut self.show_pairs, "Differential pairs table");
+        if item(
+            ui,
+            has,
+            "Differential pairs table",
+            if self.show_pairs { "on" } else { "off" },
+            "Every pair's lengths, skew and state, under the board",
+        ) {
+            self.show_pairs = !self.show_pairs;
+        }
         ui.separator();
         if item(
             ui,

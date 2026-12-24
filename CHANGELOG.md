@@ -5,17 +5,19 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+## 0.124.8 (2026-12-24)
+
 - **Edge launch (SMA)** (Tools menu): an edge-mount SMA on a grounded
   coplanar line, solved in 3D with its flange, PTFE, pin and legs. Give an
   S11 goal and a band and press "AI optimise": a machine-learning model
   (Bayesian) learns from every solve and picks the next stepped matching
-  section and pour cut-out to try; the best is solved again on a finer
-  mesh before it is offered. On 0.8 mm RO4350B, 0.5 to 10 GHz,
-  the worst S11 went from -12.5 to -26 dB in 40 solves of about 40 s. "See it in 3D" shows the whole connector,
-  with the E field and the surface current, still or moving. "Save as a
-  board" writes the copper, cut-outs and vias to copy from. Also
-  `trace optimize launch band=LO:HI` and `trace fem edge_launch`. Not
-  checked against HFSS or a measured board.
+  section and pour cut-out to try; the best is solved again on a finer mesh
+  before it is offered. On 0.8 mm RO4350B, 0.5 to 10 GHz, the worst S11
+  went from -12.5 to -26 dB in 40 solves of about 40 s. "See it in 3D"
+  shows the whole connector, with the E field and the surface current,
+  still or moving. "Save as a board" writes the copper, cut-outs and vias
+  to copy from. Also `trace optimize launch band=LO:HI` and
+  `trace fem edge_launch`. Not checked against HFSS or a measured board.
 - 3D EM: solves of 200k to 400k unknowns factor the whole matrix where the
   computer has the memory free: an edge-mount SMA at 201k takes 17 s a pass
   in place of 198 s.

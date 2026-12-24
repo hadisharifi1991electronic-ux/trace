@@ -117,6 +117,10 @@ impl Model3dWindow {
     /// The whole model, uncut, seen from the board side.
     pub fn whole(&mut self) {
         self.cut_on = false;
+        // Cut, it is along the line's middle.
+        (self.cut_axis, self.cut_at) = (0, 0.0);
+        // Plenty for a picture of the fields, in under two minutes.
+        self.dof = self.dof.min(330_000);
         self.view.az = 98.0;
         self.view.zoom = 1.5;
     }
@@ -209,7 +213,8 @@ impl Model3dWindow {
                 Ok(Ok(g)) => {
                     self.fields = g.map(Arc::new);
                     if self.view.overlay == Overlay::None {
-                        self.view.overlay = Overlay::E;
+                        // |E| shows on a cut; the current on the copper.
+                        self.view.overlay = if self.cut_on { Overlay::E } else { Overlay::J };
                     }
                     self.run = None;
                     self.tex = None;
@@ -348,7 +353,10 @@ impl Model3dWindow {
                     (Overlay::H, "|H|"),
                     (Overlay::J, "Surface current"),
                 ] {
-                    ui.selectable_value(&mut self.view.overlay, o, n);
+                    let r = ui.selectable_value(&mut self.view.overlay, o, n);
+                    if r.clicked() && matches!(o, Overlay::E | Overlay::H) {
+                        self.cut_on = true;
+                    }
                 }
                 ui.add(
                     egui::Slider::new(&mut self.view.range_db, 10.0..=80.0)

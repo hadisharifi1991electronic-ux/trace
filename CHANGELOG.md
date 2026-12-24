@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+## 0.124.12 (2026-12-25)
+
 - **Cut** (K): the board's cross-section, live under the pointer. Over a
   track it cuts square across it and says its width, the gap on each side
   and the dielectric to the plane under or over it; vias, holes and pours

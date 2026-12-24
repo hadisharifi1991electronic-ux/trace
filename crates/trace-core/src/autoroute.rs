@@ -241,6 +241,8 @@ struct Search<'a> {
     /// Vias of the net already there: a new one keeps its hole clear of
     /// them.
     own_vias: &'a [P],
+    /// Other spots a via keeps off, with how far.
+    keep: &'a [(P, f64)],
     quiet: Option<Quiet<'a>>,
 }
 
@@ -332,6 +334,7 @@ impl Search<'_> {
         self.own_vias
             .iter()
             .all(|v| (v[0] - p[0]).hypot(v[1] - p[1]) >= room)
+            && (self.keep.iter()).all(|(v, d)| (v[0] - p[0]).hypot(v[1] - p[1]) >= *d)
             && (0..self.copper).all(|l| self.clear(l, p, p, self.via_r))
     }
 
@@ -463,6 +466,131 @@ impl Search<'_> {
         }
         Some(path)
     }
+
+    /// Pulls each run tight and checks every segment; None when one is not
+    /// clear, or two of its vias are too near each other.
+    fn tidy(&self, path: Path) -> Option<Path> {
+        let nets = self.nets();
+        let (pa, pb) = (*path.first()?.1.first()?, *path.last()?.1.last()?);
+        let mut out: Path = Vec::new();
+        for (l, run) in path {
+            let ask = Ask {
+                obstacles: self.obstacles,
+                layer: l,
+                r: self.r,
+                nets: &nets,
+                clearance: self.clearance,
+                extra: &[],
+                skip: &[],
+                see_through: false,
+                deadline: None,
+            };
+            let tight = if run.len() > 2 {
+                tighten(&ask, run.clone())
+            } else {
+                run.clone()
+            };
+            let ok = |r: &[P]| {
+                r.windows(2).all(|w| {
+                    // The ends sit in their own pads.
+                    self.clear(l, w[0], w[1], self.r)
+                        || (w.iter().any(|q| *q == pa || *q == pb)
+                            && self.quiet(l, w[0], w[1], self.r))
+                })
+            };
+            if ok(&tight) {
+                out.push((l, tight));
+            } else if ok(&run) {
+                out.push((l, straighten(&run, |a, b| self.clear(l, a, b, self.r))));
+            } else {
+                return None;
+            }
+        }
+        // Its own vias must keep their holes apart too.
+        let ends: Vec<P> = out[..out.len().saturating_sub(1)]
+            .iter()
+            .filter_map(|(_, r)| r.last().copied())
+            .collect();
+        let room = 2.0 * self.via_r + self.clearance;
+        for (i, a) in ends.iter().enumerate() {
+            if (ends[i + 1..].iter()).any(|b| (a[0] - b[0]).hypot(a[1] - b[1]) < room) {
+                return None;
+            }
+        }
+        Some(out)
+    }
+}
+
+/// The rest of a track being routed by hand: from its tip to the far end.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rest {
+    pub net: u32,
+    pub from: P,
+    pub layer: u8,
+    pub to: P,
+    /// The layers the far end's copper is on.
+    pub to_layers: Vec<u8>,
+    /// The layers it may use.
+    pub layers: Vec<u8>,
+    pub copper: u8,
+    pub width: f64,
+    pub clearance: f64,
+    pub via: f64,
+    /// Where new vias keep off: the net's vias and small pads, with the
+    /// distance to keep from each centre.
+    pub keep: Vec<(P, f64)>,
+}
+
+/// A clear way for the rest of a track: runs of points per layer, with a
+/// through via between one and the next. A via is worth 150 mil of track.
+pub fn way_on(obstacles: &Obstacles, r: &Rest) -> Option<Vec<(u8, Vec<P>)>> {
+    let s = Search {
+        obstacles,
+        layers: &r.layers,
+        copper: r.copper,
+        net: r.net,
+        r: r.width / 2.0,
+        via_r: r.via / 2.0,
+        clearance: r.clearance,
+        via_cost: 150.0,
+        own_vias: &[],
+        keep: &r.keep,
+        quiet: None,
+    };
+    let path = s.run(r.from, &[r.layer], r.to, &r.to_layers, 0.5, 60_000)?;
+    // Checked strictly here: unlike a pad, the tip may be anywhere.
+    s.tidy(path).filter(|p| {
+        let clear = |(l, run): &(u8, Vec<P>)| {
+            (run.windows(2)).all(|w| s.clear(*l, w[0], w[1], r.width / 2.0))
+        };
+        p.iter().all(clear)
+    })
+}
+
+/// The routed layers that `net` has copper on at `p`.
+pub fn copper_at(board: &Board, net: u32, p: P, layers: &[u8]) -> Vec<u8> {
+    let g = &board.geometry;
+    let at = |q: Point| (q.x.mil() - p[0]).hypot(q.y.mil() - p[1]) < 0.5;
+    let copper = board.stackup.copper_layers().count().max(1) as u8;
+    let mut out = Vec::new();
+    for (i, q) in g.pads.iter().enumerate() {
+        if q.net == Some(net) && at(q.at) {
+            out.extend(pad_layers(board, i, layers, copper));
+        }
+    }
+    for v in g.vias.iter().filter(|v| v.net == Some(net) && at(v.at)) {
+        out.extend((v.from_layer..=v.to_layer).filter(|l| layers.contains(l)));
+    }
+    for t in g.tracks.iter().filter(|t| t.net == Some(net)) {
+        if let LayerRef::Copper(l) = t.layer {
+            if (at(t.start) || at(t.end)) && layers.contains(&l) {
+                out.push(l);
+            }
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// Edits that take up every track, arc and via of a net.
@@ -507,16 +635,7 @@ pub fn autoroute(board: &Board, goal: &Goal) -> (Vec<Edit>, Report) {
     let (base_w, base_c) = (board_width(board), board_clearance(board));
     let rules = crate::drc::net_rules(board);
     let (via_d, via_hole) = goal.via.unwrap_or_else(|| common_via(board));
-    let mut obstacles = Obstacles::new(board);
-    // Nets whose clearance rule asks more than the board's keep it from
-    // everything routed near them too.
-    obstacles.set_net_gaps(
-        rules
-            .iter()
-            .enumerate()
-            .filter_map(|(n, r)| r.1.filter(|&g| g > base_c).map(|g| (n as u32, g)))
-            .collect(),
-    );
+    let mut obstacles = Obstacles::with_rules(board);
     let mut rep = Report {
         layers: layers.clone(),
         ..Default::default()
@@ -573,6 +692,7 @@ pub fn autoroute(board: &Board, goal: &Goal) -> (Vec<Edit>, Report) {
                 clearance,
                 via_cost: goal.via_cost * if pass < 2 { 1.0 } else { 3.0 },
                 own_vias: vias_of.get(&net).map(Vec::as_slice).unwrap_or(&[]),
+                keep: &[],
                 quiet: (pass == 0).then(|| Quiet {
                     pairs: &pairs,
                     partner: partner.get(&net).copied(),
@@ -587,59 +707,7 @@ pub fn autoroute(board: &Board, goal: &Goal) -> (Vec<Edit>, Report) {
             } else {
                 s.run(pa, &la, pb, &lb, 1.5, 600_000)
             };
-            // Pull each run tight and check every segment.
-            let path = found.and_then(|path| {
-                let nets = [Some(net)];
-                let mut out: Path = Vec::new();
-                for (l, run) in path {
-                    let ask = Ask {
-                        obstacles: &obstacles,
-                        layer: l,
-                        r: width / 2.0,
-                        nets: &nets,
-                        clearance,
-                        extra: &[],
-                        skip: &[],
-                        see_through: false,
-                        deadline: None,
-                    };
-                    let tight = if run.len() > 2 {
-                        tighten(&ask, run.clone())
-                    } else {
-                        run.clone()
-                    };
-                    let ok = |r: &[P]| {
-                        r.windows(2).all(|w| {
-                            // The ends sit in their own pads.
-                            s.clear(l, w[0], w[1], width / 2.0)
-                                || (w.iter().any(|q| *q == pa || *q == pb)
-                                    && s.quiet(l, w[0], w[1], width / 2.0))
-                        })
-                    };
-                    if ok(&tight) {
-                        out.push((l, tight));
-                    } else if ok(&run) {
-                        out.push((l, straighten(&run, |a, b| s.clear(l, a, b, width / 2.0))));
-                    } else {
-                        return None;
-                    }
-                }
-                // Its own vias must keep their holes apart too.
-                let ends: Vec<P> = out[..out.len().saturating_sub(1)]
-                    .iter()
-                    .filter_map(|(_, r)| r.last().copied())
-                    .collect();
-                let room = via_d + clearance;
-                for (i, a) in ends.iter().enumerate() {
-                    if ends[i + 1..]
-                        .iter()
-                        .any(|b| (a[0] - b[0]).hypot(a[1] - b[1]) < room)
-                    {
-                        return None;
-                    }
-                }
-                Some(out)
-            });
+            let path = found.and_then(|p| s.tidy(p));
             let Some(path) = path else {
                 if pass < 2 {
                     failed.push((net, a, b, 0.0));
@@ -748,6 +816,60 @@ mod tests {
             fab: Default::default(),
         });
         b.geometry.pads.len() - 1
+    }
+
+    #[test]
+    fn the_way_on_from_a_tip_goes_round_or_under() {
+        let mut b = board(2);
+        for n in ["A", "WALL"] {
+            b.nets.push(Net {
+                name: n.into(),
+                ..Default::default()
+            });
+        }
+        pad(&mut b, 200.0, 500.0, 0, LayerRef::Copper(0));
+        pad(&mut b, 800.0, 500.0, 0, LayerRef::Copper(0));
+        let wall = |y0: f64, y1: f64| Track {
+            layer: LayerRef::Copper(0),
+            net: Some(1),
+            start: Point::mil(500.0, y0),
+            end: Point::mil(500.0, y1),
+            width: Length::from_mil(10.0),
+            component: None,
+            text: false,
+        };
+        b.geometry.tracks.push(wall(450.0, 550.0));
+        let layers = routing_layers(&b);
+        assert_eq!(copper_at(&b, 0, [800.0, 500.0], &layers), [0]);
+        let r = Rest {
+            net: 0,
+            from: [300.0, 500.0],
+            layer: 0,
+            to: [800.0, 500.0],
+            to_layers: vec![0],
+            layers,
+            copper: 2,
+            width: 8.0,
+            clearance: 8.0,
+            via: 20.0,
+            keep: vec![([200.0, 500.0], 60.0)],
+        };
+        // A short wall: round it on the same layer.
+        let o = Obstacles::new(&b);
+        let p = way_on(&o, &r).unwrap();
+        assert_eq!(p.len(), 1);
+        assert_eq!((p[0].1[0], *p[0].1.last().unwrap()), (r.from, r.to));
+        // A long one: under it, and back up.
+        b.geometry.tracks[0] = wall(5.0, 995.0);
+        let o = Obstacles::new(&b);
+        let p = way_on(&o, &r).unwrap();
+        assert_eq!(p.iter().map(|x| x.0).collect::<Vec<_>>(), [0, 1, 0]);
+        // Nowhere to go on one layer.
+        let one = Rest {
+            layers: vec![0],
+            ..r
+        };
+        assert_eq!(way_on(&o, &one), None);
     }
 
     #[test]

@@ -1584,6 +1584,19 @@ impl Obstacles {
         self
     }
 
+    /// The copper of `board`, where nets whose clearance rule asks more than
+    /// the board's keep it from everything routed near them too.
+    pub fn with_rules(board: &Board) -> Self {
+        let base = board_clearance(board);
+        let mut o = Self::new(board);
+        o.set_net_gaps(
+            (crate::drc::net_rules(board).iter().enumerate())
+                .filter_map(|(n, r)| r.1.filter(|&g| g > base).map(|g| (n as u32, g)))
+                .collect(),
+        );
+        o
+    }
+
     /// Makes everything keep at least `gap` (mil) from the copper of each
     /// net listed, whatever clearance a check asks for.
     pub fn set_net_gaps(&mut self, gaps: HashMap<u32, f64>) {

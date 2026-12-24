@@ -3,6 +3,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ahead;
 mod airlines;
 mod allegro;
 mod antwin;
@@ -331,6 +332,9 @@ pub struct App {
     new_docs: newdoc::NewWin,
     parts: partwin::PartWin,
     air: airlines::Airlines,
+    ahead: ahead::Ahead,
+    /// The net lit by Ctrl+click.
+    whole_net: Option<u32>,
     /// Asked for on the canvas, done once it is drawn.
     sel_todo: Option<selact::SelAct>,
     /// Which layers each board was left showing.
@@ -491,6 +495,8 @@ impl App {
             drop: Default::default(),
             lines: Default::default(),
             array: Default::default(),
+            ahead: Default::default(),
+            whole_net: None,
             air: airlines::Airlines::new(
                 cc.storage.and_then(|s| s.get_string(airlines::STORE_KEY)),
             ),
@@ -3344,6 +3350,22 @@ impl App {
         }
     }
 
+    /// Finishes the route along the way ahead.
+    fn take_ahead(&mut self) {
+        let Some(scene) = &self.scene else { return };
+        match self.ahead.take(&self.router) {
+            Some(way) => {
+                if let Some(edits) = self.router.go_on(&scene.board, &way) {
+                    self.apply_edits("Routed a track", edits);
+                }
+            }
+            None => {
+                let s = "No way ahead to take from here";
+                self.message = Some((s.into(), false));
+            }
+        }
+    }
+
     /// Drops a via while routing and carries on one layer down (or up).
     fn place_via(&mut self, up: bool) {
         let Some(layer) = self.router.active.as_ref().map(|a| a.layer()) else {
@@ -4629,6 +4651,9 @@ impl eframe::App for App {
                         i.consume_key(egui::Modifiers::SHIFT, egui::Key::Delete),
                     )
                 });
+            let go = self.router.active.is_some()
+                && self.tool == Tool::Route
+                && ctx.input_mut(|i| plain_key(i, egui::Key::G));
             if undo && self.router.active.is_none() {
                 self.undo();
             }
@@ -4691,6 +4716,9 @@ impl eframe::App for App {
                     }
                     if back {
                         self.router.back();
+                    }
+                    if go {
+                        self.take_ahead();
                     }
                     if enter {
                         let scene = self.scene.as_ref().unwrap();

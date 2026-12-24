@@ -899,3 +899,16 @@ Alignment guides (2026-12-24): `guides::Field` (pad boxes of all parts,
 made at `Moving::start`); `Moving::line_up` replaces `snap_to` in the drag:
 7 px reach, the 12 nearest parts on its side, grid on the axis left free.
 Off after an arrow-key nudge and with Alt.
+
+The way ahead (2026-12-24): `ahead::Ahead::tick` runs one
+`autoroute::way_on` at a time in a thread, from the tip to
+`Airlines::goal`; `Router::go_on` places it. `Search::tidy` is shared with
+the autorouter. Single tracks only (no pairs or buses), through vias only,
+150 mil a via, no vias in the net's own pads. Like all routing it passes
+through pours.
+
+3D (2026-12-24, Hadi's wish): `Options::guess` is off, so no part is drawn
+that the file has no model or body of. Keep it so.
+Ctrl+click on a track or via sets `App::whole_net` and `selected`, with
+nothing in `edit.sel`; Shift+click toggles the selection.
+`Obstacles::with_rules` (net clearances too) is what routing uses.

@@ -97,6 +97,21 @@ fn goal(board: &Board, set: &ConstraintSet, net: u32) -> Goal {
     out
 }
 
+/// What taking the way ahead would add.
+pub fn way_text(way: &crate::ahead::Way, mm: bool) -> String {
+    let (l, vias) = crate::ahead::size(way);
+    let l = if mm {
+        format!("{:.2} mm", l * 0.0254)
+    } else {
+        format!("{l:.0} mil")
+    };
+    match vias {
+        0 => format!("G goes on to the pin: {l}"),
+        1 => format!("G goes on to the pin: {l}, 1 via"),
+        n => format!("G goes on to the pin: {l}, {n} vias"),
+    }
+}
+
 /// The card's lines. `to` is the far end of the connection under way.
 pub fn lines(
     board: &Board,
@@ -243,7 +258,23 @@ pub fn lines(
     if !a.lands && over_plane(board, layer, tip) == Some(false) {
         out.push(("No plane over or under here".to_string(), WARN));
     }
+    if let Some(n) = fixed_copper(board, layer, tip, &a.lanes) {
+        let s = format!("In {} copper that will not refill", name(n));
+        out.push((s, BAD));
+    }
     out
+}
+
+/// The net of another net's filled copper at `p` that no pour stands
+/// behind, as on a board read from Gerbers: it would not make room.
+fn fixed_copper(board: &Board, layer: u8, p: P, own: &[Option<u32>]) -> Option<Option<u32>> {
+    let g = &board.geometry;
+    let at = LayerRef::Copper(layer);
+    (g.polygons.iter())
+        .filter(|q| q.layer == at && q.pour.is_none() && !own.contains(&q.net))
+        .filter(|q| holds(&q.outline, p) && !q.holes.iter().any(|h| holds(h, p)))
+        .find(|q| !g.pours.iter().any(|o| o.layer == at && o.net == q.net))
+        .map(|q| q.net)
 }
 
 #[cfg(test)]
@@ -284,6 +315,28 @@ mod tests {
         assert_eq!(over_plane(&b, 0, [200.0, 500.0]), Some(true));
         // Three layers away is no plane to route over.
         assert_eq!(over_plane(&b, 4, [200.0, 500.0]), None);
+    }
+
+    #[test]
+    fn copper_that_does_not_refill_is_told() {
+        let mut b = Board::default();
+        let at = |x, y| trace_core::Point::mil(x, y);
+        let ring = [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)];
+        b.geometry.polygons.push(Polygon {
+            layer: LayerRef::Copper(0),
+            net: Some(1),
+            outline: ring.map(|(x, y)| at(x, y)).to_vec(),
+            holes: Vec::new(),
+            pour: None,
+            component: None,
+            teardrop: false,
+        });
+        let own = [Some(0)];
+        assert_eq!(fixed_copper(&b, 0, [50.0, 50.0], &own), Some(Some(1)));
+        assert_eq!(fixed_copper(&b, 1, [50.0, 50.0], &own), None);
+        assert_eq!(fixed_copper(&b, 0, [50.0, 50.0], &[Some(1)]), None);
+        b.geometry.polygons[0].pour = Some(0);
+        assert_eq!(fixed_copper(&b, 0, [50.0, 50.0], &own), None);
     }
 
     #[test]

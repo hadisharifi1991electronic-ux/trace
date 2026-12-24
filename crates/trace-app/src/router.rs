@@ -8,6 +8,7 @@
 //! Copper of other nets keeps its clearance; a route that would break it is
 //! drawn red and is not placed.
 
+use std::sync::Arc as Shared;
 use trace_core::bus;
 use trace_core::edit::{Edit, History};
 use trace_core::push::{self, Pushed, Pusher};
@@ -414,7 +415,7 @@ pub struct Router {
     pub active: Option<Active>,
     pub history: History,
     pub message: Option<String>,
-    obstacles: Option<Obstacles>,
+    obstacles: Option<Shared<Obstacles>>,
     pub mode: Mode,
     /// Edits that push tracks aside, fixed by a click before the route is
     /// placed; the app applies them as their own step.
@@ -616,7 +617,39 @@ impl Router {
     }
 
     pub fn obstacles(&mut self, board: &Board) -> &Obstacles {
-        self.obstacles.get_or_insert_with(|| Obstacles::new(board))
+        (self.obstacles).get_or_insert_with(|| Shared::new(Obstacles::with_rules(board)))
+    }
+
+    /// The same, to hand to a search in the background.
+    pub fn shared(&mut self, board: &Board) -> Shared<Obstacles> {
+        let new = || Shared::new(Obstacles::with_rules(board));
+        self.obstacles.get_or_insert_with(new).clone()
+    }
+
+    /// Goes on along `way` from the tip and ends the route there. Returns
+    /// the edits that place it all.
+    pub fn go_on(&mut self, board: &Board, way: &crate::ahead::Way) -> Option<Vec<Edit>> {
+        self.seen = None;
+        let n = board.stackup.copper_layers().count().max(1) as u8;
+        let via = self.through(n);
+        let a = self.active.as_mut()?;
+        a.fix_preview();
+        for (k, (layer, run)) in way.iter().enumerate() {
+            if k > 0 {
+                a.vias.push((run[0], a.net, via));
+                a.via_groups.push(1);
+                a.runs.push(Run {
+                    layer: *layer,
+                    start: run[0],
+                    clicks: Vec::new(),
+                    from: None,
+                    to: None,
+                });
+            }
+            let lines = run.windows(2).map(|w| Piece::Line(w[0], w[1])).collect();
+            a.runs.last_mut()?.clicks.push(lines);
+        }
+        self.finish(board)
     }
 
     /// Starts a route at `at`. For a pair, `partner_pad` is where the

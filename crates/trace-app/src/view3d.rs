@@ -709,6 +709,9 @@ impl Drills {
 pub struct Options {
     pub mask: MaskColor,
     pub parts: bool,
+    /// Plain boxes, sized from the pads, for parts the file has no model
+    /// of. Off: nothing is shown that is not in the file.
+    pub guess: bool,
     pub silk: bool,
     /// Rigid-flex bends folded this far, percent of their angle.
     pub fold: u8,
@@ -725,6 +728,7 @@ impl Default for Options {
         Options {
             mask: MaskColor::AsDesigned,
             parts: true,
+            guess: false,
             silk: true,
             fold: 0,
             xray: false,
@@ -1284,11 +1288,12 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
     if opt.parts {
         let placed = place_models(&mut bld, scene, t, models);
         let raised = extruded(&mut bld, scene, t);
-        // A board that brings its own bodies (Altium) shows only those, as
-        // Altium does; others get boxes guessed from the pads.
-        // A part whose model could not be read gets a guessed box, once
+        // Only what the file brings is shown, unless boxes are asked for:
+        // then a board without bodies gets them for all parts. A part whose model could not be read gets a guessed box, once
         // the models are in; parts the file gives no body stay bare.
-        let guessed = if scene.board.geometry.bodies.is_empty() {
+        let guessed = if !opt.guess {
+            0
+        } else if scene.board.geometry.bodies.is_empty() {
             bodies(&mut bld, scene, t, &placed)
         } else if models.len() == scene.board.geometry.models.len() {
             let g = &scene.board.geometry;
@@ -2627,6 +2632,7 @@ impl View3d {
                 "flip" => self.section.flip = true,
                 "pos" => self.section.pos = f,
                 "noparts" => self.options.parts = false,
+                "guess" => self.options.guess = true,
                 "nosilk" => self.options.silk = false,
                 "hide" => {
                     for r in val.split(';') {
@@ -3202,6 +3208,10 @@ pub fn show(v: &mut View3d, scene: &Scene, ui: &mut egui::Ui) {
                             }
                         });
                     ui.checkbox(&mut opt.parts, "Parts");
+                    ui.add_enabled(opt.parts, egui::Checkbox::new(&mut opt.guess, "Boxes"))
+                        .on_hover_text(
+                            "Plain made-up boxes, sized from the pads, for parts the file has no 3D model of",
+                        );
                     ui.checkbox(&mut opt.silk, "Silkscreen");
                     ui.checkbox(&mut opt.studio, "Studio")
                         .on_hover_text("A light backdrop, as a photo of the board");
@@ -3283,7 +3293,11 @@ pub fn show(v: &mut View3d, scene: &Scene, ui: &mut egui::Ui) {
                 }
                 if opt.parts && v.parts == 0 {
                     ui.label(
-                        RichText::new("This board has no part placement data.")
+                        RichText::new(if g.bodies.is_empty() {
+                            "No 3D models in this file: the board is shown bare."
+                        } else {
+                            "No part could be shown."
+                        })
                             .small()
                             .weak(),
                     );

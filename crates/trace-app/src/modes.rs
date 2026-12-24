@@ -647,17 +647,17 @@ pub fn lens_card(
     at: egui::Pos2,
     lines: &[(String, Color32)],
 ) {
-    card_at(ui, shapes, area, at, egui::vec2(1.0, 1.0), lines);
+    card_at(ui, shapes, area, at, &[], lines);
 }
 
-/// Like [`lens_card`], on the given side of the cursor (x and y each -1 or
-/// 1) where there is room.
+/// Like [`lens_card`], in the corner by the cursor that is clearest of
+/// `ways`: lines from the cursor, relative to it.
 pub fn card_at(
     ui: &egui::Ui,
     shapes: &mut Vec<egui::Shape>,
     area: egui::Rect,
     at: egui::Pos2,
-    side: egui::Vec2,
+    ways: &[egui::Vec2],
     lines: &[(String, Color32)],
 ) {
     let galleys: Vec<_> = (lines.iter().enumerate())
@@ -677,9 +677,22 @@ pub fn card_at(
             after
         }
     };
-    let x = place(at.x, w, side.x, area.left(), area.right());
-    let y = place(at.y, h, side.y, area.top(), area.bottom());
-    let r = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h));
+    // How much of the ways the card would hide, by points along them.
+    let hides = |r: &egui::Rect| {
+        let on = |v: egui::Vec2| (0..=40).map(move |i| at + v * (i as f32 / 40.0));
+        (ways.iter().flat_map(|v| on(*v)))
+            .filter(|p| r.contains(*p))
+            .count()
+    };
+    let r = [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)]
+        .map(|(sx, sy)| {
+            let x = place(at.x, w, sx, area.left(), area.right());
+            let y = place(at.y, h, sy, area.top(), area.bottom());
+            egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h))
+        })
+        .into_iter()
+        .min_by_key(hides)
+        .unwrap_or(egui::Rect::NOTHING);
     shapes.push(egui::Shape::rect_filled(
         r,
         7.0,

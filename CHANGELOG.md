@@ -5,6 +5,25 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **3D view: no made-up parts.** Only the 3D models and bodies in the file
+  are shown; a board without any is shown bare. The plain boxes sized from
+  the pads are now a choice, "Boxes" in the 3D panel, off to begin with.
+- Routing by hand keeps the larger clearance where the net next to it has
+  a stricter rule, as the autorouter and the DRC do.
+
+- **Ctrl+click on a track or via lights its whole net**, on every layer,
+  and says its length, pads and vias; again, or Esc, clears it. Nothing is
+  selected by it. Shift+click now adds to a selection or takes away, for
+  tracks as well as parts; Ctrl+click still does for parts.
+
+- **The way ahead**: while a track is routed, Trace looks for a clear way
+  from the pointer to the pin, round what is there or through vias, and
+  draws it dashed. G takes it, and so does "Go on to the pin" in the
+  right-click menu. "Way ahead" in the Options panel turns it off.
+- The routing card says when the pointer is in another net's copper that
+  will not refill, as on a board read from Gerbers, and keeps off the
+  track and the way ahead.
+
 - **Alignment guides**: a part being dragged falls into line with the parts
   round it (edges and middles, pink), into the gap its row already has or
   the middle between two parts (amber, with the size), and level with the

@@ -505,6 +505,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 (0u8, "Done", "Finish the route here (F6, Enter)"),
                 (1, "Oops", "Take back the last segment (Backspace)"),
                 (2, "Cancel", "Drop the route (F9, Escape)"),
+                (
+                    3,
+                    "Go on to the pin",
+                    "Take the way ahead that is shown (G)",
+                ),
             ] {
                 if ui.button(name).on_hover_text(tip).clicked() {
                     route_act = Some(k);
@@ -658,6 +663,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         Some(0) => pending = app.router.finish(&scene.board),
         Some(1) => app.router.back(),
         Some(2) => app.router.cancel(),
+        Some(3) => {
+            if let Some(way) = app.ahead.take(&app.router) {
+                pending = app.router.go_on(&scene.board, &way);
+            }
+        }
         _ => {}
     }
     if let Some((label, edits)) = placed {
@@ -908,9 +918,21 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 Tool::Select => {
                     app.marker = None;
                     let hit = scene.pick_for_edit(x, y, tol, app.active, &app.edit.sel.tracks);
+                    let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+                    // Ctrl+click on a track or via lights its whole net.
+                    let trace = (hit.map(|i| &scene.prims[i]))
+                        .filter(|p| {
+                            let copper = matches!(p.slot, Slot::Copper(_) | Slot::Vias);
+                            let kind = matches!(
+                                p.source,
+                                Source::Track(_) | Source::Arc(_) | Source::Via(_)
+                            );
+                            ctrl && !shift && copper && kind && p.component.is_none()
+                        })
+                        .and_then(|p| p.net);
                     // Nothing else there: the board's edge or a board
                     // cutout opens for editing (drag corners, Delete).
-                    let edge = if hit.is_none() && !ui.input(|i| i.modifiers.command) {
+                    let edge = if hit.is_none() && !ctrl && !shift {
                         use trace_core::shape::{pick, ShapeRef};
                         match pick(&scene.board, [x as f64, y as f64], 2.0 * tol as f64, None) {
                             Some(r @ (ShapeRef::Outline | ShapeRef::Slot(_))) => Some(r),
@@ -919,7 +941,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     } else {
                         None
                     };
-                    if let Some(r) = edge {
+                    if let Some(n) = trace {
+                        app.edit.sel = Default::default();
+                        app.picked = None;
+                        let lit = app.whole_net == Some(n) && app.selected == Some(n);
+                        app.whole_net = (!lit).then_some(n);
+                        app.selected = app.whole_net;
+                        app.message = app.selected.map(|n| (whole_net(&scene.board, n), false));
+                    } else if let Some(r) = edge {
                         let what = r.describe(&scene.board);
                         app.shape.mode = crate::shapetool::Mode::Edit;
                         // As set_tool does (it would borrow the whole app).
@@ -937,8 +966,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         let item = hit
                             .map(|i| crate::editing::pick_of(scene, &app.edit.sel, i, [x, y]))
                             .unwrap_or_default();
-                        if ui.input(|i| i.modifiers.command) {
-                            // Ctrl+click adds to the selection or takes away.
+                        app.whole_net = None;
+                        if ctrl || shift {
+                            // Shift+click (Ctrl+click on a part) adds to the selection or takes away.
                             app.edit.sel.toggle(&item);
                             app.message = Some((select_hint(&scene.board, &app.edit.sel), false));
                             app.picked = None;
@@ -1608,6 +1638,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             moving: app.moving.as_ref().map(|m| m.index as u32),
         },
     );
+    if app.studio.ahead {
+        let a = app.router.active.as_ref();
+        let to = a.and_then(|a| app.air.goal(a.net?, a.first_point()));
+        (app.ahead).tick(&mut app.router, &scene.board, to, ui.ctx());
+        if let Some((way, now)) = app.ahead.shown(&app.router) {
+            draw_ahead(&mut shapes, scene, &view, &app.router, way, now);
+        }
+    }
     if let Some(a) = &app.router.active {
         draw_route(&mut shapes, &view, &app.router, a, &scene.board);
     }
@@ -1679,7 +1717,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if let (true, Some(a), Some(at)) = (app.studio.lens, &app.router.active, resp.hover_pos()) {
         let to =
             (a.lanes.first().copied().flatten()).and_then(|n| app.air.goal(n, a.first_point()));
-        let lines = crate::routecard::lines(
+        let mut lines = crate::routecard::lines(
             &scene.board,
             app.imp.stackup(),
             &app.cm.set,
@@ -1688,24 +1726,24 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             to,
             app.studio.mm,
         );
+        let mut on_to = to;
+        if app.studio.ahead {
+            if let Some((way, true)) = app.ahead.shown(&app.router) {
+                lines.push((
+                    crate::routecard::way_text(way, app.studio.mm),
+                    crate::modes::GOOD,
+                ));
+                on_to = way[0].1.get(1).copied().or(to);
+            } else if app.ahead.stuck(&app.router) {
+                lines.push(("No clear way on found".into(), crate::modes::WARN));
+            }
+        }
         // Clear of the track behind the cursor and of the way ahead.
         let on = |p: [f64; 2]| view.to_screen(p[0] as f32, p[1] as f32) - at;
-        let near = |p: egui::Vec2, s: egui::Vec2| p.normalized().dot(s.normalized());
-        let ways = [Some(on(a.bend())), to.map(on)];
-        let side = ([[1.0, 1.0], [-1.0, 1.0], [1.0, -1.0], [-1.0, -1.0]].into_iter())
-            .map(egui::Vec2::from)
-            .min_by(|x, y| {
-                let worst = |s: egui::Vec2| {
-                    (ways.iter().flatten())
-                        .filter(|w| w.length() > 1.0)
-                        .map(|w| near(*w, s))
-                        .fold(-1.0f32, f32::max)
-                };
-                worst(*x).total_cmp(&worst(*y))
-            })
-            .unwrap_or(egui::vec2(1.0, 1.0));
+        let mut ways = vec![on(a.bend())];
+        ways.extend(on_to.map(on));
         let mut card = Vec::new();
-        crate::modes::card_at(ui, &mut card, rect, at, side, &lines);
+        crate::modes::card_at(ui, &mut card, rect, at, &ways, &lines);
         let top = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("net_lens"));
         ui.ctx()
             .layer_painter(top)
@@ -3086,6 +3124,48 @@ fn draw_moving(
         ));
     }
     draw_guides(shapes, view, &m.guides, fonts);
+}
+
+/// What Ctrl+click says of the net it lights.
+fn whole_net(board: &trace_core::Board, n: u32) -> String {
+    let g = &board.geometry;
+    let count = |k: usize, one: &str| format!("{k} {one}{}", if k == 1 { "" } else { "s" });
+    format!(
+        "{}: {:.0} mil of track, {}, {}. Ctrl+click it again to clear; Shift+click adds to a selection.",
+        board.nets.get(n as usize).map_or("No net", |x| &x.name),
+        board.net_length(n).mil(),
+        count(g.pads.iter().filter(|p| p.net == Some(n)).count(), "pad"),
+        count(g.vias.iter().filter(|v| v.net == Some(n)).count(), "via"),
+    )
+}
+
+/// The way ahead: thin copper and a dashed middle in each layer's colour,
+/// with rings for its vias. Fainter while a newer one is looked for.
+fn draw_ahead(
+    shapes: &mut Vec<Shape>,
+    scene: &Scene,
+    view: &View,
+    r: &crate::router::Router,
+    way: &crate::ahead::Way,
+    now: bool,
+) {
+    let k = if now { 1.0 } else { 0.45 };
+    let w = r.current_width() as f32 * view.scale;
+    let at = |p: &[f64; 2]| view.to_screen(p[0] as f32, p[1] as f32);
+    for (i, (layer, run)) in way.iter().enumerate() {
+        let c = (scene.layers.iter())
+            .find(|l| l.slot == Slot::Copper(*layer))
+            .map_or([220, 220, 220], |l| l.color);
+        let pts: Vec<Pos2> = run.iter().map(at).collect();
+        let body = Stroke::new(w.max(2.0), rgba(c, 0.30 * k));
+        shapes.push(Shape::line(pts.clone(), body));
+        let mid = Stroke::new(1.5_f32, Color32::WHITE.gamma_multiply(0.8 * k));
+        shapes.extend(Shape::dashed_line(&pts, mid, 7.0, 5.0));
+        if let (true, Some(p)) = (i > 0, pts.first()) {
+            let d = r.via_d as f32 * view.scale;
+            shapes.push(Shape::circle_stroke(*p, (d / 2.0).max(4.0), mid));
+        }
+    }
 }
 
 /// The lines a dragged part has fallen into, and the equal gaps of its row.

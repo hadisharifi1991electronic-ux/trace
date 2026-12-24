@@ -566,6 +566,11 @@ impl App {
                 "A part being dragged falls into line with its neighbours, its row's gap and the pins it connects to; hold Alt to move freely",
             );
             ui.end_row();
+            ui.label("Way ahead");
+            ui.checkbox(&mut self.studio.ahead, "").on_hover_text(
+                "While a track is routed, a clear way from the pointer to the pin; G takes it",
+            );
+            ui.end_row();
             ui.label("Off board");
             ui.checkbox(&mut self.off_board, "white")
                 .on_hover_text("Shade everything outside the board's edge, and its cutouts, white");

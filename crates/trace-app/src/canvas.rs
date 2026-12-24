@@ -451,7 +451,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 app.message = Some((select_hint(&scene.board, &app.edit.sel), false));
             }
             if let (Some(a), Some(b)) = (app.edit.dragging.take(), end) {
-                let (dx, dy) = ((b[0] - a[0]) as f64, (b[1] - a[1]) as f64);
+                let (a, by) = app.edit.pull(a, b, app.grid_snap);
+                let (dx, dy) = (by[0] as f64, by[1] as f64);
                 // Tracks alone: Altium's drag, joined tracks stretch along.
                 let edits = if dx.abs() < 1e-9 && dy.abs() < 1e-9 && app.edit.turned == 0.0 {
                     Vec::new()
@@ -461,7 +462,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             trace_core::track_drag::vias(&scene.board, &app.edit.sel, dx, dy)
                         })
                         .unwrap_or_else(|| {
-                            let c = app.edit.carry(a, [b[0] - a[0], b[1] - a[1]]);
+                            let c = app.edit.carry(a, by);
                             trace_core::select::carry(&scene.board, &app.edit.sel, c)
                         })
                 };
@@ -1424,13 +1425,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
 
     // The selection, where it is or where it is being dragged.
-    let drag_offset = app
-        .edit
-        .dragging
-        .zip(pointer)
-        .map(|(a, b)| [b[0] - a[0], b[1] - a[1]]);
+    let drag = (app.edit.dragging.zip(pointer)).map(|(a, b)| app.edit.pull(a, b, app.grid_snap));
     app.edit
-        .draw(&mut shapes, scene, &view, drag_offset, app.picked.is_some());
+        .draw(&mut shapes, scene, &view, drag, app.picked.is_some());
     if let Some(p) = pointer {
         app.edit.draw_box(&mut shapes, &view, p);
     }

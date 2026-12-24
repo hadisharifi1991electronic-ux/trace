@@ -7,7 +7,8 @@ is moved to the Recycle Bin.
 
 - Space turns a group while it is dragged, in the layout about the pointer
   and in 3D about the part held. In the split view the layout shows the
-  whole group where it will land.
+  whole group where it will land. In the layout it now moves by whole steps
+  of the snap grid, as a single part does.
 - Linux: opening or saving through a file dialog no longer closes the app.
 
 ## 0.124.12 (2026-12-25)

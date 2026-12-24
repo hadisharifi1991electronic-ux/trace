@@ -278,6 +278,16 @@ impl Editing {
         n
     }
 
+    /// Where a dragged selection is held and how far it goes: with parts in
+    /// it, by whole steps of the snap grid.
+    pub fn pull(&self, a: [f32; 2], b: [f32; 2], step: f32) -> ([f32; 2], [f32; 2]) {
+        let step = if self.sel.parts.is_empty() { 0.0 } else { step };
+        let on = |p: [f32; 2]| crate::placing::on_grid(p.map(f64::from), step as f64);
+        let (a, b) = (on(a), on(b));
+        let by = [b[0] - a[0], b[1] - a[1]];
+        (a.map(|v| v as f32), by.map(|v| v as f32))
+    }
+
     /// How a selection taken at `from` goes along, turned about there.
     pub fn carry(&self, from: [f32; 2], by: [f32; 2]) -> trace_core::select::Carry {
         trace_core::select::Carry {
@@ -287,24 +297,25 @@ impl Editing {
         }
     }
 
-    /// The selection, highlighted, and shifted by `offset` while dragged.
+    /// The selection, highlighted, and taken along while dragged (from where, how far).
     pub fn draw(
         &self,
         shapes: &mut Vec<Shape>,
         scene: &Scene,
         view: &View,
-        offset: Option<[f32; 2]>,
+        drag: Option<([f32; 2], [f32; 2])>,
         picked: bool,
     ) {
+        let offset = drag.map(|d| d.1);
         // One clicked track, arc or via shows as picked (in yellow) alone.
         let lone = self.sel.parts.is_empty() && self.sel.len() == 1 && picked;
         if self.sel.is_empty() || (lone && offset.is_none()) {
             return;
         }
-        let c = self.carry(
-            self.dragging.unwrap_or_default(),
-            offset.unwrap_or_default(),
-        );
+        let c = {
+            let (from, by) = drag.unwrap_or_default();
+            self.carry(from, by)
+        };
         // Tracks alone drag as Altium's: joined tracks stretch along.
         if let Some(o) = offset {
             let nm = trace_core::Length::NM_PER_MIL;

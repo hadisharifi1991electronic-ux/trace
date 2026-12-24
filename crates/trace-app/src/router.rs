@@ -135,6 +135,13 @@ impl Active {
     pub fn tip(&self) -> P {
         (self.preview.last()).map_or_else(|| self.last_point(), |p| p.end())
     }
+    /// The last corner before the tip.
+    pub fn bend(&self) -> P {
+        match self.preview.as_slice() {
+            [.., p, _] => p.end(),
+            _ => self.last_point(),
+        }
+    }
     pub fn last_point(&self) -> P {
         self.runs.last().map(|r| r.end()).unwrap_or([0.0, 0.0])
     }
@@ -420,6 +427,30 @@ pub struct Router {
     pub rule_sizes: bool,
     /// The rules the sizes of the route under way came from.
     pub rule_note: Option<String>,
+    /// The width typed, and the one taken from a net's copper in its place.
+    picked: Option<(f64, f64)>,
+}
+
+/// The width of `net` where a route starts at `at`, or else the width most
+/// of its length has on `layer`.
+fn net_width(board: &Board, net: u32, layer: u8, at: P) -> Option<f64> {
+    let mut most: Vec<(f64, f64)> = Vec::new();
+    for t in &board.geometry.tracks {
+        if t.net != Some(net) || t.layer != trace_core::LayerRef::Copper(layer) || t.text {
+            continue;
+        }
+        let w = t.width.mil();
+        let near = |p: trace_core::Point| (p.x.mil() - at[0]).hypot(p.y.mil() - at[1]) < 0.5 * w;
+        if near(t.start) || near(t.end) {
+            return Some(w);
+        }
+        let l = (t.end.x.mil() - t.start.x.mil()).hypot(t.end.y.mil() - t.start.y.mil());
+        match most.iter_mut().find(|m| (m.0 - w).abs() < 0.01) {
+            Some(m) => m.1 += l,
+            None => most.push((w, l)),
+        }
+    }
+    (most.into_iter().max_by(|a, b| a.1.total_cmp(&b.1))).map(|m| m.0)
 }
 
 impl Router {
@@ -457,6 +488,7 @@ impl Router {
             seen: None,
             rule_sizes: true,
             rule_note: None,
+            picked: None,
         }
     }
 
@@ -495,8 +527,16 @@ impl Router {
 
     /// Takes the width, clearance and via the design rules give `net` on
     /// `layer`, when sizes follow the rules. Returns what was taken.
-    pub fn take_rules(&mut self, board: &Board, net: u32, layer: u8) -> Option<String> {
+    /// With no rule for its width, the route is as wide as the net already
+    /// is where it starts at `at`, or else most of the net on this layer.
+    pub fn take_rules(&mut self, board: &Board, net: u32, layer: u8, at: P) -> Option<String> {
         self.rule_note = None;
+        // A width taken from another net's copper does not stay.
+        if let Some((typed, taken)) = self.picked.take() {
+            if self.width == taken {
+                self.width = typed;
+            }
+        }
         if !self.rule_sizes {
             return None;
         }
@@ -505,6 +545,10 @@ impl Router {
         if let Some(([_, pref, _], name)) = &s.width {
             self.width = *pref;
             said.push(format!("width {pref:.2} mil ({name})"));
+        } else if let Some(w) = net_width(board, net, layer, at) {
+            self.picked = Some((self.width, w));
+            self.width = w;
+            said.push(format!("width {w:.2} mil (as the net is)"));
         }
         if let Some((gap, name)) = &s.clearance {
             self.clearance = *gap;
@@ -518,7 +562,7 @@ impl Router {
             return None;
         }
         self.obstacles = None;
-        let note = format!("Rules: {}", said.join(", "));
+        let note = format!("Sizes: {}", said.join(", "));
         self.rule_note = Some(note.clone());
         Some(note)
     }
@@ -1222,6 +1266,36 @@ mod tests {
             stack: Vec::new(),
             fab: Default::default(),
         }
+    }
+
+    #[test]
+    fn without_a_rule_a_route_is_as_wide_as_its_net() {
+        let track = |net, x0: f64, x1: f64, w| trace_core::Track {
+            layer: LayerRef::Copper(0),
+            net: Some(net),
+            start: Point::mil(x0, 0.0),
+            end: Point::mil(x1, 0.0),
+            width: Length::from_mil(w),
+            component: None,
+            text: false,
+        };
+        let mut b = Board::default();
+        b.nets.resize_with(3, Default::default);
+        b.geometry.tracks = vec![track(0, 0.0, 500.0, 20.0), track(0, 900.0, 950.0, 10.0)];
+        let mut r = Router::new();
+        r.width = 6.0;
+        r.take_rules(&b, 0, 0, [950.0, 0.0]);
+        assert_eq!(r.width, 10.0);
+        r.take_rules(&b, 0, 0, [700.0, 0.0]);
+        assert_eq!(r.width, 20.0);
+        // A net with no copper yet: the width typed is back.
+        r.take_rules(&b, 1, 0, [0.0, 90.0]);
+        assert_eq!(r.width, 6.0);
+        // One typed since then stays.
+        r.take_rules(&b, 0, 0, [700.0, 0.0]);
+        r.width = 12.0;
+        r.take_rules(&b, 1, 0, [0.0, 90.0]);
+        assert_eq!(r.width, 12.0);
     }
 
     #[test]

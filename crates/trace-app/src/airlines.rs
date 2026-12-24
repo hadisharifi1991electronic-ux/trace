@@ -105,6 +105,18 @@ impl Airlines {
         self.running = Some((generation, rx));
     }
 
+    /// The far end of the connection that a route of `net` begun at `from`
+    /// is making.
+    pub fn goal(&self, net: u32, from: [f64; 2]) -> Option<[f64; 2]> {
+        let far = |a: [f64; 2]| (a[0] - from[0]).hypot(a[1] - from[1]);
+        (self.list.iter().filter(|l| l.net == net))
+            .min_by(|a, b| {
+                let near = |l: &Airline| far(l.ends[0]).min(far(l.ends[1]));
+                near(a).total_cmp(&near(b))
+            })
+            .map(|l| l.ends[usize::from(far(l.ends[0]) <= far(l.ends[1]))])
+    }
+
     pub fn draw(&self, shapes: &mut Vec<Shape>, view: &View, area: egui::Rect, now: &Now) {
         if self.which == Which::None {
             return;

@@ -607,7 +607,7 @@ pub fn lens_colours(lines: Vec<String>) -> Vec<(String, Color32)> {
 pub const WARN: Color32 = Color32::from_rgb(255, 190, 90);
 pub const GOOD: Color32 = Color32::from_rgb(110, 220, 140);
 pub const BAD: Color32 = Color32::from_rgb(255, 120, 110);
-const QUIET: Color32 = Color32::from_gray(195);
+pub const QUIET: Color32 = Color32::from_gray(195);
 
 /// The card beside a part being moved: what the place does to its
 /// connections.
@@ -647,6 +647,19 @@ pub fn lens_card(
     at: egui::Pos2,
     lines: &[(String, Color32)],
 ) {
+    card_at(ui, shapes, area, at, egui::vec2(1.0, 1.0), lines);
+}
+
+/// Like [`lens_card`], on the given side of the cursor (x and y each -1 or
+/// 1) where there is room.
+pub fn card_at(
+    ui: &egui::Ui,
+    shapes: &mut Vec<egui::Shape>,
+    area: egui::Rect,
+    at: egui::Pos2,
+    side: egui::Vec2,
+    lines: &[(String, Color32)],
+) {
     let galleys: Vec<_> = (lines.iter().enumerate())
         .map(|(i, (l, c))| {
             let size = if i == 0 { 14.0 } else { 12.5 };
@@ -656,16 +669,16 @@ pub fn lens_card(
     let pad = 9.0;
     let w = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max) + 2.0 * pad;
     let h = galleys.iter().map(|g| g.size().y + 2.0).sum::<f32>() + 2.0 * pad;
-    let x = if at.x + 20.0 + w > area.right() {
-        at.x - 20.0 - w
-    } else {
-        at.x + 20.0
+    let place = |at: f32, size: f32, side: f32, lo: f32, hi: f32| {
+        let (before, after) = (at - 20.0 - size, at + 20.0);
+        if after + size > hi || (side < 0.0 && before >= lo) {
+            before
+        } else {
+            after
+        }
     };
-    let y = if at.y + 20.0 + h > area.bottom() {
-        at.y - 20.0 - h
-    } else {
-        at.y + 20.0
-    };
+    let x = place(at.x, w, side.x, area.left(), area.right());
+    let y = place(at.y, h, side.y, area.top(), area.bottom());
     let r = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h));
     shapes.push(egui::Shape::rect_filled(
         r,

@@ -721,7 +721,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     } else if let Slot::Copper(layer) = app.active {
                         match route_snap(x, y, layer) {
                             Some((p, Some(net))) => {
-                                app.router.take_rules(&scene.board, net, layer);
+                                app.router.take_rules(&scene.board, net, layer, p);
                                 let pair = if app.router.pairs {
                                     pair_start(&app.router, &mut app.imp, scene, p, net, layer)
                                 } else {
@@ -1666,6 +1666,44 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             let top = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("net_lens"));
             ui.ctx().layer_painter(top).extend(card);
         }
+    }
+
+    // A track under way: its length, what is left, and what is wrong here.
+    if let (true, Some(a), Some(at)) = (app.studio.lens, &app.router.active, resp.hover_pos()) {
+        let to =
+            (a.lanes.first().copied().flatten()).and_then(|n| app.air.goal(n, a.first_point()));
+        let lines = crate::routecard::lines(
+            &scene.board,
+            app.imp.stackup(),
+            &app.cm.set,
+            &app.router,
+            a,
+            to,
+            app.studio.mm,
+        );
+        // Clear of the track behind the cursor and of the way ahead.
+        let on = |p: [f64; 2]| view.to_screen(p[0] as f32, p[1] as f32) - at;
+        let near = |p: egui::Vec2, s: egui::Vec2| p.normalized().dot(s.normalized());
+        let ways = [Some(on(a.bend())), to.map(on)];
+        let side = ([[1.0, 1.0], [-1.0, 1.0], [1.0, -1.0], [-1.0, -1.0]].into_iter())
+            .map(egui::Vec2::from)
+            .min_by(|x, y| {
+                let worst = |s: egui::Vec2| {
+                    (ways.iter().flatten())
+                        .filter(|w| w.length() > 1.0)
+                        .map(|w| near(*w, s))
+                        .fold(-1.0f32, f32::max)
+                };
+                worst(*x).total_cmp(&worst(*y))
+            })
+            .unwrap_or(egui::vec2(1.0, 1.0));
+        let mut card = Vec::new();
+        crate::modes::card_at(ui, &mut card, rect, at, side, &lines);
+        let top = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("net_lens"));
+        ui.ctx()
+            .layer_painter(top)
+            .with_clip_rect(rect)
+            .extend(card);
     }
 
     // A part in hand: how its place suits its connections, and which way

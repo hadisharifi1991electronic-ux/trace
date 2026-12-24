@@ -889,3 +889,8 @@ IPC-356 comments give thickness and layer names (`ipc356::Netlist::names`,
 tracks wholly beside the outline take no net (`take_artwork`); drill files
 align fullest first; a netlist pin on a via centre becomes a surface pad.
 `pi::solve` joins layers through plated pins as well as vias.
+
+Routing card (2026-12-24): `routecard::lines` (pure, from `Router`,
+`Active`, the airline's far end `Airlines::goal`, and the constraint set),
+drawn by `modes::card_at` on the side clear of track and way ahead.
+`Router::take_rules` falls back on `net_width`; the typed width returns.

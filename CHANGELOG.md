@@ -5,6 +5,14 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **Routing card**: while a track is routed, a card beside the cursor gives
+  its length, vias, at least how far it still has to go and to which pin,
+  the impedance on this layer, what is left of the net's length limit, and
+  what is too close. It warns where no plane lies over or under the tip.
+  The Options panel's "Net lens" turns it off.
+- With no width rule, a route starts as wide as its net already is, instead
+  of at the width used last.
+
 ## 0.124.9 (2026-12-24)
 
 - **The PCB studio looks and works differently.** Four modes over the

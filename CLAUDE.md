@@ -586,8 +586,14 @@ stays 1.0).
 Antennas need unknowns, not a smarter start (2026-12-23): under 200k their
 S11 is noise (PIFA 5.8 GHz -1.6 or -14 dB by the mesh's luck, -6.3 at
 385k with dS falling to 0.010); judge them at 350k or more. Tried and
-dropped: grading element size about the copper, and moving nodes onto
-sheet outlines (Vivaldi a little better, probe patch a little worse).
+dropped: grading element size about the copper. Long driven outlines of 9
+to 64 corners (`long_outline`: a Vivaldi's taper) get cells 1.4 slot
+widths wide and nodes on the true edge (`snap_sheets`): S11 at 4.4 GHz by
+pass 0.51, 0.42, 0.40 where it was 0.68, 0.66, 0.63, 0.57. For a PIFA or a
+probe patch snapping gained nothing. The Vivaldi's starting sizes are not
+matched: its 0.5 mm slotline on FR4 is about 105 ohm, so S11 swings from
+-4 to -30 dB every 1.1 GHz; w0 0.2 mm, a double cavity or a wider margin
+changed little.
 A slot's S11 dip is not its resonance (`Antenna::resonance`: line and stub
 taken off by `z_feed`, then where its susceptance crosses zero): the old
 1.22 length factor was fitted to a chance match at 2.75 GHz while the slot

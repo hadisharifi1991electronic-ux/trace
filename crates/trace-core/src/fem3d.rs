@@ -1320,6 +1320,15 @@ impl Model {
         };
         let count = |g: &[Vec<f64>]| 6 * (g[0].len() - 1) * (g[1].len() - 1) * (g[2].len() - 1);
         let log = std::env::var_os("TRACE_FEM_MESH").is_some();
+        let plain = |g: &[Vec<f64>]| {
+            let mut m = kuhn(&g[0], &g[1], &g[2]);
+            let mut feats = Vec::new();
+            if self.sheets.iter().any(|s| self.long_outline(s)) {
+                feats = self.outline_features();
+            }
+            m.refine_about(&feats, max_tets * 3 / 2, max_tets * 3 / 2, log);
+            m
+        };
         // The plain grid: every pad, antipad and barrel line through the
         // whole box, merged until it fits.
         let mut all = hard.clone();
@@ -1348,7 +1357,7 @@ impl Model {
                 );
             }
             if tets <= max_tets && std::env::var_os("TRACE_FEM_LOCAL").is_none() {
-                return kuhn(&g[0], &g[1], &g[2]);
+                return plain(&g);
             }
         }
         let mut d = 0.0f64;
@@ -1365,7 +1374,7 @@ impl Model {
                 );
             }
             if tets <= max_tets && std::env::var_os("TRACE_FEM_LOCAL").is_none() {
-                return kuhn(&g[0], &g[1], &g[2]);
+                return plain(&g);
             }
             // Never merge past about a barrel's radius: coarser than that,
             // a via can lose its own hole in the planes.
@@ -1461,6 +1470,123 @@ impl Model {
         m
     }
 
+    /// Is a sheet under a lumped port (a pin's pads)? It counts as driven.
+    fn at_lumped(&self, s: &Sheet) -> bool {
+        let tol = self.tol();
+        self.lumped.iter().any(|l| {
+            s.axis == l.axis && (l.z - s.at).abs() < tol && {
+                let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+                for q in s.poly.iter().chain(s.disc.iter().map(|d| &d.0)) {
+                    for k in 0..2 {
+                        lo[k] = lo[k].min(q[k]);
+                        hi[k] = hi[k].max(q[k]);
+                    }
+                }
+                if let Some((c, r)) = s.disc {
+                    for k in 0..2 {
+                        lo[k] = lo[k].min(c[k] - r);
+                        hi[k] = hi[k].max(c[k] + r);
+                    }
+                }
+                let m = 0.5 * (l.hi[0] - l.lo[0]).max(l.hi[1] - l.lo[1]);
+                (0..2).all(|k| lo[k] <= l.hi[k] + m && hi[k] >= l.lo[k] - m)
+            }
+        })
+    }
+
+    /// Is a sheet a long outline that a lumped port drives? Not a board's
+    /// pour under a pin, of hundreds of corners and narrow clearances all
+    /// round: following those would take the whole start mesh.
+    fn long_outline(&self, s: &Sheet) -> bool {
+        (9..=64).contains(&s.poly.len()) && self.at_lumped(s)
+    }
+
+    /// `features` of long driven outlines, which the plain grid needs too:
+    /// its lines only cut a slanted edge into steps.
+    fn outline_features(&self) -> Vec<Feature> {
+        let tol = self.tol();
+        let mut out = Vec::new();
+        // A long outline a lumped port drives (a Vivaldi's taper): cells
+        // of 0.6 each edge's length along it, so short edges (the taper's
+        // throat) are resolved where the merged grid would close the slot,
+        // and no wider than the slot to the edge it faces: 11 mm cells
+        // beside a 2 mm slot read S11 0.68 where fine ones came to 0.5.
+        for s in &self.sheets {
+            if s.poly.len() <= 8 || !self.at_lumped(s) {
+                continue;
+            }
+            let (u, v) = others(s.axis);
+            let n = s.poly.len();
+            let slot = self.long_outline(s);
+            let edge = |i: usize| (s.poly[i % n], s.poly[(i + 1) % n]);
+            for i in 0..n {
+                let (a, b) = edge(i);
+                let d = [b[0] - a[0], b[1] - a[1]];
+                let len = d[0].hypot(d[1]);
+                if len <= tol {
+                    continue;
+                }
+                // Across the gap in front of `p`: the nearest edge that
+                // lies about along the normal, with no metal between.
+                let gap = |p: [f64; 2]| -> f64 {
+                    let mut best = f64::MAX;
+                    if !slot {
+                        return best;
+                    }
+                    for j in (0..n).filter(|&j| j != i) {
+                        let (c, e) = edge(j);
+                        let g = [e[0] - c[0], e[1] - c[1]];
+                        let l2 = (g[0] * g[0] + g[1] * g[1]).max(1e-300);
+                        let t = ((p[0] - c[0]) * g[0] + (p[1] - c[1]) * g[1]) / l2;
+                        let t = t.clamp(0.0, 1.0);
+                        let w = [c[0] + t * g[0] - p[0], c[1] + t * g[1] - p[1]];
+                        let r = w[0].hypot(w[1]);
+                        let off = (w[0] * d[0] + w[1] * d[1]).abs() / len;
+                        let mid = [p[0] + w[0] / 2.0, p[1] + w[1] / 2.0];
+                        if r > tol && r < best && off < 0.7 * r && !point_in_poly(&s.poly, mid, 0.0)
+                        {
+                            best = r;
+                        }
+                    }
+                    best
+                };
+                let mut t = 0.0;
+                while t < len {
+                    let at = |t: f64| [a[0] + d[0] * t / len, a[1] + d[1] * t / len];
+                    let h = (0.6 * len).min(1.4 * gap(at(t))).max(len / 64.0);
+                    // One piece an edge, as long as nothing faces it.
+                    let step = if h < 0.6 * len {
+                        h.max(len / 16.0)
+                    } else {
+                        len
+                    };
+                    let to = (t + step).min(len);
+                    // No sliver of a piece left at the end.
+                    let to = if len - to < 0.3 * h { len } else { to };
+                    let (p, q) = (at(t), at(to));
+                    let mut flo = [0.0; 3];
+                    let mut fhi = [0.0; 3];
+                    flo[s.axis] = s.at - 1e3 * tol;
+                    fhi[s.axis] = s.at + 1e3 * tol;
+                    flo[u] = p[0].min(q[0]) - h;
+                    fhi[u] = p[0].max(q[0]) + h;
+                    flo[v] = p[1].min(q[1]) - h;
+                    fhi[v] = p[1].max(q[1]) + h;
+                    out.push(Feature {
+                        axis: s.axis,
+                        lo: flo,
+                        hi: fhi,
+                        h,
+                        poly: None,
+                        pri: 0,
+                    });
+                    t = to;
+                }
+            }
+        }
+        out
+    }
+
     /// Where the starting mesh must be fine (board cut-outs): each barrel
     /// (cells no wider than its radius, so it has nodes inside), each pad
     /// (its radius) and each antipad ring (its width, so the ring stays
@@ -1479,28 +1605,6 @@ impl Model {
             }
         }
         let driven = |n: u32| n != 0 && nets.contains(&n);
-        // Sheets under a lumped port (a pin's pads) count as driven too.
-        let at_lumped = |s: &Sheet| {
-            self.lumped.iter().any(|l| {
-                s.axis == l.axis && (l.z - s.at).abs() < tol && {
-                    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
-                    for q in s.poly.iter().chain(s.disc.iter().map(|d| &d.0)) {
-                        for k in 0..2 {
-                            lo[k] = lo[k].min(q[k]);
-                            hi[k] = hi[k].max(q[k]);
-                        }
-                    }
-                    if let Some((c, r)) = s.disc {
-                        for k in 0..2 {
-                            lo[k] = lo[k].min(c[k] - r);
-                            hi[k] = hi[k].max(c[k] + r);
-                        }
-                    }
-                    let m = 0.5 * (l.hi[0] - l.lo[0]).max(l.hi[1] - l.lo[1]);
-                    (0..2).all(|k| lo[k] <= l.hi[k] + m && hi[k] >= l.lo[k] - m)
-                }
-            })
-        };
         // Radii about each centre, by plane axis, for the rings' widths.
         let key =
             |a: usize, c: [f64; 2]| (a, (c[0] / tol).round() as i64, (c[1] / tol).round() as i64);
@@ -1534,7 +1638,7 @@ impl Model {
         }
         for s in &self.sheets {
             let (u, v) = others(s.axis);
-            let pri = (!(driven(s.net) || at_lumped(s))) as u8;
+            let pri = (!(driven(s.net) || self.at_lumped(s))) as u8;
             let mut push = |c0: [f64; 2], c1: [f64; 2], r: f64, h: f64, pri: u8| {
                 let mut flo = [0.0; 3];
                 let mut fhi = [0.0; 3];
@@ -1586,7 +1690,7 @@ impl Model {
                 let fed = self.sheets.iter().any(|t| {
                     t.axis == s.axis
                         && (t.at - s.at).abs() > tol
-                        && (driven(t.net) || at_lumped(t))
+                        && (driven(t.net) || self.at_lumped(t))
                         && !t.poly.is_empty()
                         && (0..2).all(|k| {
                             let lo = t.poly.iter().map(|q| q[k]).fold(f64::MAX, f64::min);
@@ -1628,40 +1732,7 @@ impl Model {
                 }
             }
         }
-        // A long outline a lumped port drives (a Vivaldi's taper): cells
-        // of 0.6 each edge's length along it, so short edges (the taper's
-        // throat) are resolved where the merged grid would close the slot.
-        for s in &self.sheets {
-            if s.poly.len() <= 8 || !at_lumped(s) {
-                continue;
-            }
-            let (u, v) = others(s.axis);
-            let n = s.poly.len();
-            for i in 0..n {
-                let (a, b) = (s.poly[i], s.poly[(i + 1) % n]);
-                let len = (b[0] - a[0]).hypot(b[1] - a[1]);
-                if len <= tol {
-                    continue;
-                }
-                let h = 0.6 * len;
-                let mut flo = [0.0; 3];
-                let mut fhi = [0.0; 3];
-                flo[s.axis] = s.at - 1e3 * tol;
-                fhi[s.axis] = s.at + 1e3 * tol;
-                flo[u] = a[0].min(b[0]) - h;
-                fhi[u] = a[0].max(b[0]) + h;
-                flo[v] = a[1].min(b[1]) - h;
-                fhi[v] = a[1].max(b[1]) + h;
-                out.push(Feature {
-                    axis: s.axis,
-                    lo: flo,
-                    hi: fhi,
-                    h,
-                    poly: None,
-                    pri: 0,
-                });
-            }
-        }
+        out.extend(self.outline_features());
         // Each lumped port: cells no wider than its narrower side over it
         // and two sides round it (a Vivaldi's 0.5 mm feed gap in 12 mm
         // cells read open).
@@ -2021,6 +2092,217 @@ impl Model {
         }
     }
 
+    /// A long driven outline (a Vivaldi's taper) on its true line: where a
+    /// mesh edge in its plane crosses it, the nearer end moves onto it
+    /// (corners first). Left on the grid a slanted edge is a staircase,
+    /// half a cell off across a slot a cell or two wide. The rules for a
+    /// move are `snap_round`'s; a node also stays in every other face,
+    /// sheet and port it lies on. Not for other sheets: it gained
+    /// a PIFA and a probe patch nothing.
+    fn snap_sheets(&self, mesh: &mut Mesh) -> usize {
+        let tol = self.tol();
+        let mut near: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut moved = 0;
+        for s in self.sheets.iter().filter(|s| self.long_outline(s)) {
+            let (u, v) = others(s.axis);
+            let in_plane = |p: [f64; 3]| (p[s.axis] - s.at).abs() <= tol;
+            // The sheet's plane: its edges, and the tetrahedra at its nodes.
+            let mut edges: Vec<(u32, u32)> = Vec::new();
+            near.clear();
+            for (ti, t) in mesh.tets.iter().enumerate() {
+                let on = t.map(|n| in_plane(mesh.nodes[n as usize]));
+                for k in (0..4).filter(|&k| on[k]) {
+                    near.entry(t[k]).or_default().push(ti as u32);
+                }
+                for (a, b) in LOCAL_EDGES {
+                    if on[a] && on[b] {
+                        edges.push(ekey(t[a], t[b]));
+                    }
+                }
+            }
+            edges.sort_unstable();
+            edges.dedup();
+            // The outline's nearest point.
+            let foot = |q: [f64; 2]| -> ([f64; 2], f64) {
+                let mut best = (q, f64::MAX);
+                let mut take = |x: [f64; 2]| {
+                    let d = (x[0] - q[0]).hypot(x[1] - q[1]);
+                    if d < best.1 {
+                        best = (x, d);
+                    }
+                };
+                let along = |a: [f64; 2], b: [f64; 2]| {
+                    let d = [b[0] - a[0], b[1] - a[1]];
+                    let l = d[0] * d[0] + d[1] * d[1];
+                    let t = ((q[0] - a[0]) * d[0] + (q[1] - a[1]) * d[1]) / l.max(1e-300);
+                    let t = t.clamp(0.0, 1.0);
+                    [a[0] + t * d[0], a[1] + t * d[1]]
+                };
+                let round = |c: [f64; 2], r: f64| {
+                    let d = [q[0] - c[0], q[1] - c[1]];
+                    let l = d[0].hypot(d[1]);
+                    (l > 1e-9 * r).then(|| [c[0] + d[0] * r / l, c[1] + d[1] * r / l])
+                };
+                match s.disc {
+                    Some((c, r)) => {
+                        if let Some(x) = round(c, r) {
+                            take(x);
+                        }
+                    }
+                    None => {
+                        let n = s.poly.len();
+                        (0..n).for_each(|i| take(along(s.poly[i], s.poly[(i + 1) % n])));
+                        for &(a, b, r) in &s.holes {
+                            if let Some(x) = round(along(a, b), r) {
+                                take(x);
+                            }
+                        }
+                    }
+                }
+                best
+            };
+            // May node `n` go to `q`? If so it does.
+            let shift = |mesh: &mut Mesh, n: u32, q2: [f64; 2]| -> bool {
+                let p = mesh.nodes[n as usize];
+                let mut q = p;
+                q[u] = q2[0];
+                q[v] = q2[1];
+                let stays = |a: usize, at: f64| (p[a] - at).abs() > tol || (q[a] - at).abs() <= tol;
+                for a in [u, v] {
+                    if !stays(a, self.lo[a]) || !stays(a, self.hi[a]) {
+                        return false;
+                    }
+                    for (lo, hi, w) in [
+                        (self.lo[a], self.hi[a], self.walls[2 * a].pml()),
+                        (self.lo[a], self.hi[a], self.walls[2 * a + 1].pml()),
+                    ] {
+                        if w > 0.0 && (!stays(a, lo + w) || !stays(a, hi - w)) {
+                            return false;
+                        }
+                    }
+                }
+                for o in &self.solids {
+                    match &o.shape {
+                        Shape::Box { lo, hi } => {
+                            if inside(&o.shape, p, tol)
+                                && [u, v].iter().any(|&a| !stays(a, lo[a]) || !stays(a, hi[a]))
+                            {
+                                return false;
+                            }
+                        }
+                        Shape::Cyl { axis, c, r, lo, hi } => {
+                            let (x, y) = others(*axis);
+                            let rho = (p[x] - c[0]).hypot(p[y] - c[1]);
+                            if (rho - r).abs() <= 1e3 * tol
+                                && p[*axis] >= lo - tol
+                                && p[*axis] <= hi + tol
+                            {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                if self.lumped.iter().any(|l| l.holds(p, tol)) {
+                    return false;
+                }
+                // Not off an upright sheet, nor off another one's outline.
+                for o in self.sheets.iter().filter(|o| !std::ptr::eq(*o, s)) {
+                    if !on_sheet(o, p, tol) {
+                        continue;
+                    }
+                    let kept = if o.axis != s.axis {
+                        on_sheet(o, q, tol)
+                    } else {
+                        let e = [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]];
+                        e.iter().all(|e| {
+                            let mut w = p;
+                            w[u] += 1e3 * tol * e[0];
+                            w[v] += 1e3 * tol * e[1];
+                            on_sheet(o, w, tol)
+                        })
+                    };
+                    if !kept {
+                        return false;
+                    }
+                }
+                let ts = &near[&n];
+                let far = |m: u32| {
+                    let e = sub(mesh.nodes[m as usize], p);
+                    dot(e, e).sqrt()
+                };
+                let least = (ts.iter())
+                    .flat_map(|&ti| mesh.tets[ti as usize])
+                    .filter(|&m| m != n)
+                    .map(far)
+                    .fold(f64::MAX, f64::min);
+                if (q[u] - p[u]).hypot(q[v] - p[v]) > 0.5 * least {
+                    return false;
+                }
+                let ok = ts.iter().all(|&ti| {
+                    let t = mesh.tets[ti as usize];
+                    let before = signed_vol(tet_nodes(mesh, &t));
+                    let mut pts = tet_nodes(mesh, &t);
+                    for (k, &m) in t.iter().enumerate() {
+                        if m == n {
+                            pts[k] = q;
+                        }
+                    }
+                    let after = signed_vol(pts);
+                    after * before > 0.0 && after.abs() >= 0.1 * before.abs()
+                });
+                if ok {
+                    mesh.nodes[n as usize] = q;
+                }
+                ok
+            };
+            let flat = |mesh: &Mesh, n: u32| {
+                let p = mesh.nodes[n as usize];
+                [p[u], p[v]]
+            };
+            let nodes: Vec<u32> = {
+                let mut k: Vec<u32> = near.keys().copied().collect();
+                k.sort_unstable();
+                k
+            };
+            if s.disc.is_none() {
+                for &c in &s.poly {
+                    let far = |n: u32| {
+                        let q = flat(mesh, n);
+                        (q[0] - c[0]).hypot(q[1] - c[1])
+                    };
+                    let first = nodes.iter().min_by(|&&a, &&b| far(a).total_cmp(&far(b)));
+                    if let Some(&n) = first.filter(|&&n| far(n) > tol) {
+                        moved += shift(mesh, n, c) as usize;
+                    }
+                }
+            }
+            // Twice: a crossing whose nearer end could not go may be met
+            // from the other end once its neighbours have moved.
+            for round in 0..2 {
+                let mut want: Vec<(f64, u32, [f64; 2])> = Vec::new();
+                for &(a, b) in &edges {
+                    let (pa, pb) = (mesh.nodes[a as usize], mesh.nodes[b as usize]);
+                    if on_sheet(s, pa, tol) == on_sheet(s, pb, tol) {
+                        continue;
+                    }
+                    let (fa, fb) = (foot([pa[u], pa[v]]), foot([pb[u], pb[v]]));
+                    if fa.1 <= 1e2 * tol || fb.1 <= 1e2 * tol {
+                        continue;
+                    }
+                    let (one, two) = ((fa.1, a, fa.0), (fb.1, b, fb.0));
+                    let (one, two) = if fa.1 <= fb.1 { (one, two) } else { (two, one) };
+                    want.push(if round == 0 { one } else { two });
+                }
+                want.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+                want.dedup_by_key(|w| w.1);
+                for (_, n, q) in want {
+                    moved += shift(mesh, n, q) as usize;
+                }
+            }
+        }
+        moved
+    }
+
     /// Round metal and dielectric on its true surface: the nodes between a
     /// cylinder's inside and outside tetrahedra (by centre) move radially
     /// onto its radius, as HFSS facets a curved face. On the grid alone a
@@ -2034,6 +2316,10 @@ impl Model {
     pub fn snap_round(&self, mesh: &mut Mesh) -> usize {
         if std::env::var_os("TRACE_FEM_NOSNAP").is_some() {
             return 0;
+        }
+        let flat = self.snap_sheets(mesh);
+        if flat > 0 && std::env::var_os("TRACE_FEM_MESH").is_some() {
+            eprintln!("  sheet edges: {flat} nodes snapped");
         }
         let cyls: Vec<(usize, [f64; 2], f64, f64, f64)> = self
             .solids

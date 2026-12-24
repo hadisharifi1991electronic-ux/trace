@@ -18,6 +18,8 @@ is moved to the Recycle Bin.
   2.75 GHz). Tuning looks for the slot's own resonance, not the dip, and
   sets the slot's length and stub together.
 - PIFA antennas start on frequency at 5.8 GHz too (was 10% high).
+- Vivaldi antennas are meshed to the width of their slot and on its true
+  curve: S11 settles with about half the unknowns.
 - Fixed: tuning a slot or an inset patch read its resistance at the board's
   edge, through the feed line, and could move the feed the wrong way.
 - Fixed: the S11 dip was given at the nearest sweep point, not between the

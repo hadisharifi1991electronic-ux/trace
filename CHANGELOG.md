@@ -5,6 +5,10 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Space turns a group while it is dragged, in the layout about the pointer
+  and in 3D about the part held. In the split view the layout shows the
+  whole group where it will land.
+
 ## 0.124.12 (2026-12-25)
 
 - **Cut** (K): the board's cross-section, live under the pointer. Over a

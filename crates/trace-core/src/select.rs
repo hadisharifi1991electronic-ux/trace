@@ -341,12 +341,30 @@ impl Sel {
 enum Xf {
     Shift([f64; 2]),
     Turn { about: [f64; 2], deg: f64 },
+    Carry(Carry),
+}
+
+/// Turned by `deg` (counter-clockwise) about a point, then moved, in mil.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Carry {
+    pub about: [f64; 2],
+    pub deg: f64,
+    pub by: [f64; 2],
+}
+
+impl Carry {
+    pub fn xy(&self, p: [f64; 2]) -> [f64; 2] {
+        let (about, deg) = (self.about, self.deg);
+        let q = Xf::Turn { about, deg }.xy(p);
+        [q[0] + self.by[0], q[1] + self.by[1]]
+    }
 }
 
 impl Xf {
     fn xy(&self, p: [f64; 2]) -> [f64; 2] {
         match *self {
             Xf::Shift(d) => [p[0] + d[0], p[1] + d[1]],
+            Xf::Carry(c) => c.xy(p),
             Xf::Turn { about: c, deg } => {
                 let (s, k) = deg.to_radians().sin_cos();
                 let (x, y) = (p[0] - c[0], p[1] - c[1]);
@@ -362,7 +380,7 @@ impl Xf {
     fn deg(&self) -> f64 {
         match *self {
             Xf::Shift(_) => 0.0,
-            Xf::Turn { deg, .. } => deg,
+            Xf::Turn { deg, .. } | Xf::Carry(Carry { deg, .. }) => deg,
         }
     }
 }
@@ -554,6 +572,15 @@ pub fn move_by(board: &Board, sel: &Sel, dx: f64, dy: f64) -> Vec<Edit> {
         return Vec::new();
     }
     let x = Some(Xf::Shift([dx, dy]));
+    transform(board, sel, |_| x, |_| x)
+}
+
+/// Moves and turns the selection as one.
+pub fn carry(board: &Board, sel: &Sel, c: Carry) -> Vec<Edit> {
+    if c.deg.rem_euclid(360.0) == 0.0 {
+        return move_by(board, sel, c.by[0], c.by[1]);
+    }
+    let x = Some(Xf::Carry(c));
     transform(board, sel, |_| x, |_| x)
 }
 
@@ -1560,6 +1587,30 @@ mod tests {
             e.apply(&mut c);
         }
         c
+    }
+
+    #[test]
+    fn carries_a_group_as_one() {
+        let b = board();
+        let sel = Sel {
+            parts: [0, 1].into(),
+            ..Sel::default()
+        };
+        // About R1, a quarter turn, then 50 to the right.
+        let c = Carry {
+            about: [0.0, 0.0],
+            deg: 90.0,
+            by: [50.0, 0.0],
+        };
+        let to: Vec<_> = (carry(&b, &sel, c).into_iter())
+            .map(|e| match e {
+                Edit::PlaceComponent { to, .. } => {
+                    (to.x.mil().round(), to.y.mil().round(), to.rotation_deg)
+                }
+                e => panic!("{e:?}"),
+            })
+            .collect();
+        assert_eq!(to, [(50.0, 0.0, 90.0), (40.0, 300.0, 90.0)]);
     }
 
     #[test]

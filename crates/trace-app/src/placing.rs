@@ -389,6 +389,16 @@ impl Moving {
         self.to != self.from
     }
 
+    pub fn carry(&self) -> trace_core::select::Carry {
+        let at = |p: &Placement| [p.x.mil(), p.y.mil()];
+        let (a, b) = (at(&self.from), at(&self.to));
+        trace_core::select::Carry {
+            about: a,
+            deg: (self.to.rotation_deg - self.from.rotation_deg).rem_euclid(360.0),
+            by: [b[0] - a[0], b[1] - a[1]],
+        }
+    }
+
     pub fn transform(&self, board: &Board) -> Move {
         Move::new(board, self.from, self.to)
     }

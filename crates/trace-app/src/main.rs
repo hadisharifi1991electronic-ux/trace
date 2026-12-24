@@ -2427,7 +2427,10 @@ impl App {
                 n => format!("{} and {} more", name(&m.index), n - 1),
             };
             self.message = Some(if near.is_empty() && !with.is_empty() {
-                (format!("Moving {me}: Escape puts them back."), false)
+                (
+                    format!("Moving {me}: Space turns them, Escape puts them back."),
+                    false,
+                )
             } else if near.is_empty() {
                 (format!("Moving {me}: Space turns it, Ctrl drags its tracks along, Escape puts it back."), false)
             } else {
@@ -2550,8 +2553,7 @@ impl App {
             let mods = ui.input(|i| i.modifiers);
             let free = mods.alt || !self.studio.guides;
             if self.moving_with.is_some() {
-                // As it is, by whole steps of the grid.
-                (m.to.rotation_deg, m.to.side) = (m.from.rotation_deg, m.from.side);
+                // By whole steps of the grid.
                 m.follow(at);
                 let step = self.grid_snap as f64;
                 let by = |a: trace_core::Length, b: trace_core::Length| {
@@ -2573,8 +2575,7 @@ impl App {
             return;
         };
         if let Some(g) = with {
-            let (dx, dy) = (m.to.x.mil() - m.from.x.mil(), m.to.y.mil() - m.from.y.mil());
-            let edits = trace_core::select::move_by(&scene.board, &g, dx, dy);
+            let edits = trace_core::select::carry(&scene.board, &g, m.carry());
             let what = trace_core::note::describe(&scene.board, &g);
             self.apply_edits(&format!("Moved {what}"), edits);
             return;
@@ -4739,6 +4740,12 @@ impl eframe::App for App {
                 }
             }
         }
+        // Space turns a dragged selection with parts in it about the pointer.
+        if self.edit.dragging.is_none() || self.edit.sel.parts.is_empty() {
+            self.edit.turned = 0.0;
+        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space)) {
+            self.edit.turned = (self.edit.turned + 90.0) % 360.0;
+        }
         // Keys while dragging a part, as in Altium: Space turns it, L flips
         // it to the other side, Escape puts it back.
         if self.moving.is_some() {
@@ -4777,7 +4784,8 @@ impl eframe::App for App {
                 if turn {
                     m.rotate(at);
                 }
-                if flip {
+                // A group stays on its side.
+                if flip && self.moving_with.is_none() {
                     m.flip(at);
                 }
             }

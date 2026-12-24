@@ -55,6 +55,8 @@ pub struct Editing {
     pub boxing: Option<[f32; 2]>,
     /// The selection being dragged: where the drag started.
     pub dragging: Option<[f32; 2]>,
+    /// How far it was turned meanwhile, degrees.
+    pub turned: f64,
     pub text: String,
     pub text_on: Place,
     pub dim_on: Place,
@@ -79,6 +81,7 @@ impl Default for Editing {
             clip: None,
             boxing: None,
             dragging: None,
+            turned: 0.0,
             text: "TEXT".into(),
             text_on: Place::TopSilk,
             dim_on: Place::Mechanical,
@@ -149,7 +152,7 @@ pub fn pick_of(scene: &Scene, sel: &Sel, i: usize, at: [f32; 2]) -> Sel {
     s
 }
 
-fn holds(sel: &Sel, p: &Prim) -> bool {
+pub fn holds(sel: &Sel, p: &Prim) -> bool {
     match (p.component, p.source) {
         (Some(c), Source::Track(i)) => sel.parts.contains(&(c as usize)) || sel.tracks.contains(&i),
         (Some(c), _) => sel.parts.contains(&(c as usize)),
@@ -160,27 +163,22 @@ fn holds(sel: &Sel, p: &Prim) -> bool {
     }
 }
 
-fn shifted(g: &Geom, d: [f32; 2]) -> Geom {
+/// A shape where `c` takes it.
+pub fn carried(g: &Geom, c: &trace_core::select::Carry) -> Geom {
+    let at = |x: f32, y: f32| c.xy([x as f64, y as f64]).map(|v| v as f32);
     match *g {
-        Geom::Seg { x1, y1, x2, y2, w } => Geom::Seg {
-            x1: x1 + d[0],
-            y1: y1 + d[1],
-            x2: x2 + d[0],
-            y2: y2 + d[1],
-            w,
-        },
-        Geom::Circle { x, y, r } => Geom::Circle {
-            x: x + d[0],
-            y: y + d[1],
-            r,
-        },
-        Geom::Rect { x, y, sx, sy, rot } => Geom::Rect {
-            x: x + d[0],
-            y: y + d[1],
-            sx,
-            sy,
-            rot,
-        },
+        Geom::Seg { x1, y1, x2, y2, w } => {
+            let ([x1, y1], [x2, y2]) = (at(x1, y1), at(x2, y2));
+            Geom::Seg { x1, y1, x2, y2, w }
+        }
+        Geom::Circle { x, y, r } => {
+            let [x, y] = at(x, y);
+            Geom::Circle { x, y, r }
+        }
+        Geom::Rect { x, y, sx, sy, rot } => {
+            let ([x, y], rot) = (at(x, y), rot + c.deg as f32);
+            Geom::Rect { x, y, sx, sy, rot }
+        }
     }
 }
 
@@ -280,6 +278,15 @@ impl Editing {
         n
     }
 
+    /// How a selection taken at `from` goes along, turned about there.
+    pub fn carry(&self, from: [f32; 2], by: [f32; 2]) -> trace_core::select::Carry {
+        trace_core::select::Carry {
+            about: from.map(f64::from),
+            deg: self.turned,
+            by: by.map(f64::from),
+        }
+    }
+
     /// The selection, highlighted, and shifted by `offset` while dragged.
     pub fn draw(
         &self,
@@ -294,7 +301,10 @@ impl Editing {
         if self.sel.is_empty() || (lone && offset.is_none()) {
             return;
         }
-        let d = offset.unwrap_or([0.0, 0.0]);
+        let c = self.carry(
+            self.dragging.unwrap_or_default(),
+            offset.unwrap_or_default(),
+        );
         // Tracks alone drag as Altium's: joined tracks stretch along.
         if let Some(o) = offset {
             let nm = trace_core::Length::NM_PER_MIL;
@@ -325,7 +335,7 @@ impl Editing {
             if !scene.shows(p) && (offset.is_none() || p.slot != Slot::Mechanical) {
                 continue;
             }
-            let g = shifted(&p.geom, d);
+            let g = carried(&p.geom, &c);
             let b = g.bbox();
             if b[2] < vis[0] - pad
                 || b[0] > vis[2] + pad

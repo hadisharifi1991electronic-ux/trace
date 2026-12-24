@@ -453,7 +453,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             if let (Some(a), Some(b)) = (app.edit.dragging.take(), end) {
                 let (dx, dy) = ((b[0] - a[0]) as f64, (b[1] - a[1]) as f64);
                 // Tracks alone: Altium's drag, joined tracks stretch along.
-                let edits = if dx.abs() < 1e-9 && dy.abs() < 1e-9 {
+                let edits = if dx.abs() < 1e-9 && dy.abs() < 1e-9 && app.edit.turned == 0.0 {
                     Vec::new()
                 } else {
                     trace_core::track_drag::edits(&scene.board, &app.edit.sel, dx, dy)
@@ -461,7 +461,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             trace_core::track_drag::vias(&scene.board, &app.edit.sel, dx, dy)
                         })
                         .unwrap_or_else(|| {
-                            trace_core::select::move_by(&scene.board, &app.edit.sel, dx, dy)
+                            let c = app.edit.carry(a, [b[0] - a[0], b[1] - a[1]]);
+                            trace_core::select::carry(&scene.board, &app.edit.sel, c)
                         })
                 };
                 if !edits.is_empty() {
@@ -1323,7 +1324,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         app.cursor,
     );
     if let Some(m) = moving {
-        draw_moving(&mut shapes, scene, &view, m, &ui.fonts(|f| f.clone()));
+        match &app.moving_with {
+            Some(g) => draw_group(&mut shapes, scene, &view, g, &m.carry()),
+            None => draw_moving(&mut shapes, scene, &view, m, &ui.fonts(|f| f.clone())),
+        }
     }
 
     // The selected net in its layers' own colours, bright, over the rest
@@ -3033,6 +3037,26 @@ fn tune_preview(
     };
     router.message = None;
     router.tune.preview = Some(preview);
+}
+
+/// A group moved in the 3D view where it will go.
+fn draw_group(
+    shapes: &mut Vec<Shape>,
+    scene: &Scene,
+    view: &View,
+    group: &trace_core::select::Sel,
+    c: &trace_core::select::Carry,
+) {
+    for p in (scene.prims.iter()).filter(|p| crate::editing::holds(group, p)) {
+        let geom = crate::editing::carried(&p.geom, c);
+        let on = scene.layers.iter().find(|l| l.slot == p.slot);
+        let color = match on {
+            _ if p.all_layers => [201, 180, 88],
+            Some(l) if l.visible => l.color,
+            _ => continue,
+        };
+        draw(shapes, view, &geom, rgba(color, 0.95));
+    }
 }
 
 /// The part being dragged where it will go, the tracks that stretch to

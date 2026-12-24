@@ -207,6 +207,19 @@ commit; it also writes a `.gitattributes` that is not needed: delete it).
    -22.61: trust the ranking, not the last dB. Not checked against HFSS.
    Through-hole pins (coax model), pairs and the connector's body are to
    do. TRACE_OPEN=pad:REF.PAD:LO/HI:BUDGET runs it.
+   Edge launch (`edgelaunch.rs`, `launchwin.rs`, 2026-12-24, from Hadi's
+   pictures of a video): edge SMA on CPWG with `steps` of (w, g, l).
+   `model(false)` is what the search solves: half of it (x > 0) with a
+   `Wall::Magnetic` at x = 0 (its ports are 100 ohm for 50), square coax of
+   the same capacitance, vias as a wall, each width a hard mesh line (a
+   dielectric box). `model(true)` is the whole round connector, for looking
+   at: its coarse coax port reads 55-65 ohm, so never optimise on it. The
+   pour's opening widens one gap before a wide step (`openings`), or the
+   step's corner touches the pour. The best 3 and the given one are solved
+   again on 1.9x the mesh. TRACE_OPEN=launch:LO/HI:BUDGET:STEPS runs it.
+   Port rules it needed (fem3d `port_2d`): a rim inside a conducting wall is
+   ground, a rim on the box's own side is not; a mesh side is metal only if
+   both its ends are on the same conductor (`spans`).
 
 Then, from the README's "Limits to know" (Hadi, 2026-11-28), in this
 order first:

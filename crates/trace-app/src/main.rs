@@ -31,6 +31,7 @@ mod jobs;
 mod jobwin;
 mod keep;
 mod labelwin;
+mod launchwin;
 mod libfiles;
 mod linetool;
 mod mbwin;
@@ -241,6 +242,7 @@ pub struct App {
     model3d: model3d::Model3dWindow,
     antenna: antwin::AntennaWindow,
     padopt: padwin::PadWindow,
+    launch: launchwin::LaunchWindow,
     /// View > 3D model of an area: the next drag on the board is the box.
     box3d: bool,
     /// The last box drawn on the board (mil) and where the board's context
@@ -419,6 +421,7 @@ impl App {
             model3d: Default::default(),
             antenna: Default::default(),
             padopt: Default::default(),
+            launch: Default::default(),
             box3d: false,
             last_box: None,
             menu_at: None,
@@ -542,6 +545,10 @@ impl App {
                 // 3d[:spec]: the 3D view, set as `View3d::apply_spec` reads.
                 app.mode3d = true;
                 app.view3d.apply_spec(rest.trim_start_matches(':'));
+            } else if let Some(spec) = w.strip_prefix("launch:") {
+                // launch:LO/HI[:BUDGET[:STEPS]]: the Edge launch window,
+                // running when a band is given.
+                app.launch.open_spec(spec);
             } else if let Some(spec) = w.strip_prefix("pad:") {
                 // pad:REF.PAD[:LO/HI[:BUDGET]]: that pad in Optimise pad,
                 // running when a band is given.
@@ -5073,6 +5080,11 @@ impl eframe::App for App {
         if let Some((m, title, f, ff)) = self.antenna.take_3d() {
             self.model3d.set_model(m, &title, f);
             self.model3d.set_pattern(ff);
+        }
+        self.launch.show(ctx);
+        if let Some((m, title, f)) = self.launch.take_3d() {
+            self.model3d.set_model(m, &title, f);
+            self.model3d.whole();
         }
         self.padopt.show(ctx, self.generation);
         if let Some((m, title, f)) = self.padopt.take_3d() {

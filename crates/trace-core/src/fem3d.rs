@@ -254,6 +254,10 @@ pub struct Sheet {
 pub enum Wall {
     Pec,
     Radiation,
+    /// A symmetry plane the field runs along (a perfect magnetic wall): half
+    /// a model split down its middle. A port it cuts carries half the
+    /// current, so its impedance reads double.
+    Magnetic,
     /// A perfectly matched layer this thick (mm) inside the box, backed by
     /// perfect conductor: absorbs at any angle, so the air before it can
     /// be thin (the first-order radiation wall wants about λ/4).
@@ -3342,11 +3346,16 @@ fn assemble_mesh(
     let in_port = |a: usize, side: usize, m: [f64; 3]| {
         model.ports.iter().any(|pt| {
             pt.axis == a && pt.high == (side == 1) && {
+                // Inside its rim, or on it where a symmetry plane cuts the
+                // port in two (metal there shorted a half launch).
                 let (u, w) = others(a);
-                m[u] > pt.lo[0] + tol
-                    && m[u] < pt.hi[0] - tol
-                    && m[w] > pt.lo[1] + tol
-                    && m[w] < pt.hi[1] - tol
+                [(u, 0), (w, 1)].iter().all(|&(k, i)| {
+                    let half = |s: usize, b: f64| {
+                        model.walls[2 * k + s] == Wall::Magnetic && (m[k] - b).abs() < tol
+                    };
+                    (m[k] > pt.lo[i] + tol || half(0, model.lo[k]))
+                        && (m[k] < pt.hi[i] - tol || half(1, model.hi[k]))
+                })
             }
         })
     };
@@ -3905,10 +3914,49 @@ fn port_2d(
         }
     };
     let face = 2 * pt.axis + pt.high as usize;
-    // Sheets and PEC walls: on the true shapes (they are flat).
+    // Sheets and PEC walls: on the true shapes (they are flat). For the
+    // mode's shape (sub_n 1) a side's midpoint is metal only when the whole
+    // side is, as an edge is in 3D: a side from a strip across its gap into
+    // the pour is not, though its midpoint lies on the pour already. (Taken
+    // as metal, a CPWG port with its gap's edge between mesh lines lost 17%
+    // of the power, on one mesh and not on the next.)
+    let mut spans = vec![false; nn];
+    if sub_n == 1 && p_order == 2 {
+        let at = |i: usize| model.surface_conductor_at(fnodes[i], tol, face);
+        for el in &elems {
+            for (k, (a, b)) in TRI_EDGES.iter().enumerate() {
+                let m = at(el[3 + k]);
+                if m.is_some() && (at(el[*a]) != m || at(el[*b]) != m) {
+                    spans[el[3 + k]] = true;
+                }
+            }
+        }
+    }
     for (i, p) in fnodes.iter().enumerate() {
+        if spans[i] {
+            continue;
+        }
         if let Some(n) = model.surface_conductor_at(*p, tol, face) {
             fixed[i] = Some(pot(n));
+        }
+    }
+    // A port smaller than its conducting wall: its rim is that wall's
+    // metal, as the 3D field has it. (Left free, an edge launch's line port
+    // read 17% of the power as not its mode.)
+    if model.walls[face].is_conductor() {
+        let (u, w) = others(pt.axis);
+        for (i, p) in fnodes.iter().enumerate() {
+            // (On the box's own side that side's wall says what it is.)
+            let on = |a: usize, k: usize| {
+                [pt.lo[k], pt.hi[k]].iter().any(|b| {
+                    (p[a] - b).abs() < tol
+                        && (b - model.lo[a]).abs() > tol
+                        && (b - model.hi[a]).abs() > tol
+                })
+            };
+            if fixed[i].is_none() && (on(u, 0) || on(w, 1)) {
+                fixed[i] = Some(0.0);
+            }
         }
     }
     // Metal solids as the 3D mesh holds them, not as the round shapes: a

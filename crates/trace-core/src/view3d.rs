@@ -630,6 +630,7 @@ fn parts(model: &Model) -> Vec<Part> {
             Wall::Pec => "PEC",
             Wall::Radiation => "radiation",
             Wall::Pml(_) => "PML",
+            Wall::Magnetic => "symmetry",
         })
         .collect();
     let mut p = Part::new(

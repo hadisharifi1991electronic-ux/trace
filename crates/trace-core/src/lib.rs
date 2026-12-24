@@ -31,6 +31,7 @@ pub mod directive;
 pub mod drc;
 pub mod dxf;
 pub mod eco;
+pub mod edgelaunch;
 pub mod edit;
 pub mod emfield;
 pub mod emi;

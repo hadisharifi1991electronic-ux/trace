@@ -461,6 +461,7 @@ pub fn script(model: &Model, setup: &Setup, title: &str, stem: &str) -> Result<E
             match w {
                 Wall::Pec if port_face => "BC_RAD",
                 Wall::Pec => "'PEC'",
+                Wall::Magnetic => "'PMC'",
                 Wall::Radiation | Wall::Pml(_) => "BC_RAD",
             }
         })

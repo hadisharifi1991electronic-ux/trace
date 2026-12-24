@@ -5,6 +5,20 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **Edge launch (SMA)** (Tools menu): an edge-mount SMA on a grounded
+  coplanar line, solved in 3D with its flange, PTFE, pin and legs. Give an
+  S11 goal and a band and press "AI optimise": a machine-learning model
+  (Bayesian) learns from every solve and picks the next stepped matching
+  section and pour cut-out to try; the best few are solved again on a finer
+  mesh before one is offered. "See it in 3D" shows the whole connector,
+  with the E field and the surface current, still or moving. "Save as a
+  board" writes the copper, cut-outs and vias to copy from. Also
+  `trace optimize launch band=LO:HI` and `trace fem edge_launch`. Not
+  checked against HFSS or a measured board.
+- 3D EM: a wave port smaller than the conducting wall it sits on lost part
+  of its power at its rim, and so did a coplanar port whose gap was one
+  mesh cell wide; both fixed. Symmetry planes (perfect magnetic walls) are
+  new, also in the HFSS and openEMS exports.
 - **Optimise pad**: right-click a connector's signal pad and choose
   "Optimise this pad…". Give an S11 goal and a band; Trace varies the
   pad's size, the ground cut-out under it (how far past the pad, through

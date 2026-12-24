@@ -576,6 +576,14 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
                     mmf(at)
                 );
             }
+            Wall::Magnetic => {
+                let _ = writeln!(
+                    w,
+                    "oBnd.AssignPerfectH([\"NAME:PerfH_{}\", \"Faces:=\", faces_on({k}, {})])",
+                    side[f],
+                    mmf(at)
+                );
+            }
             Wall::Pec => {
                 if let Some(c) = model.copper.filter(|c| c.walls[f]) {
                     let _ = writeln!(

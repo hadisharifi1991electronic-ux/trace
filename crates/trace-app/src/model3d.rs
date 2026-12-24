@@ -114,6 +114,13 @@ impl Model3dWindow {
         self.open = true;
     }
 
+    /// The whole model, uncut, seen from the board side.
+    pub fn whole(&mut self) {
+        self.cut_on = false;
+        self.view.az = 98.0;
+        self.view.zoom = 1.5;
+    }
+
     /// The far-field pattern to draw round the model (an antenna's).
     pub fn set_pattern(&mut self, ff: Option<FarField>) {
         self.pattern = ff.map(Arc::new);

@@ -23,6 +23,12 @@ USAGE:
                                                 Optimise an antenna's dimensions with the 3D FEM: the worst return
                                                 loss over the band (plus a fifth of its mean), two=1 rewarding two
                                                 resonances; Bayesian (GP, UCB) by default
+    trace optimize launch band=LO:HI [goal=DB] [steps=N] [vary=KEY[:LO:HI[:STEP]],...]
+                    [method=...] [budget=N] [maxdof=N] [KEY=mm ...]
+                                                Match an edge-mount SMA to a grounded coplanar line: steps of width
+                                                and gap under and past its pin (w1 g1 l1 from the board's edge, w2 ...),
+                                                the connector's flange, PTFE, pin and legs in the 3D FEM. Same board
+                                                without the search: trace fem edge_launch f=GHZ [KEY=mm ...]
     trace optimize pad <board> REF.PAD band=LO:HI [goal=DB] [vary=KEY[:LO:HI[:STEP]],...]
                     [try=KEY:V,...] [method=...] [budget=N] [maxdof=N] [order=1|2] [out=board]
                                                 Optimise a connector's signal pad on the board with the 3D FEM, to
@@ -841,6 +847,7 @@ pub fn main() -> ExitCode {
         ["pairs", file, skew] => pairs(file, skew),
         ["fem", kind, rest @ ..] => fem(kind, rest),
         ["optimize" | "optimise", "pad", file, pad, rest @ ..] => optimize_pad(file, pad, rest),
+        ["optimize" | "optimise", "launch", rest @ ..] => optimize_launch(rest),
         ["optimize" | "optimise", "antenna", kind, rest @ ..] => {
             optimize_antenna(kind, rest).map_err(|e| e.into())
         }
@@ -1732,6 +1739,157 @@ fn pairs(file: &str, max_skew: &str) -> Res {
     Ok(())
 }
 
+/// The edge launch of `key=value`s: the board first, then the line's width
+/// (50 ohm unless given), then the steps.
+fn edge_launch(kv: &[(&str, &str)]) -> Result<trace_core::edgelaunch::EdgeLaunch, String> {
+    let mut e = trace_core::edgelaunch::EdgeLaunch::default();
+    let step = |k: &str| k.len() == 2 && k.as_bytes()[1].is_ascii_digit();
+    let put = |e: &mut trace_core::edgelaunch::EdgeLaunch, k: &str, v: &str| {
+        let x: f64 = v.parse().map_err(|_| format!("{k}: {v} is not a number"))?;
+        if e.set(k, x) {
+            Ok(())
+        } else {
+            Err(format!(
+                "edge launch: unknown key {k} (keys: {}, and w1 g1 l1 w2 ... of its steps)",
+                trace_core::edgelaunch::EdgeLaunch::KEYS
+                    .map(|k| k.0)
+                    .join(", ")
+            ))
+        }
+    };
+    for (k, v) in kv.iter().filter(|(k, _)| !step(k) && *k != "steps") {
+        put(&mut e, k, v)?;
+    }
+    if !kv.iter().any(|(k, _)| *k == "w") {
+        e.w = e.line_width(50.0);
+    }
+    let n = (kv.iter().find(|(k, _)| *k == "steps")).map_or("3", |(_, v)| *v);
+    put(&mut e, "steps", n)?;
+    for (k, v) in kv.iter().filter(|(k, _)| step(k)) {
+        put(&mut e, k, v)?;
+    }
+    Ok(e)
+}
+
+/// trace optimize launch band=LO:HI [goal=] [vary=...] [KEY=mm ...]: an
+/// edge SMA's matching section, solved with its connector.
+fn optimize_launch(rest: &[&str]) -> Res {
+    use trace_core::edgelaunch::{self, Plan, Trial};
+    use trace_core::optimize::Method;
+    let mut own = Vec::new();
+    let mut opts = Vec::new();
+    for a in rest {
+        let (k, v) = a
+            .split_once('=')
+            .ok_or_else(|| format!("expected key=value, got {a}"))?;
+        if [
+            "band", "goal", "budget", "maxdof", "order", "seed", "method", "vary",
+        ]
+        .contains(&k)
+        {
+            opts.push((k, v));
+        } else {
+            own.push((k, v));
+        }
+    }
+    let e = edge_launch(&own)?;
+    let num = |k: &str, v: &str| -> Result<f64, String> {
+        v.parse().map_err(|_| format!("{k}: {v} is not a number"))
+    };
+    let mut plan = Plan::new(&e, 0.5, 10.0);
+    for (k, v) in opts {
+        match k {
+            "band" => {
+                let (x, y) = v.split_once(':').ok_or("band=LO:HI (GHz)")?;
+                (plan.goals[0].lo, plan.goals[0].hi) = (num(k, x)?, num(k, y)?);
+            }
+            "goal" => plan.goals[0].db = -num(k, v)?.abs(),
+            "budget" => plan.budget = num(k, v)? as usize,
+            "maxdof" => plan.unknowns = num(k, v)? as usize,
+            "order" => match v {
+                "1" | "2" => plan.order = num(k, v)? as usize,
+                _ => return Err("order: 1 or 2".into()),
+            },
+            "seed" => plan.seed = num(k, v)? as u64,
+            "method" => {
+                plan.method = Method::parse(v).ok_or("method: bo, nm, cmaes, ga, pso or pattern")?
+            }
+            _ => {
+                plan.vary.iter_mut().for_each(|x| x.on = false);
+                for item in v.split(',') {
+                    let p: Vec<&str> = item.split(':').collect();
+                    let x = (plan.vary.iter_mut())
+                        .find(|x| x.key == p[0])
+                        .ok_or_else(|| format!("vary: no {}", p[0]))?;
+                    x.on = true;
+                    if p.len() >= 3 {
+                        (x.lo, x.hi) = (num(k, p[1])?, num(k, p[2])?);
+                    }
+                    if p.len() > 3 {
+                        x.step = num(k, p[3])?;
+                    }
+                }
+            }
+        }
+    }
+    let text = |t: &edgelaunch::EdgeLaunch| {
+        (t.steps.iter().enumerate())
+            .map(|(i, s)| {
+                let i = i + 1;
+                format!("w{i}={:.2} g{i}={:.2} l{i}={:.2}", s.w, s.g, s.l)
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    println!(
+        "line {:.3} mm, gap {:.3}, on {:.3} mm; S11 at or below {} dB over {}-{} GHz",
+        e.w, e.g, e.h, plan.goals[0].db, plan.goals[0].lo, plan.goals[0].hi
+    );
+    let mut n = 0;
+    let mut on = |t: &Trial| {
+        match (&t.fit, &t.error) {
+            (Some(f), _) => println!(
+                "{n:3} {}: worst S11 {:.2} dB ({:.0} s)",
+                text(&t.launch),
+                f.worst[0],
+                t.secs
+            ),
+            (_, x) => println!(
+                "{n:3} {}: {}",
+                text(&t.launch),
+                x.as_deref().unwrap_or("no result")
+            ),
+        }
+        n += 1;
+    };
+    let go = |m: &str| {
+        if !m.is_empty() {
+            eprintln!("  {m}");
+        }
+        true
+    };
+    match edgelaunch::run(&e, &plan, &go, &mut on)? {
+        None => println!("nothing beat the launch as given"),
+        Some(b) => {
+            let worst = |t: &Trial| t.fit.as_ref().map_or(0.0, |f| f.worst[0]);
+            println!("best: {}", text(&b.best.launch));
+            println!(
+                "on a finer mesh: worst S11 {:.2} dB, {:.2} as given",
+                worst(&b.best),
+                worst(&b.given)
+            );
+            println!("  GHz     S11 given   S11 best   S21 given   S21 best (dB)");
+            for (p, q) in b.given.curve.iter().zip(&b.best.curve) {
+                println!(
+                    "  {:6.2}  {:8.2}  {:8.2}  {:8.2}  {:8.2}",
+                    p[0], p[1], q[1], p[2], q[2]
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// trace optimize pad <board> REF.PAD band=LO:HI ...: see `padopt`.
 fn optimize_pad(file: &str, which: &str, rest: &[&str]) -> Res {
     use trace_core::optimize::Method;
@@ -2217,6 +2375,25 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
                 }
             }
             c.model()?
+        }
+        "edge_launch" => {
+            // An edge SMA on CPWG with a stepped matching section; keys
+            // trace_core::edgelaunch::EdgeLaunch::KEYS and w1 g1 l1 w2 ...
+            // (mm). whole=1: the connector's outside too.
+            const GENERIC: [&str; 29] = [
+                "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
+                "interp", "refine", "openems", "farfield", "ff_step", "ff_ref", "ff_kind", "ff_f",
+                "ff_html", "ff_svg", "pml", "shrink", "wideband", "array", "dx", "dy", "steer",
+                "taper", "whole",
+            ];
+            if num("whole", 0.0)? == 0.0 {
+                println!("half the launch (its middle is a magnetic wall): 100 ohm here is 50");
+            }
+            let kv2: Vec<(&str, &str)> = (kv.iter())
+                .filter(|(k, _)| !GENERIC.contains(*k))
+                .map(|(k, v)| (*k, *v))
+                .collect();
+            edge_launch(&kv2)?.model(num("whole", 0.0)? > 0.0)?
         }
         "stacked_patch" => {
             // A probe-fed (SMA) patch with a parasitic over it; dimensions

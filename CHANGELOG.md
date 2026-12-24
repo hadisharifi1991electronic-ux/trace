@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+## 0.124.7 (2026-12-24)
+
 - The 3D EM solver is four to eleven times faster, with the same
   S-parameters: a 2.45 GHz patch at 180k unknowns with its sweep takes
   1 min 22 s in place of 7 min 24 s, a via 26 s in place of 226 s (four

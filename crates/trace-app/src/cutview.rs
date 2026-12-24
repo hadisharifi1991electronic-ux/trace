@@ -4,7 +4,7 @@
 use crate::scene::{Scene, Slot};
 use eframe::egui::{self, pos2, vec2, Color32, FontId, Pos2, Rect, RichText, Shape, Stroke};
 use trace_core::section::{across, section, Section, What};
-use trace_core::LayerKind;
+use trace_core::{LayerKind, Stackup};
 
 type P = [f64; 2];
 
@@ -92,7 +92,14 @@ impl CutView {
 
     /// The cross-section, in a strip along the bottom of the board view.
     /// Gives the net clicked there.
-    pub fn strip(&mut self, ui: &egui::Ui, area: Rect, scene: &Scene, mm: bool) -> Option<u32> {
+    pub fn strip(
+        &mut self,
+        ui: &egui::Ui,
+        area: Rect,
+        scene: &Scene,
+        stack: &Stackup,
+        mm: bool,
+    ) -> Option<u32> {
         let line = self.line?;
         if (self.kept.as_ref()).is_none_or(|k| (k.0, k.1) != (scene.stamp, line)) {
             let s = section(&scene.board, line[0], line[1]);
@@ -113,7 +120,7 @@ impl CutView {
                     .inner_margin(8.0)
                     .show(ui, |ui| {
                         ui.set_width(width - 16.0);
-                        (picked, along) = drawing(ui, cut, scene, mm, self.pinned);
+                        (picked, along) = drawing(ui, cut, scene, stack, mm, self.pinned);
                     });
             });
         self.along = along;
@@ -133,7 +140,7 @@ fn length(v: f64, mm: bool) -> String {
 
 /// What a piece of copper is, how wide, how far from the next and from the
 /// copper over and under it.
-fn describe(cut: &Section, i: usize, scene: &Scene, mm: bool) -> String {
+fn describe(cut: &Section, i: usize, scene: &Scene, stack: &Stackup, mm: bool) -> String {
     let p = &cut.pieces[i];
     let net = |n: Option<u32>| {
         n.and_then(|n| scene.board.nets.get(n as usize))
@@ -174,13 +181,42 @@ fn describe(cut: &Section, i: usize, scene: &Scene, mm: bool) -> String {
             out += &format!("   ·   {} {word} {}", length(h, mm), name(l));
         }
     }
+    if let Some(z) = ohms(cut, i, scene, stack) {
+        out += &format!("   ·   {z}");
+    }
     out
+}
+
+/// A track's impedance over the planes it has here; of the pair, where the
+/// other half runs beside it.
+fn ohms(cut: &Section, i: usize, scene: &Scene, stack: &Stackup) -> Option<String> {
+    let p = &cut.pieces[i];
+    if p.what != What::Track || cut.planes(i) == [None, None] {
+        return None;
+    }
+    let geo = trace_core::impedance::layer_geometry(stack);
+    let l = geo.iter().find(|l| l.copper == p.layer)?;
+    let net = |n: Option<u32>| Some(scene.board.nets.get(n? as usize)?.name.as_str());
+    let partner = net(p.net).and_then(|n| scene.pair_of.get(n)).map(|x| &x.1);
+    let beside = (cut.pieces.iter())
+        .filter(|q| q.layer == p.layer && q.what == What::Track)
+        .filter(|q| partner.is_some_and(|n| net(q.net) == Some(n.as_str())))
+        .map(|q| (q.from - p.to).max(p.from - q.to))
+        .filter(|s| *s > 0.0)
+        .min_by(f64::total_cmp);
+    let w = p.to - p.from;
+    let (z, what) = match beside {
+        Some(s) => (l.zdiff(w, s), "ohm as a pair"),
+        None => (l.z0(w), "ohm"),
+    };
+    (z.is_finite() && z > 1.0).then(|| format!("about {z:.0} {what}"))
 }
 
 fn drawing(
     ui: &mut egui::Ui,
     cut: &Section,
     scene: &Scene,
+    stack: &Stackup,
     mm: bool,
     pinned: bool,
 ) -> (Option<u32>, Option<f64>) {
@@ -358,7 +394,7 @@ fn drawing(
     paint.galley(at, g, quiet);
 
     let text = match shown {
-        Some(i) => RichText::new(describe(cut, i, scene, mm)).color(LINE),
+        Some(i) => RichText::new(describe(cut, i, scene, stack, mm)).color(LINE),
         None if pinned => RichText::new("Point at copper to read it, click it to light its net")
             .color(quiet),
         None => RichText::new(

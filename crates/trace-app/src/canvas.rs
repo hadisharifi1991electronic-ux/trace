@@ -68,7 +68,7 @@ fn rgba(c: [u8; 3], a: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c[0], c[1], c[2], (a * 255.0) as u8)
 }
 
-fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
+pub(crate) fn overlaps(a: [f32; 4], b: [f32; 4]) -> bool {
     a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3]
 }
 
@@ -1147,7 +1147,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 39 * if view.flip { -1 } else { 1 }
             }
             Slot::Copper(i) => -(i as i32),
-            Slot::Vias => 50,
+            // Over the copper from either side.
+            Slot::Vias => 50 * if view.flip { -1 } else { 1 },
             Slot::TopSilk => 100,
             Slot::Mechanical => 120,
             Slot::Keepout => 110,
@@ -1503,6 +1504,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
 
     // Part designators once zoomed in far enough to read them.
+    let mut taken = crate::names::Taken::default();
     if view.scale > 0.35 {
         let font = egui::FontId::proportional((view.scale * 22.0).clamp(10.0, 14.0));
         let show_top = scene.layer_visible(Slot::Copper(0));
@@ -1533,6 +1535,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             if !rect.expand(40.0).contains(p) {
                 continue;
             }
+            taken.take(p, &c.designator, font.size, 0.0);
             let color = if top {
                 Color32::from_gray(if allegro && look.silk < 0.5 { 205 } else { 255 })
             } else {
@@ -1589,9 +1592,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
     }
     let mut labels = Vec::new();
-    draw_labels(
+    crate::names::draw(
         ui,
         &mut labels,
+        &mut taken,
         scene,
         &view,
         visible,
@@ -1733,7 +1737,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 .follow(scene, [x as f64, y as f64], app.active, near, span);
         }
         app.cut.draw(&mut shapes, &view);
-        if let Some(n) = app.cut.strip(ui, rect, scene, app.studio.mm) {
+        if let Some(n) = app
+            .cut
+            .strip(ui, rect, scene, app.imp.stackup(), app.studio.mm)
+        {
             app.selected = Some(n);
         }
     }
@@ -1761,13 +1768,18 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if still < 0.4 {
             let wait = std::time::Duration::from_millis(420);
             ui.ctx().request_repaint_after(wait);
-        } else if let Some(lines) =
-            crate::modes::lens(scene, app.imp.stackup(), p, tol, app.active, app.studio.mm)
-        {
+        } else {
+            let found =
+                crate::modes::lens(scene, app.imp.stackup(), p, tol, app.active, app.studio.mm);
+            let mut lines = crate::modes::lens_colours(found.unwrap_or_default());
+            if app.drc.markers {
+                lines.extend(crate::modes::faults(scene, &app.drc.list, p, tol));
+            }
             // On a layer of its own, over the holes and marks.
             let mut card = Vec::new();
-            let lines = crate::modes::lens_colours(lines);
-            crate::modes::lens_card(ui, &mut card, rect, at, &lines);
+            if !lines.is_empty() {
+                crate::modes::lens_card(ui, &mut card, rect, at, &lines);
+            }
             let top = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("net_lens"));
             ui.ctx().layer_painter(top).extend(card);
         }
@@ -2041,7 +2053,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 }
             }
         }
-        let fill = Color32::from_rgba_unmultiplied(92, 226, 110, 90);
+        // Strong on the layer worked on, faint on the others.
+        let fill = |k: u8| Color32::from_rgba_unmultiplied(92, 226, 110, k);
         let edge = Stroke::new(1.0_f32, crate::drc::OVERLAY);
         for p in scene.prims.iter() {
             let hit =
@@ -2052,7 +2065,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             {
                 continue;
             }
-            draw(&mut shapes, &view, &p.geom, fill);
+            let near = p.slot == app.active || p.all_layers || p.slot == Slot::Vias;
+            draw(
+                &mut shapes,
+                &view,
+                &p.geom,
+                fill(if near { 90 } else { 36 }),
+            );
             if let Geom::Circle { x, y, r } = p.geom {
                 shapes.push(Shape::circle_stroke(
                     view.to_screen(x, y),
@@ -2578,7 +2597,7 @@ fn draw_holes(
 const BACKDRILL: Color32 = Color32::from_rgb(150, 230, 150);
 
 /// Text centred on `at`, turned by `angle` radians (screen).
-fn label(
+pub(crate) fn label(
     ui: &egui::Ui,
     shapes: &mut Vec<Shape>,
     at: Pos2,
@@ -2595,163 +2614,6 @@ fn label(
     shapes.push(Shape::Text(
         egui::epaint::TextShape::new(at + off, galley, color).with_angle(angle),
     ));
-}
-
-/// Net names on tracks and pads, and layer span plus net on vias, once
-/// zoomed in far enough to read them (as in Allegro).
-fn draw_labels(
-    ui: &egui::Ui,
-    shapes: &mut Vec<Shape>,
-    scene: &Scene,
-    view: &View,
-    visible: [f32; 4],
-    active: Slot,
-    lifted: Option<u32>,
-) {
-    let g = &scene.board.geometry;
-    let name = |n: Option<u32>| {
-        n.and_then(|n| scene.board.nets.get(n as usize))
-            .map(|n| n.name.as_str())
-            // KiCad's name for a pin left open says nothing on the pad.
-            .filter(|n| !n.starts_with("unconnected-("))
-    };
-    let text = Color32::from_rgb(250, 250, 250);
-    let shadow = Color32::from_black_alpha(200);
-    let mut budget = 1500;
-    let vias_on = scene.layer_visible(Slot::Vias);
-    for p in scene
-        .prims
-        .iter()
-        .filter(|p| lifted.is_none() || p.component != lifted)
-    {
-        if budget == 0 {
-            break;
-        }
-        let b = p.geom.bbox();
-        if !overlaps(b, visible) {
-            continue;
-        }
-        match (p.source, p.geom) {
-            (Source::Via(vi), Geom::Circle { x, y, r }) if vias_on => {
-                let d = 2.0 * r * view.scale;
-                if d < 26.0 {
-                    continue;
-                }
-                let v = &g.vias[vi];
-                let span = format!(
-                    "{}-{}",
-                    v.from_layer.min(v.to_layer) + 1,
-                    v.from_layer.max(v.to_layer) + 1
-                );
-                let px = (d * 0.26).min(16.0);
-                let c = view.to_screen(x, y);
-                label(
-                    ui,
-                    shapes,
-                    c + egui::vec2(1.0, -px * 0.45 + 1.0),
-                    &span,
-                    px,
-                    0.0,
-                    shadow,
-                );
-                label(
-                    ui,
-                    shapes,
-                    c + egui::vec2(0.0, -px * 0.45),
-                    &span,
-                    px,
-                    0.0,
-                    text,
-                );
-                if let Some(n) = name(p.net) {
-                    let px = (d * 0.85 / (n.chars().count().max(3) as f32 * 0.55)).min(px);
-                    if px >= 5.0 {
-                        label(
-                            ui,
-                            shapes,
-                            c + egui::vec2(1.0, px * 0.6 + 1.0),
-                            n,
-                            px,
-                            0.0,
-                            shadow,
-                        );
-                        label(
-                            ui,
-                            shapes,
-                            c + egui::vec2(0.0, px * 0.6),
-                            n,
-                            px,
-                            0.0,
-                            Color32::from_rgb(120, 230, 230),
-                        );
-                    }
-                }
-                budget -= 1;
-            }
-            (Source::Track(_) | Source::Arc(_), Geom::Seg { x1, y1, x2, y2, w })
-                if p.slot == active =>
-            {
-                let Some(n) = name(p.net) else { continue };
-                let wpx = w * view.scale;
-                if wpx < 8.0 {
-                    continue;
-                }
-                let (a, bb) = (view.to_screen(x1, y1), view.to_screen(x2, y2));
-                let len = (bb - a).length();
-                let px = (wpx * 0.75).min(14.0);
-                if len < px * 0.6 * n.chars().count() as f32 + 2.0 * wpx {
-                    continue;
-                }
-                let mut ang = (bb.y - a.y).atan2(bb.x - a.x);
-                if ang > std::f32::consts::FRAC_PI_2 {
-                    ang -= std::f32::consts::PI;
-                } else if ang < -std::f32::consts::FRAC_PI_2 {
-                    ang += std::f32::consts::PI;
-                }
-                label(
-                    ui,
-                    shapes,
-                    a + (bb - a) / 2.0,
-                    n,
-                    px,
-                    ang,
-                    Color32::from_black_alpha(230),
-                );
-                budget -= 1;
-            }
-            (Source::Pad(_), geom) if scene.shows(p) && (p.slot == active || p.all_layers) => {
-                let Some(n) = name(p.net) else { continue };
-                let (cx, cy, short) = match geom {
-                    Geom::Circle { x, y, r } => (x, y, 2.0 * r),
-                    Geom::Rect { x, y, sx, sy, .. } => (x, y, sx.min(sy)),
-                    Geom::Seg { x1, y1, x2, y2, w } => ((x1 + x2) / 2.0, (y1 + y2) / 2.0, w),
-                };
-                let spx = short * view.scale;
-                if spx < 22.0 {
-                    continue;
-                }
-                let px = (spx * 0.3).min(14.0);
-                let c = view.to_screen(cx, cy);
-                let off = if p.all_layers {
-                    egui::vec2(0.0, spx * 0.32)
-                } else {
-                    egui::Vec2::ZERO
-                };
-                label(
-                    ui,
-                    shapes,
-                    c + off + egui::vec2(1.0, 1.0),
-                    n,
-                    px,
-                    0.0,
-                    shadow,
-                );
-                label(ui, shapes, c + off, n, px, 0.0, text);
-                budget -= 1;
-            }
-            _ => {}
-        }
-    }
 }
 
 /// The partner's pad nearest a pad of a pair, on the routing layer.

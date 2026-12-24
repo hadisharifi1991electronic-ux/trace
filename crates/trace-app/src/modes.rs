@@ -590,6 +590,65 @@ pub fn lens(
     Some(out)
 }
 
+/// The design rules broken by what is at `p`, for the lens: two in full,
+/// the rest counted.
+pub fn faults(
+    scene: &crate::scene::Scene,
+    list: &[trace_core::drc::Violation],
+    [x, y]: [f32; 2],
+    tol: f32,
+) -> Vec<(String, Color32)> {
+    use crate::scene::Source;
+    use trace_core::drc::Item;
+    if list.is_empty() {
+        return Vec::new();
+    }
+    let at: Vec<_> = (scene.prims.iter())
+        .filter(|p| p.geom.distance(x, y) <= tol)
+        .filter(|p| scene.layer_visible(p.slot))
+        .collect();
+    let on = |it: &Item| {
+        at.iter().any(|p| match *it {
+            Item::Track(i) => p.source == Source::Track(i),
+            Item::Arc(i) => p.source == Source::Arc(i),
+            Item::Via(i) => p.source == Source::Via(i),
+            Item::Pad(i) => p.source == Source::Pad(i),
+            Item::Part(c) => p.component == Some(c as u32),
+            _ => false,
+        })
+    };
+    let near = |v: &trace_core::drc::Violation| {
+        (v.at[0] as f32 - x).hypot(v.at[1] as f32 - y) <= 2.0 * tol
+    };
+    let shown = |v: &trace_core::drc::Violation| {
+        v.layer.is_none_or(|l| scene.layer_visible(Slot::Copper(l)))
+    };
+    let hit: Vec<_> = (list.iter())
+        .filter(|v| shown(v) && (near(v) || v.items.iter().flatten().any(on)))
+        .collect();
+    let mut out = Vec::new();
+    for v in hit.iter().take(2) {
+        out.push((format!("Rule broken: {}", v.kind.label()), BAD));
+        // Long sentences in lines the card can hold.
+        let text = trace_core::drc::describe(&scene.board, v);
+        let mut line = String::new();
+        for w in text.split(' ') {
+            if !line.is_empty() && line.chars().count() + w.chars().count() > 58 {
+                out.push((std::mem::take(&mut line), QUIET));
+            }
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line += w;
+        }
+        out.push((line, QUIET));
+    }
+    if hit.len() > 2 {
+        out.push((format!("and {} more", hit.len() - 2), QUIET));
+    }
+    out
+}
+
 /// The lens's lines in their colours.
 pub fn lens_colours(lines: Vec<String>) -> Vec<(String, Color32)> {
     (lines.into_iter().enumerate())

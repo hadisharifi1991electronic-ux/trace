@@ -43,6 +43,7 @@ mod mechwin;
 mod menus;
 mod model3d;
 mod modes;
+mod names;
 mod netcard;
 mod newdoc;
 mod overlay;
@@ -345,6 +346,9 @@ pub struct App {
     /// The Cut tool's line and section.
     cut: cutview::CutView,
     map: mapview::MapView,
+    /// The layer whose tab the pointer is on this frame, and since when.
+    over_tab: Option<Slot>,
+    peek: Option<(Slot, f64)>,
     /// The board view on its way to another place, and which board (and
     /// side) it last showed.
     glide: Option<mapview::Glide>,
@@ -514,6 +518,8 @@ impl App {
             net_card: None,
             cut: Default::default(),
             map: Default::default(),
+            over_tab: None,
+            peek: None,
             glide: None,
             glided: None,
             air: airlines::Airlines::new(
@@ -3414,18 +3420,39 @@ impl App {
             let active = self.active;
             let scroll_tab = self.scroll_tab;
             // One tab: what a click on it does.
+            let mut over = None;
+            // Short of room, the overlays and the like go by Altium's short
+            // names, so that the copper tabs keep theirs.
+            let wide = |n: &str| n.chars().count() as f32 * 6.6 + 30.0;
+            let all: f32 = scene.layers.iter().map(|l| wide(&l.name)).sum();
+            let tight = all > ui.available_width();
             let mut tab = |ui: &mut egui::Ui, l: &mut scene::Layer| {
+                let name = match l.slot {
+                    Slot::TopSilk if tight => "TO",
+                    Slot::BottomSilk if tight => "BO",
+                    Slot::TopMask if tight => "TS",
+                    Slot::BottomMask if tight => "BS",
+                    Slot::Keepout if tight => "KO",
+                    Slot::Mechanical if tight => "M1",
+                    _ => l.name.as_str(),
+                };
                 let current = l.slot == active;
                 let copper = matches!(l.slot, Slot::Copper(_));
                 let ko = l.slot == Slot::Keepout;
-                let r = toolbar::layer_tab(ui, &l.name, l.color, current, l.visible)
+                let r = toolbar::layer_tab(ui, name, l.color, current, l.visible)
                     .on_hover_text(if copper {
-                        "Click: make this the current layer. Right-click: show or hide. + / - change layer."
+                        "Click: make this the current layer. Right-click: show or hide. Rest here: see it alone. + / - change layer."
                     } else if ko {
                         "Keep-Out layer. Click: draw a keepout region (no copper, tracks or vias inside). Right-click: show or hide."
                     } else {
                         "Click or right-click: show or hide"
                     });
+                if r.hovered() {
+                    over = Some(l.slot);
+                }
+                if name != l.name {
+                    r.clone().on_hover_text(&l.name);
+                }
                 if current && r.rect.width() > 0.0 && scroll_tab {
                     r.scroll_to_me(None);
                 }
@@ -3475,6 +3502,7 @@ impl App {
                 });
             });
             self.scroll_tab = false;
+            self.over_tab = over;
             if let Some(slot) = new_active {
                 self.active = slot;
             }
@@ -3482,6 +3510,36 @@ impl App {
                 self.draw_shape(trace_core::shape::Kind::Keepout);
             }
         });
+    }
+
+    /// Resting on a layer's tab shows that layer alone, until the pointer
+    /// moves off. Gives what to put back once the board is drawn.
+    fn peek_layer(&mut self, ctx: &egui::Context) -> Option<(Slot, Vec<bool>)> {
+        let now = ctx.input(|i| i.time);
+        let busy = self.router.active.is_some() || self.moving.is_some();
+        let over = self.over_tab.take().filter(|_| !busy);
+        let since = match (over, self.peek) {
+            (Some(s), Some((p, t))) if p == s => t,
+            _ => now,
+        };
+        self.peek = over.map(|s| (s, since));
+        let slot = over?;
+        let wait = 0.35 - (now - since);
+        if wait > 0.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait + 0.01));
+            return None;
+        }
+        let scene = self.scene.as_mut()?;
+        let shown = scene.layers.iter().map(|l| l.visible).collect();
+        for l in &mut scene.layers {
+            l.visible = l.slot == slot
+                || matches!(slot, Slot::Copper(_)) && matches!(l.slot, Slot::Vias | Slot::Pours);
+        }
+        let active = self.active;
+        if matches!(slot, Slot::Copper(_)) {
+            self.active = slot;
+        }
+        Some((active, shown))
     }
 
     /// Turns single layer mode on (only the current copper layer, its pours
@@ -5327,7 +5385,14 @@ impl eframe::App for App {
             if self.mode3d {
                 self.show_3d(ui);
             } else {
+                let back = self.peek_layer(ui.ctx());
                 canvas::show(self, ui);
+                if let Some((active, shown)) = back {
+                    self.active = active;
+                    if let Some(s) = &mut self.scene {
+                        (s.layers.iter_mut().zip(shown)).for_each(|(l, v)| l.visible = v);
+                    }
+                }
                 self.quick_bar(ui.ctx());
             }
         });

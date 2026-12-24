@@ -15,6 +15,19 @@ is moved to the Recycle Bin.
   "Board map" in the Options panel turns it off.
 - **Views glide**: going to a part, a net, a finding or the whole board
   moves the view there instead of jumping.
+- **Names that fit**: net names follow the way a pad lies and are sized to
+  it, shortened to their last part when tight ("/CM5/PWM" as "PWM"), with
+  the pin's number beside them; a track's name stays on the part of it in
+  sight, and no name prints over another.
+- **Broken rules say so**: pointing at anything marked green tells which
+  rule is broken and by how much. The marks are fainter on the layers not
+  worked on.
+- **Layer peek**: resting on a layer's tab shows that layer alone until the
+  pointer moves off. With little room the overlay, mask, keep-out and
+  mechanical tabs go by Altium's short names (TO, BO, TS, BS, KO, M1).
+- The Cut strip gives a track's impedance, of the pair where its other half
+  runs beside it.
+- Seen from below, vias no longer vanish under the pour they connect to.
 - **Rounder pours**: a pour refilled after an edit keeps round corners
   round pads and follows a pad's own outline, instead of square boxes, and
   its circles are smooth.

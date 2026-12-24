@@ -940,3 +940,6 @@ Cut tool is `cutview.rs` (heights in the strip are not to scale, on
 purpose). `mapview.rs` holds the corner map and `Glide`; setting
 `app.focus` or `needs_fit` glides, a board just opened jumps (`glided`).
 Pours grow pads with `round_rect` and `steps` (0.25 mil from the arc).
+`names.rs` writes nets and pin numbers on copper (`Taken` keeps text off
+text); `modes::faults` words the violations under the pointer;
+`App::peek_layer` swaps the shown layers for one frame's drawing.

@@ -894,3 +894,8 @@ Routing card (2026-12-24): `routecard::lines` (pure, from `Router`,
 `Active`, the airline's far end `Airlines::goal`, and the constraint set),
 drawn by `modes::card_at` on the side clear of track and way ahead.
 `Router::take_rules` falls back on `net_width`; the typed width returns.
+
+Alignment guides (2026-12-24): `guides::Field` (pad boxes of all parts,
+made at `Moving::start`); `Moving::line_up` replaces `snap_to` in the drag:
+7 px reach, the 12 nearest parts on its side, grid on the axis left free.
+Off after an arrow-key nudge and with Alt.

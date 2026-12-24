@@ -48,6 +48,9 @@ pub struct Moving {
     mates: Vec<(P, Vec<P>)>,
     /// The connections' length where the part was picked up.
     was: f64,
+    /// The parts to line up with, and the guides it is on now.
+    field: crate::guides::Field,
+    pub guides: Vec<crate::guides::Guide>,
 }
 
 /// A poured net with more pins than this is taken as a plane.
@@ -225,8 +228,11 @@ impl Moving {
             })
             .collect();
         let was = reach(&from, &mates);
+        let field = crate::guides::Field::new(board, index, &from);
         Some(Moving {
             index,
+            field,
+            guides: Vec::new(),
             mates,
             was,
             from,
@@ -260,6 +266,45 @@ impl Moving {
             let [x, y] = on_grid([self.to.x.mil(), self.to.y.mil()], step);
             self.to.x = Length::from_mil(x);
             self.to.y = Length::from_mil(y);
+        }
+    }
+
+    /// Each connected pin, with the part at `to`, and its nearest partner.
+    fn pins(&self, to: &Placement) -> Vec<(P, P)> {
+        (self.mates.iter())
+            .map(|(p, m)| {
+                let q = to.to_board(*p);
+                (q, nearest(q, m).0)
+            })
+            .collect()
+    }
+
+    /// Puts the part on the snap grid, or, along an axis where another part
+    /// or a pin is within `tol` mil, in line with that.
+    pub fn line_up(&mut self, step: f64, tol: f64) {
+        self.guides.clear();
+        let me = |to: &Placement| {
+            crate::guides::hull(self.field.corners.iter().map(|c| to.to_board(*c)))
+        };
+        // Moved by the arrow keys: it stays where they put it.
+        let Some(area) = me(&self.to).filter(|_| self.kick == [0.0, 0.0]) else {
+            return self.snap_to(step);
+        };
+        let d = (self.field).snap(area, self.to.side, &self.pins(&self.to), tol);
+        let raw = self.to;
+        self.snap_to(step);
+        if let Some(d) = d[0] {
+            self.to.x = Length::from_mil(raw.x.mil() + d);
+        }
+        if let Some(d) = d[1] {
+            self.to.y = Length::from_mil(raw.y.mil() + d);
+        }
+        if d != [None, None] {
+            let to = self.to;
+            let there = self.field.corners.iter().map(|c| to.to_board(*c));
+            if let Some(area) = crate::guides::hull(there) {
+                self.guides = self.field.lines(area, to.side, &self.pins(&to));
+            }
         }
     }
 
@@ -622,6 +667,8 @@ mod tests {
             stretch: false,
             room: None,
             pad_gap: HashMap::new(),
+            field: Default::default(),
+            guides: Vec::new(),
             kick: [0.0, 0.0],
             was: reach(&at, &mates),
             mates,

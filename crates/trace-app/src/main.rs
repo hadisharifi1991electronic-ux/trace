@@ -25,6 +25,7 @@ mod fieldview;
 mod flexwin;
 mod fpview;
 mod fpwizwin;
+mod guides;
 mod imp;
 mod itemform;
 mod jobs;

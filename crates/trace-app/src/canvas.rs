@@ -329,7 +329,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             let ctrl = ui.input(|i| i.modifiers.command);
             if let Some(m) = app.moving.as_mut() {
                 m.follow([x as f64, y as f64]);
-                m.snap_to(app.grid_snap as f64);
+                // Alt lets go of the guides.
+                let free = ui.input(|i| i.modifiers.alt) || !app.studio.guides;
+                let tol = if free {
+                    -1.0
+                } else {
+                    7.0 / app.view.scale as f64
+                };
+                m.line_up(app.grid_snap as f64, tol);
                 // Ctrl drags the tracks along (Altium's Drag).
                 m.stretch = ctrl;
             }
@@ -3077,6 +3084,45 @@ fn draw_moving(
             ],
             rats,
         ));
+    }
+    draw_guides(shapes, view, &m.guides, fonts);
+}
+
+/// The lines a dragged part has fallen into, and the equal gaps of its row.
+fn draw_guides(
+    shapes: &mut Vec<Shape>,
+    view: &View,
+    guides: &[crate::guides::Guide],
+    fonts: &egui::epaint::Fonts,
+) {
+    use crate::guides::Kind;
+    let at = |p: [f64; 2]| view.to_screen(p[0] as f32, p[1] as f32);
+    for g in guides {
+        let (a, b) = (at(g.ends[0]), at(g.ends[1]));
+        let c = match g.kind {
+            Kind::Line => Color32::from_rgb(255, 92, 205),
+            Kind::Pin => crate::modes::GOOD,
+            Kind::Gap => crate::modes::WARN,
+        };
+        let st = Stroke::new(1.5_f32, c);
+        shapes.push(Shape::line_segment([a, b], st));
+        if g.kind != Kind::Gap {
+            continue;
+        }
+        let n = (b - a).normalized().rot90() * 5.0;
+        for p in [a, b] {
+            shapes.push(Shape::line_segment([p - n, p + n], st));
+        }
+        let font = egui::FontId::proportional(12.0);
+        let t = fonts.layout_no_wrap(format!("{:.1}", g.size), font, c);
+        let mid = a + (b - a) / 2.0 - egui::vec2(t.size().x / 2.0, t.size().y + 3.0);
+        let back = Rect::from_min_size(mid, t.size()).expand(2.0);
+        shapes.push(Shape::rect_filled(
+            back,
+            3.0,
+            Color32::from_black_alpha(200),
+        ));
+        shapes.push(Shape::galley(mid, t, c));
     }
 }
 

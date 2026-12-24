@@ -5,6 +5,12 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **Alignment guides**: a part being dragged falls into line with the parts
+  round it (edges and middles, pink), into the gap its row already has or
+  the middle between two parts (amber, with the size), and level with the
+  pin it connects to, so the track runs straight (green). Hold Alt to move
+  freely; "Guides" in the Options panel turns it off.
+
 - **Routing card**: while a track is routed, a card beside the cursor gives
   its length, vias, at least how far it still has to go and to which pin,
   the impedance on this layer, what is left of the net's length limit, and

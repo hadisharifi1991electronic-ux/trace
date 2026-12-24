@@ -561,6 +561,11 @@ impl App {
             ui.checkbox(&mut self.studio.quick, "")
                 .on_hover_text("Width, layer, turn and the like beside what is selected");
             ui.end_row();
+            ui.label("Guides");
+            ui.checkbox(&mut self.studio.guides, "").on_hover_text(
+                "A part being dragged falls into line with its neighbours, its row's gap and the pins it connects to; hold Alt to move freely",
+            );
+            ui.end_row();
             ui.label("Off board");
             ui.checkbox(&mut self.off_board, "white")
                 .on_hover_text("Shade everything outside the board's edge, and its cutouts, white");

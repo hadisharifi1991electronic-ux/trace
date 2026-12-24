@@ -228,12 +228,16 @@ pub fn lines(
     }
 
     if let Some(h) = &a.hit {
-        let s = format!(
-            "{} from {}, needs {}",
-            fine(h.gap.max(0.0)),
-            name(h.net),
-            fine(r.clearance)
-        );
+        let s = if h.gap <= 0.0 {
+            format!("Runs into {}", name(h.net))
+        } else {
+            format!(
+                "{} from {}, needs {}",
+                fine(h.gap),
+                name(h.net),
+                fine(r.clearance)
+            )
+        };
         out.push((s, BAD));
     }
     if !a.lands && over_plane(board, layer, tip) == Some(false) {

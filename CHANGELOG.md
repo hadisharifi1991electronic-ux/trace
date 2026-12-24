@@ -17,9 +17,20 @@ is moved to the Recycle Bin.
   part or a net; Enter runs the command or zooms to the part or net.
 - **Net lens**: rest the pointer on copper for its net, width, impedance
   over a plane, length, pads and vias, and whether it is finished.
+- **Placement guide**: while a part is dragged, a card gives the length of
+  its connections, how much shorter or longer than before, and whether
+  turning it (Space) would shorten them; an arrow points to where they
+  would be shortest. Planes do not count; it does not look for free room.
+- **Walk through the problems (F8)**: every rule violation one at a time,
+  the worst kind first, zoomed to, with what is wrong. F8 for the next,
+  Shift+F8 back, "Put aside" for one seen and accepted (for this session;
+  the check still counts it).
 - The Options panel holds the layer stack: click a layer to work on it,
   its colour to hide it, double-click to see it alone.
-- Jumping to a part fits the part, whatever its size.
+- Jumping to a part fits the part, whatever its size, and brings its side's
+  copper to the front.
+- A violation over its limit reads ">" on the board, not "<"; pins left
+  open in KiCad no longer carry their long made-up net name.
 - A selected net keeps its layers' own colours, bright, while the rest
   fades. Clicking a ground pour no longer turns the board white.
 - The differential pairs table is off until asked for ("Pairs table" in

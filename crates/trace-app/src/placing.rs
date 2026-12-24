@@ -42,6 +42,41 @@ pub struct Moving {
     pub pad_gap: HashMap<usize, f64>,
     /// Arrow keys while moving (Altium): an offset (mil) from the cursor.
     pub kick: P,
+    /// Each pin with a partner on another part: where it is on the part,
+    /// and the pins of its net elsewhere. Planes (`PLANE_PINS`) are left
+    /// out: their pins meet the pour wherever the part goes.
+    mates: Vec<(P, Vec<P>)>,
+    /// The connections' length where the part was picked up.
+    was: f64,
+}
+
+/// A poured net with more pins than this is taken as a plane.
+const PLANE_PINS: usize = 60;
+
+/// What the part's connections make of the place it is at.
+#[derive(Clone, Copy, Debug)]
+pub struct Pull {
+    /// Length of the connections, pin to nearest pin, now and at the start.
+    pub now: f64,
+    pub was: f64,
+    /// Where the part's origin would make them shortest, turned as it is.
+    pub best: P,
+    pub best_len: f64,
+    /// Quarter turns that shorten them most here, and the length then.
+    pub turn: Option<(u8, f64)>,
+}
+
+/// The mate nearest to `p`, and how far it is.
+fn nearest(p: P, mates: &[P]) -> (P, f64) {
+    (mates.iter().map(|m| (*m, (m[0] - p[0]).hypot(m[1] - p[1]))))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap_or((p, 0.0))
+}
+
+fn reach(at: &Placement, mates: &[(P, Vec<P>)]) -> f64 {
+    (mates.iter())
+        .map(|(p, m)| nearest(at.to_board(*p), m).1)
+        .sum()
 }
 
 /// Where a track from `far` that ran to `was` turns to reach `to`: along
@@ -173,8 +208,27 @@ impl Moving {
                 (i, c)
             })
             .collect();
+        let poured: std::collections::HashSet<u32> = (g.polygons.iter())
+            .filter_map(|q| q.net)
+            .filter(|&n| g.pads.iter().filter(|p| p.net == Some(n)).count() > PLANE_PINS)
+            .collect();
+        let mut others: HashMap<u32, Vec<P>> = HashMap::new();
+        for p in g.pads.iter().filter(|p| p.component != me) {
+            if let Some(n) = p.net.filter(|n| !poured.contains(n)) {
+                others.entry(n).or_default().push(xy(p.at));
+            }
+        }
+        let mates: Vec<(P, Vec<P>)> = (pads.iter())
+            .filter_map(|&i| {
+                let m = others.get(&g.pads[i].net?)?;
+                Some((from.to_local(xy(g.pads[i].at)), m.clone()))
+            })
+            .collect();
+        let was = reach(&from, &mates);
         Some(Moving {
             index,
+            mates,
+            was,
             from,
             to: from,
             grab: from.to_local(cursor),
@@ -224,6 +278,60 @@ impl Moving {
         };
         self.to.rotation_deg = (self.to.rotation_deg + 180.0).rem_euclid(360.0);
         self.follow(cursor);
+    }
+
+    /// How the place it is at suits its connections; None when it has
+    /// none that count.
+    pub fn pull(&self) -> Option<Pull> {
+        if self.mates.is_empty() {
+            return None;
+        }
+        let now = reach(&self.to, &self.mates);
+        // The least total distance (Weiszfeld), with each pin's nearest
+        // partner chosen again as the part goes.
+        let mut at = self.to;
+        let (mut best, mut best_len) = ([at.x.mil(), at.y.mil()], now);
+        for _ in 0..25 {
+            let (mut sx, mut sy, mut sw) = (0.0, 0.0, 0.0);
+            for (p, m) in &self.mates {
+                let q = at.to_board(*p);
+                let (t, d) = nearest(q, m);
+                let w = 1.0 / d.max(1.0);
+                sx += w * (t[0] - q[0]);
+                sy += w * (t[1] - q[1]);
+                sw += w;
+            }
+            let (dx, dy) = (sx / sw, sy / sw);
+            at.x = Length::from_mil(at.x.mil() + dx);
+            at.y = Length::from_mil(at.y.mil() + dy);
+            let l = reach(&at, &self.mates);
+            if l < best_len {
+                (best, best_len) = ([at.x.mil(), at.y.mil()], l);
+            }
+            if dx.hypot(dy) < 0.5 {
+                break;
+            }
+        }
+        // Turned about the point held, as Space turns it.
+        let held = self.to.to_board(self.grab);
+        let turn = (1..4u8)
+            .map(|k| {
+                let mut t = self.to;
+                t.rotation_deg = (t.rotation_deg + 90.0 * k as f64).rem_euclid(360.0);
+                let h = t.to_board(self.grab);
+                t.x = Length::from_mil(t.x.mil() + held[0] - h[0]);
+                t.y = Length::from_mil(t.y.mil() + held[1] - h[1]);
+                (k, reach(&t, &self.mates))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .filter(|t| t.1 < 0.95 * now);
+        Some(Pull {
+            now,
+            was: self.was,
+            best,
+            best_len,
+            turn,
+        })
     }
 
     pub fn moved(&self) -> bool {
@@ -487,5 +595,46 @@ mod tests {
         assert_eq!(knee([0.0, 0.0], [10.0, 0.0], [-20.0, 0.0]), None);
         assert_eq!(knee([0.0, 0.0], [10.0, 3.0], [50.0, 10.0]), None);
         assert_eq!(on_grid([-7.4, 2.4], 0.0), [-7.4, 2.4]);
+    }
+
+    #[test]
+    fn the_pull_points_to_the_shortest_place_and_turn() {
+        let at = Placement {
+            x: Length::from_mil(0.0),
+            y: Length::from_mil(0.0),
+            rotation_deg: 0.0,
+            side: Side::Top,
+        };
+        // Two pins 100 mil apart whose partners lie half a turn round,
+        // 500 mil to the right.
+        let mates = vec![
+            ([-50.0, 0.0], vec![[550.0, 0.0]]),
+            ([50.0, 0.0], vec![[450.0, 0.0], [9000.0, 0.0]]),
+        ];
+        let m = Moving {
+            index: 0,
+            from: at,
+            to: at,
+            grab: [0.0, 0.0],
+            ends: Vec::new(),
+            targets: HashMap::new(),
+            floating: false,
+            stretch: false,
+            room: None,
+            pad_gap: HashMap::new(),
+            kick: [0.0, 0.0],
+            was: reach(&at, &mates),
+            mates,
+        };
+        let p = m.pull().unwrap();
+        assert_eq!(p.now, 1000.0);
+        assert!(p.best_len <= 200.1, "{p:?}");
+        assert!(p.best[0] > 390.0 && p.best[0] < 610.0, "{p:?}");
+        // At the start a half turn changes nothing; over the partners it
+        // brings both to nothing.
+        assert_eq!(p.turn, None);
+        let mut over = m;
+        over.to.x = Length::from_mil(500.0);
+        assert_eq!(over.pull().unwrap().turn.unwrap().0, 2);
     }
 }

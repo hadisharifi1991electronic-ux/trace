@@ -53,6 +53,7 @@ mod placing;
 mod polywin;
 mod power;
 mod reusewin;
+mod review;
 mod rfwin;
 mod router;
 mod rulewin;
@@ -233,6 +234,7 @@ pub struct App {
     schem_told: Option<String>, // text, is_error
     recent: Vec<PathBuf>,
     show_pairs: bool,
+    walk: review::Walk,
     pair_sort_skew: bool,
     hover: Option<String>,
     cursor: Option<[f32; 2]>,
@@ -414,6 +416,7 @@ impl App {
             schem_told: None,
             recent,
             show_pairs: false,
+            walk: review::Walk::default(),
             pair_sort_skew: true,
             hover: None,
             cursor: None,
@@ -919,6 +922,12 @@ impl App {
                 None => Focus::Point(p, 3.0),
             });
             self.needs_fit = false;
+        }
+        // Its side's copper to the front, or a pour there may hide its pads.
+        if zoom && matches!(self.active, Slot::Copper(_)) {
+            let last = scene.copper_count.saturating_sub(1);
+            self.active = Slot::Copper(if c.side == Side::Top { 0 } else { last });
+            self.scroll_tab = true;
         }
         self.marker = Some(p);
         self.selected = None;
@@ -4249,6 +4258,7 @@ impl eframe::App for App {
         }
         // The design rule check follows the board in the background; not
         // while a re-pour is still to come, which would change it again.
+        self.drc.asked = self.walk.open;
         if self.repour.is_none() {
             if let Some(scene) = self.scene.as_mut() {
                 self.drc.tick(&mut scene.board, self.generation, ctx);
@@ -5004,6 +5014,22 @@ impl eframe::App for App {
                 .show(ctx, |ui| self.command_line(ui));
         }
         self.search_window(ctx);
+        if board2d {
+            let step = ctx.input_mut(|i| {
+                // With Shift first: a plain key also answers to it.
+                if i.consume_key(egui::Modifiers::SHIFT, egui::Key::F8) {
+                    Some(true)
+                } else if i.consume_key(egui::Modifiers::NONE, egui::Key::F8) {
+                    Some(false)
+                } else {
+                    None
+                }
+            });
+            if let Some(back) = step {
+                self.walk_step(back);
+            }
+            self.walk_window(ctx);
+        }
         if board2d && self.studio.allegro {
             egui::TopBottomPanel::top("mode_strip")
                 .frame(

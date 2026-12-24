@@ -987,6 +987,17 @@ impl App {
         if item(
             ui,
             has,
+            "Walk through the problems",
+            "F8",
+            "Every violation one at a time, the worst first, zoomed to; F8 for the next",
+        ) {
+            self.go_board();
+            self.mode3d = false;
+            self.walk_step(false);
+        }
+        if item(
+            ui,
+            has,
             "Rules and Violations",
             "D",
             "The violations by rule class and rule; click one to zoom there",

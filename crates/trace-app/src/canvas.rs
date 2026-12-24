@@ -1429,13 +1429,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         let show_top = scene.layer_visible(Slot::Copper(0));
         let show_bottom = scene.layer_visible(Slot::Copper(scene.copper_count.saturating_sub(1)));
         // Drawings kept as parts (logos, notes) have no pads to name.
-        let real: std::collections::HashSet<u32> = (scene.board.geometry.pads.iter())
-            .filter_map(|p| p.component)
-            .collect();
+        let mut real: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
+        for c in scene.board.geometry.pads.iter().filter_map(|p| p.component) {
+            *real.entry(c).or_default() += 1;
+        }
         for (i, c) in scene.board.components.iter().enumerate() {
-            if !real.contains(&(i as u32)) {
+            let Some(pads) = real.get(&(i as u32)) else {
                 continue;
-            }
+            };
             let top = c.side == trace_core::Side::Top;
             if (top && !show_top) || (!top && !show_bottom) {
                 continue;
@@ -1445,7 +1446,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 Some(m) => (m.to.x.mil(), m.to.y.mil()),
                 None => (c.x.mil(), c.y.mil()),
             };
-            let p = view.to_screen(x as f32, y as f32);
+            let mut p = view.to_screen(x as f32, y as f32);
+            if *pads == 1 {
+                // Clear of the net's name on its one pad.
+                p.y -= 13.0;
+            }
             if !rect.expand(40.0).contains(p) {
                 continue;
             }
@@ -1632,7 +1637,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if let (true, true, Some(at), Some(p)) = (
         app.studio.lens && view.scale > 0.1,
         app.tool == Tool::Select && app.moving.is_none(),
-        resp.hover_pos(),
+        // Not through a window or card lying over the board.
+        (resp.hover_pos()).filter(|p| ui.ctx().layer_id_at(*p) == Some(ui.layer_id())),
         pointer,
     ) {
         let still = ui.input(|i| {
@@ -1650,9 +1656,41 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         {
             // On a layer of its own, over the holes and marks.
             let mut card = Vec::new();
+            let lines = crate::modes::lens_colours(lines);
             crate::modes::lens_card(ui, &mut card, rect, at, &lines);
             let top = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("net_lens"));
             ui.ctx().layer_painter(top).extend(card);
+        }
+    }
+
+    // A part in hand: how its place suits its connections, and which way
+    // they pull it.
+    if let (true, Some(m), Some(at)) = (allegro && app.studio.lens, &app.moving, resp.hover_pos()) {
+        if let (Some(p), Some(c)) = (m.pull(), scene.board.components.get(m.index)) {
+            let mut card = Vec::new();
+            let from = view.to_screen(m.to.x.mil() as f32, m.to.y.mil() as f32);
+            let to = view.to_screen(p.best[0] as f32, p.best[1] as f32);
+            let way = to - from;
+            if p.best_len < 0.97 * p.now && way.length() > 24.0 {
+                let c = crate::modes::GOOD;
+                let st = Stroke::new(2.0_f32, c);
+                // Off the view, the arrow still points the way.
+                let tip = from + way * (1.0f32).min(260.0 / way.length());
+                card.push(Shape::line_segment([from, tip], st));
+                let (u, n) = (way.normalized(), way.normalized().rot90());
+                for s in [-1.0, 1.0] {
+                    card.push(Shape::line_segment([tip, tip - u * 10.0 + n * 5.0 * s], st));
+                }
+                card.push(Shape::circle_stroke(to, 9.0, st));
+                card.push(Shape::circle_filled(to, 2.5, c));
+            }
+            let lines = crate::modes::pull_lines(&c.designator, &p, app.studio.mm);
+            crate::modes::lens_card(ui, &mut card, rect, at, &lines);
+            let top = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("net_lens"));
+            ui.ctx()
+                .layer_painter(top)
+                .with_clip_rect(rect)
+                .extend(card);
         }
     }
 
@@ -1886,7 +1924,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         &ui.fonts(|f| f.clone()),
                         p + egui::vec2(r + 3.0, -r - 3.0),
                         egui::Align2::LEFT_BOTTOM,
-                        format!("{:.2} < {:.2} mil", v.found, v.need),
+                        format!(
+                            "{:.2} {} {:.2} mil",
+                            v.found,
+                            if v.found > v.need { ">" } else { "<" },
+                            v.need
+                        ),
                         font.clone(),
                         c,
                     ));
@@ -2394,6 +2437,8 @@ fn draw_labels(
     let name = |n: Option<u32>| {
         n.and_then(|n| scene.board.nets.get(n as usize))
             .map(|n| n.name.as_str())
+            // KiCad's name for a pin left open says nothing on the pad.
+            .filter(|n| !n.starts_with("unconnected-("))
     };
     let text = Color32::from_rgb(250, 250, 250);
     let shadow = Color32::from_black_alpha(200);

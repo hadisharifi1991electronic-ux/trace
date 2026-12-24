@@ -60,6 +60,8 @@ pub struct Drc {
     rule: Option<String>,
     /// The board has no clearance rules of its own.
     no_rules: bool,
+    /// The problem walk is open: check as if online.
+    pub asked: bool,
 }
 
 const KINDS: [Kind; Kind::ALL.len()] = Kind::ALL;
@@ -129,6 +131,7 @@ impl Default for Drc {
             class: None,
             rule: None,
             no_rules: false,
+            asked: false,
         }
     }
 }
@@ -219,7 +222,7 @@ impl Drc {
             self.run(board, revision, ctx, true);
             return;
         }
-        if !(self.live || self.open) || self.checked == Some(revision) {
+        if !(self.live || self.open || self.asked) || self.checked == Some(revision) {
             return;
         }
         self.run(board, revision, ctx, false);

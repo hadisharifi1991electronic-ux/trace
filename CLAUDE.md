@@ -420,6 +420,10 @@ STEP writes each model once for all boards (`Ctx.models`).
    new menu item is in the Ctrl+K search by itself (use `sub`, not
    `ui.menu_button`). Lens: `modes::lens`, `Studio.lens`.
    TRACE_OPEN=mode:KEY, search:TEXT.
+- Studio tools: `placing.rs` `Moving::pull` (placement guide: `mates` pins on
+  other parts, poured nets over `PLANE_PINS` left out; Weiszfeld for the best
+  spot, quarter turns about the held point), card `modes::pull_lines`;
+  `review.rs` the F8 walk over `drc.list` (`Mark` outlives a re-check).
 
 15. (Done 2026-12-04, Hadi: "make the DRC like Altium".) `drc.rs`:
    Design Rule Checker dialog (Online/Batch per `drc::Kind`, stop at N =

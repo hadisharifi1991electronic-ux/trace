@@ -111,6 +111,7 @@ impl Mode {
                 ("Place", "Board cutout"),
             ],
             Mode::Review => &[
+                ("Tools", "Walk through the problems"),
                 ("Tools", "Design Rule Check…"),
                 ("Tools", "Rules and Violations"),
                 ("Tools", "Impedance check…"),
@@ -476,6 +477,7 @@ impl App {
                     "Interactive differential pair routing" => "Pair",
                     "Differential pairs table" => "Pairs table",
                     "Polygon pour, region, keepout, cutout" => "Pour",
+                    "Walk through the problems" => "Walk problems",
                     "Rotate selection 90°" => "Turn 90°",
                     "Copy block layout (reuse)…" => "Reuse layout",
                     l => l.trim_end_matches('…'),
@@ -588,23 +590,67 @@ pub fn lens(
     Some(out)
 }
 
-/// The lens's card beside the cursor, kept on the canvas.
+/// The lens's lines in their colours.
+pub fn lens_colours(lines: Vec<String>) -> Vec<(String, Color32)> {
+    (lines.into_iter().enumerate())
+        .map(|(i, l)| {
+            let c = match i {
+                0 => Color32::WHITE,
+                _ if l.starts_with("Not finished") => WARN,
+                _ => QUIET,
+            };
+            (l, c)
+        })
+        .collect()
+}
+
+pub const WARN: Color32 = Color32::from_rgb(255, 190, 90);
+pub const GOOD: Color32 = Color32::from_rgb(110, 220, 140);
+pub const BAD: Color32 = Color32::from_rgb(255, 120, 110);
+const QUIET: Color32 = Color32::from_gray(195);
+
+/// The card beside a part being moved: what the place does to its
+/// connections.
+pub fn pull_lines(name: &str, p: &crate::placing::Pull, mm: bool) -> Vec<(String, Color32)> {
+    let len = |v: f64| {
+        if mm {
+            format!("{:.2} mm", v * 0.0254)
+        } else {
+            format!("{v:.0} mil")
+        }
+    };
+    let d = p.now - p.was;
+    let (word, c) = match d {
+        d if d < -1.0 => ("shorter", GOOD),
+        d if d > 1.0 => ("longer", BAD),
+        _ => ("", QUIET),
+    };
+    let mut out = vec![
+        (name.to_string(), Color32::WHITE),
+        (format!("Connections {}", len(p.now)), QUIET),
+    ];
+    if !word.is_empty() {
+        out.push((format!("{} {word} than before", len(d.abs())), c));
+    }
+    if let Some((k, l)) = p.turn {
+        let times = ["", "", " twice", " three times"][k as usize];
+        out.push((format!("Space{times} saves {}", len(p.now - l)), WARN));
+    }
+    out
+}
+
+/// A card beside the cursor, kept on the canvas.
 pub fn lens_card(
     ui: &egui::Ui,
     shapes: &mut Vec<egui::Shape>,
     area: egui::Rect,
     at: egui::Pos2,
-    lines: &[String],
+    lines: &[(String, Color32)],
 ) {
     let galleys: Vec<_> = (lines.iter().enumerate())
-        .map(|(i, l)| {
-            let open = l.starts_with("Not finished");
-            let (size, c) = match i {
-                0 => (14.0, Color32::WHITE),
-                _ if open => (12.5, Color32::from_rgb(255, 190, 90)),
-                _ => (12.5, Color32::from_gray(195)),
-            };
-            ui.fonts(|f| f.layout_no_wrap(l.clone(), FontId::proportional(size), c))
+        .map(|(i, (l, c))| {
+            let size = if i == 0 { 14.0 } else { 12.5 };
+            ui.fonts(|f| f.layout_no_wrap(l.clone(), FontId::proportional(size), *c))
         })
         .collect();
     let pad = 9.0;

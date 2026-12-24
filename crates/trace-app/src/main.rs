@@ -147,6 +147,14 @@ fn kicad_board(p: &std::path::Path) -> Option<PathBuf> {
 }
 
 fn main() -> std::process::ExitCode {
+    // Without a runtime around it, a file dialog ends the app on Linux.
+    #[cfg(target_os = "linux")]
+    let runtime = (tokio::runtime::Builder::new_multi_thread().worker_threads(1))
+        .enable_all()
+        .build()
+        .ok();
+    #[cfg(target_os = "linux")]
+    let _inside = runtime.as_ref().map(|r| r.enter());
     let args: Vec<String> = std::env::args().skip(1).collect();
     if is_command(&args) {
         attach_console();

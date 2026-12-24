@@ -4016,6 +4016,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "tokio",
  "trace",
  "trace-allegro",
  "trace-altium",

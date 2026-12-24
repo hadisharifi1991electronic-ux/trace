@@ -120,6 +120,37 @@ pub fn via_nets(board: &Board, via: usize) -> Vec<u32> {
     std::iter::once(id).chain(partner(board, id)).collect()
 }
 
+/// The outline cut to a box (Sutherland-Hodgman). An outline that leaves
+/// and comes back keeps edges along the box's side, which cancel.
+fn clipped(mut v: Vec<[f64; 2]>, b: [f64; 4]) -> Vec<[f64; 2]> {
+    for (k, at, up) in [
+        (0, b[0], true),
+        (0, b[2], false),
+        (1, b[1], true),
+        (1, b[3], false),
+    ] {
+        let inside = |p: &[f64; 2]| (p[k] >= at) == up || p[k] == at;
+        let Some(mut a) = v.last().copied() else {
+            break;
+        };
+        let mut out = Vec::with_capacity(v.len());
+        for &p in &v {
+            if inside(&p) != inside(&a) {
+                let t = (at - a[k]) / (p[k] - a[k]);
+                let mut q = [a[0] + t * (p[0] - a[0]), a[1] + t * (p[1] - a[1])];
+                q[k] = at;
+                out.push(q);
+            }
+            if inside(&p) {
+                out.push(p);
+            }
+            a = p;
+        }
+        v = out;
+    }
+    v
+}
+
 /// The FEM model of the window `win` (x0, y0, x1, y1, mil) through every
 /// copper layer, its parts, and notes on what was assumed. With `focus`
 /// (board net ids), only the ports of those nets are driven: every other
@@ -419,6 +450,13 @@ pub fn model(
                 .iter()
                 .map(|q| [q[0] / 0.0254, q[1] / 0.0254])
                 .collect();
+            // Only what is near the window: a pour can have thousands of
+            // corners elsewhere, tried again for every pixel and element.
+            let m = 20.0;
+            let f = clipped(f, [x0 - m, y0 - m, x1 + m, y1 + m]);
+            if f.len() < 3 {
+                continue;
+            }
             let net = mnet(p.net);
             nets_seen.insert(net);
             pours[l].push((sheets.len(), f.clone()));
@@ -1127,6 +1165,34 @@ mod tests {
     /// coin and an enclosure: the plating a vertical ground sheet on the
     /// edge, the dielectric stopping there, the coin solid copper through
     /// the board, the enclosure's wall metal and its lid at its height.
+    #[test]
+    fn a_pour_cut_to_the_window_is_the_same_inside() {
+        // A comb: leaves and comes back into the window at each tooth.
+        let mut v = vec![[-1000.0, -500.0], [1000.0, -500.0]];
+        for k in 0..20 {
+            let x = 950.0 - 100.0 * k as f64;
+            v.extend([
+                [x, 400.0],
+                [x - 40.0, 400.0],
+                [x - 45.0, -33.0],
+                [x - 90.0, -33.0],
+            ]);
+        }
+        v.push([-1000.0, 400.0]);
+        let w = [-130.0, -90.0, 170.0, 60.0];
+        let c = clipped(v.clone(), w);
+        assert!(c.len() < 30, "{}", c.len());
+        for i in 0..60 {
+            for j in 0..30 {
+                let p = [-128.3 + 5.0 * i as f64, -88.7 + 5.0 * j as f64];
+                if p[0] < w[2] && p[1] < w[3] {
+                    assert_eq!(in_poly(&c, p), in_poly(&v, p), "{p:?}");
+                }
+            }
+        }
+        assert!(clipped(v, [5000.0, 0.0, 5100.0, 50.0]).is_empty());
+    }
+
     #[test]
     fn edge_plating_coin_and_enclosure() {
         let mut b = board();

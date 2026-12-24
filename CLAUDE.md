@@ -424,6 +424,9 @@ STEP writes each model once for all boards (`Ctx.models`).
   other parts, poured nets over `PLANE_PINS` left out; Weiszfeld for the best
   spot, quarter turns about the held point), card `modes::pull_lines`;
   `review.rs` the F8 walk over `drc.list` (`Mark` outlives a re-check).
+  `quick.rs` the bar beside the selection (`Studio.quick`; a new `push_id`
+  per selection, or a menu left open returns); core `relayer.rs`
+  `to_layer` (vias in and out) and `run`.
 
 15. (Done 2026-12-04, Hadi: "make the DRC like Altium".) `drc.rs`:
    Design Rule Checker dialog (Online/Batch per `drc::Kind`, stop at N =

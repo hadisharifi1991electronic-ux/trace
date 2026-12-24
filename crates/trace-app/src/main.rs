@@ -52,6 +52,7 @@ mod pdnwin;
 mod placing;
 mod polywin;
 mod power;
+mod quick;
 mod reusewin;
 mod review;
 mod rfwin;
@@ -235,6 +236,8 @@ pub struct App {
     recent: Vec<PathBuf>,
     show_pairs: bool,
     walk: review::Walk,
+    /// What the quick bar was last shown for, and a count of the changes.
+    quick_for: (trace_core::select::Sel, u64),
     pair_sort_skew: bool,
     hover: Option<String>,
     cursor: Option<[f32; 2]>,
@@ -417,6 +420,7 @@ impl App {
             recent,
             show_pairs: false,
             walk: review::Walk::default(),
+            quick_for: Default::default(),
             pair_sort_skew: true,
             hover: None,
             cursor: None,
@@ -5094,6 +5098,7 @@ impl eframe::App for App {
                 }
             } else {
                 canvas::show(self, ui);
+                self.quick_bar(ui.ctx());
             }
         });
         if self.scene.is_some()

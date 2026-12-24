@@ -25,8 +25,19 @@ is moved to the Recycle Bin.
   the worst kind first, zoomed to, with what is wrong. F8 for the next,
   Shift+F8 back, "Put aside" for one seen and accepted (for this session;
   the check still counts it).
+- **Quick bar**: beside whatever is selected. Tracks: width (the net's own,
+  the board's usual ones and the one for 50 ohm on that layer), layer,
+  whole run, whole net. A part: turn, flip, lock, its place in the
+  schematic, 3D; several parts: line up. Options turns it off.
+- **Tracks move to another layer whole**: from the quick bar a via goes in
+  where copper stays behind, and a via that then joins nothing goes out.
+  It does not look for room: the rule check marks what gets too close.
 - The Options panel holds the layer stack: click a layer to work on it,
   its colour to hide it, double-click to see it alone.
+- The 3D model of an area, a via or a part opens in a few seconds on boards
+  with large detailed pours, where the app stood still for minutes.
+- Clicking a part's body selects the part alone, not the ground pour under
+  it, and a selection no longer paints layers that are hidden.
 - Jumping to a part fits the part, whatever its size, and brings its side's
   copper to the front.
 - A violation over its limit reads ">" on the board, not "<"; pins left

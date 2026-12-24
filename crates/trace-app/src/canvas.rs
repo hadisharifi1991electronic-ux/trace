@@ -940,7 +940,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             app.edit.sel = item;
                         }
                         app.picked = hit.map(|i| scene.prims[i].source);
-                        let what = trace_core::note::is_text(&scene.board, &app.edit.sel);
+                        // A part's drawing means the part, not the pour or
+                        // track that happens to lie under it.
+                        let mine = |c: u32| app.edit.sel.parts.contains(&(c as usize));
+                        let body =
+                            !app.edit.sel.parts.is_empty() && !net_at(x, y).1.is_some_and(mine);
+                        let what = body || trace_core::note::is_text(&scene.board, &app.edit.sel);
                         if what {
                             app.picked = None;
                         }

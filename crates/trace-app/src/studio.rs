@@ -147,6 +147,8 @@ pub struct Studio {
     pub mode: crate::modes::Mode,
     /// The net lens: a card by the cursor at rest over copper.
     pub lens: bool,
+    /// The quick bar beside what is selected.
+    pub quick: bool,
     /// Layer colours set in the Color dialog, by look ("a." for the
     /// Allegro look) and slot (`scene::slot_key`).
     pub colors: std::collections::BTreeMap<String, [u8; 3]>,
@@ -189,6 +191,7 @@ impl Default for Studio {
             allegro: true,
             mode: crate::modes::Mode::Route,
             lens: true,
+            quick: true,
             colors: Default::default(),
             log: Vec::new(),
             said_at: None,
@@ -220,6 +223,7 @@ impl Studio {
                 "dark" => st.dark = v != "0",
                 "allegro" => st.allegro = v == "1",
                 "lens" => st.lens = v != "0",
+                "quick" => st.quick = v != "0",
                 "mode" => st.mode = crate::modes::Mode::from_key(v).unwrap_or(st.mode),
                 "colors" => {
                     for e in v.split(',') {
@@ -247,7 +251,7 @@ impl Studio {
         };
         let on = |d: &Dock| d.on.map(|p| p.key()).unwrap_or("");
         format!(
-            "L={};R={};l={};r={};lo={};ro={};mm={};dark={};allegro={};mode={};lens={};colors={}",
+            "L={};R={};l={};r={};lo={};ro={};mm={};dark={};allegro={};mode={};lens={};quick={};colors={}",
             list(&self.left),
             list(&self.right),
             on(&self.left),
@@ -259,6 +263,7 @@ impl Studio {
             self.allegro as u8,
             self.mode.key(),
             self.lens as u8,
+            self.quick as u8,
             self.colors
                 .iter()
                 .map(|(k, c)| format!("{k}:{:02x}{:02x}{:02x}", c[0], c[1], c[2]))

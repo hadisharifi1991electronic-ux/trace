@@ -321,7 +321,8 @@ impl Editing {
         // Every dark edge first, so none covers a neighbour.
         let mut top = Vec::new();
         for p in scene.prims.iter().filter(|p| holds(&self.sel, p)) {
-            if !scene.shows(p) && p.slot != Slot::Mechanical {
+            // What is hidden stays hidden; dragged, the outline helps.
+            if !scene.shows(p) && (offset.is_none() || p.slot != Slot::Mechanical) {
                 continue;
             }
             let g = shifted(&p.geom, d);

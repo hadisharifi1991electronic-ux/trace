@@ -98,6 +98,7 @@ impl Model3dWindow {
     pub fn set_model(&mut self, model: Model, title: &str, f_ghz: f64) {
         let sc = Scene::new(&model, 1.4, 1.0);
         let (ax, at) = sc.default_cut();
+        self.cut_on = true;
         self.cut_axis = ax;
         self.cut_at = at;
         self.scene = Some(Arc::new(sc));
@@ -112,6 +113,11 @@ impl Model3dWindow {
         self.note = None;
         self.pattern = None;
         self.open = true;
+    }
+
+    /// Uncut: a part is looked at from outside.
+    pub fn uncut(&mut self) {
+        self.cut_on = false;
     }
 
     /// The whole model, uncut, seen from the board side.

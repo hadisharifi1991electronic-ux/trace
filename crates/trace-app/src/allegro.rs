@@ -101,7 +101,9 @@ pub fn read_stroke(pts: &[[f32; 2]]) -> Option<Stroke> {
 }
 
 /// The background of the Allegro look.
-pub const BLACK: Color32 = Color32::from_rgb(0, 0, 0);
+pub const CANVAS: Color32 = Color32::from_rgb(10, 12, 15);
+/// The bare board, which quieter layers fade towards.
+pub const BOARD: [u8; 3] = [23, 27, 32];
 
 /// A snap grid step from the command line: "5" or "5mil" (mil), "0.1mm",
 /// "0" (off). None for anything else.
@@ -130,8 +132,8 @@ pub fn draw_grid(shapes: &mut Vec<Shape>, view: &View, rect: egui::Rect, step: f
     if (i1 - i0) * (j1 - j0) > 40_000 {
         return;
     }
-    let dim = Color32::from_gray(70);
-    let bright = Color32::from_gray(130);
+    let dim = Color32::from_gray(44);
+    let bright = Color32::from_gray(78);
     for i in i0..=i1 {
         for j in j0..=j1 {
             let p: Pos2 = view.to_screen(i as f32 * s, j as f32 * s);
@@ -551,20 +553,32 @@ impl App {
             )
             .on_hover_text("Moved parts, free route points and measuring snap to it; 0 is off");
             ui.end_row();
+            ui.label("Net lens");
+            ui.checkbox(&mut self.studio.lens, "")
+                .on_hover_text("Rest the pointer on copper to see its net, width, impedance and length");
+            ui.end_row();
             ui.label("Off board");
             ui.checkbox(&mut self.off_board, "white")
                 .on_hover_text("Shade everything outside the board's edge, and its cutouts, white");
             ui.end_row();
         });
-        if !matches!(self.tool, Tool::Route) {
-            ui.label(
-                RichText::new(
-                    "Add connect (X, or the command add connect) shows the routing options here.",
-                )
-                .weak()
-                .small(),
-            );
-        }
+        ui.add_space(6.0);
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Layers").strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("Colours…").clicked() {
+                    self.colors_open = true;
+                }
+                if ui.small_button("Show all").clicked() {
+                    if let Some(s) = &mut self.scene {
+                        s.layers.iter_mut().for_each(|l| l.visible = true);
+                    }
+                }
+            });
+        });
+        ui.add_space(2.0);
+        self.layers_pane(ui);
     }
 
     /// Allegro's Color dialog: each layer's colour and visibility, kept

@@ -977,7 +977,21 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // Board body: laminate with a soft shadow under it, so the copper sits
     // on a board instead of floating on the background.
     // The Allegro look: no laminate, the outline alone, grid dots.
-    let base = if allegro { [0, 0, 0] } else { LAMINATE };
+    let base = if allegro {
+        crate::allegro::BOARD
+    } else {
+        LAMINATE
+    };
+    let look = app.studio.mode.look();
+    if allegro && !scene.body_tris.is_empty() {
+        let mut mesh = egui::Mesh::default();
+        let c = Color32::from_rgb(base[0], base[1], base[2]);
+        for v in &scene.body_verts {
+            mesh.colored_vertex(view.to_screen(v[0], v[1]), c);
+        }
+        mesh.indices.extend_from_slice(&scene.body_tris);
+        shapes.push(Shape::mesh(mesh));
+    }
     if allegro && app.grid_dots {
         let step = if app.grid_snap > 0.0 {
             app.grid_snap
@@ -1023,7 +1037,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             Stroke::new(
                 1.5_f32,
                 if allegro {
-                    Color32::from_rgb(255, 255, 0)
+                    Color32::from_rgb(214, 190, 118)
                 } else {
                     Color32::from_rgb(217, 194, 122)
                 },
@@ -1047,6 +1061,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         .collect();
     let rank = |s: Slot| -> i32 {
         match s {
+            // The current layer over the other copper.
+            s if allegro && s == app.active => 40 * if view.flip { -1 } else { 1 },
+            // Silkscreen and drawings under it, but for placing and review.
+            Slot::TopSilk | Slot::BottomSilk | Slot::Mechanical if allegro && look.silk < 0.5 => {
+                39 * if view.flip { -1 } else { 1 }
+            }
             Slot::Copper(i) => -(i as i32),
             Slot::Vias => 50,
             Slot::TopSilk => 100,
@@ -1093,7 +1113,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         .iter()
         .filter(|(s, _)| matches!(s, Slot::Copper(_)) && *s != app.active)
     {
-        let k = if allegro { 0.35 } else { 0.2 } * dim;
+        let k = if allegro { look.pour } else { 0.2 } * dim;
         let [r, g, b] = mix(base, *color, k);
         draw_fills(&mut shapes, scene, &view, visible, |f| {
             (f.slot == *slot).then_some(Color32::from_rgb(r, g, b))
@@ -1109,7 +1129,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         } * dim;
         if *slot == app.active {
             // The active layer's pours: solid copper under its tracks.
-            let [r, g, b] = mix(base, *color, 0.45 * dim);
+            let k = if allegro { look.pour_active } else { 0.45 };
+            let [r, g, b] = mix(base, *color, k * dim);
             draw_fills(&mut shapes, scene, &view, visible, |f| {
                 (f.slot == *slot).then_some(Color32::from_rgb(r, g, b))
             });
@@ -1133,6 +1154,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 continue;
             }
             let (c, a) = match p.source {
+                _ if allegro => {
+                    let on = *slot == app.active;
+                    let k = match p.source {
+                        Source::Pad(_) if on => look.pins.max(look.active),
+                        // Pads recede less than tracks: they are the parts.
+                        Source::Pad(_) => look.copper * 1.3,
+                        _ => crate::modes::strength(&look, *slot, on),
+                    };
+                    let c = match p.source {
+                        Source::Via(vi) => via_color(scene, vi),
+                        _ => *color,
+                    };
+                    (mix(base, c, k.min(1.0) * dim), 1.0)
+                }
                 Source::Via(vi) => (via_color(scene, vi), 0.95 * dim),
                 _ => (*color, alpha),
             };
@@ -1151,7 +1186,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             .map(|(s, _)| *s);
         if Some(*slot) == last_copper {
             let th_color = if allegro {
-                scene.color_of(Slot::Copper(0))
+                mix(base, [206, 186, 128], look.pins * dim)
             } else {
                 [201, 180, 88]
             };
@@ -1161,7 +1196,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 .filter(|p: &&Prim| p.all_layers && p.slot != Slot::Vias && any_copper)
                 .filter(|p| scene.shows(p))
                 .filter(|p| !lifted(p) && overlaps(p.geom.bbox(), visible))
-                .map(|p| (&p.geom, th_color, 0.95 * dim))
+                .map(|p| (&p.geom, th_color, if allegro { 1.0 } else { 0.95 * dim }))
                 .collect();
             if allegro {
                 for (g, c, a) in &th {
@@ -1533,6 +1568,34 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         // The length gauge beside the cursor, as Altium shows while tuning.
         if let Some(at) = resp.hover_pos() {
             tune_gauge(&mut shapes, ui, rect, at, &p.gauge, p.hit.is_some());
+        }
+    }
+
+    // The net lens: the pointer at rest over copper.
+    if let (true, true, Some(at), Some(p)) = (
+        app.studio.lens && view.scale > 0.1,
+        app.tool == Tool::Select && app.moving.is_none(),
+        resp.hover_pos(),
+        pointer,
+    ) {
+        let still = ui.input(|i| {
+            if i.pointer.any_down() {
+                0.0
+            } else {
+                i.pointer.time_since_last_movement()
+            }
+        });
+        if still < 0.4 {
+            let wait = std::time::Duration::from_millis(420);
+            ui.ctx().request_repaint_after(wait);
+        } else if let Some(lines) =
+            crate::modes::lens(scene, app.imp.stackup(), p, tol, app.active, app.studio.mm)
+        {
+            // On a layer of its own, over the holes and marks.
+            let mut card = Vec::new();
+            crate::modes::lens_card(ui, &mut card, rect, at, &lines);
+            let top = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("net_lens"));
+            ui.ctx().layer_painter(top).extend(card);
         }
     }
 

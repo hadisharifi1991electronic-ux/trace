@@ -143,6 +143,10 @@ pub struct Studio {
     /// The PCB view drawn as Allegro draws it: solid colours on black,
     /// grid dots, Allegro's function keys and command line.
     pub allegro: bool,
+    /// What the board view brings forward.
+    pub mode: crate::modes::Mode,
+    /// The net lens: a card by the cursor at rest over copper.
+    pub lens: bool,
     /// Layer colours set in the Color dialog, by look ("a." for the
     /// Allegro look) and slot (`scene::slot_key`).
     pub colors: std::collections::BTreeMap<String, [u8; 3]>,
@@ -183,6 +187,8 @@ impl Default for Studio {
             mm: false,
             dark: true,
             allegro: true,
+            mode: crate::modes::Mode::Route,
+            lens: true,
             colors: Default::default(),
             log: Vec::new(),
             said_at: None,
@@ -213,6 +219,8 @@ impl Studio {
                 "mm" => st.mm = v == "1",
                 "dark" => st.dark = v != "0",
                 "allegro" => st.allegro = v == "1",
+                "lens" => st.lens = v != "0",
+                "mode" => st.mode = crate::modes::Mode::from_key(v).unwrap_or(st.mode),
                 "colors" => {
                     for e in v.split(',') {
                         let Some((k, hex)) = e.split_once(':') else {
@@ -239,7 +247,7 @@ impl Studio {
         };
         let on = |d: &Dock| d.on.map(|p| p.key()).unwrap_or("");
         format!(
-            "L={};R={};l={};r={};lo={};ro={};mm={};dark={};allegro={};colors={}",
+            "L={};R={};l={};r={};lo={};ro={};mm={};dark={};allegro={};mode={};lens={};colors={}",
             list(&self.left),
             list(&self.right),
             on(&self.left),
@@ -249,6 +257,8 @@ impl Studio {
             self.mm as u8,
             self.dark as u8,
             self.allegro as u8,
+            self.mode.key(),
+            self.lens as u8,
             self.colors
                 .iter()
                 .map(|(k, c)| format!("{k}:{:02x}{:02x}{:02x}", c[0], c[1], c[2]))

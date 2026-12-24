@@ -183,36 +183,39 @@ pub fn slot_key(slot: Slot) -> String {
 }
 
 pub fn layer_color(slot: Slot, copper: u8, allegro: bool) -> [u8; 3] {
+    // Told apart at a glance and equally bright; top red and bottom blue,
+    // as Altium users know them.
     const ALLEGRO: [[u8; 3]; 10] = [
-        [255, 255, 0],
-        [255, 0, 255],
-        [0, 160, 255],
-        [255, 128, 0],
-        [128, 255, 128],
-        [255, 96, 96],
-        [160, 128, 255],
-        [0, 224, 224],
-        [255, 192, 128],
-        [128, 160, 255],
+        [230, 184, 74],
+        [74, 196, 172],
+        [176, 130, 232],
+        [146, 200, 84],
+        [238, 138, 72],
+        [232, 122, 176],
+        [104, 206, 224],
+        [198, 172, 126],
+        [136, 146, 240],
+        [186, 206, 96],
     ];
     let last = copper.saturating_sub(1);
     match (slot, allegro) {
         (Slot::Copper(0), false) => [229, 72, 77],
         (Slot::Copper(i), false) if i == last => [62, 156, 240],
         (Slot::Copper(i), false) => PALETTE[(i as usize - 1) % PALETTE.len()],
-        (Slot::Copper(0), true) => [0, 200, 0],
-        (Slot::Copper(i), true) if i == last => [255, 0, 0],
+        (Slot::Copper(0), true) => [236, 88, 84],
+        (Slot::Copper(i), true) if i == last => [82, 146, 246],
         (Slot::Copper(i), true) => ALLEGRO[(i as usize - 1) % ALLEGRO.len()],
         (Slot::Vias, false) => [201, 180, 88],
-        (Slot::Vias, true) => [0, 255, 255],
+        (Slot::Vias, true) => [206, 186, 128],
         (Slot::Pours, false) => [120, 130, 150],
         (Slot::Pours, true) => [96, 96, 96],
         (Slot::TopSilk, false) => [230, 230, 230],
-        (Slot::TopSilk, true) => [255, 255, 255],
+        (Slot::TopSilk, true) => [232, 232, 224],
         (Slot::BottomSilk, false) => [180, 140, 255],
-        (Slot::BottomSilk, true) => [255, 160, 255],
+        (Slot::BottomSilk, true) => [176, 152, 220],
         (Slot::Mechanical, _) => [236, 170, 90],
-        (Slot::Keepout, _) => [255, 0, 255],
+        (Slot::Keepout, true) => [226, 92, 190],
+        (Slot::Keepout, false) => [255, 0, 255],
         (Slot::TopMask, _) => [200, 120, 255],
         (Slot::BottomMask, _) => [255, 170, 90],
         (Slot::Other, _) => [128, 128, 128],
@@ -916,6 +919,21 @@ impl Scene {
             }
         }
         best.map(|(_, i)| i)
+    }
+
+    /// The box round a part's pads; None when it has none.
+    pub fn part_bounds(&self, part: u32) -> Option<[f32; 4]> {
+        (self.prims.iter())
+            .filter(|p| p.component == Some(part) && matches!(p.source, Source::Pad(_)))
+            .map(|p| p.geom.bbox())
+            .reduce(|a, b| {
+                [
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    a[2].max(b[2]),
+                    a[3].max(b[3]),
+                ]
+            })
     }
 
     /// The part whose outline (the box round its pads and silk) holds a

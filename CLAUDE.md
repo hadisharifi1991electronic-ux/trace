@@ -411,6 +411,16 @@ STEP writes each model once for all boards (`Ctx.models`).
    `Studio.colors` by look and `scene::slot_key`, Ctrl+F5, `color`,
    TRACE_OPEN=colors). Strokes (2026-12-17: Ctrl + right drag, `allegro::read_stroke`, `App::do_stroke`): a diagonal zooms to its box, Z fits, ^ undoes, V redoes. Under Xvfb, focus the window (`xdotool windowfocus`) or Ctrl does not reach egui.
 
+   Modes (2026-12-24, Hadi: "not happy with the PCB design studio",
+   prefers Allegro over Altium but "be more creative for adding tools"):
+   `modes.rs`, `Studio.mode`; `Look` gives each kind of thing a strength
+   and the canvas mixes its colour towards `allegro::BOARD`, opaque.
+   Strip commands are menu labels run by `App::run_menu`: `menus::item`
+   and `sub` are read instead of drawn while `modes::HARVEST` is set, so a
+   new menu item is in the Ctrl+K search by itself (use `sub`, not
+   `ui.menu_button`). Lens: `modes::lens`, `Studio.lens`.
+   TRACE_OPEN=mode:KEY, search:TEXT.
+
 15. (Done 2026-12-04, Hadi: "make the DRC like Altium".) `drc.rs`:
    Design Rule Checker dialog (Online/Batch per `drc::Kind`, stop at N =
    500, HTML report via a save dialog: `report_html`), Rules and

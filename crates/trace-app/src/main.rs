@@ -38,6 +38,7 @@ mod mbwin;
 mod mechwin;
 mod menus;
 mod model3d;
+mod modes;
 mod newdoc;
 mod overlay;
 mod padwin;
@@ -271,6 +272,7 @@ pub struct App {
     /// The command line (Allegro look): what is typed, and a point it
     /// picks as if clicked there.
     cmd: allegro::Cmd,
+    finder: modes::Search,
     cm: cm::Cm,
     imp: imp::Imp,
     mode_sch: bool,
@@ -431,10 +433,11 @@ impl App {
             stroke: None,
             stroke_done: None,
             grid_snap: 0.0,
-            off_board: true,
+            off_board: false,
             vis: scene::Vis::default(),
             allegro_docked: false,
             cmd: allegro::Cmd::default(),
+            finder: Default::default(),
             cm: cm::Cm::new(cc.storage.and_then(|s| s.get_string(cm::STORE_KEY))),
             imp: imp::Imp::new(cc.storage.and_then(|s| s.get_string(imp::STORE_KEY))),
             mode_sch: false,
@@ -545,6 +548,11 @@ impl App {
                 // 3d[:spec]: the 3D view, set as `View3d::apply_spec` reads.
                 app.mode3d = true;
                 app.view3d.apply_spec(rest.trim_start_matches(':'));
+            } else if let Some(m) = w.strip_prefix("mode:").and_then(modes::Mode::from_key) {
+                app.studio.mode = m;
+            } else if let Some(q) = w.strip_prefix("search:") {
+                app.open_search();
+                app.finder.text = q.into();
             } else if let Some(spec) = w.strip_prefix("launch:") {
                 // launch:LO/HI[:BUDGET[:STEPS]]: the Edge launch window,
                 // running when a band is given.
@@ -895,17 +903,21 @@ impl App {
         let Some(scene) = &self.scene else {
             return false;
         };
-        let Some(c) = scene
-            .board
-            .components
-            .iter()
-            .find(|c| c.designator.eq_ignore_ascii_case(designator))
+        let Some((i, c)) = (scene.board.components.iter().enumerate())
+            .find(|(_, c)| c.designator.eq_ignore_ascii_case(designator))
         else {
             return false;
         };
         let p = [c.x.mil() as f32, c.y.mil() as f32];
         if zoom {
-            self.focus = Some(Focus::Point(p, 3.0));
+            // The whole part with some of what is round it.
+            self.focus = Some(match scene.part_bounds(i as u32) {
+                Some([x0, y0, x1, y1]) => {
+                    let m = (0.2 * (x1 - x0).max(y1 - y0)).max(60.0);
+                    Focus::Area([x0 - m, y0 - m, x1 + m, y1 + m])
+                }
+                None => Focus::Point(p, 3.0),
+            });
             self.needs_fit = false;
         }
         self.marker = Some(p);
@@ -2893,6 +2905,10 @@ impl App {
                 (Tool::Bond, _) => "Bond wire: click the pad on the board (the wedge end); Esc to cancel.",
                 _ => "Drag a part to move it (Space turns, L flips), Shift+drag to select a box, Ctrl+click to add, drag elsewhere to pan, scroll to zoom.",
             };
+            if self.tool == Tool::Select {
+                self.search_box(ui);
+                return;
+            }
             ui.label(RichText::new(hint).weak());
         });
     }
@@ -4987,8 +5003,18 @@ impl eframe::App for App {
                 )
                 .show(ctx, |ui| self.command_line(ui));
         }
+        self.search_window(ctx);
+        if board2d && self.studio.allegro {
+            egui::TopBottomPanel::top("mode_strip")
+                .frame(
+                    egui::Frame::none()
+                        .fill(Color32::from_rgb(30, 33, 39))
+                        .inner_margin(egui::Margin::symmetric(8.0, 4.0)),
+                )
+                .show(ctx, |ui| self.mode_strip(ui));
+        }
         let canvas_fill = if board2d && self.studio.allegro {
-            allegro::BLACK
+            allegro::CANVAS
         } else {
             Color32::from_rgb(15, 17, 21)
         };

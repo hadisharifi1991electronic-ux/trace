@@ -2,12 +2,34 @@
 //! Place, Design, Tools, Route, Reports, Window, Help. Every command Trace
 //! has is in one of them.
 
+use crate::modes::{Entry, HARVEST};
 use crate::{router, App, ExportKind, Tool};
 use eframe::egui::{self, RichText};
 
 /// A menu item: enabled or greyed, with its key and a hover note. True when
 /// clicked; the menu closes.
 fn item(ui: &mut egui::Ui, on: bool, label: &str, key: &str, tip: &str) -> bool {
+    // The command search reads the menus, or runs one of their items.
+    let read = HARVEST.with(|h| {
+        let mut h = h.borrow_mut();
+        let h = h.as_mut()?;
+        let path = h.path.join(" > ");
+        let hit = on && h.run.as_ref().is_some_and(|r| r.0 == path && r.1 == label);
+        if hit {
+            h.run = None;
+        }
+        h.found.push(Entry {
+            path,
+            label: label.into(),
+            key: key.into(),
+            tip: tip.into(),
+            on,
+        });
+        Some(hit)
+    });
+    if let Some(hit) = read {
+        return hit;
+    }
     let mut b = egui::Button::new(label);
     if !key.is_empty() {
         b = b.shortcut_text(key);
@@ -24,21 +46,43 @@ fn item(ui: &mut egui::Ui, on: bool, label: &str, key: &str, tip: &str) -> bool 
     }
 }
 
+/// A menu, or a menu in a menu; read at once for the command search.
+fn sub(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
+    let reading = HARVEST.with(|h| {
+        let mut h = h.borrow_mut();
+        h.as_mut().map(|h| h.path.push(title.into())).is_some()
+    });
+    if reading {
+        body(ui);
+        HARVEST.with(|h| {
+            if let Some(h) = h.borrow_mut().as_mut() {
+                h.path.pop();
+            }
+        });
+    } else {
+        ui.menu_button(title, body);
+    }
+}
+
 impl App {
     pub(crate) fn menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        egui::menu::bar(ui, |ui| {
+        egui::menu::bar(ui, |ui| self.menus(ui, ctx));
+    }
+
+    pub(crate) fn menus(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        {
             let has = self.scene.is_some();
-            ui.menu_button("File", |ui| self.file_menu(ui, ctx, has));
-            ui.menu_button("Edit", |ui| self.edit_menu(ui, has));
-            ui.menu_button("View", |ui| self.view_menu(ui, ctx, has));
-            ui.menu_button("Project", |ui| self.project_menu(ui, has));
-            ui.menu_button("Place", |ui| self.place_menu(ui, has));
-            ui.menu_button("Design", |ui| self.design_menu(ui, has));
-            ui.menu_button("Tools", |ui| self.tools_menu(ui, has));
-            ui.menu_button("Route", |ui| self.route_menu(ui, has));
-            ui.menu_button("Reports", |ui| self.reports_menu(ui, has));
-            ui.menu_button("Window", |ui| self.window_menu(ui, has));
-            ui.menu_button("Help", |ui| {
+            sub(ui, "File", |ui| self.file_menu(ui, ctx, has));
+            sub(ui, "Edit", |ui| self.edit_menu(ui, has));
+            sub(ui, "View", |ui| self.view_menu(ui, ctx, has));
+            sub(ui, "Project", |ui| self.project_menu(ui, has));
+            sub(ui, "Place", |ui| self.place_menu(ui, has));
+            sub(ui, "Design", |ui| self.design_menu(ui, has));
+            sub(ui, "Tools", |ui| self.tools_menu(ui, has));
+            sub(ui, "Route", |ui| self.route_menu(ui, has));
+            sub(ui, "Reports", |ui| self.reports_menu(ui, has));
+            sub(ui, "Window", |ui| self.window_menu(ui, has));
+            sub(ui, "Help", |ui| {
                 if item(ui, true, "Keyboard shortcuts", "", "") {
                     self.studio.keys_open = true;
                 }
@@ -46,14 +90,18 @@ impl App {
                     self.go_home();
                 }
                 ui.separator();
-                ui.label(concat!("Trace Studio ", env!("CARGO_PKG_VERSION"), ", open-source PCB design"));
+                ui.label(concat!(
+                    "Trace Studio ",
+                    env!("CARGO_PKG_VERSION"),
+                    ", open-source PCB design"
+                ));
                 ui.label(RichText::new("Opens Altium .PrjPcb, .PcbDoc, .SchDoc, .PcbLib and .IntLib,\nAllegro .brd (16.0 and newer), Gerber and drill files and ODB++.\nSaves Trace, KiCad and Altium boards.").weak());
             });
-        });
+        }
     }
 
     fn file_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, has: bool) {
-        ui.menu_button("New", |ui| self.new_menu(ui));
+        sub(ui, "New", |ui| self.new_menu(ui));
         if item(
             ui,
             true,
@@ -66,7 +114,7 @@ impl App {
         if item(ui, true, "Open Gerber or ODB++ folder…", "", "") {
             self.open_folder_dialog();
         }
-        ui.menu_button("Recent documents", |ui| {
+        sub(ui, "Recent documents", |ui| {
             if self.recent.is_empty() {
                 ui.label(RichText::new("No recent documents").weak());
             }
@@ -116,7 +164,7 @@ impl App {
         }
         ui.separator();
         ui.add_enabled_ui(has, |ui| {
-            ui.menu_button("Fabrication outputs", |ui| {
+            sub(ui, "Fabrication outputs", |ui| {
                 if item(ui, true, "Gerber, drill and BOM…", "", "Fabrication Outputs: Gerber X2 or X1 per layer, Excellon drill, IPC-356, BOM and pick and place, with a read-back check, in one zip") {
                     self.fab.open_window();
                 }
@@ -130,7 +178,7 @@ impl App {
                     self.export_file(ExportKind::FabDrawing);
                 }
             });
-            ui.menu_button("Assembly outputs", |ui| {
+            sub(ui, "Assembly outputs", |ui| {
                 if item(ui, true, "Assembly drawing (PDF)…", "", "Top and bottom views with part bodies, designators and pin 1 marks, then the parts list (A3)") {
                     self.export_assembly();
                 }
@@ -143,12 +191,12 @@ impl App {
                     self.jobs.open_for(&scene.board);
                 }
             }
-            ui.menu_button("Import", |ui| {
+            sub(ui, "Import", |ui| {
                 if item(ui, true, "DXF…", "", "A mechanical drawing: the board's shape and cutouts, or lines on a layer") {
                     self.import_dxf();
                 }
             });
-            ui.menu_button("Export", |ui| {
+            sub(ui, "Export", |ui| {
                 if item(ui, true, "STEP (3D)…", "", "The board solid with its holes and the parts, for mechanical CAD") {
                     self.export_file(ExportKind::Step);
                 }
@@ -280,7 +328,7 @@ impl App {
             self.rotate_sel(90.0);
         }
         ui.add_enabled_ui(any, |ui| {
-            ui.menu_button("Align", |ui| {
+            sub(ui, "Align", |ui| {
                 for (k, how) in trace_core::select::Align::ALL.into_iter().enumerate() {
                     if k == 4 || k == 6 {
                         ui.separator();
@@ -323,7 +371,7 @@ impl App {
         ) {
             self.studio.show(crate::studio::Pane::Filter);
         }
-        ui.menu_button("Selection memory", |ui| {
+        sub(ui, "Selection memory", |ui| {
             ui.label(
                 RichText::new("Ctrl+1..8 stores the selection, Alt+1..8 brings it back").weak(),
             );
@@ -363,7 +411,7 @@ impl App {
             self.colors_open = true;
         }
         if ui
-            .checkbox(&mut self.studio.allegro, "Allegro look")
+            .checkbox(&mut self.studio.allegro, "Layer focus (modes)")
             .on_hover_text(
                 "Draw the board as Allegro does: solid colours on black, grid dots (F10), \
                  F2 fit, F11/F12 zoom, F6 done, F9 cancel, a command line and the Find panel",
@@ -447,7 +495,7 @@ impl App {
             self.set_single(on);
         }
         ui.separator();
-        ui.menu_button("Connection lines", |ui| {
+        sub(ui, "Connection lines", |ui| {
             for w in crate::airlines::Which::ALL {
                 if ui
                     .radio_value(&mut self.air.which, w, w.label())
@@ -458,7 +506,7 @@ impl App {
                 }
             }
         });
-        ui.menu_button("Panels", |ui| self.panels_menu(ui));
+        sub(ui, "Panels", |ui| self.panels_menu(ui));
         ui.checkbox(&mut self.show_pairs, "Differential pairs table");
         ui.separator();
         if item(
@@ -474,7 +522,7 @@ impl App {
         ) {
             self.studio.mm = !self.studio.mm;
         }
-        ui.menu_button("Theme", |ui| {
+        sub(ui, "Theme", |ui| {
             for (dark, name) in [(true, "Dark"), (false, "Light")] {
                 if ui.radio(self.studio.dark == dark, name).clicked() {
                     ui.close_menu();
@@ -626,7 +674,7 @@ impl App {
             self.set_tool(Tool::Text);
         }
         ui.add_enabled_ui(has, |ui| {
-            ui.menu_button("Line, arc, circle", |ui| {
+            sub(ui, "Line, arc, circle", |ui| {
                 for k in crate::linetool::Kind::ALL {
                     let key = if k == crate::linetool::Kind::Line {
                         "P, L"
@@ -641,7 +689,7 @@ impl App {
             });
         });
         ui.add_enabled_ui(has, |ui| {
-            ui.menu_button("Dimension", |ui| {
+            sub(ui, "Dimension", |ui| {
                 for k in crate::editing::DIM_KINDS {
                     let (name, key) = match k {
                         None => ("Linear, point to point", "P, D"),
@@ -810,20 +858,38 @@ impl App {
         ) {
             self.mech.open = true;
         }
-        ui.menu_button("Board Shape", |ui| {
+        sub(ui, "Board Shape", |ui| {
             use trace_core::shape::Kind;
-            if item(ui, has, "Redefine Board Shape", "", "Draw the board's edge anew: click each corner, click the first corner to close") {
+            if item(
+                ui,
+                has,
+                "Redefine Board Shape",
+                "",
+                "Draw the board's edge anew: click each corner, click the first corner to close",
+            ) {
                 self.draw_shape(Kind::Outline);
             }
             if item(ui, has, "Edit Board Shape", "", "Drag the edge's corners; drag an edge's middle to add a corner (or click the yellow edge with Select)") {
                 self.edit_board_shape();
             }
             let tracks = self.edit.sel.tracks.len() + self.edit.sel.arcs.len();
-            if item(ui, has && tracks >= 3, "Define Board Shape from Selected Objects", "", "Select lines that close a ring (on the Keep-Out or a mechanical layer) first") {
+            if item(
+                ui,
+                has && tracks >= 3,
+                "Define Board Shape from Selected Objects",
+                "",
+                "Select lines that close a ring (on the Keep-Out or a mechanical layer) first",
+            ) {
                 self.board_shape_from_sel();
             }
             ui.separator();
-            if item(ui, has, "Define Board Cutout", "", "Draw a hole milled through the board") {
+            if item(
+                ui,
+                has,
+                "Define Board Cutout",
+                "",
+                "Draw a hole milled through the board",
+            ) {
                 self.draw_shape(Kind::BoardCutout);
             }
         });
@@ -952,7 +1018,7 @@ impl App {
         }
         ui.separator();
         ui.add_enabled_ui(has, |ui| {
-            ui.menu_button("Signal and power integrity", |ui| {
+            sub(ui, "Signal and power integrity", |ui| {
                 if item(ui, true, "Signal simulation (IBIS)…", "", "Waveforms and the eye of the selected net, driven and received by IBIS models") {
                     self.sim.open = true;
                 }
@@ -1156,7 +1222,7 @@ impl App {
             self.mode_fp = true;
         }
         ui.separator();
-        ui.menu_button("Panels", |ui| self.panels_menu(ui));
+        sub(ui, "Panels", |ui| self.panels_menu(ui));
         if item(ui, true, "Reset panel layout", "", "") {
             self.studio.reset_layout();
         }

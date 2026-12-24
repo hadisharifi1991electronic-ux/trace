@@ -5,6 +5,22 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **The PCB studio looks and works differently.** Four modes over the
+  board, as Allegro has: **Place** (parts, pins and silkscreen stand
+  out), **Route** (the current layer stands out, the others recede),
+  **Planes** (its pours stand out) and **Review** (everything near full
+  strength), each with its own commands beside it. New colours: a dark
+  graphite board, top red and bottom blue as in Altium, inner layers told
+  apart but none shouting, pours as faint tints, the current layer always
+  on top. The white outside the board is now off; Options turns it on.
+- **Search anything (Ctrl+K)**: type a few letters of any menu command, a
+  part or a net; Enter runs the command or zooms to the part or net.
+- **Net lens**: rest the pointer on copper for its net, width, impedance
+  over a plane, length, pads and vias, and whether it is finished.
+- The Options panel holds the layer stack: click a layer to work on it,
+  its colour to hide it, double-click to see it alone.
+- Jumping to a part fits the part, whatever its size.
+
 ## 0.124.8 (2026-12-24)
 
 - **Edge launch (SMA)** (Tools menu): an edge-mount SMA on a grounded

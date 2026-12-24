@@ -195,35 +195,62 @@ impl App {
             return;
         };
         let mut new_active = None;
+        let mut others = false;
+        ui.spacing_mut().item_spacing.y = 1.0;
         for l in scene.layers.iter_mut() {
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut l.visible, "");
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
-                ui.painter().rect_filled(
-                    rect,
-                    3.0,
-                    Color32::from_rgb(l.color[0], l.color[1], l.color[2]),
-                );
-                let active = l.slot == self.active;
-                let text = if active {
-                    RichText::new(&l.name).strong()
-                } else {
-                    RichText::new(&l.name)
-                };
-                let r = ui
-                    .selectable_label(active, text)
-                    .on_hover_text("Click to make active. Double-click to show only this layer.");
-                if r.clicked() && matches!(l.slot, Slot::Copper(_)) {
-                    new_active = Some((l.slot, false));
-                }
-                if r.double_clicked() {
-                    new_active = Some((l.slot, true));
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(l.count.to_string()).small().weak());
-                });
-            });
+            let copper = matches!(l.slot, Slot::Copper(_));
+            if !copper && !std::mem::replace(&mut others, true) {
+                ui.add_space(5.0);
+            }
+            let active = l.slot == self.active;
+            let size = egui::vec2(ui.available_width(), if copper { 23.0 } else { 20.0 });
+            let (r, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+            let c = Color32::from_rgb(l.color[0], l.color[1], l.color[2]);
+            let p = ui.painter();
+            if active {
+                p.rect_filled(r, 4.0, c.linear_multiply(0.22));
+            } else if resp.hovered() {
+                p.rect_filled(r, 4.0, Color32::from_gray(50));
+            }
+            // The swatch is the eye: hollow when the layer is hidden.
+            let sw = egui::Rect::from_center_size(
+                egui::pos2(r.left() + 16.0, r.center().y),
+                egui::vec2(18.0, if copper { 11.0 } else { 8.0 }),
+            );
+            if l.visible {
+                p.rect_filled(sw, 2.5, c);
+            } else {
+                p.rect_stroke(sw, 2.5, egui::Stroke::new(1.0_f32, Color32::from_gray(90)));
+            }
+            let ink = match (active, l.visible) {
+                (true, _) => Color32::WHITE,
+                (_, true) => Color32::from_gray(200),
+                _ => Color32::from_gray(110),
+            };
+            let f = egui::FontId::proportional(13.0);
+            let mid = r.center().y;
+            let left = egui::Align2::LEFT_CENTER;
+            p.text(egui::pos2(r.left() + 34.0, mid), left, &l.name, f, ink);
+            p.text(
+                egui::pos2(r.right() - 8.0, mid),
+                egui::Align2::RIGHT_CENTER,
+                l.count.to_string(),
+                egui::FontId::proportional(11.0),
+                Color32::from_gray(if active { 190 } else { 120 }),
+            );
+            let on_eye = resp
+                .interact_pointer_pos()
+                .is_some_and(|p| p.x < r.left() + 30.0);
+            let resp = resp.on_hover_text(
+                "Click: the layer to work on. Click its colour, or right-click: show or hide. Double-click: show it alone.",
+            );
+            if resp.double_clicked() && !on_eye {
+                new_active = Some((l.slot, true));
+            } else if resp.secondary_clicked() || resp.clicked() && (on_eye || !copper) {
+                l.visible = !l.visible;
+            } else if resp.clicked() {
+                new_active = Some((l.slot, false));
+            }
         }
         if let Some((slot, solo)) = new_active {
             if matches!(slot, Slot::Copper(_)) {

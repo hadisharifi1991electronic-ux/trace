@@ -32,6 +32,8 @@ is moved to the Recycle Bin.
   a model are used only when asked for.
 - **3D view kept up to date**: it now follows every change of the board;
   before, a part moved on the board stayed where it was in 3D.
+- **Ctrl while moving a part** now takes along every track that ends on
+  one of its pads; before, only those that ended at the pad's exact middle.
 - **X-ray fixed**: pours no longer show dark dashes along their inner
   seams, and the copper on the far side is drawn in full instead of as
   outlines.

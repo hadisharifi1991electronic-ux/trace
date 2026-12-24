@@ -154,7 +154,13 @@ impl Moving {
                 if let Some(&pi) = pads.iter().find(|&&pi| {
                     let p = &g.pads[pi];
                     let c = xy(p.at);
-                    p.net == t.net && on_layer(p, l) && (c[0] - e[0]).hypot(c[1] - e[1]) < 0.5
+                    // Anywhere on the pad: many tracks end off its middle.
+                    let (sin, cos) = p.rotation_deg.to_radians().sin_cos();
+                    let d = [e[0] - c[0], e[1] - c[1]];
+                    let u = (d[0] * cos + d[1] * sin).abs();
+                    let v = (d[1] * cos - d[0] * sin).abs();
+                    let half = |s: Length| (s.mil() / 2.0).max(0.5);
+                    p.net == t.net && on_layer(p, l) && u < half(p.size_x) && v < half(p.size_y)
                 }) {
                     ends.push((ti, start, pi));
                 }
@@ -413,7 +419,8 @@ impl Moving {
             if !on_layer(&moved, l) {
                 continue;
             }
-            let at = m.point(p.at);
+            // As far off the pad's middle as it was.
+            let at = m.point(if start { t.start } else { t.end });
             // Both ends of one track can sit on the part.
             let i = match out.iter().position(|(i, _)| *i == ti) {
                 Some(i) => i,
@@ -615,6 +622,19 @@ mod tests {
         assert_eq!(b.geometry.tracks.len(), 1);
         assert_eq!(b.geometry.tracks[0].start, pt(10.0, 0.0));
         assert_eq!(b.geometry.pads[0].at, pt(10.0, 0.0));
+        // A track that ends on the pad but off its middle comes along too,
+        // and stays as far off; one that ends beside the pad does not.
+        b.geometry.tracks[0].start = pt(13.0, 2.0);
+        let mut m = Moving::start(&b, 0, [0.0, 0.0]).unwrap();
+        assert_eq!(m.ends, vec![(0, true, 0)]);
+        m.follow([0.0, 50.0]);
+        m.stretch = true;
+        let (moved, bends) = m.dragged(&b);
+        let on_pad = (moved.iter().map(|t| &t.1).chain(&bends)).any(|t| t.start == pt(13.0, 52.0));
+        assert!(on_pad, "{moved:?} {bends:?}");
+        b.geometry.tracks[0].start = pt(17.0, 0.0);
+        assert!(Moving::start(&b, 0, [0.0, 0.0]).unwrap().ends.is_empty());
+        b.geometry.tracks[0].start = pt(10.0, 0.0);
         // On a 5 mil snap grid the part's origin lands on the grid.
         let mut m = Moving::start(&b, 0, [0.0, 0.0]).unwrap();
         m.follow([52.6, 18.1]);

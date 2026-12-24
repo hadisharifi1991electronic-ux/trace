@@ -249,6 +249,14 @@ pub fn build_with(
         });
     }
 
+    let notes = layers.iter().find_map(|l| match &l.data {
+        LayerData::Netlist(n) => Some((l.file.clone(), n)),
+        _ => None,
+    });
+    if let Some((file, n)) = notes {
+        b.stack_from(n, &file);
+    }
+
     // ---- outline --------------------------------------------------------
     let copper_box = copper
         .iter()
@@ -310,7 +318,13 @@ pub fn build_with(
 
     // ---- holes ----------------------------------------------------------
     let mut last_fix: Option<(f64, Pt)> = None;
-    for l in &layers {
+    // The fullest file first: a few blind vias alone do not show a fix.
+    let mut drills: Vec<&Layer> = layers.iter().collect();
+    drills.sort_by_key(|l| match &l.data {
+        LayerData::Drill(d) => std::cmp::Reverse(d.holes.len()),
+        _ => std::cmp::Reverse(0),
+    });
+    for l in drills {
         if let LayerData::Drill(d) = &l.data {
             let file_plated = match &l.role {
                 Role::Drill { plated, .. } => *plated,
@@ -378,7 +392,10 @@ pub fn build_with(
         b.apply_named_nets();
         named_source
     } else {
+        // Titles and corner marks drawn beside the board are no nets.
+        let beside = b.take_artwork(&outline);
         nets::trace(&mut b.board, &extra);
+        b.board.geometry.tracks.extend(beside);
         match layers.iter().find_map(|l| match &l.data {
             LayerData::Netlist(n) => Some((l.file.clone(), n)),
             _ => None,
@@ -1310,6 +1327,71 @@ impl Builder {
         self.dead.clear();
     }
 
+    /// Takes out the copper tracks that lie wholly beside the board. None
+    /// when that is most of them: then the outline is not to be trusted.
+    fn take_artwork(&mut self, outline: &[Pt]) -> Vec<Track> {
+        if outline.len() < 3 {
+            return Vec::new();
+        }
+        let rings = [outline.to_vec()];
+        let out = |p: Point| !geom::inside(&rings, [p.x.mm(), p.y.mm()]);
+        let beside =
+            |t: &Track| matches!(t.layer, LayerRef::Copper(_)) && out(t.start) && out(t.end);
+        let all = &mut self.board.geometry.tracks;
+        if 2 * all.iter().filter(|t| beside(t)).count() > all.len() {
+            return Vec::new();
+        }
+        let (gone, kept) = std::mem::take(all).into_iter().partition(beside);
+        *all = kept;
+        gone
+    }
+
+    /// Layer names and a stack-up from what the netlist file says of the
+    /// board: its thickness, shared equally by the dielectrics.
+    fn stack_from(&mut self, nl: &crate::ipc356::Netlist, file: &str) {
+        let layers = &mut self.board.stackup.layers;
+        let n = layers.len();
+        if nl.names.len() == n {
+            for (l, name) in layers.iter_mut().zip(&nl.names) {
+                l.name.clone_from(name);
+            }
+        }
+        let Some(t) = nl.thickness_mil else {
+            return;
+        };
+        // 1 oz finished outside, half an ounce inside.
+        let copper = |i: usize| if i == 0 || i + 1 == n { 1.4 } else { 0.7 };
+        let rest = t - (0..n).map(copper).sum::<f64>();
+        if n < 2 || rest <= 0.0 {
+            return;
+        }
+        let each = rest / (n - 1) as f64;
+        let mut out = Vec::with_capacity(2 * n);
+        for (i, mut l) in std::mem::take(layers).into_iter().enumerate() {
+            l.thickness = Length::from_mm(copper(i) * 0.0254);
+            if i > 0 {
+                out.push(StackLayer {
+                    name: format!("Dielectric {i}"),
+                    altium_id: None,
+                    kind: LayerKind::Dielectric,
+                    thickness: Length::from_mm(each * 0.0254),
+                    dielectric_constant: Some(4.2),
+                    loss_tangent: Some(0.02),
+                    roughness_um: None,
+                    material: Some("FR-4 (assumed)".into()),
+                    spec_ghz: None,
+                    etch_factor: None,
+                });
+            }
+            out.push(l);
+        }
+        *layers = out;
+        self.warnings.push(format!(
+            "{file}: the board is {t:.1} mil thick; how the layers share it is assumed (equal \
+             FR-4 dielectrics, 1 oz outside, 0.5 oz inside). Give the real stack-up for impedance."
+        ));
+    }
+
     /// Names traced nets after the IPC-356 netlist and takes part pins from
     /// it. A traced net that holds test points of several netlist nets is a
     /// short in the rebuilt copper, reported as a warning.
@@ -1427,8 +1509,25 @@ impl Builder {
         let mut votes: HashMap<u32, HashMap<String, (u32, Pt)>> = HashMap::new();
         let mut loose: Vec<(Hit, String)> = Vec::new();
         let mut matched = 0;
+        let mut in_pad: Vec<(usize, u8, String, String)> = Vec::new();
         for t in &nl.points {
-            let Some(hit) = find(t) else { continue };
+            let hit = match find(t) {
+                Some(hit) => hit,
+                None if t.via || t.refdes.is_empty() => continue,
+                // Via in pad: the hole took the part's land with it.
+                None => {
+                    let at = |v: &usize| {
+                        let w = g.vias[*v].at;
+                        (w.x.mm() - t.at[0]).hypot(w.y.mm() - t.at[1]) < 0.05
+                    };
+                    let Some(v) = near(&via_cells, t.at).into_iter().find(at) else {
+                        continue;
+                    };
+                    let layer = (t.access as u8).saturating_sub(1).min(last);
+                    in_pad.push((v, layer, t.refdes.clone(), t.pin.clone()));
+                    Hit::Via(v)
+                }
+            };
             matched += 1;
             if let (Hit::Pad(i), true) = (&hit, take_pins && !t.via && !t.refdes.is_empty()) {
                 self.pins.insert(*i, (t.refdes.clone(), t.pin.clone()));
@@ -1540,6 +1639,30 @@ impl Builder {
                 Hit::Pad(i) => g.pads[i].net = Some(id),
                 Hit::Via(v) => g.vias[v].net = Some(id),
             }
+        }
+        for (v, layer, refdes, pin) in in_pad {
+            let g = &mut self.board.geometry;
+            let w = &g.vias[v];
+            let size = (w.rings.iter().find(|r| r.0 == layer)).map_or(w.diameter, |r| r.1);
+            let (net, at) = (w.net, w.at);
+            if take_pins {
+                self.pins.insert(g.pads.len(), (refdes, pin));
+            }
+            g.pads.push(Pad {
+                layer: LayerRef::Copper(layer),
+                net,
+                component: None,
+                name: String::new(),
+                at,
+                size_x: size,
+                size_y: size,
+                hole: Length(0),
+                shape: PadShape::Round,
+                rotation_deg: 0.0,
+                outline: Vec::new(),
+                stack: Vec::new(),
+                fab: Default::default(),
+            });
         }
         if matched * 2 < nl.points.len() {
             self.warnings.push(format!(

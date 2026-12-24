@@ -882,3 +882,10 @@ only Y601 (DNI 6-pin VCXO option, no part number) has none.
 
 Hadi's PC (3-4 GB free) limits solves to about 250k unknowns: small or
 high-frequency antennas here, large ones through the HFSS export.
+
+Gerber import from Allegro (2026-12-24, tried on ADI's ADM6840 kit): the
+IPC-356 comments give thickness and layer names (`ipc356::Netlist::names`,
+`Builder::stack_from`, equal FR-4 dielectrics assumed and warned about);
+tracks wholly beside the outline take no net (`take_artwork`); drill files
+align fullest first; a netlist pin on a via centre becomes a surface pad.
+`pi::solve` joins layers through plated pins as well as vias.

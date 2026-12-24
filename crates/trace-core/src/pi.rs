@@ -473,6 +473,26 @@ pub fn solve(board: &Board, setup: &Setup) -> std::result::Result<Result, String
             ));
         }
     }
+    // Through-hole pins: their plated barrels join the layers too.
+    for p in &net_pads {
+        if p.hole.0 <= 0 || p.fab.unplated || p.layer != LayerRef::AllCopper {
+            continue;
+        }
+        let Some(c) = cell_of([p.at.x.mil(), p.at.y.mil()]) else {
+            continue;
+        };
+        let reached: Vec<usize> = (0..nl).filter(|&l| id[l][c] != u32::MAX).collect();
+        let r_in = p.hole.mil() / 2.0 * MIL;
+        let ring = std::f64::consts::PI * ((r_in + setup.plating_mil * MIL).powi(2) - r_in.powi(2));
+        for w in reached.windows(2) {
+            let len = (zpos[w[1]] - zpos[w[0]]).abs().max(1e-6);
+            links.push((
+                id[w[0]][c] as usize,
+                id[w[1]][c] as usize,
+                ring.max(1e-14) / (RHO * len),
+            ));
+        }
+    }
     let n = nodes.len();
     // Hot copper conducts less: scale each link by the resistivity at its
     // mid point (the via barrels at their two ends' mean).
@@ -1219,6 +1239,30 @@ mod tests {
         // Nearly half: the current crosses to the second layer through
         // vias near the pads.
         assert!(d2 < 0.6 * d1 && d2 > 0.45 * d1, "{d1} {d2}");
+    }
+
+    #[test]
+    fn a_plated_pin_joins_the_layers() {
+        // Top as far as a connector pin, then the bottom layer to the load.
+        let mut b = board_with(2);
+        b.geometry.polygons.push(rect(0, 0.0, 0.0, 1000.0, 200.0));
+        b.geometry.polygons.push(rect(1, 900.0, 0.0, 2000.0, 200.0));
+        let g = &mut b.geometry;
+        g.pads
+            .push(pad(0, 10.0, 100.0, 20.0, 200.0, LayerRef::Copper(0)));
+        g.pads
+            .push(pad(1, 1990.0, 100.0, 20.0, 200.0, LayerRef::Copper(1)));
+        let mut pin = pad(2, 950.0, 100.0, 60.0, 60.0, LayerRef::AllCopper);
+        pin.hole = Length::from_mil(40.0);
+        g.pads.push(pin);
+        let mut s = Setup::new(0, 0, 1.0);
+        s.loads.push((1, 1.0));
+        let r = solve(&b, &s).unwrap();
+        assert!(r.loads[0].connected);
+        let d = 1.0 - r.loads[0].v_mean;
+        assert!(d > 0.003 && d < 0.008, "{d}");
+        b.geometry.pads[2].fab.unplated = true;
+        assert!(!solve(&b, &s).unwrap().loads[0].connected);
     }
 
     #[test]

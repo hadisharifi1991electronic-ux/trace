@@ -25,6 +25,10 @@ pub struct Netlist {
     pub points: Vec<TestPoint>,
     /// Number of copper layers when the file says it.
     pub layers: Option<u32>,
+    /// The board's thickness in mil when the file says it (Allegro).
+    pub thickness_mil: Option<f64>,
+    /// The copper layers' names in order, from Allegro's layer table.
+    pub names: Vec<String>,
 }
 
 /// True when the data looks like an IPC-D-356 netlist.
@@ -76,6 +80,15 @@ pub fn parse(data: &[u8]) -> Netlist {
                 }
             } else if let Some(n) = rest.strip_prefix("Number of etch Layers:") {
                 out.layers = n.trim().parse().ok();
+            } else if let Some(n) = rest.strip_prefix("Board Thickness(mils):") {
+                out.thickness_mil = n.trim().parse().ok().filter(|t| *t > 0.0);
+            } else if rest.contains("CONDUCTOR") || rest.contains(" PLANE ") {
+                // "L2_SIG  COPPER  CONDUCTOR  POS  2"
+                let w: Vec<&str> = rest.split_whitespace().collect();
+                let no = w.last().and_then(|n| n.parse::<usize>().ok());
+                if w.len() == 5 && no == Some(out.names.len() + 1) {
+                    out.names.push(w[0].to_string());
+                }
             }
             continue;
         }
@@ -167,6 +180,21 @@ C  NNAMEm0001 UNNAMED_7_CAP_I328_N2\n\
         let v = &n.points[1];
         assert!(v.via && v.net == "GND" && (v.hole.unwrap() - 0.2032).abs() < 1e-9);
         assert!((v.at[0] - 20.32).abs() < 1e-9 && (v.at[1] + 143.51).abs() < 1e-9);
+    }
+
+    #[test]
+    fn reads_allegro_board_notes() {
+        let f = b"P  UNITS CUST 0\n\
+C  Number of etch Layers:  3\n\
+C  Board Thickness(mils):  50.400000                 \n\
+C  TOP           PLATED_COPPER_FO CONDUCTOR         POS     1    \n\
+C  L2_GND        COPPER           PLANE             POS     2    \n\
+C  BOTTOM        PLATED_COPPER_FO CONDUCTOR         POS     3    \n\
+999\n";
+        let n = parse(f);
+        assert_eq!(n.layers, Some(3));
+        assert_eq!(n.thickness_mil, Some(50.4));
+        assert_eq!(n.names, ["TOP", "L2_GND", "BOTTOM"]);
     }
 
     #[test]

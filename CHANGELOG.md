@@ -36,6 +36,14 @@ is moved to the Recycle Bin.
   its colour to hide it, double-click to see it alone.
 - The 3D model of an area, a via or a part opens in a few seconds on boards
   with large detailed pours, where the app stood still for minutes.
+- Gerber folders with an Allegro IPC-356 file take the board's thickness and
+  the layers' names from it (how the layers share the thickness is assumed,
+  and said so). Titles and corner marks beside the board are no longer nets,
+  so they fill no violation list.
+- A small blind-via drill file follows the scale found for the big one, and
+  balls with a via in their pad keep their pad and part pin.
+- Voltage drop: current also passes between layers through plated pins of
+  connectors, not only through vias.
 - Clicking a part's body selects the part alone, not the ground pour under
   it, and a selection no longer paints layers that are hidden.
 - Jumping to a part fits the part, whatever its size, and brings its side's

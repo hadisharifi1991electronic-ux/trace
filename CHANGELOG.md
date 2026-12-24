@@ -10,6 +10,20 @@ is moved to the Recycle Bin.
   range, delay and resistance from end to end, and how much of it runs with
   no plane over or under it. Those places are marked yellow on the board. G
   goes from one to the next.
+- **3D view, hands on**: point at a part, pad, track or via to see what it
+  is, with a part's size and height. A click lights the part, or the whole
+  net through the board, layer by layer and via by via, with its net card;
+  the same thing is selected on the board, which opens there when you go
+  back. A part found with Ctrl+K is flown to and lit. Double-click goes
+  closer.
+- **3D camera**: the scroll wheel zooms to the pointer, and the board turns
+  about the point you hold. Views glide instead of jumping, and a cube in
+  the corner shows the side you look at and takes you to another.
+- **3D measure** (M): the distance between two points, across and in
+  height, snapping to corners, pads and vias.
+- **X-ray fixed**: pours no longer show dark dashes along their inner
+  seams, and the copper on the far side is drawn in full instead of as
+  outlines.
 
 ## 0.124.10 (2026-12-24)
 

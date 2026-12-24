@@ -1718,10 +1718,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let lit = (app.whole_net).filter(|n| app.selected == Some(*n) && app.router.active.is_none());
     if let Some(n) = lit {
         let key = (n, app.generation, app.studio.mm);
-        if app.net_card.as_ref().is_none_or(|c| c.0 != key) {
-            let c = crate::netcard::card(&scene.board, app.imp.stackup(), n, app.studio.mm);
-            app.net_card = Some((key, c));
-        }
+        crate::netcard::keep(&mut app.net_card, key, &scene.board, app.imp.stackup());
     } else {
         app.net_card = None;
     }
@@ -1734,13 +1731,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 marks.push(Shape::line_segment(ends, Stroke::new(w, c)));
             }
         }
-        let corner = rect.left_bottom() + egui::vec2(-10.0, 10.0);
-        crate::modes::lens_card(ui, &mut marks, rect, corner, &c.lines);
-        let top = egui::LayerId::new(egui::Order::Middle, egui::Id::new("net_card"));
-        ui.ctx()
-            .layer_painter(top)
-            .with_clip_rect(rect)
-            .extend(marks);
+        crate::netcard::show(ui, rect, marks, &c.lines);
     }
 
     // A track under way: its length, what is left, and what is wrong here.

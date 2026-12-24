@@ -917,3 +917,13 @@ Net card (2026-12-24): `netcard::card` for `App::whole_net`, made once per
 net and `generation`. Planes are other nets' fills within two layers
 (`routecard::Planes`); gaps under 20 mil, and round the net's own vias and
 pins, are not told. Single-ended formulas, vias not in delay or resistance.
+
+3D view, hands on (2026-12-24): `touch3d.rs` (a child module of
+`view3d.rs`) holds picking (`under`: rays against `Body` triangles, then
+the board's plane and the scene's 2D shapes), `steer`, `cube`, the tape and
+`lit_mesh`. `App::show_3d` keeps one selection with the 2D view: `selected`,
+`whole_net`, `edit.sel.parts`; `App::focus` is left for the 2D view and
+followed by the 3D one (set `view3d.focus = None` to fly there again).
+Pours get their walls from the polygon's rings (`Builder::pour`), never
+from triangle edges: their triangles meet in T-junctions. Nothing is
+picked while a rigid-flex board is folded.

@@ -4,7 +4,7 @@
 
 use crate::modes::{BAD, GOOD, QUIET, WARN};
 use crate::routecard::Planes;
-use eframe::egui::Color32;
+use eframe::egui::{self, Color32};
 use trace_core::impedance::layer_geometry;
 use trace_core::{Board, LayerRef, Stackup};
 
@@ -170,6 +170,34 @@ fn join(all: Vec<[P; 2]>) -> Vec<[P; 2]> {
     all
 }
 
+/// The card of a net, made again only when `key` (net, board, units) has
+/// changed.
+pub type Kept = Option<((u32, u64, bool), Card)>;
+
+pub fn keep<'a>(kept: &'a mut Kept, key: (u32, u64, bool), b: &Board, st: &Stackup) -> &'a Card {
+    if kept.as_ref().is_none_or(|c| c.0 != key) {
+        *kept = None;
+    }
+    &kept
+        .get_or_insert_with(|| (key, card(b, st, key.0, key.2)))
+        .1
+}
+
+/// The card, and nothing but the card, in the bottom left corner.
+pub fn show(ui: &egui::Ui, area: egui::Rect, marks: Vec<egui::Shape>, lines: &[(String, Color32)]) {
+    let mut marks = marks;
+    let corner = area.left_bottom() + egui::vec2(-10.0, 10.0);
+    crate::modes::lens_card(ui, &mut marks, area, corner, lines);
+    let top = egui::LayerId::new(egui::Order::Middle, egui::Id::new("net_card"));
+    ui.ctx()
+        .layer_painter(top)
+        .with_clip_rect(area)
+        .extend(marks);
+}
+
+/// The last line of a card with gaps, meant for the 2D view.
+pub const GO: &str = "G goes to the next such place";
+
 pub fn card(board: &Board, stack: &Stackup, net: u32, mm: bool) -> Card {
     let len = |v: f64| {
         if mm {
@@ -277,7 +305,7 @@ pub fn card(board: &Board, stack: &Stackup, net: u32, mm: bool) -> Card {
         }
     }
     if !stops.is_empty() {
-        lines.push(("G goes to the next such place".into(), QUIET));
+        lines.push((GO.into(), QUIET));
     }
     Card {
         lines,

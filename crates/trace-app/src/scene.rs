@@ -26,6 +26,8 @@ pub enum Slot {
 
 /// A copper pour triangulated for drawing and picking.
 pub struct Fill {
+    /// The polygon it is, in `Geometry::polygons`.
+    pub poly: usize,
     pub slot: Slot,
     pub net: Option<u32>,
     pub bbox: [f32; 4],
@@ -771,6 +773,33 @@ impl Scene {
         })
     }
 
+    /// Whether a primitive has copper on a layer.
+    pub fn on_copper(&self, p: &Prim, layer: u8) -> bool {
+        match p.source {
+            Source::Via(i) => {
+                let v = &self.board.geometry.vias[i];
+                let (a, b) = (v.from_layer.min(v.to_layer), v.from_layer.max(v.to_layer));
+                (a..=b).contains(&layer)
+            }
+            _ => p.all_layers || p.slot == Slot::Copper(layer),
+        }
+    }
+
+    /// The net of the pour that holds a point on a layer, shown or not.
+    pub fn pour_at(&self, x: f32, y: f32, slot: Slot) -> Option<Option<u32>> {
+        let f = self.fills.iter().find(|f| {
+            let b = f.bbox;
+            let v = &self.fill_verts[f.verts.clone()];
+            f.slot == slot
+                && (b[0]..=b[2]).contains(&x)
+                && (b[1]..=b[3]).contains(&y)
+                && self.fill_tris[f.tris.clone()].chunks_exact(3).any(|t| {
+                    inside_triangle([x, y], v[t[0] as usize], v[t[1] as usize], v[t[2] as usize])
+                })
+        })?;
+        Some(f.net)
+    }
+
     /// Whether a primitive is drawn with the active layer: on it, or a via
     /// or through-hole pad, which show on every layer.
     fn on_active(&self, p: &Prim, active: Slot) -> bool {
@@ -1152,7 +1181,7 @@ fn triangulate(
     let mut tris: Vec<u32> = Vec::new();
     let mut tess = FillTessellator::new();
     let options = FillOptions::tolerance(0.05).with_fill_rule(FillRule::EvenOdd);
-    for poly in &board.geometry.polygons {
+    for (k, poly) in board.geometry.polygons.iter().enumerate() {
         let mut path = Path::builder();
         for ring in std::iter::once(&poly.outline).chain(poly.holes.iter()) {
             if ring.len() < 3 {
@@ -1194,6 +1223,7 @@ fn triangulate(
         }
         tris.extend_from_slice(&out.indices);
         fills.push(Fill {
+            poly: k,
             slot: slot(&poly.layer),
             net: poly.net,
             bbox,

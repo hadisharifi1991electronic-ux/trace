@@ -337,7 +337,7 @@ pub struct App {
     /// The net lit by Ctrl+click.
     whole_net: Option<u32>,
     /// Its card, and the net, board and units it was made for.
-    net_card: Option<((u32, u64, bool), netcard::Card)>,
+    net_card: netcard::Kept,
     /// Asked for on the canvas, done once it is drawn.
     sel_todo: Option<selact::SelAct>,
     /// Which layers each board was left showing.
@@ -379,7 +379,7 @@ pub struct App {
     pub panes: panes::PaneState,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub enum Focus {
     Point([f32; 2], f32),
     Area([f32; 4]),
@@ -944,6 +944,12 @@ impl App {
             let last = scene.copper_count.saturating_sub(1);
             self.active = Slot::Copper(if c.side == Side::Top { 0 } else { last });
             self.scroll_tab = true;
+        }
+        // In 3D the part itself is lit.
+        if zoom && self.mode3d {
+            self.edit.sel = Default::default();
+            self.edit.sel.parts.insert(i);
+            self.view3d.focus = None;
         }
         self.marker = Some(p);
         self.selected = None;
@@ -2357,6 +2363,66 @@ impl App {
         ));
     }
 
+    /// The 3D view, with the same net and parts lit as on the board.
+    fn show_3d(&mut self, ui: &mut egui::Ui) {
+        let Some(scene) = &self.scene else {
+            return;
+        };
+        let mm = self.studio.mm;
+        let lit = view3d::Lit {
+            net: self.selected,
+            parts: self.edit.sel.parts.clone(),
+        };
+        let area = ui.available_rect_before_wrap();
+        let act = view3d::show(&mut self.view3d, scene, ui, &lit, self.focus, mm);
+        if let Some(n) = lit.net {
+            let key = (n, self.generation, mm);
+            let c = netcard::keep(&mut self.net_card, key, &scene.board, self.imp.stackup());
+            let lines: Vec<_> = (c.lines.iter().filter(|l| l.0 != netcard::GO).cloned()).collect();
+            netcard::show(ui, area, Vec::new(), &lines);
+        } else {
+            self.net_card = None;
+        }
+        let Some(act) = act else { return };
+        self.marker = None;
+        self.picked = None;
+        self.message = None;
+        let bounds = match act {
+            view3d::Act::Part(p, more) => {
+                let mut item = trace_core::select::Sel::default();
+                item.parts.insert(p as usize);
+                if more {
+                    self.edit.sel.toggle(&item);
+                } else {
+                    self.edit.sel = item;
+                }
+                (self.selected, self.whole_net) = (None, None);
+                scene.part_bounds(p).map(|[x0, y0, x1, y1]| {
+                    let m = (0.2 * (x1 - x0).max(y1 - y0)).max(60.0);
+                    [x0 - m, y0 - m, x1 + m, y1 + m]
+                })
+            }
+            view3d::Act::Net(n) => {
+                self.edit.sel.clear();
+                let n = Some(n).filter(|n| self.selected != Some(*n));
+                (self.selected, self.whole_net) = (n, n);
+                n.and_then(|n| scene.net_bounds(n))
+            }
+            view3d::Act::Clear => {
+                self.edit.sel.clear();
+                (self.selected, self.whole_net) = (None, None);
+                None
+            }
+        };
+        // Back on the board, it is in view.
+        if let Some(b) = bounds {
+            self.focus = Some(Focus::Area(b));
+            self.view3d.focus = self.focus;
+            self.needs_fit = false;
+        }
+        ui.ctx().request_repaint();
+    }
+
     fn select_net(&mut self, net: u32, zoom: bool) {
         self.selected = Some(net);
         self.marker = None;
@@ -2364,6 +2430,7 @@ impl App {
         if zoom {
             if let Some(b) = self.scene.as_ref().and_then(|s| s.net_bounds(net)) {
                 self.focus = Some(Focus::Area(b));
+                self.view3d.focus = None;
                 self.needs_fit = false;
             }
         }
@@ -2864,7 +2931,7 @@ impl App {
             if self.mode3d {
                 ui.label(
                     RichText::new(
-                        "Drag to turn, right-drag to pan, scroll to zoom. T top, B flip, F reset.",
+                        "Drag to turn, right-drag to pan, scroll to zoom. Click lights a part or net, M measures. T top, B flip, F whole board.",
                     )
                     .weak(),
                 );
@@ -4659,7 +4726,10 @@ impl eframe::App for App {
                 && self.tool == Tool::Route
                 && ctx.input_mut(|i| plain_key(i, egui::Key::G));
             // With a net lit by Ctrl+click: where it has no plane.
-            if self.net_card.is_some() && ctx.input_mut(|i| plain_key(i, egui::Key::G)) {
+            if self.net_card.is_some()
+                && !self.mode3d
+                && ctx.input_mut(|i| plain_key(i, egui::Key::G))
+            {
                 let stop = self.net_card.as_mut().and_then(|c| c.1.go());
                 self.message = Some(match stop {
                     Some((p, i, n)) => {
@@ -5139,9 +5209,7 @@ impl eframe::App for App {
                 return;
             }
             if self.mode3d {
-                if let Some(scene) = &self.scene {
-                    view3d::show(&mut self.view3d, scene, ui);
-                }
+                self.show_3d(ui);
             } else {
                 canvas::show(self, ui);
                 self.quick_bar(ui.ctx());

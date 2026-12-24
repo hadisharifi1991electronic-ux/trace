@@ -13,6 +13,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use trace_core::{LayerKind, LayerRef, PadShape, Side};
 
+#[path = "touch3d.rs"]
+mod touch;
+pub use touch::{Act, Lit};
+
 const MM_PER_MIL: f32 = 0.0254;
 
 #[repr(C)]
@@ -46,6 +50,8 @@ pub struct Mesh {
     pub half: [f32; 2],
     /// What the section plane cuts, when the mesh was built for one.
     section: Option<Arc<CapSrc>>,
+    /// The parts' bodies, to point at.
+    bodies: Vec<touch::Body>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -421,12 +427,7 @@ impl Builder {
         if tris.len() < 3 {
             return;
         }
-        if z1 != self.lam[0] {
-            self.face(verts, tris, z1, 1.0, top);
-        }
-        if z0 != self.lam[1] {
-            self.face(verts, tris, z0, -1.0, side);
-        }
+        self.skin(verts, tris, z0, z1, top, side, layer);
         let mut edges: HashMap<(u32, u32), (u32, u32, u32)> = HashMap::new();
         for t in tris.chunks_exact(3) {
             for e in 0..3 {
@@ -440,6 +441,26 @@ impl Builder {
                 self.wall(verts[a as usize], verts[b as usize], z0, z1, side);
             }
         }
+    }
+
+    /// The top and bottom of a slab without its walls.
+    #[allow(clippy::too_many_arguments)]
+    fn skin(
+        &mut self,
+        verts: &[[f32; 2]],
+        tris: &[u32],
+        z0: f32,
+        z1: f32,
+        top: [u8; 3],
+        side: [u8; 3],
+        layer: Option<usize>,
+    ) {
+        if z1 != self.lam[0] {
+            self.face(verts, tris, z1, 1.0, top);
+        }
+        if z0 != self.lam[1] {
+            self.face(verts, tris, z0, -1.0, side);
+        }
         if let (Some(l), Some(cap)) = (layer, self.cap.as_mut()) {
             if let Some(dst) = cap.layers.get_mut(l) {
                 dst.2.extend(tris.chunks_exact(3).map(|t| {
@@ -449,6 +470,30 @@ impl Builder {
                         verts[t[2] as usize],
                     ]
                 }));
+            }
+        }
+    }
+
+    /// A pour as a solid. Its walls follow the polygon's own rings: the
+    /// triangles meet along seams that are no edge of the copper.
+    #[allow(clippy::too_many_arguments)]
+    fn pour(
+        &mut self,
+        poly: &trace_core::Polygon,
+        verts: &[[f32; 2]],
+        tris: &[u32],
+        [z0, z1]: [f32; 2],
+        top: [u8; 3],
+        side: [u8; 3],
+        layer: Option<usize>,
+    ) {
+        self.skin(verts, tris, z0, z1, top, side, layer);
+        for ring in std::iter::once(&poly.outline).chain(&poly.holes) {
+            let p: Vec<[f32; 2]> = (ring.iter())
+                .map(|q| self.pt(q.x.mil() as f32, q.y.mil() as f32))
+                .collect();
+            for i in 0..p.len() {
+                self.wall(p[i], p[(i + 1) % p.len()], z0, z1, side);
             }
         }
     }
@@ -866,7 +911,11 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
         (v, tr) = tessellate(std::slice::from_ref(&ring));
     }
     let [lam_bot, lam_top] = st.lam;
-    bld.lam = st.lam;
+    // In X-ray the clear laminate hides nothing and fights nothing: without
+    // these faces the far side's copper would be bare outlines.
+    if !opt.xray {
+        bld.lam = st.lam;
+    }
     bld.tag = TAG_DIEL;
     bld.shine = if opt.xray { MATTE } else { MASK_GLOSS };
     bld.face(&v, &tr, lam_top, 1.0, mask);
@@ -932,7 +981,8 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
                         Some((v, t)) => (v, t.as_slice()),
                         None => (&pts, tris),
                     };
-                    bld.slab(pts, tris, st.cu[i][0], st.cu[i][1], top, side, Some(i));
+                    let poly = &g.polygons[f.poly];
+                    bld.pour(poly, pts, tris, st.cu[i], top, side, Some(i));
                     bld.tag = TAG_MISC;
                     bld.shine = MATTE;
                 }
@@ -1765,6 +1815,7 @@ fn place_models(
         } else {
             z0 = t as f64 + dz;
         }
+        let from = bld.mark();
         let i0 = bld.m.verts.len() as u32;
         let q = |v: f64| (v * 127.0).round().clamp(-127.0, 127.0) as i8;
         for k in 0..mesh.positions.len() {
@@ -1786,6 +1837,7 @@ fn place_models(
             });
         }
         bld.m.idx.extend(mesh.indices.iter().map(|i| i0 + i));
+        bld.body(body.component, from);
         if std::env::var_os("TRACE_DEBUG3D").is_some() {
             let vs = &bld.m.verts[i0 as usize..];
             let mut lo = [f32::MAX; 3];
@@ -1833,6 +1885,7 @@ fn extruded(bld: &mut Builder, scene: &Scene, t: f32) -> usize {
         {
             continue;
         }
+        let from = bld.mark();
         let (s, c) = body.rotation_deg.to_radians().sin_cos();
         let (ax, ay) = (body.at.x.mil(), body.at.y.mil());
         let ring: Vec<[f32; 2]> = e
@@ -1876,6 +1929,7 @@ fn extruded(bld: &mut Builder, scene: &Scene, t: f32) -> usize {
                     (t + lo, 1.0)
                 };
                 chip(bld, [a, b], sn, cs, z0, dir * (hi - lo), kind);
+                bld.body(body.component, from);
                 n += 1;
                 continue;
             }
@@ -1887,6 +1941,7 @@ fn extruded(bld: &mut Builder, scene: &Scene, t: f32) -> usize {
             (t + lo, t + hi)
         };
         bld.slab(&v, &tris, z0, z1, e.color, shade(e.color, 0.8), None);
+        bld.body(body.component, from);
         n += 1;
     }
     n
@@ -1915,6 +1970,7 @@ fn bodies(
         {
             continue;
         }
+        let from = bld.mark();
         let des = comp.designator.to_ascii_uppercase();
         let prefix: String = des
             .chars()
@@ -2071,6 +2127,7 @@ fn bodies(
                 bld.fan(&pts, z, [150, 150, 150]);
             }
         }
+        bld.body(Some(ci as u32), from);
         count += 1;
     }
     count
@@ -2207,6 +2264,12 @@ pub struct Camera {
     pub target: [f32; 3],
 }
 
+/// How far the rest of the board greys while a net is lit, and how much of
+/// that net shows through what lies before it.
+const DIM: f32 = 0.62;
+const GHOST: f32 = 0.55;
+/// The same for a net with a plane, whose layers add up.
+const GHOST_PLANE: f32 = 0.10;
 const FOV: f32 = 0.6;
 
 impl Camera {
@@ -2303,6 +2366,7 @@ struct Gpu {
     program: glow::Program,
     board: Buffers,
     caps: Buffers,
+    lit: Buffers,
     u_mvp: Option<glow::UniformLocation>,
     u_eye: Option<glow::UniformLocation>,
     u_cam: Option<glow::UniformLocation>,
@@ -2316,6 +2380,7 @@ struct Shared {
     gpu: Option<Gpu>,
     upload: Option<Mesh>,
     caps: Option<Mesh>,
+    lit: Option<Mesh>,
     error: Option<String>,
 }
 
@@ -2569,6 +2634,10 @@ pub struct View3d {
     parts: usize,
     cut_src: Option<Arc<CapSrc>>,
     cut_built: Option<(Section, usize)>,
+    touch: touch::Touch,
+    lit_built: Option<Lit>,
+    /// The 2D view's focus as last seen, to follow a new one.
+    pub focus: Option<crate::Focus>,
     /// Camera set from `apply_spec`, applied once the board is fitted:
     /// yaw, pitch (degrees), zoom and target (mm).
     pending_cam: Option<(f32, f32, f32, [f32; 3])>,
@@ -2600,6 +2669,9 @@ impl Default for View3d {
             parts: 0,
             cut_src: None,
             cut_built: None,
+            touch: Default::default(),
+            lit_built: None,
+            focus: None,
             pending_cam: None,
             shared: Arc::default(),
         }
@@ -2702,7 +2774,7 @@ impl View3d {
         if let Some(g) = self.shared.lock().ok().and_then(|mut s| s.gpu.take()) {
             unsafe {
                 gl.delete_program(g.program);
-                for b in [g.board, g.caps] {
+                for b in [g.board, g.caps, g.lit] {
                     gl.delete_vertex_array(b.vao);
                     gl.delete_buffer(b.vbo);
                     gl.delete_buffer(b.ebo);
@@ -2799,7 +2871,8 @@ void main() {{
     bool diel = v_tag > 99.5;
     bool solid = v_tag < 0.5;
     if (u_mode.x > 0.5 && u_mode.x < 1.5 && !solid) discard;
-    if (u_mode.x > 1.5 && solid) discard;
+    bool ghost = u_mode.x > 2.5;
+    if (u_mode.x > 1.5 && !ghost && solid) discard;
     vec3 n = normalize(v_nrm);
     // View from the camera to this point (per pixel, so a highlight
     // slides across a flat board as it turns).
@@ -2843,7 +2916,10 @@ void main() {{
             + 0.20 * pow(kb, 80.0);
         c = base * (1.0 - 0.4 * fr * g) + g * (fr * 0.5 * sky + vec3(sp));
     }}
-    float a = u_mode.x > 1.5 ? (diel ? u_mode.y : u_mode.z) : 1.0;
+    // The board greys behind a lit net.
+    float grey = dot(c, vec3(0.3, 0.59, 0.11)) * 0.55;
+    c = mix(c, vec3(grey), u_mode.w);
+    float a = u_mode.x > 1.5 ? (diel || ghost ? u_mode.y : u_mode.z) : 1.0;
     {frag} = vec4(c, a);
 }}
 ",
@@ -2884,6 +2960,7 @@ void main() {{
             .or_else(|| gl.get_uniform_location(program, "u_hide")),
         board: buffers(gl)?,
         caps: buffers(gl)?,
+        lit: buffers(gl)?,
         program,
     })
 }
@@ -2927,7 +3004,14 @@ const XRAY_ALPHA: f32 = 0.10;
 const XRAY_COPPER: f32 = 0.5;
 
 /// Draws the 3D view in the central panel.
-pub fn show(v: &mut View3d, scene: &Scene, ui: &mut egui::Ui) {
+pub fn show(
+    v: &mut View3d,
+    scene: &Scene,
+    ui: &mut egui::Ui,
+    lit: &Lit,
+    focus: Option<crate::Focus>,
+    mm: bool,
+) -> Option<Act> {
     let g = &scene.board.geometry;
     if v.options.parts && v.loader.is_none() && v.models.is_none() && !g.bodies.is_empty() {
         v.loader = Some(start_loader(&g.models));
@@ -2983,6 +3067,8 @@ pub fn show(v: &mut View3d, scene: &Scene, ui: &mut egui::Ui) {
         v.parts = mesh.parts;
         v.cut_src = mesh.section.take();
         v.cut_built = None;
+        v.touch.bodies = std::mem::take(&mut mesh.bodies);
+        v.lit_built = None;
         if first {
             v.camera.fit(mesh.radius);
             if let Some((yaw, pitch, zoom, at)) = v.pending_cam.take() {
@@ -3011,55 +3097,36 @@ pub fn show(v: &mut View3d, scene: &Scene, ui: &mut egui::Ui) {
     }
 
     let (rect, resp) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
-    let cam = &mut v.camera;
-    let (mods, scroll, keys) = ui.input(|i| {
-        (
-            i.modifiers,
-            i.smooth_scroll_delta.y,
-            (
-                i.key_pressed(egui::Key::T),
-                i.key_pressed(egui::Key::B),
-                i.key_pressed(egui::Key::F),
-                i.key_pressed(egui::Key::X),
-            ),
-        )
-    });
-    let typing = ui.ctx().wants_keyboard_input();
-    let pan = resp.dragged_by(egui::PointerButton::Secondary)
-        || resp.dragged_by(egui::PointerButton::Middle)
-        || (resp.dragged_by(egui::PointerButton::Primary) && mods.shift);
-    let d = resp.drag_delta();
-    if pan {
-        let (s, u) = cam.basis();
-        let k = 2.0 * cam.dist * (FOV / 2.0).tan() / rect.height().max(1.0);
-        for i in 0..3 {
-            cam.target[i] += (-s[i] * d.x + u[i] * d.y) * k;
-        }
-    } else if resp.dragged_by(egui::PointerButton::Primary) {
-        cam.yaw -= d.x * 0.008;
-        cam.pitch = (cam.pitch + d.y * 0.008).clamp(-1.5605, 1.5605);
-    }
-    if resp.hovered() && scroll != 0.0 {
-        cam.dist = (cam.dist * (-scroll * 0.0015).exp()).clamp(v.radius * 0.003, v.radius * 30.0);
-    }
-    if resp.double_clicked() || (!typing && keys.2) {
-        cam.fit(v.radius);
-    }
-    if !typing && keys.0 {
-        cam.yaw = 0.0;
-        cam.pitch = 1.5605;
-    }
-    if !typing && keys.1 {
-        // Turn the board over left to right, as when flipping it by hand.
-        cam.pitch = -cam.pitch;
-        cam.yaw += std::f32::consts::PI;
-        if cam.pitch.abs() < 0.2 {
-            cam.pitch = -0.95;
+    // Something found elsewhere (Ctrl+K, a net list): go and look at it.
+    if focus != v.focus {
+        v.focus = focus;
+        let now = ui.input(|i| i.time);
+        match focus {
+            Some(crate::Focus::Area(b)) => v.look_at(scene, now, b),
+            Some(crate::Focus::Point([x, y], _)) => {
+                v.look_at(scene, now, [x - 100.0, y - 100.0, x + 100.0, y + 100.0])
+            }
+            None => {}
         }
     }
-    if !typing && keys.3 {
-        v.options.xray = !v.options.xray;
+    v.steer(scene, ui, &resp);
+    if v.lit_built.as_ref() != Some(lit) {
+        let m = v.lit_mesh(scene, lit);
+        if let Ok(mut s) = v.shared.lock() {
+            s.lit = Some(m);
+        }
+        v.lit_built = Some(lit.clone());
     }
+    let dim = if lit.net.is_some() { DIM } else { 0.0 };
+    let cam = &v.camera;
+    let area = |b: &[f32; 4]| (b[2] - b[0]) * (b[3] - b[1]);
+    let plane =
+        |f: &crate::scene::Fill| f.net == lit.net && area(&f.bbox) > 0.25 * area(&scene.bounds);
+    let ghost = if lit.net.is_some() && scene.fills.iter().any(plane) {
+        GHOST_PLANE
+    } else {
+        GHOST
+    };
 
     let painter = ui.painter_at(rect);
     // Backdrop: a studio gradient, lighter at the top.
@@ -3084,6 +3151,7 @@ pub fn show(v: &mut View3d, scene: &Scene, ui: &mut egui::Ui) {
     let eye_at = cam.eye();
     let shared = v.shared.clone();
     let xray = v.options.xray;
+    let folded = v.options.fold > 0;
     let clip = if cutting {
         let s = v.section;
         let k = -s.keep();
@@ -3114,6 +3182,7 @@ pub fn show(v: &mut View3d, scene: &Scene, ui: &mut egui::Ui) {
                 gpu,
                 upload: up,
                 caps: cup,
+                lit: lup,
                 ..
             } = &mut *s;
             let Some(gpu) = gpu.as_mut() else { return };
@@ -3122,6 +3191,9 @@ pub fn show(v: &mut View3d, scene: &Scene, ui: &mut egui::Ui) {
             }
             if let Some(m) = cup.take() {
                 upload(gl, &mut gpu.caps, &m);
+            }
+            if let Some(m) = lup.take() {
+                upload(gl, &mut gpu.lit, &m);
             }
             gl.enable(glow::DEPTH_TEST);
             gl.depth_func(glow::LEQUAL);
@@ -3135,7 +3207,7 @@ pub fn show(v: &mut View3d, scene: &Scene, ui: &mut egui::Ui) {
             gl.uniform_3_f32(gpu.u_cam.as_ref(), eye_at[0], eye_at[1], eye_at[2]);
             gl.uniform_1_f32_slice(gpu.u_hide.as_ref(), &hide);
             let mode =
-                |m: f32| gl.uniform_4_f32(gpu.u_mode.as_ref(), m, XRAY_ALPHA, XRAY_COPPER, 0.0);
+                |m: f32| gl.uniform_4_f32(gpu.u_mode.as_ref(), m, XRAY_ALPHA, XRAY_COPPER, dim);
             let set_clip = |on: bool| {
                 let c = if on { clip } else { [0.0; 4] };
                 gl.uniform_4_f32(gpu.u_clip.as_ref(), c[0], c[1], c[2], c[3]);
@@ -3158,6 +3230,21 @@ pub fn show(v: &mut View3d, scene: &Scene, ui: &mut egui::Ui) {
                 gl.depth_mask(true);
                 gl.disable(glow::BLEND);
             }
+            if gpu.lit.count > 0 && !folded {
+                // Faint where the board is before it, so it is followed
+                // from layer to layer, then solid where it is in sight.
+                gl.enable(glow::BLEND);
+                gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+                gl.depth_mask(false);
+                gl.depth_func(glow::GREATER);
+                gl.uniform_4_f32(gpu.u_mode.as_ref(), 3.0, ghost, 0.0, 0.0);
+                draw(gl, &gpu.lit);
+                gl.depth_func(glow::LEQUAL);
+                gl.depth_mask(true);
+                gl.disable(glow::BLEND);
+                gl.uniform_4_f32(gpu.u_mode.as_ref(), 0.0, 0.0, 0.0, 0.0);
+                draw(gl, &gpu.lit);
+            }
             gl.disable(glow::DEPTH_TEST);
         }
     });
@@ -3175,6 +3262,9 @@ pub fn show(v: &mut View3d, scene: &Scene, ui: &mut egui::Ui) {
             Color32::LIGHT_RED,
         );
     }
+
+    let act = v.point(scene, ui, &resp, mm);
+    v.cube(ui, rect);
 
     // Options in the corner.
     let g_bends = &scene.board.bends;
@@ -3240,6 +3330,10 @@ pub fn show(v: &mut View3d, scene: &Scene, ui: &mut egui::Ui) {
                     })
                     .response
                     .on_hover_text("Copper layers to draw");
+                    let on = v.touch.measuring;
+                    if ui.selectable_label(on, "Measure").on_hover_text("The distance between two points, and the height (M)").clicked() {
+                        v.touch.start_measuring(!on);
+                    }
                 });
                 if opt.section && opt.fold == 0 {
                     ui.horizontal(|ui| {
@@ -3266,10 +3360,9 @@ pub fn show(v: &mut View3d, scene: &Scene, ui: &mut egui::Ui) {
                 }
                 ui.label(
                     RichText::new(
-                        "Drag to turn, right-drag to pan, scroll to zoom.\nT top, B flip over, X X-ray, F or double-click to reset.",
+                        "Drag to turn, right-drag to pan, scroll to zoom.\nClick a part or a track to light it, double-click to go to it.\nT top, B flip over, X X-ray, M measure, F whole board.",
                     )
-                    .small()
-                    .weak(),
+                    .small(),
                 );
                 if let Some(l) = &v.loader {
                     ui.label(
@@ -3306,9 +3399,7 @@ pub fn show(v: &mut View3d, scene: &Scene, ui: &mut egui::Ui) {
         });
     v.options = opt;
     v.section = sec;
-    if resp.dragged() || scroll != 0.0 {
-        ui.ctx().request_repaint();
-    }
+    act
 }
 
 #[cfg(test)]

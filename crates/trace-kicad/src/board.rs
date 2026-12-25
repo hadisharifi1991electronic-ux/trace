@@ -499,7 +499,10 @@ impl Build {
                         layer: LayerRef::Copper(l),
                         net,
                         outline: r.clone(),
-                        remove_dead: fv("island_removal_mode").unwrap_or(0.0) != 1.0,
+                        // 0: islands go, 1: they stay, 2: those under the area go.
+                        remove_dead: fv("island_removal_mode").unwrap_or(0.0) == 0.0,
+                        kicad: true,
+                        min_width: mil(n.value("min_thickness").unwrap_or(0.0)),
                         // KiCad fills the highest priority first.
                         order: -(n.value("priority").unwrap_or(0.0) as i32),
                         min_island: if fv("island_removal_mode") == Some(2.0) {
@@ -1064,29 +1067,61 @@ impl Build {
         }
         let usual = (count.iter().max_by_key(|(_, n)| **n)).map(|(g, _)| *g as f64 / 1e4);
         if let Some(usual) = usual {
-            let own: Vec<(String, f64)> = by_net
-                .iter()
-                .filter(|(_, g)| (**g - usual).abs() > 1e-4)
-                .filter_map(|(n, g)| {
-                    let name = &b.nets.get((*n)? as usize)?.name;
-                    Some((rules::scope_of("InNet", name), *g))
+            // KiCad keeps the largest of the zone's gap and the two nets'
+            // class gaps.
+            let gap_of = |c: &str| {
+                let c = project.classes.iter().find(|k| k.name == c);
+                over(c.and_then(|c| c.clearance), floor.clearance).unwrap_or(0.0)
+            };
+            let base = gap_of("Default");
+            let mut class_of: HashMap<&str, &str> = HashMap::new();
+            for (c, nets) in &by_class {
+                class_of.extend(nets.iter().map(|n| (n.as_str(), c.as_str())));
+            }
+            let mut groups: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+            for (n, g) in &by_net {
+                let Some(net) = n.and_then(|n| b.nets.get(n as usize)) else {
+                    continue;
+                };
+                let class = class_of.get(net.name.as_str()).unwrap_or(&"Default");
+                let g = g.max(gap_of(class));
+                if (g - usual.max(base)).abs() > 1e-4 || g < base {
+                    let to = groups.entry((g * 1e4).round() as i64).or_default();
+                    to.push(rules::scope_of("InNet", &net.name));
+                }
+            }
+            let mut all: Vec<(String, String, f64)> = (groups.into_iter().enumerate())
+                .map(|(k, (g, nets))| {
+                    let nets = match &nets[..] {
+                        [one] => one.clone(),
+                        many => format!("({})", many.join(" Or ")),
+                    };
+                    let name = format!("Clearance_Pour_{}", k + 1);
+                    (name, format!("InPolygon And {nets}"), g as f64 / 1e4)
                 })
-                .take(20)
                 .collect();
-            for (k, (net, gap)) in own.into_iter().enumerate() {
+            all.push(("Clearance_Pours".into(), "InPolygon".into(), usual));
+            for (name, scope, g) in all {
+                let most = g.max(base);
+                for c in by_class.keys() {
+                    let to = g.max(gap_of(c));
+                    if (to - most).abs() > 1e-4 {
+                        let to = Some(to);
+                        add(
+                            "Clearance",
+                            Some(format!("{name}_{c}")),
+                            Some(vec![scope.clone(), rules::scope_of("InNetClass", c)]),
+                            &[("GAP", to), ("GENERICCLEARANCE", to)],
+                        );
+                    }
+                }
                 add(
                     "Clearance",
-                    Some(format!("Clearance_Pour_{}", k + 1)),
-                    Some(vec![format!("InPolygon And {net}"), "All".into()]),
-                    &[("GAP", Some(gap)), ("GENERICCLEARANCE", Some(gap))],
+                    Some(name),
+                    Some(vec![scope, "All".into()]),
+                    &[("GAP", Some(most)), ("GENERICCLEARANCE", Some(most))],
                 );
             }
-            add(
-                "Clearance",
-                Some("Clearance_Pours".into()),
-                Some(vec!["InPolygon".into(), "All".into()]),
-                &[("GAP", Some(usual)), ("GENERICCLEARANCE", Some(usual))],
-            );
         }
         if b.geometry.areas.iter().any(|a| a.layer.keepout().is_some()) {
             // KiCad fills and routes right up to a keepout's edge.
@@ -1147,6 +1182,19 @@ impl Build {
                 Some(vec![s, "All".into()]),
                 &[("GAP", gap), ("GENERICCLEARANCE", gap)],
             );
+        }
+        // Pours keep back from bare holes by the board's own gap.
+        if let Some(hole) = floor.hole.map(|h| h / 0.0254) {
+            for r in out
+                .iter_mut()
+                .filter(|r| r.name.starts_with("Clearance_Pour"))
+            {
+                let gap = r.params.get("GAP").and_then(|v| Length::parse(v));
+                if gap.is_some_and(|g| g.mil() < hole) {
+                    let v = format!("ClearanceObj_Poly-ClearanceObj_Hole:{:.0}", hole * 1e4);
+                    rules::set_param(r, "OBJECTCLEARANCES", v);
+                }
+            }
         }
         order_rules(&mut out);
         // The project's custom rules go before them all.

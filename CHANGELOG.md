@@ -5,6 +5,20 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **Pours filled again match KiCad's and Altium's own.** Moving a part or a
+  track on a board from KiCad could leave open nets or too small a gap once
+  the pours were filled again. Checked on 17 KiCad sample boards: none now gets a
+  new clearance error or an open net from it.
+  - Small copper that joins a pad stays, as in KiCad.
+  - Every track, pad, via and area gets the gap of its own rule. Before, one
+    rule for a net class could open up the whole pour.
+  - KiCad's larger gap of zone and net class, its hole clearance, its minimum
+    copper width, its 45° spokes round circular pads, and the way a pad or
+    footprint says it is to be joined are all followed.
+  - Through-hole pads of their own outline are cleared by that outline, and
+    large arcs keep their whole gap.
+  - A large pour with wide gaps fills up to ten times faster.
+
 ## 0.124.13 (2026-12-25)
 
 - **A group takes its tracks along**: hold Ctrl while dragging several parts

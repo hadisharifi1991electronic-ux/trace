@@ -268,6 +268,8 @@ mod tests {
                 remove_dead: false,
                 order: 0,
                 min_island: 0.0,
+                kicad: false,
+                min_width: 0.0,
                 connect: None,
                 hatch: None,
                 shelved: false,

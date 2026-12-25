@@ -258,3 +258,42 @@ fn custom_rules_local_clearances_and_ignored_checks() {
     assert_eq!(w.len(), 1, "{w:?}");
     assert_eq!((w[0].layer, w[0].rule.as_str()), (Some(1), "bottom"));
 }
+
+#[test]
+fn zones_keep_what_pads_and_zones_say_of_joining() {
+    let pad = |n: u32, more: &str| {
+        format!(
+            r#"(pad "{n}" smd rect (at {n} 0) (size 0.5 0.5) (layers "F.Cu") (net 1 "A") {more})"#
+        )
+    };
+    let text = format!(
+        r#"(kicad_pcb (version 20240108) (generator "pcbnew")
+(general (thickness 1.6))
+(layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+(net 0 "") (net 1 "A")
+(footprint "x:y" (layer "F.Cu") (at 10 20) (zone_connect 2)
+{} {} {})
+(zone (net 1) (net_name "A") (layer "F.Cu") (hatch edge 0.5)
+(connect_pads (clearance 0.2)) (min_thickness 0.25)
+(fill yes (thermal_gap 0.3) (thermal_bridge_width 0.3) (island_removal_mode 0))
+(polygon (pts (xy 5 5) (xy 30 5) (xy 30 30) (xy 5 30)))))
+"#,
+        pad(1, ""),
+        pad(2, "(zone_connect 0)"),
+        pad(3, "(zone_connect 1) (thermal_gap 0.254)"),
+    );
+    let file = std::env::temp_dir().join(format!("trace-zj-{}.kicad_pcb", std::process::id()));
+    std::fs::write(&file, text).unwrap();
+    let b = trace_kicad::read_pcb(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    use trace_core::Join;
+    let joins: Vec<_> = b.geometry.pads.iter().map(|p| p.fab.join).collect();
+    assert_eq!(joins[0], Some(Join::Direct));
+    assert_eq!(joins[1], Some(Join::None { gap: 0.0 }));
+    let Some(Join::Relief { gap, width, .. }) = joins[2] else {
+        panic!("{joins:?}")
+    };
+    assert!(near(gap, 10.0) && width == 0.0);
+    let z = &b.geometry.pours[0];
+    assert!(z.kicad && z.remove_dead && near(z.min_width, 0.25 / 0.0254));
+}

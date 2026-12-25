@@ -25,6 +25,8 @@ pub struct Least {
     pub via: Option<f64>,
     pub drill: Option<f64>,
     pub holes: Option<f64>,
+    /// Copper to the edge of another net's hole.
+    pub hole: Option<f64>,
     pub ring: Option<f64>,
     pub edge: Option<f64>,
     pub silk: Option<f64>,
@@ -112,6 +114,7 @@ impl Project {
             via: num(r, "min_via_diameter"),
             drill: num(r, "min_through_hole_diameter"),
             holes: num(r, "min_hole_to_hole"),
+            hole: num(r, "min_hole_clearance"),
             ring: num(r, "min_via_annular_width"),
             edge: num(r, "min_copper_edge_clearance"),
             silk: num(r, "min_silk_clearance"),

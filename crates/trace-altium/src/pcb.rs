@@ -782,6 +782,8 @@ pub(crate) fn parse_pour(p: &Props, layers: &LayerMap) -> Pour {
             .is_none_or(|v| v.eq_ignore_ascii_case("TRUE")),
         order: p.int("POURINDEX").unwrap_or(0) as i32,
         // AREATHRESHOLD is in square 1/10000 mil.
+        kicad: false,
+        min_width: 0.0,
         min_island: if p.bool("REMOVEISLANDSBYAREA") {
             p.get("AREATHRESHOLD")
                 .and_then(|v| v.trim().parse::<f64>().ok())
@@ -1312,6 +1314,8 @@ pub(crate) fn plane_pours(board: &mut Board, props: &Props) {
             remove_dead: false,
             order: i32::MIN,
             min_island: 0.0,
+            kicad: false,
+            min_width: 0.0,
             connect: None,
             hatch: None,
             shelved: false,
@@ -1386,6 +1390,8 @@ pub(crate) fn plane_pours(board: &mut Board, props: &Props) {
             // After the split regions, keeping clear of them.
             order: i32::MIN + 1,
             min_island: 0.0,
+            kicad: false,
+            min_width: 0.0,
             connect: None,
             hatch: None,
             shelved: false,

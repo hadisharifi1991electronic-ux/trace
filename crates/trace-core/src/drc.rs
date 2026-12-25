@@ -1369,6 +1369,74 @@ impl Needs<'_> {
     }
 }
 
+/// The clearance rules made ready once, for pours to ask object by object.
+pub(crate) struct Book {
+    info: NetInfo,
+    rules: Vec<ClearanceRule>,
+}
+
+impl Book {
+    pub(crate) fn new(board: &Board) -> Book {
+        let info = NetInfo::new(board);
+        let mut rules: Vec<&Rule> = (board.rules.iter())
+            .filter(|r| r.enabled && r.kind.eq_ignore_ascii_case("Clearance"))
+            .collect();
+        rules.sort_by_key(|r| r.priority);
+        let rules = rules.iter().filter_map(|r| ClearanceRule::new(r, &info));
+        let rules = rules.collect();
+        Book { info, rules }
+    }
+
+    pub(crate) fn pour(&self, net: Option<u32>, layer: u8) -> PourNeeds<'_> {
+        PourNeeds {
+            book: self,
+            net,
+            layer,
+            seen: Default::default(),
+        }
+    }
+}
+
+/// What one pour keeps from each object.
+pub(crate) struct PourNeeds<'a> {
+    book: &'a Book,
+    net: Option<u32>,
+    layer: u8,
+    seen: Seen,
+}
+
+impl PourNeeds<'_> {
+    /// The gap the first rule that takes the pour and the object asks, in
+    /// mil; `None` where no rule does. `a`, `b`: the object's ends.
+    pub(crate) fn of(
+        &self,
+        item: Item,
+        obj: Obj,
+        net: Option<u32>,
+        component: Option<u32>,
+        [a, b]: [P; 2],
+    ) -> Option<f64> {
+        if self.book.rules.is_empty() {
+            return None;
+        }
+        let at = |net, obj, item, component| Copper {
+            layer: Some(self.layer),
+            net,
+            obj,
+            shape: Shape::Capsule { a, b, r: 0.0 },
+            item,
+            component,
+        };
+        let needs = Needs {
+            info: &self.book.info,
+            rules: &self.book.rules,
+        };
+        let pour = at(self.net, Obj::Pour, Item::Area(usize::MAX), None);
+        let other = at(net, obj, item, component);
+        needs.of(&pour, &other, &self.seen).map(|(g, _)| g)
+    }
+}
+
 /// Outlines cut into level strips, so that asking whether a point lies in
 /// a pour of many thousand corners looks at the few edges beside it.
 pub(crate) struct Strips {
@@ -1655,7 +1723,9 @@ fn copper(board: &Board) -> (Vec<Copper>, Vec<Area>) {
         if sweep == 0.0 {
             sweep = 360.0;
         }
-        let k = (sweep / 5.0).ceil().max(1.0) as usize;
+        // Chords no more than 0.02 mil inside the arc.
+        let step = 2.0 * (1.0 - 0.02 / r.max(0.05)).acos().to_degrees();
+        let k = (sweep / step.min(5.0)).ceil().max(1.0) as usize;
         let at = |j: usize| {
             let t = (a.start_deg + sweep * j as f64 / k as f64).to_radians();
             [c[0] + r * t.cos(), c[1] + r * t.sin()]
@@ -3211,6 +3281,8 @@ mod tests {
             remove_dead: false,
             order: 0,
             min_island: 0.0,
+            kicad: false,
+            min_width: 0.0,
             connect: None,
             hatch: None,
             shelved: false,

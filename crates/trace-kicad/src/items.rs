@@ -609,6 +609,7 @@ impl Items {
             tent_bottom: sides[1] && !mask[1],
             no_paste: !((sides[0] && paste[0]) || (sides[1] && paste[1])),
             unplated: !plated,
+            join: mine.join(n, through),
             slot: mm(slot),
             slot_deg,
             ..Default::default()
@@ -651,7 +652,10 @@ impl Items {
                 } else if l == last {
                     fab([false, true])
                 } else {
-                    Fab::default()
+                    Fab {
+                        join: mine.join(n, through),
+                        ..Default::default()
+                    }
                 };
                 self.pads.push(one(LayerRef::Copper(l), f));
             }
@@ -672,6 +676,9 @@ struct Margins {
     mask: Option<f64>,
     paste: Option<f64>,
     ratio: Option<f64>,
+    /// KiCad's `zone_connect`: 0 none, 1 thermal, 2 solid, 3 thermal for
+    /// through-hole pads alone.
+    joins: Option<f64>,
 }
 
 impl Margins {
@@ -682,7 +689,31 @@ impl Margins {
             paste: own("solder_paste_margin", self.paste),
             ratio: own("solder_paste_margin_ratio", self.ratio)
                 .or_else(|| n.value("solder_paste_ratio")),
+            joins: own("zone_connect", self.joins),
         }
+    }
+
+    /// How pours join a pad that says so; 0 leaves a size to the pour.
+    fn join(&self, n: &Node, through: bool) -> Option<Join> {
+        let mil = |k: &str| n.value(k).unwrap_or(0.0) / 0.0254;
+        Some(match self.joins? as i32 {
+            0 => Join::None { gap: 0.0 },
+            1 => Join::Relief {
+                gap: mil("thermal_gap"),
+                width: mil("thermal_bridge_width"),
+                spokes: 4,
+                diagonal: false,
+            },
+            2 => Join::Direct,
+            3 if !through => Join::Direct,
+            3 => Join::Relief {
+                gap: mil("thermal_gap"),
+                width: mil("thermal_bridge_width"),
+                spokes: 4,
+                diagonal: false,
+            },
+            _ => return None,
+        })
     }
 
     fn paste(&self, w: f64, h: f64) -> Option<f64> {

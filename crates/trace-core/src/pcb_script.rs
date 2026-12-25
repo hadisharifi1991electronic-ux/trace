@@ -166,6 +166,8 @@ fn pour(board: &mut Board, args: &[&str]) -> Result<String, String> {
         remove_dead: true,
         order,
         min_island: 0.0,
+        kicad: false,
+        min_width: 0.0,
         connect: None,
         hatch: None,
         shelved: false,

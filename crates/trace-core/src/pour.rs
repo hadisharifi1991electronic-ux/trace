@@ -5,7 +5,7 @@
 //! Gaps, thermal reliefs and the board-edge gap come from the board's
 //! clearance, polygon connect and board outline clearance rules.
 
-use crate::drc::{Obj, Scopes, Thing};
+use crate::drc::{Book, Item, Obj, Scopes, Thing};
 use crate::edit::Edit;
 use crate::{Board, LayerRef, Length, PadShape, Point, Polygon, Rule};
 use i_overlay::core::fill_rule::FillRule;
@@ -142,6 +142,72 @@ fn land(c: P, sx: f64, sy: f64, deg: f64, shape: PadShape, e: f64) -> Vec<P> {
     }
 }
 
+/// Copper without what is thinner than `width`: drawn in by half of it and
+/// out again, as KiCad does, never beyond where it was.
+fn without_slivers(shapes: Vec<Vec<Vec<P>>>, width: f64) -> Vec<Vec<Vec<P>>> {
+    // A hair less, so that what has just this width stays: gaps round
+    // arcs are up to 0.1 mil wide of the true curve on either side.
+    let half = width / 2.0 - 0.15;
+    let join = |e: f64| OutlineStyle::new(e).line_join(LineJoin::Round(0.25));
+    (shapes.into_iter())
+        .flat_map(|s| {
+            let thin: Vec<Vec<P>> = s.outline(&join(-half)).concat();
+            let back: Vec<Vec<P>> = thin.outline(&join(half)).concat();
+            back.overlay(&s, OverlayRule::Intersect, FillRule::NonZero)
+        })
+        .collect()
+}
+
+/// Cuts that lie over one another in their thousands (wide gaps round
+/// dense tracks) made one, neighbours first: all at once, every pair of
+/// edges that cross costs. Each shape keeps its holes with it.
+fn merged(mut shapes: Vec<Vec<Vec<P>>>) -> Vec<Vec<P>> {
+    const FEW: usize = 1500;
+    const BATCH: usize = 48;
+    let mut was = usize::MAX;
+    while shapes.len() > FEW && shapes.len() < was / 4 * 3 {
+        was = shapes.len();
+        // In the order of a curve that keeps neighbours together.
+        shapes.sort_by_cached_key(|s| {
+            let b = bbox(&s[0]);
+            let at = |lo: f64, hi: f64| (((lo + hi) / 2.0 + 1e6) / 20.0) as u64;
+            let (x, y) = (at(b[0], b[2]), at(b[1], b[3]));
+            (0..20).fold(0u64, |k, i| {
+                k | (x >> i & 1) << (2 * i) | (y >> i & 1) << (2 * i + 1)
+            })
+        });
+        let none: Vec<Vec<P>> = Vec::new();
+        shapes = (shapes.chunks(BATCH))
+            .flat_map(|c| {
+                c.concat()
+                    .overlay(&none, OverlayRule::Union, FillRule::NonZero)
+            })
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
+    shapes.concat()
+}
+
+/// A pad's own outline, wound as cuts are; `None` for a plain shape.
+fn own_ring(outline: &[Point]) -> Option<Vec<P>> {
+    let mut ring: Vec<P> = outline.iter().map(|&q| mil(q)).collect();
+    if ring.len() < 3 {
+        return None;
+    }
+    if area(&ring) < 0.0 {
+        ring.reverse();
+    }
+    Some(ring)
+}
+
+/// An outline grown by `gap`, its corners round.
+fn grown(ring: &[P], gap: f64) -> Vec<Vec<P>> {
+    // Arcs of 0.25 rad, drawn inside the true ones by this much.
+    let style = OutlineStyle::new(gap / 0.125f64.cos()).line_join(LineJoin::Round(0.25));
+    let shapes = vec![ring.to_vec()].outline(&style);
+    shapes.into_iter().flatten().collect()
+}
+
 /// Does a rule scope apply to a net, as far as its `InNet('...')` terms
 /// say? `not InNet('X')` leaves X out; a plain `InNet` names the only nets.
 fn scope_has_net(scope: &str, net: &str) -> bool {
@@ -243,13 +309,20 @@ pub fn pour_gaps(board: &Board, net: Option<u32>) -> Gaps {
         .filter(|r| r.enabled && r.kind.eq_ignore_ascii_case("Clearance"))
         .collect();
     rules.sort_by_key(|r| r.priority);
-    let poly = rules.iter().find(|r| {
+    let poly = |r: &&&Rule| {
         r.scope
             .iter()
             .any(|s| s.to_ascii_lowercase().contains("polygon"))
             && r.scope.iter().all(|s| scope_has_net(s, name))
-    });
-    let rule = poly.or(rules.last());
+    };
+    // First those for pours against anything: one against a class of nets
+    // says nothing of the rest (`PourNeeds` asks for each object).
+    let to_all = |r: &&&Rule| {
+        r.scope.len() < 2 || r.scope.iter().any(|s| s.trim().eq_ignore_ascii_case("all"))
+    };
+    let rule = (rules.iter().filter(poly).find(to_all))
+        .or(rules.iter().find(poly))
+        .or(rules.last());
     let base = crate::route::board_clearance(board);
     let Some(r) = rule else {
         return Gaps {
@@ -329,6 +402,41 @@ struct Connect<'a> {
     rooms: bool,
     /// Answers so far, by object kind, part and hole.
     seen: std::cell::RefCell<std::collections::HashMap<Asked, Style>>,
+}
+
+impl Style {
+    /// The pad's own way of joining over the pour's; `clear` is the pour's
+    /// clearance, for a pad it is not to join.
+    fn for_pad(self, own: Option<crate::Join>, clear: f64) -> Style {
+        use crate::Join;
+        // KiCad's own relief where the pour has none: 0.5 mm.
+        let (g, w) = match self {
+            Style::Relief { gap, width, .. } if width > 0.0 => (gap, width),
+            _ => (19.685, 19.685),
+        };
+        let or = |v: f64, other: f64| if v > 0.0 { v } else { other };
+        match own {
+            None => self,
+            Some(Join::Direct) => Style::Direct,
+            Some(Join::None { gap }) => Style::Relief {
+                gap: or(gap, clear),
+                width: 0.0,
+                entries: 0,
+                diagonal: false,
+            },
+            Some(Join::Relief {
+                gap,
+                width,
+                spokes,
+                diagonal,
+            }) => Style::Relief {
+                gap: or(gap, g),
+                width: or(width, w),
+                entries: spokes.clamp(1, 8),
+                diagonal,
+            },
+        }
+    }
 }
 
 impl<'a> Connect<'a> {
@@ -475,7 +583,7 @@ pub(crate) fn outline_clearance(board: &Board, net: Option<u32>) -> f64 {
 
 /// Pours the pour at `index` again and returns its new copper.
 pub fn pour(board: &Board, index: usize) -> Vec<Polygon> {
-    pour_among(board, &board.geometry.polygons, index)
+    pour_among(board, &Book::new(board), &board.geometry.polygons, index)
 }
 
 /// Pours every pour that has an outline but no copper on the board, the
@@ -504,6 +612,7 @@ pub fn pour_missing(board: &mut Board) -> usize {
         }
     }
     let b: &Board = board;
+    let book = &Book::new(b);
     let poured: Vec<(usize, Vec<Polygon>)> = std::thread::scope(|s| {
         let jobs: Vec<_> = layers
             .iter()
@@ -519,7 +628,7 @@ pub fn pour_missing(board: &mut Board) -> usize {
                     let had = after.len();
                     let mut filled = 0;
                     for &i in todo {
-                        let new = pour_among(b, &after, i);
+                        let new = pour_among(b, book, &after, i);
                         filled += usize::from(!new.is_empty());
                         after.extend(new);
                     }
@@ -564,12 +673,13 @@ pub fn mark_unpoured(board: &mut Board) {
 }
 
 /// As `pour`, with `areas` standing for the board's copper areas.
-fn pour_among(board: &Board, areas: &[Polygon], index: usize) -> Vec<Polygon> {
+fn pour_among(board: &Board, book: &Book, areas: &[Polygon], index: usize) -> Vec<Polygon> {
     let g = &board.geometry;
     let Some(def) = g.pours.get(index).filter(|d| !d.shelved) else {
         return Vec::new();
     };
-    let gaps = match plane_gap(board, &def.layer) {
+    let plane = plane_gap(board, &def.layer);
+    let gaps = match plane {
         Some(g) => Gaps {
             track: g,
             arc: g,
@@ -596,8 +706,22 @@ fn pour_among(board: &Board, areas: &[Polygon], index: usize) -> Vec<Polygon> {
         b[2] + clearance + 500.0,
         b[3] + clearance + 500.0,
     ];
+    // Whether what goes through `pts` comes near the pour at all.
+    let near = |pts: &[P], wide: f64| {
+        let b = bbox(pts);
+        let b = [b[0] - wide, b[1] - wide, b[2] + wide, b[3] + wide];
+        overlaps(b, reach)
+    };
     let net = def.net;
+    // Each object's own gap by the rules, as the design rule check asks.
+    let needs = book.pour(net, layer);
+    let need = |item, obj, other, part, ends, usual: f64| match plane {
+        Some(g) => g,
+        None => (needs.of(item, obj, other, part, ends)).unwrap_or(usual),
+    };
     let mut cuts: Vec<Vec<P>> = Vec::new();
+    // Areas with their holes.
+    let mut groups: Vec<Vec<Vec<P>>> = Vec::new();
     // Copper of the pour's own net inside the pour: what live islands touch.
     let mut anchors: Vec<P> = Vec::new();
     let add = |mut ring: Vec<P>, cuts: &mut Vec<Vec<P>>| {
@@ -611,72 +735,105 @@ fn pour_among(board: &Board, areas: &[Polygon], index: usize) -> Vec<Polygon> {
     let connect = Connect::of(board, def.connect, def.net, layer, b);
     let mut reliefs: Vec<Vec<P>> = Vec::new();
     let mut spokes: Vec<Vec<P>> = Vec::new();
-    let mut relieve = |c: P, sx: f64, sy: f64, deg: f64, shape: PadShape, style: &Style| {
-        if let Style::Relief {
-            gap,
-            width,
-            entries,
-            diagonal,
-        } = *style
-        {
-            reliefs.push(land(c, sx, sy, deg, shape, gap));
-            // Long enough to cross the gap at the land's corners too.
-            let reach = sx.hypot(sy) / 2.0 + gap + 2.0;
-            for k in 0..entries {
-                let a = deg + if diagonal { 45.0 } else { 0.0 } + 360.0 / entries as f64 * k as f64;
-                let (s, co) = a.to_radians().sin_cos();
-                spokes.push(rect(
-                    [c[0] + co * reach / 2.0, c[1] + s * reach / 2.0],
-                    reach,
-                    width,
-                    a,
-                ));
+    // Reliefs round pads of their own outline.
+    let mut more: Vec<Vec<P>> = Vec::new();
+    let mut relieve =
+        |c: P, sx: f64, sy: f64, deg: f64, shape: PadShape, style: &Style, cut: bool| {
+            if let Style::Relief {
+                gap,
+                width,
+                entries,
+                diagonal,
+            } = *style
+            {
+                if cut {
+                    reliefs.push(land(c, sx, sy, deg, shape, gap));
+                }
+                // Long enough to cross the gap at the land's corners too.
+                let reach = sx.hypot(sy) / 2.0 + gap + 2.0;
+                for k in 0..entries {
+                    let a =
+                        deg + if diagonal { 45.0 } else { 0.0 } + 360.0 / entries as f64 * k as f64;
+                    let (s, co) = a.to_radians().sin_cos();
+                    spokes.push(rect(
+                        [c[0] + co * reach / 2.0, c[1] + s * reach / 2.0],
+                        reach,
+                        width,
+                        a,
+                    ));
+                }
             }
-        }
-    };
+        };
     let on = |l: &LayerRef| *l == LayerRef::Copper(layer);
     // Copper on the layer, and keepouts that count there.
     let bars = |l: &LayerRef| on(l) || l.keeps_out(layer);
 
-    for t in g.tracks.iter().filter(|t| bars(&t.layer)) {
+    for (i, t) in g.tracks.iter().enumerate().filter(|(_, t)| bars(&t.layer)) {
         let (a, z) = (mil(t.start), mil(t.end));
+        if !near(&[a, z], t.width.mil()) {
+            continue;
+        }
         if t.net.is_some() && t.net == net {
             anchors.extend([a, z, [(a[0] + z[0]) / 2.0, (a[1] + z[1]) / 2.0]]);
         } else {
-            add(capsule(a, z, t.width.mil() / 2.0 + gaps.track), &mut cuts);
+            let gap = match t.layer.keepout() {
+                Some(_) => gaps.track,
+                None => need(
+                    Item::Track(i),
+                    Obj::Track,
+                    t.net,
+                    t.component,
+                    [a, z],
+                    gaps.track,
+                ),
+            };
+            add(capsule(a, z, t.width.mil() / 2.0 + gap), &mut cuts);
         }
     }
-    for a in g.arcs.iter().filter(|a| bars(&a.layer)) {
+    for (i, a) in g.arcs.iter().enumerate().filter(|(_, a)| bars(&a.layer)) {
         let c = mil(a.center);
         let r = a.radius.mil();
         let mut sweep = a.end_deg - a.start_deg;
         if sweep <= 0.0 {
             sweep += 360.0;
         }
-        let n = ((sweep / 10.0).ceil() as usize).max(1);
+        // Chords no more than 0.1 mil inside the arc.
+        let step = 2.0 * (1.0 - 0.1 / r.max(0.2)).acos().to_degrees();
+        let n = ((sweep / step.min(10.0)).ceil() as usize).max(1);
         let pts: Vec<P> = (0..=n)
             .map(|k| {
                 let t = (a.start_deg + sweep * k as f64 / n as f64).to_radians();
                 [c[0] + r * t.cos(), c[1] + r * t.sin()]
             })
             .collect();
+        if !near(&pts, a.width.mil()) {
+            continue;
+        }
         if a.net.is_some() && a.net == net {
             anchors.extend(pts);
         } else {
+            let ends = [pts[0], pts[n]];
+            let gap = match a.layer.keepout() {
+                Some(_) => gaps.arc,
+                None => need(Item::Arc(i), Obj::Arc, a.net, a.component, ends, gaps.arc),
+            };
             for w in pts.windows(2) {
                 add(
-                    capsule(w[0], w[1], a.width.mil() / 2.0 + gaps.arc),
+                    capsule(w[0], w[1], a.width.mil() / 2.0 + gap + 0.1),
                     &mut cuts,
                 );
             }
         }
     }
-    for v in &g.vias {
+    for (i, v) in g.vias.iter().enumerate() {
         let (lo, hi) = (v.from_layer.min(v.to_layer), v.from_layer.max(v.to_layer));
         if layer < lo || layer > hi {
             continue;
         }
         let c = mil(v.at);
+        if !near(&[c], v.diameter.mil()) {
+            continue;
+        }
         // Where the via is backdrilled its barrel is gone: no copper to
         // join, and the larger drill to keep clear of.
         let drilled = v
@@ -708,7 +865,7 @@ fn pour_among(board: &Board, areas: &[Polygon], index: usize) -> Vec<Polygon> {
                     c[1] + d / 2.0,
                 ]),
             });
-            relieve(c, d, d, 0.0, PadShape::Round, &style);
+            relieve(c, d, d, 0.0, PadShape::Round, &style, true);
             continue;
         }
         // The pad on this layer, if Altium kept one there, and the hole:
@@ -724,30 +881,37 @@ fn pour_among(board: &Board, areas: &[Polygon], index: usize) -> Vec<Polygon> {
                 v.hole
             });
         let r = if pad.0 > v.hole.0 {
-            pad.mil() / 2.0 + gaps.via
+            pad.mil() / 2.0 + need(Item::Via(i), Obj::Via, v.net, None, [c, c], gaps.via)
         } else {
             0.0
         }
         .max(v.hole.mil() / 2.0 + gaps.hole);
         add(capsule(c, [c[0] + 1e-6, c[1]], r), &mut cuts);
     }
-    for p in &g.pads {
+    for (i, p) in g.pads.iter().enumerate() {
         let through = p.layer == LayerRef::AllCopper;
         if !through && !on(&p.layer) {
             continue;
         }
         let c = mil(p.at);
+        // An outline of its own may lie off its middle: a wide berth.
+        if !near(&[c], 1000.0 + p.size_x.mil().max(p.size_y.mil())) {
+            continue;
+        }
         let ours = p.net.is_some() && p.net == net;
         // The land on this layer, or only the hole where a through pad
         // has no land here.
         let shape = if !p.stack.is_empty() {
-            p.stack
-                .iter()
-                .find(|l| l.layer == layer)
-                .map(|l| (l.size_x.mil(), l.size_y.mil(), l.rotation_deg, l.shape))
+            p.stack.iter().find(|l| l.layer == layer).map(|l| {
+                let size = (l.size_x.mil(), l.size_y.mil(), l.rotation_deg, l.shape);
+                (size, &l.outline)
+            })
         } else {
-            Some((p.size_x.mil(), p.size_y.mil(), p.rotation_deg, p.shape))
+            let size = (p.size_x.mil(), p.size_y.mil(), p.rotation_deg, p.shape);
+            Some((size, &p.outline))
         };
+        let ring = shape.as_ref().and_then(|(_, o)| own_ring(o));
+        let shape = shape.map(|(size, _)| size);
         if ours {
             if let Some((sx, sy, deg, sh)) = shape {
                 anchors.push(c);
@@ -766,29 +930,34 @@ fn pour_among(board: &Board, areas: &[Polygon], index: usize) -> Vec<Polygon> {
                         [c[0] - r, c[1] - r, c[0] + r, c[1] + r]
                     }),
                 });
-                relieve(c, sx, sy, deg, sh, &style);
+                let mut style = style.for_pad(p.fab.join, gaps.smd);
+                if let Style::Relief { diagonal, .. } = &mut style {
+                    *diagonal |= def.kicad && sh == PadShape::Round && (sx - sy).abs() < 0.01;
+                }
+                match (&ring, &style) {
+                    (Some(r), Style::Relief { gap, .. }) => {
+                        // Spokes long enough to leave the farthest corner.
+                        let far = r.iter().map(|q| (q[0] - c[0]).hypot(q[1] - c[1]));
+                        let far = far.fold(0.0, f64::max) * std::f64::consts::SQRT_2;
+                        more.extend(grown(r, *gap));
+                        relieve(c, far, far, deg, sh, &style, false);
+                    }
+                    _ => relieve(c, sx, sy, deg, sh, &style, true),
+                }
             }
             continue;
         }
-        if !p.outline.is_empty() && !through {
-            // Its own outline, grown.
-            let mut ring: Vec<P> = p.outline.iter().map(|&q| mil(q)).collect();
-            if ring.len() < 3 || !overlaps(bbox(&ring), reach) {
-                continue;
-            }
-            if area(&ring) < 0.0 {
-                ring.reverse();
-            }
-            // Arcs of 0.25 rad, drawn inside the true ones by this much.
-            let style = OutlineStyle::new(gaps.smd / 0.125f64.cos());
-            for grown in vec![ring].outline(&style.line_join(LineJoin::Round(0.25))) {
-                cuts.extend(grown);
-            }
-            continue;
-        }
+        let (obj, usual) = match p.hole.0 > 0 {
+            true => (Obj::ThPad, gaps.th),
+            false => (Obj::SmdPad, gaps.smd),
+        };
+        let gap = need(Item::Pad(i), obj, p.net, p.component, [c, c], usual);
         // The land, and the hole kept back by its own gap.
-        if let Some((sx, sy, deg, sh)) = shape {
-            let gap = if p.hole.0 > 0 { gaps.th } else { gaps.smd };
+        if let Some(r) = &ring {
+            if overlaps(bbox(r), reach) {
+                cuts.extend(grown(r, gap));
+            }
+        } else if let Some((sx, sy, deg, sh)) = shape {
             add(land(c, sx, sy, deg, sh, gap), &mut cuts)
         }
         if p.hole.0 > 0 {
@@ -800,17 +969,19 @@ fn pour_among(board: &Board, areas: &[Polygon], index: usize) -> Vec<Polygon> {
     }
     // Other copper areas on the layer: other pours' copper and fixed
     // regions, kept clear by growing their outlines; and keepout areas.
+    // Other pours of the same net: what lies on them is joined.
+    let mut kin: Vec<Vec<P>> = Vec::new();
     let keepouts = g.areas.iter().filter(|f| f.layer.keeps_out(layer));
-    for f in areas
-        .iter()
-        .filter(|f| bars(&f.layer) && f.pour != Some(index as u32))
-        .chain(keepouts)
-    {
+    let others = (areas.iter()).filter(|f| bars(&f.layer) && f.pour != Some(index as u32));
+    for (i, f) in others.chain(keepouts).enumerate() {
         let ring: Vec<P> = f.outline.iter().map(|&q| mil(q)).collect();
         if ring.len() < 3 || !overlaps(bbox(&ring), reach) {
             continue;
         }
         if f.net.is_some() && f.net == net {
+            if def.kicad && f.pour.is_some() {
+                kin.push(ring);
+            }
             continue;
         }
         // The area grown by the clearance; holes wound the other way, so
@@ -830,16 +1001,29 @@ fn pour_among(board: &Board, areas: &[Polygon], index: usize) -> Vec<Polygon> {
         }
         let gap = match f.layer.keepout() {
             Some(_) => keepout_gap(board).unwrap_or(gaps.area),
-            None => gaps.area,
+            None => {
+                let obj = match f.pour {
+                    Some(_) => Obj::Pour,
+                    None => Obj::Region,
+                };
+                // A room's rule may take only a part of the area: the
+                // widest gap asked along it, at up to 64 places.
+                let near_by: Vec<P> = (shape[0].iter().copied())
+                    .filter(|&q| near(&[q], 40.0))
+                    .collect();
+                let step = near_by.len() / 64 + 1;
+                let at = |q: P| need(Item::Polygon(i), obj, f.net, f.component, [q, q], gaps.area);
+                (near_by.iter().step_by(step).map(|&q| at(q)))
+                    .reduce(f64::max)
+                    .unwrap_or_else(|| at(shape[0][0]))
+            }
         };
         if gap <= 0.0 {
-            cuts.extend(shape);
+            groups.push(shape);
             continue;
         }
-        let style = OutlineStyle::new(gap).line_join(LineJoin::Round(0.25));
-        for grown in shape.outline(&style) {
-            cuts.extend(grown);
-        }
+        let style = OutlineStyle::new(gap / 0.05f64.cos()).line_join(LineJoin::Round(0.1));
+        groups.extend(shape.outline(&style));
     }
     // Polygon cutouts leave their area empty, with no clearance.
     for f in g
@@ -847,16 +1031,12 @@ fn pour_among(board: &Board, areas: &[Polygon], index: usize) -> Vec<Polygon> {
         .iter()
         .filter(|f| on(&f.layer) || f.layer == LayerRef::AllCopper)
     {
-        add(f.outline.iter().map(|&q| mil(q)).collect(), &mut cuts);
-        for h in &f.holes {
-            let mut h: Vec<P> = h.iter().map(|&q| mil(q)).collect();
-            if h.len() >= 3 && overlaps(bbox(&h), reach) {
-                if area(&h) > 0.0 {
-                    h.reverse();
-                }
-                cuts.push(h);
-            }
-        }
+        let Some(ring) = own_ring(&f.outline).filter(|r| overlaps(bbox(r), reach)) else {
+            continue;
+        };
+        let holes = f.holes.iter().filter_map(|h| own_ring(h));
+        let holes = holes.map(|h| h.into_iter().rev().collect());
+        groups.push(std::iter::once(ring).chain(holes).collect());
     }
     // Keep back from the board edge, and from its cutouts: no copper over a
     // hole in the board, whatever the rule.
@@ -889,8 +1069,11 @@ fn pour_among(board: &Board, areas: &[Polygon], index: usize) -> Vec<Polygon> {
     } else {
         vec![outline.clone()]
     };
+    let one = cuts.into_iter().map(|r| vec![r]);
+    let cuts = merged(one.chain(groups).collect());
     let mut clip = cuts.clone();
     clip.extend(reliefs);
+    clip.extend(more);
     let mut shapes = subject.overlay(&clip, OverlayRule::Difference, FillRule::NonZero);
     if !spokes.is_empty() {
         // Spokes join own-net pads across their air gaps, where they stay
@@ -916,17 +1099,21 @@ fn pour_among(board: &Board, areas: &[Polygon], index: usize) -> Vec<Polygon> {
         }
         odd
     };
-    shapes
-        .into_iter()
-        .filter(|s| !s.is_empty() && area(&s[0]).abs() > def.min_island.max(4.0))
-        .filter(|s| {
-            if !def.remove_dead || net.is_none() {
-                return true;
-            }
-            let within =
-                |a: P, b: [f64; 4]| a[0] >= b[0] && a[0] <= b[2] && a[1] >= b[1] && a[1] <= b[3];
-            let boxes: Vec<[f64; 4]> = s.iter().map(|r| bbox(r)).collect();
-            anchors.iter().any(|&a| {
+    if def.min_width > 0.1 {
+        shapes = without_slivers(shapes, def.min_width);
+    }
+    // Whether a piece holds something of the pour's own net.
+    let joined = |s: &[Vec<P>]| {
+        let within =
+            |a: P, b: [f64; 4]| a[0] >= b[0] && a[0] <= b[2] && a[1] >= b[1] && a[1] <= b[3];
+        let boxes: Vec<[f64; 4]> = s.iter().map(|r| bbox(r)).collect();
+        let on_kin = |k: &Vec<P>| {
+            overlaps(bbox(k), boxes[0])
+                && (k.iter().any(|&q| within(q, boxes[0]) && inside(q, &s[0]))
+                    || s[0].iter().any(|&q| inside(q, k)))
+        };
+        kin.iter().any(on_kin)
+            || anchors.iter().any(|&a| {
                 within(a, boxes[0])
                     && inside(a, &s[0])
                     && !s[1..]
@@ -934,6 +1121,19 @@ fn pour_among(board: &Board, areas: &[Polygon], index: usize) -> Vec<Polygon> {
                         .zip(&boxes[1..])
                         .any(|(h, &b)| within(a, b) && inside(a, h))
             })
+    };
+    shapes
+        .into_iter()
+        .filter(|s| {
+            let size = s.first().map_or(0.0, |r| area(r).abs());
+            if size <= 4.0 {
+                return false;
+            }
+            let small = size <= def.min_island;
+            if small && !def.kicad {
+                return false;
+            }
+            !(small || def.remove_dead) || net.is_none() || joined(s)
         })
         .flat_map(|s| match &def.hatch {
             Some(h) => hatched(s, h),
@@ -1159,8 +1359,9 @@ pub fn repour_after(board: &Board, edits: &[Edit]) -> Option<Edit> {
     // Earlier pours first, so later ones keep clear of their new copper.
     hit.sort_by_key(|&i| g.pours[i].order);
     let mut after = g.polygons.clone();
+    let book = Book::new(board);
     for i in hit {
-        let new = pour_among(board, &after, i);
+        let new = pour_among(board, &book, &after, i);
         after.retain(|f| f.pour != Some(i as u32));
         after.extend(new);
     }
@@ -1231,6 +1432,8 @@ mod tests {
             remove_dead: true,
             order: 0,
             min_island: 0.0,
+            kicad: false,
+            min_width: 0.0,
             connect: None,
             hatch: None,
             shelved: false,
@@ -1266,6 +1469,142 @@ mod tests {
                         .sum::<f64>()
             })
             .sum()
+    }
+
+    fn clearance(b: &mut Board, priority: i32, scope: [&str; 2], gap: &str) {
+        b.rules.push(Rule {
+            name: format!("C{priority}"),
+            kind: "Clearance".into(),
+            enabled: true,
+            priority: priority as _,
+            scope: scope.map(String::from).to_vec(),
+            params: [("GAP".to_string(), gap.to_string())].into_iter().collect(),
+        });
+    }
+
+    fn wall(x: f64, net: u32) -> Track {
+        Track {
+            component: None,
+            layer: LayerRef::Copper(0),
+            net: Some(net),
+            start: p(x, -50.0),
+            end: p(x, 1050.0),
+            width: Length::from_mil(10.0),
+            text: false,
+        }
+    }
+
+    /// The copper's reach from a line at `x` to its left.
+    fn left_of(polys: &[Polygon], x: f64) -> f64 {
+        let xs = polys.iter().flat_map(|f| &f.outline).map(|q| q.x.mil());
+        x - xs.filter(|&v| v < x).fold(f64::MIN, f64::max)
+    }
+
+    #[test]
+    fn a_small_piece_that_joins_something_stays_the_kicad_way() {
+        let mut b = board();
+        // Cuts off a strip on the left with a pad in it, one on the right
+        // with none.
+        b.geometry.tracks.extend([wall(130.0, 1), wall(900.0, 1)]);
+        b.geometry.pours[0].min_island = 200_000.0;
+        let altium = pour(&b, 0);
+        b.geometry.pours[0].kicad = true;
+        let kicad = pour(&b, 0);
+        let has = |v: &[Polygon], x: f64| {
+            let within = |f: &Polygon| {
+                let xs = || f.outline.iter().map(|q| q.x.mil());
+                xs().fold(f64::MAX, f64::min) < x && xs().fold(f64::MIN, f64::max) > x
+            };
+            v.iter().any(within)
+        };
+        assert!(!has(&altium, 50.0) && !has(&altium, 950.0));
+        assert!(has(&kicad, 50.0) && !has(&kicad, 950.0));
+    }
+
+    #[test]
+    fn a_rule_for_one_net_leaves_the_others_their_gap() {
+        let mut b = board();
+        b.nets.push(Net {
+            name: "FAST".into(),
+            ..Default::default()
+        });
+        b.geometry.pours[0].remove_dead = false;
+        b.geometry.tracks.extend([wall(300.0, 1), wall(700.0, 2)]);
+        clearance(&mut b, 1, ["InPolygon", "InNet('FAST')"], "40mil");
+        clearance(&mut b, 2, ["InPolygon", "All"], "8mil");
+        let v = pour(&b, 0);
+        // Half the track, the rule's gap and the 0.25 mil put on top of it.
+        let (slow, fast) = (left_of(&v, 300.0), left_of(&v, 700.0));
+        assert!((slow - 13.25).abs() < 0.02, "{slow} {fast}");
+        assert!((fast - 45.25).abs() < 0.02, "{fast}");
+    }
+
+    #[test]
+    fn necks_thinner_than_the_pour_allows_go() {
+        let mut b = board();
+        b.geometry.pours[0].remove_dead = false;
+        // Two walls with 3.5 mil of copper left between them.
+        b.geometry.tracks.extend([wall(500.0, 1), wall(530.0, 1)]);
+        clearance(&mut b, 1, ["All", "All"], "8mil");
+        let all = pour(&b, 0);
+        assert_eq!(all.len(), 3);
+        b.geometry.pours[0].min_width = 6.0;
+        let kept = pour(&b, 0);
+        assert_eq!(kept.len(), 2);
+        let gone = copper(&all) - copper(&kept);
+        assert!((gone - 3500.0).abs() < 20.0, "{gone}");
+    }
+
+    #[test]
+    fn a_pad_can_choose_how_it_joins() {
+        let mut b = board();
+        let relief = Join::Relief {
+            gap: 10.0,
+            width: 8.0,
+            spokes: 4,
+            diagonal: false,
+        };
+        b.geometry.pours[0].connect = Some(PourConnect {
+            th_pads: relief,
+            smd_pads: relief,
+            vias: relief,
+        });
+        let open = |b: &Board| 1_000_000.0 - copper(&pour(b, 0));
+        // 60 mil square with round corners, less the 8 mil cross of spokes.
+        let usual = open(&b);
+        assert!((usual - 2620.0).abs() < 10.0, "{usual}");
+        b.geometry.pads[0].fab.join = Some(Join::Direct);
+        assert!(open(&b).abs() < 1.0);
+        b.geometry.pads[0].fab.join = Some(Join::None { gap: 0.0 });
+        assert!(open(&b) > usual);
+    }
+
+    #[test]
+    fn large_arcs_keep_their_whole_gap() {
+        let mut b = board();
+        clearance(&mut b, 1, ["All", "All"], "6mil");
+        b.geometry.arcs.push(Arc {
+            component: None,
+            layer: LayerRef::Copper(0),
+            net: Some(1),
+            center: p(500.0, 500.0),
+            radius: Length::from_mil(350.0),
+            start_deg: 0.0,
+            end_deg: 360.0,
+            width: Length::from_mil(8.0),
+        });
+        b.geometry.pours[0].remove_dead = false;
+        for f in pour(&b, 0) {
+            for r in std::iter::once(&f.outline).chain(&f.holes) {
+                let r: Vec<P> = r.iter().map(|&q| mil(q)).collect();
+                for (i, a) in r.iter().enumerate() {
+                    let z = r[(i + 1) % r.len()];
+                    let m = [(a[0] + z[0]) / 2.0 - 500.0, (a[1] + z[1]) / 2.0 - 500.0];
+                    let gap = (m[0].hypot(m[1]) - 350.0).abs() - 4.0;
+                    assert!(gap > 5.99, "{gap}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -1390,6 +1729,8 @@ mod tests {
             remove_dead: true,
             order: 1,
             min_island: 0.0,
+            kicad: false,
+            min_width: 0.0,
             connect: None,
             hatch: None,
             shelved: false,

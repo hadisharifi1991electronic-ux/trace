@@ -969,3 +969,16 @@ Q from a circle fit (Kajfez) with the feed line's turn taken so that the
 circle starts on |S| = 1 (free, line and coupling trade against each other:
 0.6 to 1.5 fit alike). patch245 at 417k unknowns: 0.84 as the converged
 solves. `dip_words` is what the app and `trace fem` print.
+
+Pour gaps (2026-12-25): `drc::Book` holds the clearance rules made ready
+once; `PourNeeds::of` gives the gap for one object, so a pour asks the same as
+the check. `Pour.kicad` is KiCad's way (joined copper stays however small,
+45° spokes round circular pads); `Pour.min_width` its `min_thickness`;
+`Fab.join` a pad's `zone_connect` (a relief size of 0 is the pour's). An area
+under a room's rule takes the widest gap asked along its outline. `merged`
+joins thousands of overlapping cuts in batches, neighbours first; shapes keep
+their holes with them, or a union fills them.
+Compare a refill with the file's own fill after any change here:
+`cargo run --release -p trace --example refill -- X.kicad_pcb` (`NEAR=x,y,r`
+prints what lies at a spot). Known differences: pours the file left unfilled
+or stale, and KiCad's demo boards whose stored fill is older than the board.

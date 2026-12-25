@@ -150,6 +150,10 @@ pub struct Fab {
     pub tent_top: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tent_bottom: bool,
+    /// How pours join this pad, over what they say themselves. A relief's
+    /// gap or width of 0 is the pour's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join: Option<Join>,
     /// No paste at all.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_paste: bool,
@@ -301,6 +305,14 @@ pub struct Pour {
     /// Islands smaller than this (square mil) are left out.
     #[serde(default, skip_serializing_if = "no_area")]
     pub min_island: f64,
+    /// KiCad's way: copper that joins something of the net stays however
+    /// small it is, where Altium drops it by its size alone, and the spokes
+    /// of a relief stand at 45° round a circular pad.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kicad: bool,
+    /// Copper thinner than this is taken away, mil.
+    #[serde(default, skip_serializing_if = "is_zero_f")]
+    pub min_width: f64,
     /// How the pour joins pads and vias of its net, set on the pour itself;
     /// `None` follows the board's polygon connect rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]

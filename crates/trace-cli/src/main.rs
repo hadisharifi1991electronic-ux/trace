@@ -2763,6 +2763,10 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
                     "dip S{0}{0}: {fd:.4} GHz {db:.2} dB (between the samples)",
                     i + 1
                 );
+                let more = r.dip_words(i);
+                if !more.is_empty() {
+                    println!("  {more}");
+                }
             }
         }
     }

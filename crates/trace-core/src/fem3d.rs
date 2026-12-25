@@ -643,6 +643,48 @@ pub struct Solution {
     pub embedded: Vec<crate::farfield::FarField>,
 }
 
+/// A resonance as a port sees it.
+#[derive(Clone, Copy, Debug)]
+pub struct Resonance {
+    /// GHz.
+    pub f: f64,
+    /// The coupling coefficient: under 1 too weak, over 1 too strong.
+    pub coupling: f64,
+    /// Unloaded Q.
+    pub q: f64,
+}
+
+/// The three unknowns that fit `rows` best.
+fn least3(rows: &[([c64; 3], c64)]) -> Option<[c64; 3]> {
+    let zero = c64::new(0.0, 0.0);
+    let mut m = [[zero; 4]; 3];
+    for (r, y) in rows {
+        for i in 0..3 {
+            for j in 0..3 {
+                m[i][j] += r[i].conj() * r[j];
+            }
+            m[i][3] += r[i].conj() * y;
+        }
+    }
+    for i in 0..3 {
+        let p = (i..3).max_by(|&a, &b| m[a][i].norm().total_cmp(&m[b][i].norm()))?;
+        m.swap(i, p);
+        if m[i][i].norm() < 1e-14 {
+            return None;
+        }
+        let top = m[i];
+        for (j, row) in m.iter_mut().enumerate() {
+            if j != i {
+                let k = row[i] / top[i];
+                for (v, t) in row.iter_mut().zip(&top) {
+                    *v -= k * t;
+                }
+            }
+        }
+    }
+    Some([0, 1, 2].map(|i| m[i][3] / m[i][i]))
+}
+
 impl Solution {
     pub fn n(&self) -> usize {
         self.ports.len()
@@ -681,6 +723,128 @@ impl Solution {
         }
         Some((out.0, db(out.1)))
     }
+
+    /// The resonance about the dip of a port: how strongly the port couples
+    /// to it (1 is a perfect match) and its unloaded Q. A null's depth in
+    /// dB swings with the last hundredth of S; these do not, so they are
+    /// what to compare between solvers. None where the curve is not one
+    /// resonance's circle.
+    pub fn resonance(&self, port: usize) -> Option<Resonance> {
+        let k = port * self.n() + port;
+        let (mut f0, _) = self.dip(port)?;
+        let pts: Vec<(f64, c64)> = (self.f.iter().zip(&self.s))
+            .filter_map(|(f, s)| Some((*f, *s.get(k)?)))
+            .collect();
+        // Half the dip and up on either side, as far as it goes on rising.
+        let i0 = (0..pts.len())
+            .min_by(|&a, &b| (pts[a].0 - f0).abs().total_cmp(&(pts[b].0 - f0).abs()))?;
+        let up = |mut r: Box<dyn Iterator<Item = usize>>| {
+            let (mut end, mut was) = (i0, 0.0);
+            r.find(|&i| {
+                let v = pts[i].1.norm();
+                let out = v > 0.75 || v < was - 0.02;
+                if !out {
+                    (end, was) = (i, v);
+                }
+                out
+            });
+            end
+        };
+        let hi = up(Box::new(i0 + 1..pts.len()));
+        let lo = up(Box::new((0..i0).rev()));
+        let near = &pts[lo..=hi];
+        if near.len() < 5 {
+            return None;
+        }
+        // S = (a t + b) / (c t + 1), t = 2 (f - f0) / f0 (Kajfez), seen
+        // through a feed line of `turn` radians there and back at f0.
+        let fit = |f0: f64, turn: f64| {
+            let rows: Vec<([c64; 3], c64)> = (near.iter())
+                .map(|&(f, s)| {
+                    let t = 2.0 * (f - f0) / f0;
+                    let s = s * c64::from_polar(1.0, turn * t / 2.0);
+                    ([c64::new(t, 0.0), c64::new(1.0, 0.0), -s * t], s)
+                })
+                .collect();
+            let [a, b, c] = least3(&rows)?;
+            let off = |([t, _, _], s): &([c64; 3], c64)| ((a * t + b) / (c * t + 1.0) - s).norm();
+            let worst = rows.iter().map(off).fold(0.0, f64::max);
+            Some((worst, [a, b, c]))
+        };
+        let mut out = None;
+        for _ in 0..3 {
+            // The line and the resonance trade against each other: many
+            // lines fit nearly as well. A port reflects all of it off
+            // resonance, so of those the one whose circle starts on |S| = 1.
+            let scan: Vec<(f64, f64, f64)> = (0..=100)
+                .map(|k| -4.0 + 0.2 * k as f64)
+                .filter_map(|t| fit(f0, t).map(|(w, x)| (t, w, (x[0] / x[2]).norm())))
+                .collect();
+            let least = scan.iter().map(|r| r.1).fold(f64::MAX, f64::min);
+            let turn = (scan.windows(2))
+                .filter(|w| w[0].1 < 1.5 * least + 0.02)
+                .filter(|w| (w[0].2 < 1.0) != (w[1].2 < 1.0))
+                .map(|w| w[0].0 + 0.2 * (1.0 - w[0].2) / (w[1].2 - w[0].2))
+                .min_by(|a, b| a.abs().total_cmp(&b.abs()))?;
+            let (worst, [a, b, c]) = fit(f0, turn)?;
+            let ql = c.im;
+            if ql <= 0.0 || !ql.is_finite() || worst > 0.06 {
+                return None;
+            }
+            // Where c t + 1 is smallest it rings.
+            let shift = -c.re / c.norm_sqr();
+            let at = (a * shift + b) / (c * shift + 1.0);
+            let d = (at - a / c).norm();
+            if d >= 1.98 {
+                return None;
+            }
+            let coupling = d / (2.0 - d);
+            f0 *= 1.0 + shift / 2.0;
+            out = Some(Resonance {
+                f: f0,
+                coupling,
+                q: ql * (1.0 + coupling),
+            });
+        }
+        out
+    }
+
+    /// Between what depths (dB, the shallow one first) the dip lies if S is
+    /// off by as much as the last pass still changed it. The deep one is
+    /// None when it may be a null.
+    pub fn dip_range(&self, port: usize) -> Option<(f64, Option<f64>)> {
+        let off = self.passes.last()?.delta_s?;
+        let v = 10f64.powf(self.dip(port)?.1 / 20.0);
+        let db = |v: f64| 20.0 * v.log10();
+        Some((db((v + off).min(1.0)), (v > off).then(|| db(v - off))))
+    }
+
+    /// The above in words, to follow the dip's own.
+    pub fn dip_words(&self, port: usize) -> String {
+        let mut out = String::new();
+        if let Some((up, down)) = self.dip_range(port) {
+            let deep = down.map_or("a full null".to_string(), |d| format!("{d:.1} dB"));
+            out += &format!("Depth good to: {up:.1} dB to {deep} (the last pass moved S by ");
+            let off = self.passes.last().and_then(|p| p.delta_s).unwrap_or(0.0);
+            out += &format!("{off:.3})");
+        }
+        if let Some(r) = self.resonance(port) {
+            if !out.is_empty() {
+                out += ". ";
+            }
+            let how = match r.coupling {
+                c if (0.95..=1.05).contains(&c) => "matched",
+                c if c < 1.0 => "under-coupled",
+                _ => "over-coupled",
+            };
+            out += &format!(
+                "Coupling about {:.2} ({how}; 1 is a perfect match), unloaded Q {:.0}",
+                r.coupling, r.q
+            );
+        }
+        out
+    }
+
     /// Touchstone (RI) text.
     pub fn touchstone(&self) -> String {
         use std::fmt::Write;
@@ -8612,6 +8776,48 @@ mod tests {
         };
         let (fd, db) = r.dip(0).unwrap();
         assert!((fd - 2.55).abs() < 0.002 && db < -30.0, "{fd} {db}");
+    }
+
+    #[test]
+    fn a_dip_tells_its_coupling_q_and_how_sure_its_depth_is() {
+        // A series resonance of 60 ohm and Q 20 behind some line: 50/60.
+        for (r, turn) in [(60.0, 0.0), (60.0, 1.1), (35.0, -2.0)] {
+            let f: Vec<f64> = (0..121).map(|k| 2.2 + k as f64 / 200.0).collect();
+            let one = |f: &f64| {
+                let z = c64::new(r, r * 20.0 * (f / 2.48 - 2.48 / f));
+                (z - 50.0) / (z + 50.0) * c64::from_polar(1.0, turn * f / 2.48)
+            };
+            let sol = Solution {
+                ports: vec!["P1".into()],
+                s: f.iter().map(|f| vec![one(f)]).collect(),
+                f,
+                solved: Vec::new(),
+                converged: true,
+                passes: vec![Pass {
+                    tets: 0,
+                    unknowns: 0,
+                    delta_s: Some(0.02),
+                    s: Vec::new(),
+                    seconds: 0.0,
+                }],
+                info: Vec::new(),
+                z_ref: None,
+                tets: 0,
+                unknowns: 0,
+                fields: None,
+                embedded: Vec::new(),
+            };
+            let k = sol.resonance(0).unwrap();
+            assert!((k.f - 2.48).abs() < 0.006, "{k:?}");
+            assert!((k.coupling - 50.0 / r).abs() < 0.02 * 50.0 / r, "{k:?}");
+            assert!((k.q - 20.0).abs() < 1.0, "{k:?}");
+            // |S| is 10/110 there, give or take 0.02.
+            if r == 60.0 {
+                let (up, down) = sol.dip_range(0).unwrap();
+                assert!((up + 19.09).abs() < 0.1, "{up}");
+                assert!((down.unwrap() + 22.99).abs() < 0.1, "{down:?}");
+            }
+        }
     }
 
     #[test]

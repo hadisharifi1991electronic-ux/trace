@@ -705,6 +705,12 @@ impl AntennaWindow {
         }
         s11_plot(ui, &d.sol, self.f_ghz);
         ui.label(s11_summary(&d.sol));
+        let more = d.sol.dip_words(0);
+        if !more.is_empty() {
+            ui.label(more).on_hover_text(
+                "A deep dip swings by many dB with the last hundredth of S. To compare with HFSS or a measurement, compare the coupling and the Q.",
+            );
+        }
         // The array.
         ui.separator();
         let mut changed = false;

@@ -963,3 +963,9 @@ it tries spots with `stitch::Spotter` and asks `Map::way` again with them.
 `aside::aside(board, edits)` finds what steps aside for a move of parts with
 `push::push`; `asideview.rs` runs it beside the drag. Obstacles that place or
 push copper come from `Obstacles::with_rules`: `new` knows no net's own rule.
+
+Dip readout (2026-12-25): `Solution::resonance` gives coupling and unloaded
+Q from a circle fit (Kajfez) with the feed line's turn taken so that the
+circle starts on |S| = 1 (free, line and coupling trade against each other:
+0.6 to 1.5 fit alike). patch245 at 417k unknowns: 0.84 as the converged
+solves. `dip_words` is what the app and `trace fem` print.

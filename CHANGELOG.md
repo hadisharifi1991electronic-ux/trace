@@ -23,6 +23,11 @@ is moved to the Recycle Bin.
   vias of other nets and they make room, shown in blue as you go, where every
   clearance rule can be kept; where not, they stay and the message says so.
   One undo takes back all of it. Options > Step aside turns it off.
+- **How far to trust an S11 dip**: the antenna window and `trace fem` now give
+  the depths a dip may have for what the last pass still changed, with the
+  port's coupling (1 is a perfect match) and the unloaded Q. Those two are
+  what to compare with HFSS: the same antenna can read -20 dB in one solver
+  and -27 dB in another for a difference of 0.06 in S11.
 - Via stitching and fences keep to each net's own clearance rule, not only
   the board's: a via next to a 90 ohm pair could sit too close.
 - Space turns a group while it is dragged, in the layout about the pointer

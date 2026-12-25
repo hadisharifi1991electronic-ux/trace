@@ -674,10 +674,11 @@ moves by up to 7%: do not judge it there.
 the optimiser chased the mesh: use 250k or more. The stub was found by solving
 it once without (ls=0) and adding the stub by circuit. Its key is `sd`: `ds=`
 is `trace fem`'s convergence target.
-On RO4350B (Hadi's choice, three 1.524 mm boards: 1.524 under the line, 3.048
-over it): l 15.9 w 23 wf 3.1 ov 4.8 ls 8.5 ws 1.6 sd 6.5 lf 18.7, under -10 dB
-3.71-4.23 GHz and -14 dB in band (Trace, 210k unknowns). With h2 4.572 or a thin
-air gap the line couples too weakly.
+On RO4350B (Hadi's choice, three 1.524 mm boards bonded: h1 1.524, h2 3.25 with
+two 0.1 mm films): l 15.6 w 23 wf 3.1 ov 4.7 ls 8.5 ws 1.6 sd 6.3 lf 18.7, under
+-10 dB 3.76-4.26 GHz, -15.0 dB worst in 3.8-4.2, 6.3 dBi (openEMS 3.74-4.24,
+-14.6 dB). The films move the band down about 0.5%: design with them in. With h2
+4.572, or er2=1 over 5 mm of air, the line couples too weakly without a stub.
 
 Dip depth is not a mesh question (2026-12-11, cloud, 15 GB): patch245
 with radiation walls at maxdof=1.15M converged to dS 0.020 in 6 passes

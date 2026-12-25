@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+## 0.124.14 (2026-12-25)
+
 - **Pours filled again match KiCad's and Altium's own.** Moving a part or a
   track on a board from KiCad could leave open nets or too small a gap once
   the pours were filled again. Checked on 17 KiCad sample boards: none now gets a
@@ -24,6 +26,9 @@ is moved to the Recycle Bin.
 - **Optimise this pad: through-hole coax pins**, such as a vertical SMA's. The
   pad's diameter and the opening in every plane change; a 50 ohm coax with the
   connector's body stands on the board in the 3D model.
+- **Probe-fed patch antennas start nearer their frequency**: the first length
+  was about 5% too long, so the antenna rang that much too low (checked with
+  openEMS as well).
 
 ## 0.124.13 (2026-12-25)
 

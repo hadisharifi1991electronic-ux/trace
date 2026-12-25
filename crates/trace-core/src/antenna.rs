@@ -135,6 +135,9 @@ impl StackedPatch {
         let lam = C0 / (f_ghz * 1e9) * 1e3;
         let (er, h) = (3.66, 1.524);
         let (l, w) = patch_size(f_ghz, er, h);
+        // The formula's length rings low with a probe: by 3.3 and 5.9% at
+        // 2.45 and 5.8 GHz in openEMS, by 6.0 and 4.8% here.
+        let l = 0.95 * l;
         StackedPatch {
             l1: r1(l),
             w1: r1(w),

@@ -679,6 +679,14 @@ two 0.1 mm films): l 15.6 w 23 wf 3.1 ov 4.7 ls 8.5 ws 1.6 sd 6.3 lf 18.7, under
 -10 dB 3.76-4.26 GHz, -15.0 dB worst in 3.8-4.2, 6.3 dBi (openEMS 3.74-4.24,
 -14.6 dB). The films move the band down about 0.5%: design with them in. With h2
 4.572, or er2=1 over 5 mm of air, the line couples too weakly without a stub.
+HFSS 2024 R2 (Hadi's run, 2026-12-25, converged at dS 0.005) put that size at
+3.785-4.34 GHz, 1.65% above Trace at 217k unknowns and openEMS alike (their
+agreement was a shared mesh error, not proof). Trace at 570k (dS 0.006) is
+0.25% below HFSS, S within 0.02: a last pass of dS 0.013 is not enough here,
+use maxdof=600000 ds=0.007. Gain at 4 GHz 6.61 dBi (HFSS), 6.27 (Trace at 240k),
+6.29 (openEMS). Re-centred: l 15.8 w 23.3 ov 4.8 ls 8.6 sd 6.4, 3.72-4.25 GHz,
+-15.3 dB worst (fine mesh; not yet run in HFSS). The 5880 size and the
+starting sizes were only solved on the coarse mesh: expect them 1-2% high.
 
 Dip depth is not a mesh question (2026-12-11, cloud, 15 GB): patch245
 with radiation walls at maxdof=1.15M converged to dS 0.020 in 6 passes

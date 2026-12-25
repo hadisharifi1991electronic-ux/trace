@@ -687,7 +687,17 @@ use maxdof=600000 ds=0.007. Gain at 4 GHz 6.61 dBi (HFSS), 6.27 (Trace at 240k),
 6.29 (openEMS). Re-centred: l 15.8 w 23.3 ov 4.8 ls 8.6 sd 6.4, 3.72-4.25 GHz,
 -15.3 dB worst (fine mesh). HFSS on it: 3.745-4.28 GHz, -14.8 dB worst, as
 built the same; patch +-0.1 mm and er +-0.05 all under -12 dB in band; 6.55 dBi
-at 4 GHz. Trace's fine mesh is 0.7% low of it here. The 5880 size and the
+at 4 GHz. Trace's fine mesh is 0.7% low of it here.
+SMA for it: Amphenol 132289 (dims from KiCad's STEP: pin 0.38 r on the board
+4.6 long, core 0.635 r, bore 2.1 r, legs 3.74-4.76, flange 9.52 x 1.65, slot
+1.73). `trace fem edge_launch h=1.524 w=3.1 g=2.1 pin_r=0.38 core_r=0.635
+steps=0 zref=100`: -26 dB (half model: 100 ohm ports, so zref=100, else it
+reads -7 dB). `cut=8` exposes the line (6-12 scanned): -16.2 dB worst with the SMA joined
+on paper, HFSS script given, not run yet. Spare (Hadi: connector on top):
+`trace fem sma_via` (`viasma.rs`, Amphenol 132134-10, hole 0.6 r, ground
+opening 1.2 r, neck 2.3): -21 to -23 dB alone; 31 mm before the patch gives
+-12 to -16 dB, the pattern with its body only in HFSS (script given, not run).
+Through and blind holes come out alike. The 5880 size and the
 starting sizes were only solved on the coarse mesh: expect them 1-2% high.
 
 Dip depth is not a mesh question (2026-12-11, cloud, 15 GB): patch245

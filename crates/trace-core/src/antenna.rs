@@ -1396,6 +1396,9 @@ pub struct ProximityPatch {
     pub sd: f64,
     /// The line from the board's edge to the patch's edge.
     pub lf: f64,
+    /// The feed's board and line stand out this far past the boards over
+    /// them, where a connector is soldered (0: flush).
+    pub cut: f64,
     /// Board margin beyond the patch on the other three sides.
     pub margin: f64,
     pub air: f64,
@@ -1437,6 +1440,7 @@ impl ProximityPatch {
             ws: r1(wf / 2.0),
             sd: r1(0.08 * lam),
             lf: r1(0.25 * lam),
+            cut: 0.0,
             margin: r1(0.2 * lam),
             air: (0.25 * lam).round(),
         }
@@ -1444,7 +1448,7 @@ impl ProximityPatch {
 
     pub const KEYS: &'static [&'static str] = &[
         "er1", "tand1", "h1", "er2", "tand2", "h2", "er3", "tand3", "h3", "l", "w", "wf", "ov",
-        "ls", "ws", "sd", "lf", "margin", "air",
+        "ls", "ws", "sd", "lf", "cut", "margin", "air",
     ];
 
     pub fn get(&self, key: &str) -> Option<f64> {
@@ -1466,6 +1470,7 @@ impl ProximityPatch {
             "ws" => self.ws,
             "sd" => self.sd,
             "lf" => self.lf,
+            "cut" => self.cut,
             "margin" => self.margin,
             "air" => self.air,
             _ => return None,
@@ -1491,6 +1496,7 @@ impl ProximityPatch {
             "ws" => &mut self.ws,
             "sd" => &mut self.sd,
             "lf" => &mut self.lf,
+            "cut" => &mut self.cut,
             "margin" => &mut self.margin,
             "air" => &mut self.air,
             _ => return false,
@@ -1521,7 +1527,13 @@ impl ProximityPatch {
             return Err("patch_proximity: the stub is off the line (sd, lf)".into());
         }
         let (py, top) = (-c.l / 2.0, c.l / 2.0);
-        let (bx, by0, by1) = (c.w / 2.0 + c.margin, py - c.lf, top + c.margin);
+        let (bx, by0, by1) = (
+            c.w / 2.0 + c.margin,
+            py - c.lf - c.cut.max(0.0),
+            top + c.margin,
+        );
+        // Where the boards over the line begin.
+        let over = py - c.lf;
         if stub && c.ls >= bx {
             return Err("patch_proximity: the stub runs off the board (ls, margin)".into());
         }
@@ -1554,10 +1566,10 @@ impl ProximityPatch {
         });
         let mut solids = vec![dbox([-bx, by0, 0.0], [bx, by1, c.h1], c.er1, c.tand1)];
         if c.er2 > 1.0 {
-            solids.push(dbox([-bx, by0, c.h1], [bx, by1, z2], c.er2, c.tand2));
+            solids.push(dbox([-bx, over, c.h1], [bx, by1, z2], c.er2, c.tand2));
         }
         if c.h3 > 0.0 {
-            solids.push(dbox([-bx, by0, z2], [bx, by1, z2 + c.h3], c.er3, c.tand3));
+            solids.push(dbox([-bx, over, z2], [bx, by1, z2 + c.h3], c.er3, c.tand3));
         }
         Ok(Model {
             spec_ghz: None,
@@ -2321,6 +2333,11 @@ mod tests {
         .unwrap();
         assert_eq!(hung.solids.len(), 2);
         assert!((hung.hi[2] - m.hi[2] - 0.508e-3).abs() < 1e-9);
+        // The feed's board stands out for a connector; the rest stays.
+        let out = ProximityPatch { cut: 9.0, ..p }.model().unwrap();
+        assert!((m.lo[1] - out.lo[1] - 9e-3).abs() < 1e-9 && out.hi == m.hi);
+        assert_ne!(out.solids[0], m.solids[0]);
+        assert_eq!(out.solids[1], m.solids[1]);
         let none = ProximityPatch { ls: 0.0, ..p }.model().unwrap();
         assert!(none.sheets.iter().all(|s| s.poly.len() == 4));
     }

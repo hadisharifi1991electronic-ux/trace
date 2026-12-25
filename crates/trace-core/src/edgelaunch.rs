@@ -40,6 +40,8 @@ pub struct EdgeLaunch {
     /// The pin's radius and its length on the board.
     pub pin_r: f64,
     pub pin_on: f64,
+    /// Its radius inside the connector (0: the same).
+    pub core_r: f64,
     pub er_ptfe: f64,
     /// Flange: side of its square, thickness; coax behind it to the port.
     pub flange: f64,
@@ -71,6 +73,7 @@ impl Default for EdgeLaunch {
             len: 16.0,
             pin_r: 0.635,
             pin_on: 4.0,
+            core_r: 0.0,
             er_ptfe: 2.05,
             flange: 9.52,
             flange_t: 1.65,
@@ -116,7 +119,7 @@ pub fn cpwg_z0(w: f64, g: f64, h: f64, er: f64) -> f64 {
 
 impl EdgeLaunch {
     /// The board's and connector's dimensions, by name with a label.
-    pub const KEYS: [(&'static str, &'static str); 21] = [
+    pub const KEYS: [(&'static str, &'static str); 22] = [
         ("h", "Laminate over the ground plane"),
         ("er", "Its Er"),
         ("tand", "Its loss tangent"),
@@ -129,6 +132,7 @@ impl EdgeLaunch {
         ("via_clear", "Ground vias: from the gap"),
         ("pin_r", "Pin radius"),
         ("pin_on", "Pin length on the board"),
+        ("core_r", "Pin radius inside (0: same)"),
         ("er_ptfe", "Er round the pin (PTFE)"),
         ("flange", "Flange, side of the square"),
         ("flange_t", "Flange thickness"),
@@ -154,6 +158,7 @@ impl EdgeLaunch {
             "via_clear" => &mut self.via_clear,
             "pin_r" => &mut self.pin_r,
             "pin_on" => &mut self.pin_on,
+            "core_r" => &mut self.core_r,
             "er_ptfe" => &mut self.er_ptfe,
             "flange" => &mut self.flange,
             "flange_t" => &mut self.flange_t,
@@ -228,9 +233,18 @@ impl EdgeLaunch {
         p
     }
 
+    /// The pin's radius inside the connector.
+    fn core(&self) -> f64 {
+        if self.core_r > 0.0 {
+            self.core_r
+        } else {
+            self.pin_r
+        }
+    }
+
     /// Outer radius of the 50 ohm coax round the pin.
     pub fn coax_r(&self) -> f64 {
-        self.pin_r * (50.0 * self.er_ptfe.sqrt() / 59.96).exp()
+        self.core() * (50.0 * self.er_ptfe.sqrt() / 59.96).exp()
     }
 
     /// The matching section's length.
@@ -359,6 +373,17 @@ impl EdgeLaunch {
                 2.0 * leg_in
             ));
         }
+        // The bore stands the pin's radius over the strip.
+        let up = self.coax_r().powi(2) - self.pin_r.powi(2);
+        let bore = up.max(0.0).sqrt().min(self.coax_r() / 0.5393 / 2.0);
+        let edge = self.runs().first().map_or(0.0, |r| r[2]);
+        if edge > bore - 0.05 {
+            return Err(format!(
+                "the strip is {:.2} mm wide at the board's edge, where the flange's bore leaves {:.2} mm: it would touch the flange",
+                2.0 * edge,
+                2.0 * bore
+            ));
+        }
         if self.pin_on >= self.len {
             return bad("the pin is longer than the board");
         }
@@ -440,16 +465,22 @@ impl EdgeLaunch {
                 bx([-q, a, zc - q], [q, b, zc + q], fill)
             }
         };
-        let (rod, bore) = (1.695 * s.pin_r, cr / 0.5393);
+        let core = s.core();
+        let (rod, inner, bore) = (1.695 * s.pin_r, 1.695 * core, cr / 0.5393);
         solids.push(round(cr, bore, y0, 0.0, diel(s.er_ptfe, 0.0002)));
         {
             // PTFE where the pin goes: a dielectric's faces are always mesh
             // lines, a conductor's may be merged away (Z0 139 ohm once).
-            solids.push(round(s.pin_r, rod, y0, 0.0, diel(s.er_ptfe, 0.0002)));
+            solids.push(round(core, inner, y0, 0.0, diel(s.er_ptfe, 0.0002)));
         }
         // The pin, and solder under it onto the line (a pin only touching
         // the sheet along a line may not join it in the mesh).
-        solids.push(round(s.pin_r, rod, y0, s.pin_on, pec(1)));
+        if core == s.pin_r {
+            solids.push(round(core, inner, y0, s.pin_on, pec(1)));
+        } else {
+            solids.push(round(core, inner, y0, 0.0, pec(1)));
+            solids.push(round(s.pin_r, rod, 0.0, s.pin_on, pec(1)));
+        }
         let sw = if whole { 0.7 * s.pin_r } else { rod / 2.0 };
         solids.push(bx([-sw, 0.0, s.h], [sw, s.pin_on, zc], pec(1)));
         for sx in [-1.0, 1.0] {
@@ -1019,6 +1050,18 @@ mod tests {
         assert_eq!(b.geometry.vias.len(), d.vias().len());
         assert!(b.nets.iter().all(|n| !n.is_open()), "one net in pieces");
         assert!(d.board().geometry.vias.len() > 20);
+        // A strip that would short to the flange, and a pin of two radii.
+        let mut t = e.clone();
+        for (k, v) in [("h", 1.524), ("w", 3.3), ("g", 2.0), ("pin_r", 0.38)] {
+            assert!(t.set(k, v));
+        }
+        t.set("core_r", 0.635);
+        t.set("leg_w", 1.02);
+        t.set_steps(1);
+        assert!((t.coax_r() - e.coax_r()).abs() < 1e-9 && t.check().is_ok());
+        t.set("w1", 4.0);
+        t.set("g1", 1.6);
+        assert!(t.check().unwrap_err().contains("flange"));
         d.set("g1", 4.0);
         assert!(d.check().unwrap_err().contains("legs"));
     }

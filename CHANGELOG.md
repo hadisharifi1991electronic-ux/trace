@@ -3,6 +3,17 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
+## Unreleased
+
+- **Edge launch (SMA): connectors whose pin is thinner on the board than
+  inside**, such as Amphenol's 132289 (`core_r`, "Pin radius inside").
+- Edge launch: a strip so wide at the board's edge that it would touch the
+  connector's flange is now refused; before, it was solved as a short.
+- **Proximity-coupled patch: the feed's board can stand out past the boards
+  over it** (`cut`), to solder a connector to the line.
+- **An SMA on the top, a plated hole to a buried line**: `trace fem sma_via`,
+  with the hole through the board or blind, its pads, openings and ground vias.
+
 ## 0.124.15 (2026-12-25)
 
 - **New antenna: proximity-coupled patch** (`patch_proximity`). The feed line

@@ -960,3 +960,6 @@ keeps it for the drag (`app.carrying`) and draws it, in 2D and for 3D.
 `returnlist.rs` lists `returns::worst` of the whole board in the background.
 `returnfix::Fixer` finds the vias or the capacitor spot for a `returns::Break`:
 it tries spots with `stitch::Spotter` and asks `Map::way` again with them.
+`aside::aside(board, edits)` finds what steps aside for a move of parts with
+`push::push`; `asideview.rs` runs it beside the drag. Obstacles that place or
+push copper come from `Obstacles::with_rules`: `new` knows no net's own rule.

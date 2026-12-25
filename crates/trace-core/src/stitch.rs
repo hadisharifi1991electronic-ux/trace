@@ -442,9 +442,6 @@ pub(crate) fn hole_ring(c: P, r: f64) -> Vec<Point> {
 /// Everything a new via is checked against.
 struct Site {
     obstacles: Obstacles,
-    /// The clearance each net's own rule asks, and the most of them.
-    rooms: Vec<f64>,
-    most: f64,
     /// Copper areas, with the board's keepouts and cutouts (net `None`,
     /// always in the way).
     copper: Vec<Area>,
@@ -485,14 +482,8 @@ impl Site {
             let c = pt(v.at);
             vias.entry((cell(c[0]), cell(c[1]))).or_default().push(c);
         }
-        let rules = crate::rules::Resolver::new(board);
-        let rooms: Vec<f64> = (0..board.nets.len() as u32)
-            .map(|n| rules.clearance(n).map_or(0.0, |c| c.0))
-            .collect();
         Site {
-            most: rooms.iter().copied().fold(0.0, f64::max),
-            rooms,
-            obstacles: Obstacles::new(board),
+            obstacles: Obstacles::with_rules(board),
             copper,
             blocked,
             outline: Area::new(None, None, &[&g.outline]),
@@ -555,20 +546,6 @@ impl Site {
             .is_some()
         {
             return Err(Why::Clearance);
-        }
-        // And as far as each net's own rule says.
-        if self.most > r.clearance {
-            let mut near = false;
-            for l in v.from..=v.to {
-                let mut see = |_, n: Option<u32>, gap: f64| {
-                    let room = n.and_then(|n| self.rooms.get(n as usize));
-                    near |= room.is_some_and(|&room| gap < room);
-                };
-                (self.obstacles).hits(Some(l), c, c, rp, &[Some(net)], self.most, &mut see);
-            }
-            if near {
-                return Err(Why::Clearance);
-            }
         }
         let span = |a: &Area| (v.from..=v.to).any(|l| a.on(l));
         if self

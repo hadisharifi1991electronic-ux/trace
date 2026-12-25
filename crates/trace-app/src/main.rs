@@ -7,6 +7,7 @@ mod ahead;
 mod airlines;
 mod allegro;
 mod antwin;
+mod asideview;
 mod autowin;
 mod bomwin;
 mod buswin;
@@ -352,6 +353,7 @@ pub struct App {
     parts: partwin::PartWin,
     air: airlines::Airlines,
     ahead: ahead::Ahead,
+    aside: asideview::AsideView,
     /// The net lit by Ctrl+click.
     whole_net: Option<u32>,
     /// What goes along with the part being moved in 3D.
@@ -534,6 +536,7 @@ impl App {
             lines: Default::default(),
             array: Default::default(),
             ahead: Default::default(),
+            aside: Default::default(),
             whole_net: None,
             moving_with: None,
             carrying: Default::default(),
@@ -2589,12 +2592,21 @@ impl App {
         if let Some(g) = with {
             let edits = (self.carrying).edits(scene, &g, &m.carry(), m.stretch);
             let what = trace_core::note::describe(&scene.board, &g);
-            self.apply_edits(&format!("Moved {what}"), edits);
+            let key = asideview::key(scene.stamp, &m.carry(), false, m.stretch);
+            let (edits, also) = match self.studio.aside {
+                true => self.aside.take(&scene.board, key, edits),
+                false => (edits, String::new()),
+            };
+            self.apply_edits(&format!("Moved {what}{also}"), edits);
             return;
         }
         let name = scene.board.components[m.index].designator.clone();
-        let edits = m.edits(&scene.board);
-        self.apply_edits(&format!("Moved {name}"), edits);
+        let key = asideview::key(scene.stamp, &m.carry(), m.flips(), m.stretch);
+        let (edits, also) = match self.studio.aside {
+            true => (self.aside).take(&scene.board, key, m.edits(&scene.board)),
+            false => (m.edits(&scene.board), String::new()),
+        };
+        self.apply_edits(&format!("Moved {name}{also}"), edits);
     }
 
     fn select_net(&mut self, net: u32, zoom: bool) {

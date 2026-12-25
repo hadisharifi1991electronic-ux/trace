@@ -349,6 +349,10 @@ impl Moving {
         }
     }
 
+    pub fn flips(&self) -> bool {
+        self.to.side != self.from.side
+    }
+
     pub fn transform(&self, board: &Board) -> Move {
         Move::new(board, self.from, self.to)
     }

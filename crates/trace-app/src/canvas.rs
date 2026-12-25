@@ -3,7 +3,7 @@
 use crate::scene::{Geom, Prim, Scene, Slot, Source};
 use crate::{App, Measure, Tool, MEASURE};
 use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke};
-use trace_core::LayerRef;
+use trace_core::{Board, LayerRef};
 
 /// Maps board mil (y up) to screen points.
 #[derive(Clone, Copy)]
@@ -403,10 +403,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         .map(|c| c.designator.clone())
                         .unwrap_or_default();
                     let edits = m.edits(&scene.board);
+                    let key = crate::asideview::key(scene.stamp, &m.carry(), m.flips(), m.stretch);
+                    let (edits, also) = match app.studio.aside {
+                        true => app.aside.take(&scene.board, key, edits),
+                        false => (edits, String::new()),
+                    };
                     // One undo takes back placing and moving alike.
                     app.join_next = floating && !edits.is_empty();
                     let verb = if floating { "Placed" } else { "Moved" };
-                    placed = Some((format!("{verb} {name}"), edits));
+                    placed = Some((format!("{verb} {name}{also}"), edits));
                 }
                 app.moving = None;
             }
@@ -456,6 +461,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             if let (Some(a), Some(b)) = (app.edit.dragging.take(), end) {
                 let (a, by) = app.edit.pull(a, b, app.grid_snap);
                 let (dx, dy) = (by[0] as f64, by[1] as f64);
+                let mut also = String::new();
                 // Tracks alone: Altium's drag, joined tracks stretch along.
                 let edits = if dx.abs() < 1e-9 && dy.abs() < 1e-9 && app.edit.turned == 0.0 {
                     Vec::new()
@@ -470,13 +476,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                                 return trace_core::select::carry(&scene.board, &app.edit.sel, c);
                             }
                             let tracks = ui.input(|i| i.modifiers.command);
-                            app.carrying.edits(scene, &app.edit.sel, &c, tracks)
+                            let edits = app.carrying.edits(scene, &app.edit.sel, &c, tracks);
+                            if !app.studio.aside {
+                                return edits;
+                            }
+                            let key = crate::asideview::key(scene.stamp, &c, false, tracks);
+                            let (edits, text) = app.aside.take(&scene.board, key, edits);
+                            also = text;
+                            edits
                         })
                 };
                 if !edits.is_empty() {
                     placed = Some((
                         format!(
-                            "Moved {}",
+                            "Moved {}{also}",
                             trace_core::note::describe(&scene.board, &app.edit.sel)
                         ),
                         edits,
@@ -1181,7 +1194,37 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         None => 1.0,
     };
     // Tracks the route is pushing aside are drawn where they will go.
-    let shove = app.router.active.as_ref().and_then(|a| a.shove.as_ref());
+    // So are those that step aside for parts being dragged.
+    let hand = ui.input(|i| i.modifiers.command);
+    let held = match &app.moving {
+        Some(m) if m.moved() => Some((m.carry(), m.flips(), m.stretch)),
+        Some(_) => None,
+        None => (app.edit.dragging.zip(pointer))
+            .filter(|_| !app.edit.sel.parts.is_empty())
+            .map(|(a, b)| {
+                let (from, by) = app.edit.pull(a, b, app.grid_snap);
+                (app.edit.carry(from, by), false, hand)
+            }),
+    };
+    match held.filter(|_| app.studio.aside) {
+        Some((c, flips, tracks)) => {
+            let key = crate::asideview::key(scene.stamp, &c, flips, tracks);
+            let (carrying, moving) = (&mut app.carrying, &app.moving);
+            let sel = match moving {
+                Some(_) => app.moving_with.as_ref(),
+                None => Some(&app.edit.sel),
+            };
+            app.aside
+                .keep(ui.ctx(), &scene.board, key, || match (sel, moving) {
+                    (Some(sel), _) => carrying.edits(scene, sel, &c, tracks),
+                    (None, Some(m)) => m.edits(&scene.board),
+                    _ => Vec::new(),
+                });
+        }
+        None => app.aside.stop(),
+    }
+    let shove = (app.router.active.as_ref().and_then(|a| a.shove.as_ref()))
+        .or_else(|| app.aside.shown(scene.stamp));
     let shoved_away: Vec<usize> = shove.map(|s| s.remove.clone()).unwrap_or_default();
     let vias_away: Vec<usize> = shove
         .map(|s| s.vias.iter().map(|v| v.0).collect())
@@ -1331,6 +1374,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         app.bond_from.map(|f| f.0),
         app.cursor,
     );
+    if let Some(s) = app.aside.shown(scene.stamp) {
+        draw_pushed(&mut shapes, &view, &scene.board, s);
+    }
     if let Some(m) = moving {
         match &app.moving_with {
             Some(g) => {
@@ -2389,50 +2435,7 @@ fn draw_route(
     }
     // Tracks and vias pushed aside, where they will go.
     if let Some(s) = &a.shove {
-        let pushed = Color32::from_rgb(110, 200, 255);
-        for t in &s.add {
-            seg(
-                shapes,
-                [t.start.x.mil(), t.start.y.mil()],
-                [t.end.x.mil(), t.end.y.mil()],
-                t.width.mil(),
-                pushed,
-            );
-        }
-        for &(ai, _) in &s.arcs {
-            let Some(arc) = s.arc(board, ai) else {
-                continue;
-            };
-            let (c, r) = ([arc.center.x.mil(), arc.center.y.mil()], arc.radius.mil());
-            let mut sweep = (arc.end_deg - arc.start_deg).rem_euclid(360.0);
-            if sweep == 0.0 {
-                sweep = 360.0;
-            }
-            let n = (sweep / 5.0).ceil().max(1.0) as usize;
-            let at = |i: usize| {
-                let t = (arc.start_deg + sweep * i as f64 / n as f64).to_radians();
-                [c[0] + r * t.cos(), c[1] + r * t.sin()]
-            };
-            for i in 0..n {
-                seg(shapes, at(i), at(i + 1), arc.width.mil(), pushed);
-            }
-        }
-        for &(vi, at) in &s.vias {
-            let Some(v) = board.geometry.vias.get(vi) else {
-                continue;
-            };
-            let c = view.to_screen(at[0] as f32, at[1] as f32);
-            shapes.push(Shape::circle_filled(
-                c,
-                (v.diameter.mil() / 2.0) as f32 * view.scale,
-                pushed,
-            ));
-            shapes.push(Shape::circle_filled(
-                c,
-                (v.hole.mil() / 2.0) as f32 * view.scale,
-                Color32::from_rgb(20, 20, 24),
-            ));
-        }
+        draw_pushed(shapes, view, board, s);
     }
     for (v, d, hole) in a.via_shapes() {
         let c = view.to_screen(v[0] as f32, v[1] as f32);
@@ -3082,6 +3085,68 @@ fn draw_group(
 
 /// The part being dragged where it will go, the tracks that stretch to
 /// it, and its ratsnest.
+/// Tracks and vias that go aside, where they will be.
+fn draw_pushed(shapes: &mut Vec<Shape>, view: &View, board: &Board, s: &trace_core::push::Pushed) {
+    let seg = |shapes: &mut Vec<Shape>, p: [f64; 2], q: [f64; 2], w: f64, c: Color32| {
+        draw(
+            shapes,
+            view,
+            &Geom::Seg {
+                x1: p[0] as f32,
+                y1: p[1] as f32,
+                x2: q[0] as f32,
+                y2: q[1] as f32,
+                w: w as f32,
+            },
+            c,
+        );
+    };
+    let pushed = Color32::from_rgb(110, 200, 255);
+    for t in &s.add {
+        seg(
+            shapes,
+            [t.start.x.mil(), t.start.y.mil()],
+            [t.end.x.mil(), t.end.y.mil()],
+            t.width.mil(),
+            pushed,
+        );
+    }
+    for &(ai, _) in &s.arcs {
+        let Some(arc) = s.arc(board, ai) else {
+            continue;
+        };
+        let (c, r) = ([arc.center.x.mil(), arc.center.y.mil()], arc.radius.mil());
+        let mut sweep = (arc.end_deg - arc.start_deg).rem_euclid(360.0);
+        if sweep == 0.0 {
+            sweep = 360.0;
+        }
+        let n = (sweep / 5.0).ceil().max(1.0) as usize;
+        let at = |i: usize| {
+            let t = (arc.start_deg + sweep * i as f64 / n as f64).to_radians();
+            [c[0] + r * t.cos(), c[1] + r * t.sin()]
+        };
+        for i in 0..n {
+            seg(shapes, at(i), at(i + 1), arc.width.mil(), pushed);
+        }
+    }
+    for &(vi, at) in &s.vias {
+        let Some(v) = board.geometry.vias.get(vi) else {
+            continue;
+        };
+        let c = view.to_screen(at[0] as f32, at[1] as f32);
+        shapes.push(Shape::circle_filled(
+            c,
+            (v.diameter.mil() / 2.0) as f32 * view.scale,
+            pushed,
+        ));
+        shapes.push(Shape::circle_filled(
+            c,
+            (v.hole.mil() / 2.0) as f32 * view.scale,
+            Color32::from_rgb(20, 20, 24),
+        ));
+    }
+}
+
 fn draw_moving(
     shapes: &mut Vec<Shape>,
     scene: &Scene,

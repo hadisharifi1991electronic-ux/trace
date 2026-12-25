@@ -19,6 +19,10 @@ is moved to the Recycle Bin.
   drawn in green, and adds it in one click, or all of them at once. Between
   planes of two nets it shows a free spot for a capacitor. `trace returns`
   prints them too, and `trace returns <board> --fix <out>` puts the vias in.
+- **Tracks step aside for parts**: drag a part or a group onto tracks and
+  vias of other nets and they make room, shown in blue as you go, where every
+  clearance rule can be kept; where not, they stay and the message says so.
+  One undo takes back all of it. Options > Step aside turns it off.
 - Via stitching and fences keep to each net's own clearance rule, not only
   the board's: a via next to a 90 ohm pair could sit too close.
 - Space turns a group while it is dragged, in the layout about the pointer

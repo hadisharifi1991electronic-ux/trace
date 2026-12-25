@@ -153,6 +153,8 @@ pub struct Studio {
     pub guides: bool,
     /// The way ahead of a track being routed.
     pub ahead: bool,
+    /// Tracks step aside for parts being dragged.
+    pub aside: bool,
     /// The map of the board in the corner while zoomed in.
     pub map: bool,
     /// Layer colours set in the Color dialog, by look ("a." for the
@@ -200,6 +202,7 @@ impl Default for Studio {
             quick: true,
             guides: true,
             ahead: true,
+            aside: true,
             map: true,
             colors: Default::default(),
             log: Vec::new(),
@@ -235,6 +238,7 @@ impl Studio {
                 "quick" => st.quick = v != "0",
                 "guides" => st.guides = v != "0",
                 "ahead" => st.ahead = v != "0",
+                "aside" => st.aside = v != "0",
                 "map" => st.map = v != "0",
                 "mode" => st.mode = crate::modes::Mode::from_key(v).unwrap_or(st.mode),
                 "colors" => {
@@ -263,7 +267,7 @@ impl Studio {
         };
         let on = |d: &Dock| d.on.map(|p| p.key()).unwrap_or("");
         format!(
-            "L={};R={};l={};r={};lo={};ro={};mm={};dark={};allegro={};mode={};lens={};quick={};guides={};ahead={};map={};colors={}",
+            "L={};R={};l={};r={};lo={};ro={};mm={};dark={};allegro={};mode={};lens={};quick={};guides={};ahead={};aside={};map={};colors={}",
             list(&self.left),
             list(&self.right),
             on(&self.left),
@@ -278,6 +282,7 @@ impl Studio {
             self.quick as u8,
             self.guides as u8,
             self.ahead as u8,
+            self.aside as u8,
             self.map as u8,
             self.colors
                 .iter()

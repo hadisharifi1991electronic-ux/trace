@@ -572,6 +572,11 @@ impl App {
                 "While a track is routed, a clear way from the pointer to the pin; G takes it",
             );
             ui.end_row();
+            ui.label("Step aside");
+            ui.checkbox(&mut self.studio.aside, "").on_hover_text(
+                "Tracks and vias of other nets make room for a part being dragged, where they can",
+            );
+            ui.end_row();
             ui.label("Board map");
             ui.checkbox(&mut self.studio.map, "").on_hover_text(
                 "The whole board in the corner while zoomed in: click or drag on it to go there",

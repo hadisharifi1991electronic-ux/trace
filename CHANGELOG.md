@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+## 0.124.13 (2026-12-25)
+
 - **A group takes its tracks along**: hold Ctrl while dragging several parts
   or a union, in the layout or in 3D. Tracks and vias of its own, such as its
   fanout, go as they are; tracks that run on to other parts stretch. Without

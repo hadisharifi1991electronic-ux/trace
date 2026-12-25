@@ -685,7 +685,9 @@ agreement was a shared mesh error, not proof). Trace at 570k (dS 0.006) is
 0.25% below HFSS, S within 0.02: a last pass of dS 0.013 is not enough here,
 use maxdof=600000 ds=0.007. Gain at 4 GHz 6.61 dBi (HFSS), 6.27 (Trace at 240k),
 6.29 (openEMS). Re-centred: l 15.8 w 23.3 ov 4.8 ls 8.6 sd 6.4, 3.72-4.25 GHz,
--15.3 dB worst (fine mesh; not yet run in HFSS). The 5880 size and the
+-15.3 dB worst (fine mesh). HFSS on it: 3.745-4.28 GHz, -14.8 dB worst, as
+built the same; patch +-0.1 mm and er +-0.05 all under -12 dB in band; 6.55 dBi
+at 4 GHz. Trace's fine mesh is 0.7% low of it here. The 5880 size and the
 starting sizes were only solved on the coarse mesh: expect them 1-2% high.
 
 Dip depth is not a mesh question (2026-12-11, cloud, 15 GB): patch245

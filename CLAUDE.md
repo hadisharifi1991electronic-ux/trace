@@ -661,7 +661,8 @@ dipole -2%, monopole -1%, inset patch +0.2%.
 Probe patch (2026-12-25): the +4.5% once noted here had the wrong sign. The
 formula's length rang low at 2.45/4/5.8/8 GHz: Trace -6.0/-5.5/-4.8/-3.8%
 (450k, dS still 0.02-0.15), openEMS -3.3% and -5.9% at 2.45 and 5.8 (1M and
-0.84M cells); so `probe_patch` takes 0.95 of it. Below 200k unknowns its dip
+0.84M cells); so `probe_patch` takes 0.95 of it (now
+2.418, 3.893, 5.874), rising to 0.98 at 8 GHz, where 0.95 gave 8.48. Below 200k unknowns its dip
 moves by up to 7%: do not judge it there.
 
 Dip depth is not a mesh question (2026-12-11, cloud, 15 GB): patch245

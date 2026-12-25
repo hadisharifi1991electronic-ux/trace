@@ -137,7 +137,9 @@ impl StackedPatch {
         let (l, w) = patch_size(f_ghz, er, h);
         // The formula's length rings low with a probe: by 3.3 and 5.9% at
         // 2.45 and 5.8 GHz in openEMS, by 6.0 and 4.8% here.
-        let l = 0.95 * l;
+        // Less on an electrically thick board: at 8 GHz (h 0.041 of a
+        // wavelength) all of it rang 6% high, none of it 3.8% low.
+        let l = l * (0.95 + 3.0 * (h / lam - 0.031).clamp(0.0, 0.01));
         StackedPatch {
             l1: r1(l),
             w1: r1(w),

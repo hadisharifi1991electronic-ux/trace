@@ -38,7 +38,7 @@ USAGE:
                                                 the nearest ground vias). try= solves one design beside the board as
                                                 drawn; out= saves the board with the best one. The connector is a
                                                 50 ohm port from the pad to the ground beside it, not its real shape
-    trace fem antenna <patch_inset|patch_probe|stacked_patch|dipole|monopole|pifa|slot|vivaldi>
+    trace fem antenna <patch_inset|patch_probe|patch_proximity|stacked_patch|dipole|monopole|pifa|slot|vivaldi>
                     f=GHZ [key=value ...]
                                                 A parametric antenna: starting dimensions for f from the textbook
                                                 formulas (patch_inset on er tand h, FR4 1.6 mm by default), any

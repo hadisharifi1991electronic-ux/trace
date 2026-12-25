@@ -1363,12 +1363,214 @@ impl Vivaldi {
     }
 }
 
+/// A proximity-coupled patch, mm: two boards, the feed line between them
+/// ending open under the patch on the top, ground underneath. A short open
+/// stub across the line before the patch widens its band (Pozar and
+/// Kaufman, 1987: 13% on two 1.6 mm boards of εr 2.2). The line comes from
+/// the board's edge at -y, a lumped port there from the ground to it.
+#[derive(Clone, Copy, Debug)]
+pub struct ProximityPatch {
+    /// The feed's board, under the line.
+    pub er1: f64,
+    pub tand1: f64,
+    pub h1: f64,
+    /// The patch's board, over the line.
+    pub er2: f64,
+    pub tand2: f64,
+    pub h2: f64,
+    /// Patch length (y, resonant) and width (x).
+    pub l: f64,
+    pub w: f64,
+    /// The line's width and how far its end reaches under the patch.
+    pub wf: f64,
+    pub ov: f64,
+    /// The stub: length from the line's centre (0: none), width, and its
+    /// middle's distance from the patch's edge.
+    pub ls: f64,
+    pub ws: f64,
+    pub sd: f64,
+    /// The line from the board's edge to the patch's edge.
+    pub lf: f64,
+    /// Board margin beyond the patch on the other three sides.
+    pub margin: f64,
+    pub air: f64,
+}
+
+impl ProximityPatch {
+    /// Starting dimensions for `f_ghz` on RT/duroid 5880 (εr 2.2), the
+    /// feed's board near 0.021 λ thick and the patch's near 0.042 λ, both
+    /// standard: scaled from a 4 GHz design (1.575 and 3.175 mm) whose S11
+    /// is under -10 dB over 13%, in Trace and in openEMS alike.
+    pub fn for_freq(f_ghz: f64) -> ProximityPatch {
+        let lam = C0 / (f_ghz * 1e9) * 1e3;
+        let er = 2.2;
+        let near = |t: f64| {
+            [0.127, 0.254, 0.381, 0.508, 0.787, 1.575, 3.175]
+                .into_iter()
+                .min_by(|a: &f64, b: &f64| (a / t).ln().abs().total_cmp(&(b / t).ln().abs()))
+                .unwrap_or(t)
+        };
+        let (h1, h2) = (near(0.021 * lam), near(0.042 * lam));
+        let (l, w) = patch_size(f_ghz, er, h1 + h2);
+        let l = 0.931 * l;
+        let wf = microstrip_width(50.0, er, h1);
+        ProximityPatch {
+            er1: er,
+            tand1: 0.0009,
+            h1,
+            er2: er,
+            tand2: 0.0009,
+            h2,
+            l: r1(l),
+            w: r1(w),
+            wf: r1(wf),
+            ov: r1(0.41 * l),
+            ls: r1(0.153 * lam),
+            ws: r1(wf / 2.0),
+            sd: r1(0.08 * lam),
+            lf: r1(0.25 * lam),
+            margin: r1(0.2 * lam),
+            air: (0.25 * lam).round(),
+        }
+    }
+
+    pub const KEYS: &'static [&'static str] = &[
+        "er1", "tand1", "h1", "er2", "tand2", "h2", "l", "w", "wf", "ov", "ls", "ws", "sd", "lf",
+        "margin", "air",
+    ];
+
+    pub fn get(&self, key: &str) -> Option<f64> {
+        Some(match key {
+            "er1" => self.er1,
+            "tand1" => self.tand1,
+            "h1" => self.h1,
+            "er2" => self.er2,
+            "tand2" => self.tand2,
+            "h2" => self.h2,
+            "l" => self.l,
+            "w" => self.w,
+            "wf" => self.wf,
+            "ov" => self.ov,
+            "ls" => self.ls,
+            "ws" => self.ws,
+            "sd" => self.sd,
+            "lf" => self.lf,
+            "margin" => self.margin,
+            "air" => self.air,
+            _ => return None,
+        })
+    }
+
+    pub fn set(&mut self, key: &str, v: f64) -> bool {
+        let f = match key {
+            "er1" => &mut self.er1,
+            "tand1" => &mut self.tand1,
+            "h1" => &mut self.h1,
+            "er2" => &mut self.er2,
+            "tand2" => &mut self.tand2,
+            "h2" => &mut self.h2,
+            "l" => &mut self.l,
+            "w" => &mut self.w,
+            "wf" => &mut self.wf,
+            "ov" => &mut self.ov,
+            "ls" => &mut self.ls,
+            "ws" => &mut self.ws,
+            "sd" => &mut self.sd,
+            "lf" => &mut self.lf,
+            "margin" => &mut self.margin,
+            "air" => &mut self.air,
+            _ => return false,
+        };
+        *f = v;
+        true
+    }
+
+    pub fn describe(&self) -> String {
+        let all: Vec<String> = (Self::KEYS.iter())
+            .filter_map(|k| Some(format!("{k}={}", self.get(k)?)))
+            .collect();
+        all.join(" ")
+    }
+
+    pub fn model(&self) -> Result<Model, String> {
+        let c = *self;
+        if [c.l, c.w, c.wf, c.h1, c.h2, c.lf].iter().any(|v| *v <= 0.0) {
+            return Err("patch_proximity: sizes must be positive".into());
+        }
+        if c.ov <= -c.lf || c.ov >= c.l {
+            return Err(
+                "patch_proximity: the line must end under the patch or before it (ov)".into(),
+            );
+        }
+        let stub = c.ls > c.wf / 2.0 && c.ws > 0.0;
+        if stub && (c.sd + c.ws / 2.0 >= c.lf || c.sd - c.ws / 2.0 <= -c.ov) {
+            return Err("patch_proximity: the stub is off the line (sd, lf)".into());
+        }
+        let (py, top) = (-c.l / 2.0, c.l / 2.0);
+        let (bx, by0, by1) = (c.w / 2.0 + c.margin, py - c.lf, top + c.margin);
+        if stub && c.ls >= bx {
+            return Err("patch_proximity: the stub runs off the board (ls, margin)".into());
+        }
+        let rect = |x0: f64, y0: f64, x1: f64, y1: f64| [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+        let (hw, z2, a) = (c.wf / 2.0, c.h1 + c.h2, c.air);
+        let mut sheets = vec![
+            sheet(0.0, &rect(-bx, by0, bx, by1), 0),
+            sheet(z2, &rect(-c.w / 2.0, py, c.w / 2.0, top), 2),
+        ];
+        // The line and its stub, one outline.
+        let end = py + c.ov;
+        sheets.push(if stub {
+            let (s0, s1) = (py - c.sd - c.ws / 2.0, py - c.sd + c.ws / 2.0);
+            sheet(
+                c.h1,
+                &[
+                    [-hw, by0],
+                    [hw, by0],
+                    [hw, s0],
+                    [c.ls, s0],
+                    [c.ls, s1],
+                    [hw, s1],
+                    [hw, end],
+                    [-hw, end],
+                ],
+                1,
+            )
+        } else {
+            sheet(c.h1, &rect(-hw, by0, hw, end), 1)
+        });
+        Ok(Model {
+            spec_ghz: None,
+            lo: [(-bx - a) * MM, (by0 - a) * MM, (-a) * MM],
+            hi: [(bx + a) * MM, (by1 + a) * MM, (z2 + a) * MM],
+            walls: [Wall::Radiation; 6],
+            er: 1.0,
+            solids: vec![
+                dbox([-bx, by0, 0.0], [bx, by1, c.h1], c.er1, c.tand1),
+                dbox([-bx, by0, c.h1], [bx, by1, z2], c.er2, c.tand2),
+            ],
+            sheets,
+            ports: Vec::new(),
+            copper: None,
+            lumped: vec![fem3d::Lumped {
+                name: "P1".into(),
+                axis: 1,
+                z: by0 * MM,
+                lo: [-hw * MM, 0.0],
+                hi: [hw * MM, c.h1 * MM],
+                dir: 1,
+                r: 50.0,
+            }],
+        })
+    }
+}
+
 /// Any of the parametric antennas, by kind name.
 #[derive(Clone, Copy, Debug)]
 pub enum Antenna {
     /// Probe-fed patch, with a parasitic over it or without.
     Stacked(StackedPatch),
     Inset(InsetPatch),
+    Proximity(ProximityPatch),
     Dipole(Dipole),
     Monopole(Monopole),
     Pifa(Pifa),
@@ -1574,6 +1776,10 @@ impl Antenna {
             Antenna::Inset(a) => {
                 a.l = r1(a.l * k);
                 a.inset = r1(a.inset * k);
+            }
+            Antenna::Proximity(a) => {
+                a.l = r1(a.l * k);
+                a.ov = r1(a.ov * k);
             }
             Antenna::Dipole(a) => a.len = r1(a.len * k),
             Antenna::Monopole(a) => a.len = r1(a.len * k),
@@ -1847,6 +2053,7 @@ impl Antenna {
     pub const KINDS: &'static [&'static str] = &[
         "patch_inset",
         "patch_probe",
+        "patch_proximity",
         "stacked_patch",
         "dipole",
         "monopole",
@@ -1861,6 +2068,7 @@ impl Antenna {
         Some(match kind {
             "patch_inset" => Antenna::Inset(InsetPatch::for_freq(f_ghz, er, tand, h)),
             "patch_probe" => Antenna::Stacked(StackedPatch::probe_patch(f_ghz)),
+            "patch_proximity" => Antenna::Proximity(ProximityPatch::for_freq(f_ghz)),
             "stacked_patch" => Antenna::Stacked(StackedPatch::for_band(f_ghz * 0.95, f_ghz * 1.05)),
             "dipole" => Antenna::Dipole(Dipole::for_freq(f_ghz)),
             "monopole" => Antenna::Monopole(Monopole::for_freq(f_ghz)),
@@ -1875,6 +2083,7 @@ impl Antenna {
         match self {
             Antenna::Stacked(_) => StackedPatch::KEYS,
             Antenna::Inset(_) => InsetPatch::KEYS,
+            Antenna::Proximity(_) => ProximityPatch::KEYS,
             Antenna::Dipole(_) => Dipole::KEYS,
             Antenna::Monopole(_) => Monopole::KEYS,
             Antenna::Pifa(_) => Pifa::KEYS,
@@ -1947,6 +2156,7 @@ impl Antenna {
                 "air" => a.air,
                 _ => return None,
             },
+            (Antenna::Proximity(a), k) => return a.get(k),
             (Antenna::Pifa(a), k) => return a.get(k),
             (Antenna::Slot(a), k) => return a.get(k),
             (Antenna::Vivaldi(a), k) => return a.get(k),
@@ -1957,6 +2167,7 @@ impl Antenna {
         match self {
             Antenna::Stacked(a) => a.set(key, v),
             Antenna::Inset(a) => a.set(key, v),
+            Antenna::Proximity(a) => a.set(key, v),
             Antenna::Dipole(a) => a.set(key, v),
             Antenna::Monopole(a) => a.set(key, v),
             Antenna::Pifa(a) => a.set(key, v),
@@ -1969,6 +2180,7 @@ impl Antenna {
         match self {
             Antenna::Stacked(a) => a.describe(),
             Antenna::Inset(a) => a.describe(),
+            Antenna::Proximity(a) => a.describe(),
             Antenna::Dipole(a) => a.describe(),
             Antenna::Monopole(a) => a.describe(),
             Antenna::Pifa(a) => a.describe(),
@@ -1990,6 +2202,7 @@ impl Antenna {
         let (mut m, air) = match self {
             Antenna::Stacked(a) => (a.model()?, a.air),
             Antenna::Inset(a) => (a.model()?, a.air),
+            Antenna::Proximity(a) => (a.model()?, a.air),
             Antenna::Dipole(a) => (a.model()?, a.air),
             Antenna::Monopole(a) => (a.model()?, a.air),
             Antenna::Pifa(a) => (a.model()?, a.air),
@@ -2064,6 +2277,24 @@ mod tests {
         // The SMA's PTFE makes a 48-50 ohm coax.
         let z = 60.0 / s.er_ptfe.sqrt() * (s.ptfe_r / s.pin_r).ln();
         assert!((z - 49.0).abs() < 2.0, "{z}");
+    }
+
+    /// The 4 GHz design that was solved, and the same board at 8 GHz.
+    #[test]
+    fn a_proximity_patch_starts_from_the_solved_design() {
+        let p = ProximityPatch::for_freq(4.0);
+        assert_eq!((p.h1, p.h2, p.l, p.w), (1.575, 3.175, 20.5, 29.6), "{p:?}");
+        assert_eq!((p.ov, p.ls, p.sd, p.ws), (8.4, 11.5, 6.0, 2.4), "{p:?}");
+        let m = p.model().unwrap();
+        assert_eq!((m.sheets.len(), m.solids.len(), m.lumped.len()), (3, 2, 1));
+        let half = ProximityPatch::for_freq(8.0);
+        assert_eq!((half.h1, half.h2), (0.787, 1.575));
+        assert!((half.l / p.l - 0.5).abs() < 0.01 && half.model().is_ok());
+        // A stub that runs off the board, or off the line, is refused.
+        assert!(ProximityPatch { ls: 40.0, ..p }.model().is_err());
+        assert!(ProximityPatch { sd: 30.0, ..p }.model().is_err());
+        let none = ProximityPatch { ls: 0.0, ..p }.model().unwrap();
+        assert!(none.sheets.iter().all(|s| s.poly.len() == 4));
     }
 
     #[test]

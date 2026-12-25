@@ -668,6 +668,12 @@ formula's length rang low at 2.45/4/5.8/8 GHz: Trace -6.0/-5.5/-4.8/-3.8%
 0.84M cells); so `probe_patch` takes 0.95 of it (now
 2.418, 3.893, 5.874), rising to 0.98 at 8 GHz, where 0.95 gave 8.48. Below 200k unknowns its dip
 moves by up to 7%: do not judge it there.
+`patch_proximity` (2026-12-25, `ProximityPatch`): 3.8-4.2 GHz on 5880, 1.575 +
+3.175 mm, l 20.4 ov 8.3 ls 11.4 sd 6: under -10 dB 3.76-4.30 GHz, openEMS
+3.75-4.31 (within 1 dB in band). At 110k unknowns its dip was 0.5 GHz off, so
+the optimiser chased the mesh: use 250k or more. The stub was found by solving
+it once without (ls=0) and adding the stub by circuit. Its key is `sd`: `ds=`
+is `trace fem`'s convergence target.
 
 Dip depth is not a mesh question (2026-12-11, cloud, 15 GB): patch245
 with radiation walls at maxdof=1.15M converged to dS 0.020 in 6 passes

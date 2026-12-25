@@ -1564,7 +1564,7 @@ impl Model {
         for a in 0..3 {
             br[a].extend_from_slice(&capl[a]);
         }
-        let feats = self.features();
+        let feats = self.features(false);
         let budget = if feats.is_empty() {
             max_tets
         } else {
@@ -1643,7 +1643,17 @@ impl Model {
         // be whole); the rest (rings, other nets' pads) only up to a
         // quarter, so at least three passes fit after it and the passes,
         // which know where the field is, spend the room.
+        let base = m.clone();
         m.short = !m.refine_about(&feats, max_tets * 3 / 2, max_tets * 3 / 4, log);
+        if m.short {
+            // Pads on a board with fine tracks: the least that will do.
+            let mut l = base;
+            let feats = self.features(true);
+            l.short = !l.refine_about(&feats, max_tets * 3 / 2, max_tets * 3 / 4, log);
+            if !l.short || path_breaks(self, &l).len() < path_breaks(self, &m).len() {
+                m = l;
+            }
+        }
         m
     }
 
@@ -1689,12 +1699,13 @@ impl Model {
         // and no wider than the slot to the edge it faces: 11 mm cells
         // beside a 2 mm slot read S11 0.68 where fine ones came to 0.5.
         for s in &self.sheets {
-            if s.poly.len() <= 8 || !self.at_lumped(s) {
+            // Not a pour round a port's pads: its hundreds of corners, some
+            // a nanometre apart, took the whole start mesh.
+            if !self.long_outline(s) {
                 continue;
             }
             let (u, v) = others(s.axis);
             let n = s.poly.len();
-            let slot = self.long_outline(s);
             let edge = |i: usize| (s.poly[i % n], s.poly[(i + 1) % n]);
             for i in 0..n {
                 let (a, b) = edge(i);
@@ -1707,9 +1718,6 @@ impl Model {
                 // lies about along the normal, with no metal between.
                 let gap = |p: [f64; 2]| -> f64 {
                     let mut best = f64::MAX;
-                    if !slot {
-                        return best;
-                    }
                     for j in (0..n).filter(|&j| j != i) {
                         let (c, e) = edge(j);
                         let g = [e[0] - c[0], e[1] - c[1]];
@@ -1787,7 +1795,11 @@ impl Model {
     /// open between pad and plane); and the copper of the driven nets
     /// (half a trace's width), so the path from port to via is whole.
     /// Those of the driven nets come first (`pri` 0).
-    fn features(&self) -> Vec<Feature> {
+    ///
+    /// `light`: the least that keeps the copper whole (cells a trace's
+    /// full width, a narrower zone round a lumped port), for a mesh that
+    /// has no room for the rest.
+    fn features(&self, light: bool) -> Vec<Feature> {
         let tol = self.tol();
         let mut out = Vec::new();
         let mut nets: Vec<u32> = Vec::new();
@@ -1881,17 +1893,22 @@ impl Model {
                     [a[0].min(b[0]) - r, a[1].min(b[1]) - r],
                     [a[0].max(b[0]) + r, a[1].max(b[1]) + r],
                 );
-                let fed = self.sheets.iter().any(|t| {
-                    t.axis == s.axis
-                        && (t.at - s.at).abs() > tol
-                        && (driven(t.net) || self.at_lumped(t))
-                        && !t.poly.is_empty()
-                        && (0..2).all(|k| {
-                            let lo = t.poly.iter().map(|q| q[k]).fold(f64::MAX, f64::min);
-                            let hi = t.poly.iter().map(|q| q[k]).fold(f64::MIN, f64::max);
-                            lo <= hhi[k] && hi >= hlo[k]
-                        })
-                });
+                // (Long and thin: a via's clearance under a driven pad is no
+                // slot. With one in every plane first, a pair's 5 mil lines
+                // got no cells.)
+                let slot = (b[0] - a[0]).hypot(b[1] - a[1]) > 4.0 * r;
+                let fed = slot
+                    && self.sheets.iter().any(|t| {
+                        t.axis == s.axis
+                            && (t.at - s.at).abs() > tol
+                            && (driven(t.net) || self.at_lumped(t))
+                            && !t.poly.is_empty()
+                            && (0..2).all(|k| {
+                                let lo = t.poly.iter().map(|q| q[k]).fold(f64::MAX, f64::min);
+                                let hi = t.poly.iter().map(|q| q[k]).fold(f64::MIN, f64::max);
+                                lo <= hhi[k] && hi >= hlo[k]
+                            })
+                    });
                 push(a, b, r, w, (!fed) as u8);
             }
             // A driven trace or pad: cells of 0.6 its width along it (a
@@ -1919,7 +1936,7 @@ impl Model {
                         axis: s.axis,
                         lo: flo,
                         hi: fhi,
-                        h: 0.6 * w,
+                        h: if light { w } else { 0.6 * w },
                         poly: Some(s.poly.clone()),
                         pri: 0,
                     });
@@ -1933,14 +1950,15 @@ impl Model {
         for l in &self.lumped {
             let (u, v) = others(l.axis);
             let side = (l.hi[0] - l.lo[0]).min(l.hi[1] - l.lo[1]).max(tol);
+            let m = if light { 0.5 } else { 2.0 } * side;
             let mut flo = [0.0; 3];
             let mut fhi = [0.0; 3];
-            flo[l.axis] = l.z - 2.0 * side;
-            fhi[l.axis] = l.z + 2.0 * side;
-            flo[u] = l.lo[0] - 2.0 * side;
-            fhi[u] = l.hi[0] + 2.0 * side;
-            flo[v] = l.lo[1] - 2.0 * side;
-            fhi[v] = l.hi[1] + 2.0 * side;
+            flo[l.axis] = l.z - m;
+            fhi[l.axis] = l.z + m;
+            flo[u] = l.lo[0] - m;
+            fhi[u] = l.hi[0] + m;
+            flo[v] = l.lo[1] - m;
+            fhi[v] = l.hi[1] + m;
             out.push(Feature {
                 axis: l.axis,
                 lo: flo,
@@ -7666,9 +7684,13 @@ pub fn solve(
         return Err("stopped".into());
     }
     if !breaks.is_empty() && mesh.short {
-        let feats = model.features();
+        let feats = model.features(true);
         let pri0: Vec<&Feature> = feats.iter().filter(|f| f.pri == 0).collect();
+        // (Snapping round surfaces may have taken the mesh past that: there
+        // must be room to split at all.)
+        let most = (setup.max_unknowns as f64 * 0.8 / per_tet) as usize;
         let room = ((setup.max_unknowns as f64 * 0.6) / per_tet) as usize;
+        let room = room.max(most.min(mesh.tets.len() * 5 / 4));
         if !progress(&format!(
             "the starting mesh broke the driven copper ({}); refining it again (up to {} tetrahedra)",
             breaks.join("; "),

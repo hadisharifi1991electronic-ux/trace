@@ -25,6 +25,7 @@ use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::float::single::SingleFloatOverlay;
 
 type P = [f64; 2];
+type C = crate::fdtd::Cx;
 const MIL: f64 = 25.4e-6;
 /// How far beside the pad its ground vias are looked for (mil).
 const VIA_REACH: f64 = 80.0;
@@ -1274,6 +1275,23 @@ impl PadJob {
         });
     }
 
+    /// The points to solve for the band `all`: four, more once the way
+    /// through the window and back passes half a wave. They sit where a
+    /// polynomial over -f to f errs least (see `between`); the lowest
+    /// frequencies, which need a matrix factor of their own, are not solved.
+    fn few(&self, all: &[f64]) -> Vec<f64> {
+        let [x0, y0, x1, y1] = self.win;
+        let hi = all[all.len() - 1];
+        // In a dielectric of about 4: half the speed of light.
+        let turns = 2.0 * (x1 - x0).max(y1 - y0) * MIL * hi * 1e9 / 1.5e8;
+        let n = 4 + (4.0 * (turns - 0.5)).max(0.0).ceil() as usize;
+        if n >= all.len() {
+            return all.to_vec();
+        }
+        let at = |k: usize| ((2 * k + 1) as f64 * std::f64::consts::PI / (4 * n) as f64).cos();
+        (0..n).rev().map(|k| hi * at(k) / at(0)).collect()
+    }
+
     /// Solves a board's cut-out over `sweep` (GHz): S11 in dB seen from
     /// the line, the other end matched (50 ohm, a pair 100).
     pub fn s11(
@@ -1293,15 +1311,42 @@ impl PadJob {
         setup.loads = (parts.iter().zip(&loads))
             .filter_map(|(p, l)| l.map(|l| (p.port, l.gamma(setup.f_adapt, ohms))))
             .collect();
+        // The window is a small part of a wave, so S11 is smooth: a few
+        // points solved give the rest (all 14 took four times the passes).
+        let want = std::mem::take(&mut setup.sweep);
+        setup.sweep = self.few(&want);
+        if setup.sweep.len() < want.len() {
+            // Just these: the solver's own interpolation takes 14 at least.
+            setup.interp_tol = 0.0;
+        }
         let sol = fem3d::solve(&m, &setup, progress)?;
         let s = planar::with_loads(&sol, &parts, &loads);
-        Ok(sol
-            .f
+        let got: Vec<(f64, _)> = sol.f.iter().copied().zip(s.iter().map(|s| s[0])).collect();
+        Ok(want
             .iter()
-            .zip(&s)
-            .map(|(f, s)| (*f, 20.0 * s[0].abs().max(1e-9).log10()))
+            .map(|&f| (f, 20.0 * between(&got, f).abs().max(1e-9).log10()))
             .collect())
     }
+}
+
+/// The polynomial through `pts` (GHz, S) and their mirror images (S at -f
+/// is the conjugate of S at f), at `f`.
+fn between(pts: &[(f64, C)], f: f64) -> C {
+    if let Some(p) = pts.iter().find(|p| (p.0 - f).abs() < 1e-9) {
+        return p.1;
+    }
+    let all: Vec<(f64, C)> = (pts.iter().filter(|p| p.0 > 0.0))
+        .flat_map(|p| [*p, (-p.0, C::new(p.1.re, -p.1.im))])
+        .collect();
+    let mut out = C::new(0.0, 0.0);
+    for (i, a) in all.iter().enumerate() {
+        let k: f64 = (all.iter().enumerate())
+            .filter(|(j, _)| *j != i)
+            .map(|(_, b)| (f - b.0) / (a.0 - b.0))
+            .product();
+        out = C::new(out.re + k * a.1.re, out.im + k * a.1.im);
+    }
+    out
 }
 
 /// The other pad of a pair: its partner net's nearest surface pad on the
@@ -1505,27 +1550,44 @@ impl Plan {
     }
 }
 
-/// Solves the board with `design` (as drawn: none) against `goals`.
+/// The most unknowns a solve goes to by itself (about 6 GB).
+const MOST_UNKNOWNS: usize = 800_000;
+
+/// Solves the board with `design` (as drawn: none) against `goals`. Tracks
+/// too fine for the mesh raise `setup`'s unknowns, for the next ones too.
 fn trial(
     board: &Board,
     job: &PadJob,
-    setup: &Setup,
+    setup: &mut Setup,
     goals: &[S11Goal],
     design: Option<Design>,
     go: &dyn Fn(&str) -> bool,
 ) -> Trial {
     let t0 = std::time::Instant::now();
-    let r = match &design {
-        Some(d) => (job.board_with(board, d)).and_then(|b| job.s11(&b, setup, |m| go(m))),
-        None => job.s11(board, setup, |m| go(m)),
+    let r = loop {
+        let r = match &design {
+            Some(d) => (job.board_with(board, d)).and_then(|b| job.s11(&b, setup, |m| go(m))),
+            None => job.s11(board, setup, |m| go(m)),
+        };
+        let coarse = matches!(&r, Err(e) if e.contains("cannot hold the driven copper"));
+        if !coarse || setup.max_unknowns >= MOST_UNKNOWNS {
+            break r;
+        }
+        setup.max_unknowns = (setup.max_unknowns * 3 / 2).min(MOST_UNKNOWNS);
+        if !go(&format!(
+            "the tracks here are fine: allowing {} unknowns",
+            setup.max_unknowns
+        )) {
+            break Err("stopped".into());
+        }
     };
     let (curve, error) = match r {
         Ok(c) => (c, None),
         Err(e) if e.contains("cannot hold the driven copper") => {
             let e = format!(
-                "the tracks here are too fine for a mesh of {} unknowns: allow more, such as {}",
-                setup.max_unknowns,
-                4 * setup.max_unknowns
+                "the tracks here are too fine for a mesh of {} unknowns: try a pad with less \
+                 fine copper beside it",
+                setup.max_unknowns
             );
             (Vec::new(), Some(e))
         }
@@ -1549,8 +1611,8 @@ pub fn solve_both(
     design: Design,
     go: &dyn Fn(&str) -> bool,
 ) -> [Trial; 2] {
-    let setup = plan.setup();
-    [None, Some(design)].map(|d| trial(board, job, &setup, &plan.goals, d, go))
+    let mut setup = plan.setup();
+    [None, Some(design)].map(|d| trial(board, job, &mut setup, &plan.goals, d, go))
 }
 
 /// The result of a run: the board as drawn first, then every trial.
@@ -1579,9 +1641,9 @@ pub fn run(
     if plan.goals.iter().any(|g| g.hi <= g.lo || g.lo <= 0.0) {
         return Err("a goal's band must run upwards from above 0 GHz".into());
     }
-    let setup = plan.setup();
+    let mut setup = plan.setup();
     let mut solve = |design: Option<Design>| -> Trial {
-        let t = trial(board, job, &setup, &plan.goals, design, go);
+        let t = trial(board, job, &mut setup, &plan.goals, design, go);
         if go("") || t.error.is_none() {
             on(&t);
         }
@@ -1918,6 +1980,27 @@ mod tests {
         }
         crate::pour::pour_missing(&mut b);
         b
+    }
+
+    #[test]
+    fn a_few_points_give_the_whole_curve() {
+        // Two reflections a third of a turn apart at the top.
+        let s = |f: f64| {
+            let p = -2.0 * std::f64::consts::PI * f / 18.0;
+            C::new(0.1 + 0.3 * p.cos(), 0.3 * p.sin())
+        };
+        let job = PadJob::new(&board(), 0).unwrap();
+        let all: Vec<f64> = (0..13).map(|i| 0.1 + 5.9 * f64::from(i) / 12.0).collect();
+        let few = job.few(&all);
+        assert!(
+            few.len() < 8 && (few[few.len() - 1] - 6.0).abs() < 1e-9,
+            "{few:?}"
+        );
+        let got: Vec<_> = few.iter().map(|&f| (f, s(f))).collect();
+        for f in all {
+            let (a, b) = (between(&got, f), s(f));
+            assert!((a.re - b.re).hypot(a.im - b.im) < 1e-3, "{f}");
+        }
     }
 
     #[test]

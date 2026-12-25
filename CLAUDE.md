@@ -212,7 +212,11 @@ commit; it also writes a `.gitattributes` that is not needed: delete it).
    and pin on the board, mouth a passive wave port; refused when the line is
    on the body's side). Test boards, 200k: pin at 6 GHz -9.0 dB as drawn,
    -17.2 with the planes opened 40 mil. 5 mil lines into vias beside the
-   pads need about 700k unknowns. Not checked against HFSS. TRACE_OPEN=pad:REF.PAD:LO/HI:BUDGET runs it.
+   pads (CM5 J1.2) need about 400k unknowns, which `trial` raises to itself
+   (to 800k at most): -8.3 dB as drawn, -16.7 with a 4 mil cut (150 s each).
+   Starting mesh: `features(light)` when the full features run out of room;
+   pours round a port and via clearances in planes no longer come first.
+   `few`/`between`: 4 points and their mirror images at -f, not a sweep. Not checked against HFSS. TRACE_OPEN=pad:REF.PAD:LO/HI:BUDGET runs it.
    Edge launch (`edgelaunch.rs`, `launchwin.rs`, 2026-12-24, from Hadi's
    pictures of a video): edge SMA on CPWG with `steps` of (w, g, l).
    `model(false)` is what the search solves: half of it (x > 0) with a

@@ -5,6 +5,13 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **Optimise this pad works beside fine tracks.** A pad with 5 mil tracks
+  stopped with an error unless you allowed about 700,000 unknowns. The mesh no
+  longer spends its cells on the ground pour's tiny edges and on every via's
+  clearance; it now needs about 400,000, and the limit rises to that by itself.
+- **Each pad design solves nearly twice as fast**: four frequencies are solved
+  and the rest of the curve follows from them (within 0.2 dB below -10 dB).
+
 ## 0.124.14 (2026-12-25)
 
 - **Pours filled again match KiCad's and Altium's own.** Moving a part or a

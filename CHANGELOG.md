@@ -18,6 +18,12 @@ is moved to the Recycle Bin.
   - Through-hole pads of their own outline are cleared by that outline, and
     large arcs keep their whole gap.
   - A large pour with wide gaps fills up to ten times faster.
+- **Optimise this pad: differential pairs.** Right-click a pad of a pair and
+  both pads change together, over one ground cut-out, against the pair's own
+  S11 (100 ohm).
+- **Optimise this pad: through-hole coax pins**, such as a vertical SMA's. The
+  pad's diameter and the opening in every plane change; a 50 ohm coax with the
+  connector's body stands on the board in the 3D model.
 
 ## 0.124.13 (2026-12-25)
 

@@ -1981,13 +1981,12 @@ fn optimize_pad(file: &str, which: &str, rest: &[&str]) -> Res {
     }
     (plan.goals[0].lo, plan.goals[0].hi) = (lo, hi);
     let text = |d: &Design| {
-        Design::KEYS
-            .iter()
-            .filter(|k| **k != "via" || job.has_vias())
+        (job.keys().iter())
             .map(|k| format!("{k}={:.1}", d.get(k).unwrap_or(0.0)))
             .collect::<Vec<_>>()
             .join(" ")
     };
+    println!("{}", job.about());
     println!(
         "{which}: {} (mil), S11 at or below {} dB over {lo}-{hi} GHz",
         text(&job.now),

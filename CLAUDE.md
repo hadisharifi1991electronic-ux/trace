@@ -205,8 +205,14 @@ commit; it also writes a `.gitattributes` that is not needed: delete it).
    to -28. Test board, 0.5-10 GHz, as drawn / best (w 56.5, void 11, depth
    2): -7.43 / -27.57; order 2 90k -6.82 / -29.35; order 1 300k -6.58 /
    -22.61: trust the ranking, not the last dB. Not checked against HFSS.
-   Through-hole pins (coax model), pairs and the connector's body are to
-   do. TRACE_OPEN=pad:REF.PAD:LO/HI:BUDGET runs it.
+   Since 2026-12-25 `padopt::Kind`: `Pair` (both pads, one cut-out, port
+   100 ohm between them, `cutout::model` drives the lines as one odd-mode
+   port; found by `mate_of`: partner net, same part, within 150 mil) and
+   `Pin` (coax pin with ground pins round it: `stand_coax` puts body, PTFE
+   and pin on the board, mouth a passive wave port; refused when the line is
+   on the body's side). Test boards, 200k: pin at 6 GHz -9.0 dB as drawn,
+   -17.2 with the planes opened 40 mil. 5 mil lines into vias beside the
+   pads need about 700k unknowns. Not checked against HFSS. TRACE_OPEN=pad:REF.PAD:LO/HI:BUDGET runs it.
    Edge launch (`edgelaunch.rs`, `launchwin.rs`, 2026-12-24, from Hadi's
    pictures of a video): edge SMA on CPWG with `steps` of (w, g, l).
    `model(false)` is what the search solves: half of it (x > 0) with a

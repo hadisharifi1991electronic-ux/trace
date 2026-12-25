@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use trace_core::edit::Edit;
 use trace_core::optimize::Method;
-use trace_core::padopt::{self, Design, Outcome, PadJob, Plan};
+use trace_core::padopt::{self, Outcome, PadJob, Plan};
 use trace_core::{Board, LayerRef};
 
 struct Run {
@@ -42,16 +42,15 @@ pub struct PadWindow {
     go: bool,
 }
 
-/// The surface pad of a net under `p` (mil), the active layer's first.
+/// The pad of a net under `p` (mil), the active layer's first.
 pub fn pad_at(board: &Board, p: [f64; 2], active: Option<u8>) -> Option<usize> {
     let hit = |i: &usize| {
         let q = &board.geometry.pads[*i];
         let (s, c) = q.rotation_deg.to_radians().sin_cos();
         let (x, y) = (p[0] - q.at.x.mil(), p[1] - q.at.y.mil());
         let (u, v) = (x * c + y * s, y * c - x * s);
-        q.hole.0 == 0
-            && q.net.is_some()
-            && matches!(q.layer, LayerRef::Copper(_))
+        q.net.is_some()
+            && (q.hole.0 > 0 || matches!(q.layer, LayerRef::Copper(_)))
             && u.abs() <= q.size_x.mil() / 2.0
             && v.abs() <= q.size_y.mil() / 2.0
     };
@@ -68,24 +67,6 @@ fn drag(x: &mut f64, step: f64) -> egui::DragValue<'_> {
         .speed(step)
         .max_decimals(usize::from(step < 1.0))
         .range(0.0..=500.0)
-}
-
-fn dims(job: &PadJob, d: &Design) -> String {
-    let mut out = format!("pad {:.1} x {:.1} mil", d.w, d.l);
-    if d.depth < 1.0 {
-        out += ", no ground cut-out";
-    } else {
-        out += &format!(
-            ", ground cut {:.1} mil past the pad on {:.0} layer{}",
-            d.void,
-            d.depth,
-            if d.depth > 1.0 { "s" } else { "" }
-        );
-    }
-    if job.has_vias() {
-        out += &format!(", ground vias {:.1} mil from it", d.via);
-    }
-    out
 }
 
 impl PadWindow {
@@ -107,7 +88,10 @@ impl PadWindow {
             .and_then(|c| b.components.get(c as usize))
             .map(|c| format!("{}.", c.designator))
             .unwrap_or_default();
-        let name = format!("{part}{}", p.name);
+        let names: Vec<&str> = (job.pads().iter())
+            .map(|&i| b.geometry.pads[i].name.as_str())
+            .collect();
+        let name = format!("{part}{}", names.join(" and "));
         // A band and goal set before are kept for the next pad.
         let g = self.work.as_ref().map(|w| w.plan.goals[0]);
         let mut plan = Plan::new(&job, &b, 0.1, 6.0);
@@ -209,14 +193,8 @@ impl PadWindow {
             );
             return;
         };
-        ui.label(egui::RichText::new(format!("{}: {}", w.name, dims(&w.job, &w.job.now))).strong());
-        ui.label(
-            egui::RichText::new(
-                "The connector is a 50 ohm port from the pad to the ground beside it, not its real \
-                 shape: check the winner with the maker's 3D model if you have one.",
-            )
-            .small(),
-        );
+        ui.label(egui::RichText::new(format!("{}: {}", w.name, w.job.words(&w.job.now))).strong());
+        ui.label(egui::RichText::new(w.job.about()).small());
         ui.add_enabled_ui(!busy, |ui| {
             card(ui, "Goal", |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -266,7 +244,8 @@ impl PadWindow {
                     .spacing(egui::vec2(10.0, 6.0))
                     .show(ui, |ui| {
                         for v in &mut w.plan.vary {
-                            ui.checkbox(&mut v.on, Design::label(v.key));
+                            let label = w.job.label(v.key);
+                            ui.checkbox(&mut v.on, label);
                             let places = usize::from(v.step < 1.0);
                             let step = v.step;
                             ui.add_enabled(v.on, drag(&mut v.lo, step));
@@ -361,7 +340,7 @@ impl PadWindow {
                         "Worst S11 over the band: {was} as drawn, {:.1} dB with:",
                         f.worst[0]
                     ));
-                    ui.strong(dims(&w.job, d));
+                    ui.strong(w.job.words(d));
                     for t in w.job.warnings(&w.board, d) {
                         ui.colored_label(Color32::from_rgb(230, 160, 60), format!("Note: {t}."));
                     }
@@ -438,9 +417,7 @@ impl PadWindow {
             let mut on = |t: &padopt::Trial| {
                 let dims = match &t.design {
                     None => "as drawn".to_string(),
-                    Some(d) => Design::KEYS
-                        .iter()
-                        .filter(|k| **k != "via" || job.has_vias())
+                    Some(d) => (job.keys().iter())
                         .map(|k| format!("{k} {:.1}", d.get(k).unwrap_or(0.0)))
                         .collect::<Vec<_>>()
                         .join(", "),

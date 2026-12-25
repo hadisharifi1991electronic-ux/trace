@@ -5,16 +5,21 @@
 //! solves the cut-out about the pad with the 3D FEM. What wins can be put
 //! on the board with the same edits.
 //!
-//! The connector itself is not modelled: it is a 50 ohm lumped port from
-//! the pad to the ground copper beside it. S11 is seen from the line.
+//! A surface connector itself is not modelled: it is a 50 ohm lumped port
+//! from the pad to the ground copper beside it. S11 is seen from the line.
+//!
+//! The two pads of a differential pair change together, over one cut-out,
+//! with a 100 ohm port between them; S11 is then the pair's own (Sdd11).
+//! A through-hole pin of a coaxial connector is solved with a 50 ohm coax
+//! standing on the board: its pad and the opening in the planes change.
 
 use crate::antenna::{goal_fit, GoalFit, S11Goal};
 use crate::edit::{apply_all, Edit, Prims, Shapes};
-use crate::fem3d::{self, Lumped, Model, Setup};
+use crate::fem3d::{self, Fill, Lumped, Mode, Model, Port, Setup, Shape, Solid};
 use crate::geometry::{LayerRef, Pad};
 use crate::optimize::{self, Eval, Method, Space};
 use crate::planar::{self, Part};
-use crate::{Board, Length, Point, Polygon};
+use crate::{Board, Length, Point, Polygon, Side};
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::float::single::SingleFloatOverlay;
@@ -87,6 +92,32 @@ pub struct Vary {
     pub step: f64,
 }
 
+/// What is optimised.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    /// One surface pad.
+    Single,
+    /// Two pads side by side, of a pair's two nets.
+    Pair { mate: usize, other: u32 },
+    /// A coaxial connector's through-hole pin, its body on the top or the
+    /// bottom of the board (mil).
+    Pin {
+        on_top: bool,
+        pin_r: f64,
+        bore_r: f64,
+        body: f64,
+    },
+}
+
+/// PTFE in a coaxial connector.
+const PTFE: f64 = 2.1;
+/// How much of the connector's coax stands on the board, and how far its
+/// pin sticks out on the other side (mil).
+const COAX: f64 = 120.0;
+const TAIL: f64 = 40.0;
+/// Pads of a pair further apart than this are two connectors' (mil).
+const PAIR_REACH: f64 = 150.0;
+
 /// A pad ready to optimise.
 #[derive(Clone, Debug)]
 pub struct PadJob {
@@ -105,8 +136,12 @@ pub struct PadJob {
     port: Vec<(usize, bool)>,
     /// Ground vias that move with `via`: (via, its side of the pad).
     vias: Vec<(usize, f64)>,
-    /// Copper layers under the pad, nearest first.
+    /// Copper layers under the pad, nearest first; for a through-hole pin
+    /// every layer but the line's.
     under: Vec<u8>,
+    kind: Kind,
+    /// Half the distance between a pair's pads (0: one pad).
+    spread: f64,
 }
 
 fn mil(p: Point) -> P {
@@ -137,6 +172,25 @@ fn ring_of(p: &Pad) -> Vec<P> {
     [(-x, -y), (x, -y), (x, y), (-x, y)]
         .map(|(u, v)| [c[0] + u * co - v * s, c[1] + u * s + v * co])
         .to_vec()
+}
+
+/// As `ring_of`, a round pad as a circle.
+fn outline_of(p: &Pad) -> Vec<P> {
+    let (x, y) = (p.size_x.mil(), p.size_y.mil());
+    if p.outline.is_empty() && p.shape == crate::PadShape::Round && (x - y).abs() < 0.01 {
+        return circle(mil(p.at), x / 2.0);
+    }
+    ring_of(p)
+}
+
+/// 32 corners, their edges' middles on the circle or outside it.
+fn circle(c: P, r: f64) -> Vec<P> {
+    let step = std::f64::consts::TAU / 32.0;
+    let r = r / (step / 2.0).cos();
+    (0..32)
+        .map(|k| (step * k as f64).sin_cos())
+        .map(|(y, x)| [c[0] + r * x, c[1] + r * y])
+        .collect()
 }
 
 /// The land of a pad on copper layer `l`, if it has one there.
@@ -182,19 +236,13 @@ impl PadJob {
         if nl < 2 || st.slabs.len() + 1 < nl {
             return Err("the stack-up needs its copper layers and the dielectrics between".into());
         }
-        if p.hole.0 > 0 {
-            return Err(
-                "only surface pads for now: a through-hole pin needs its connector's own model"
-                    .into(),
-            );
-        }
-        let LayerRef::Copper(layer) = p.layer else {
-            return Err("the pad is not on a copper layer".into());
+        let through = p.hole.0 > 0;
+        let own = match p.layer {
+            _ if through => None,
+            LayerRef::Copper(l) if l == 0 || l as usize == nl - 1 => Some(l),
+            LayerRef::Copper(_) => return Err("the pad is not on an outer layer".into()),
+            _ => return Err("the pad is not on a copper layer".into()),
         };
-        let top = layer == 0;
-        if !top && layer as usize != nl - 1 {
-            return Err("the pad is not on an outer layer".into());
-        }
         let ground = crate::cutout::ground_nets(board);
         let net = p.net.ok_or("the pad has no net")?;
         if ground.get(net as usize) == Some(&true) {
@@ -204,34 +252,61 @@ impl PadJob {
         let c = mil(p.at);
         // The line: the track ending on the pad that runs furthest from it.
         let far = |q: P| ((q[0] - c[0]).abs() - h[0]).max((q[1] - c[1]).abs() - h[1]);
-        let mut ends: Vec<P> = Vec::new();
-        for t in g
-            .tracks
-            .iter()
-            .filter(|t| t.net == Some(net) && t.layer == p.layer && !t.text)
-        {
+        let mut ends: Vec<(P, u8)> = Vec::new();
+        for t in g.tracks.iter().filter(|t| t.net == Some(net) && !t.text) {
+            let LayerRef::Copper(l) = t.layer else {
+                continue;
+            };
+            if own.is_some_and(|o| o != l) || l as usize >= nl {
+                continue;
+            }
             let (a, b) = (mil(t.start), mil(t.end));
             for (a, b) in [(a, b), (b, a)] {
                 if far(a) <= 1.0 && far(b) > 1.0 {
-                    ends.push(b);
+                    ends.push((b, l));
                 }
             }
         }
-        let d = ends
+        let (d, layer) = ends
             .into_iter()
-            .max_by(|a, b| far(*a).total_cmp(&far(*b)))
-            .map(|q| [q[0] - c[0], q[1] - c[1]])
-            .ok_or("no track leaves the pad on its own layer")?;
+            .max_by(|a, b| far(a.0).total_cmp(&far(b.0)))
+            .map(|(q, l)| ([q[0] - c[0], q[1] - c[1]], l))
+            .ok_or(match own {
+                Some(_) => "no track leaves the pad on its own layer",
+                None => "no track leaves the pin",
+            })?;
+        let top = layer == 0;
         // The side of the pad it leaves by.
         let axis = usize::from(d[1].abs() * h[0] > d[0].abs() * h[1]);
         let up = d[axis] > 0.0;
         let o = 1 - axis;
-        let first = if top {
+        let (kind, spread) = if through {
+            (pin_of(board, pad, layer, nl, &ground)?, 0.0)
+        } else {
+            match mate_of(board, pad, net) {
+                Some((mate, other)) => (
+                    Kind::Pair { mate, other },
+                    pair_spread(&g.pads[pad], &g.pads[mate], o)?,
+                ),
+                None => (Kind::Single, 0.0),
+            }
+        };
+        // From here on the middle and half sizes of all that changes.
+        let (alone, mut c, mut h) = (h, c, h);
+        if let Kind::Pair { mate, .. } = kind {
+            let q = mil(g.pads[mate].at);
+            c = [(c[0] + q[0]) / 2.0, (c[1] + q[1]) / 2.0];
+            h[o] += spread;
+        }
+        let first = if top || through {
             st.sheet[1] - st.sheet[0]
         } else {
             st.sheet[nl - 1] - st.sheet[nl - 2]
         };
-        let m = (6.0 * first).clamp(60.0, 120.0);
+        let mut m = (6.0 * first).clamp(60.0, 120.0);
+        if let Kind::Pin { body, .. } = kind {
+            m = m.max(body + 50.0 - h[0].min(h[1]));
+        }
         let win = [
             c[0] - h[0] - m,
             c[1] - h[1] - m,
@@ -239,9 +314,13 @@ impl PadJob {
             c[1] + h[1] + m,
         ];
         let deepest = 3.min(nl.saturating_sub(2).max(1));
-        let under: Vec<u8> = (1..=deepest)
-            .map(|k| if top { k as u8 } else { (nl - 1 - k) as u8 })
-            .collect();
+        let under: Vec<u8> = if through {
+            (0..nl as u8).filter(|&l| l != layer).collect()
+        } else {
+            (1..=deepest)
+                .map(|k| if top { k as u8 } else { (nl - 1 - k) as u8 })
+                .collect()
+        };
         // Ground vias beside it: on each side, the nearest column.
         let mut vias = Vec::new();
         let mut near = f64::MAX;
@@ -256,7 +335,7 @@ impl PadJob {
                     })
             })
         };
-        for side in [-1.0, 1.0] {
+        for side in [-1.0, 1.0].into_iter().filter(|_| !through) {
             let col: Vec<(usize, f64)> = (g.vias.iter().enumerate())
                 .filter(|(_, v)| {
                     v.net.is_some_and(|n| ground.get(n as usize) == Some(&true))
@@ -285,8 +364,8 @@ impl PadJob {
             net,
             win,
             now: Design {
-                w: 2.0 * h[o],
-                l: 2.0 * h[axis],
+                w: 2.0 * alone[o],
+                l: 2.0 * alone[axis],
                 void: 0.0,
                 depth: 0.0,
                 via: if vias.is_empty() { 0.0 } else { near },
@@ -297,12 +376,24 @@ impl PadJob {
             port: Vec::new(),
             vias,
             under,
+            kind,
+            spread,
         };
         // A cut-out an earlier run made.
         let old = job.own_cutouts(board);
         if let Some(b) = old.first().map(|&i| bounds(&g.cutouts[i])) {
-            job.now.void = ((b[2] - b[0]) / 2.0 - h[0]).max(-h[0].min(h[1]));
+            // A pin's opening has its corners a little outside the circle.
+            let out = if job.is_pin() {
+                (std::f64::consts::PI / 32.0).cos()
+            } else {
+                1.0
+            };
+            job.now.void = ((b[2] - b[0]) / 2.0 * out - h[0]).max(-h[0].min(h[1]));
             job.now.depth = old.len() as f64;
+        }
+        if job.kind != Kind::Single {
+            job.model(board)?;
+            return Ok(job);
         }
         // The connector's port: opposite the line, else beside the pad, to
         // whichever ground copper is nearest.
@@ -332,6 +423,147 @@ impl PadJob {
         Ok(job)
     }
 
+    /// The pads that change: one, or a pair's two.
+    pub fn pads(&self) -> Vec<usize> {
+        match self.kind {
+            Kind::Pair { mate, .. } => vec![self.pad, mate],
+            _ => vec![self.pad],
+        }
+    }
+
+    pub fn is_pair(&self) -> bool {
+        matches!(self.kind, Kind::Pair { .. })
+    }
+
+    pub fn is_pin(&self) -> bool {
+        matches!(self.kind, Kind::Pin { .. })
+    }
+
+    /// The impedance S11 is told against.
+    pub fn ohms(&self) -> f64 {
+        if self.is_pair() {
+            100.0
+        } else {
+            50.0
+        }
+    }
+
+    /// The dimensions of a design that mean something here.
+    pub fn keys(&self) -> Vec<&'static str> {
+        let used = |k: &&str| match *k {
+            "l" | "depth" => !self.is_pin(),
+            "via" => self.has_vias(),
+            _ => true,
+        };
+        Design::KEYS.iter().copied().filter(used).collect()
+    }
+
+    pub fn label(&self, k: &str) -> &'static str {
+        match (k, self.kind) {
+            ("w", Kind::Pin { .. }) => "Pad diameter",
+            ("void", Kind::Pin { .. }) => "Opening in the planes past the pad",
+            ("w", Kind::Pair { .. }) => "Width of each pad, across the line",
+            ("l", Kind::Pair { .. }) => "Length of each pad, along the line",
+            ("void", Kind::Pair { .. }) => "Ground cut-out past the two pads' edges",
+            ("via", Kind::Pair { .. }) => "Outer pad edges to the nearest ground vias",
+            _ => Design::label(k),
+        }
+    }
+
+    /// What stands for the connector.
+    pub fn about(&self) -> &'static str {
+        match self.kind {
+            Kind::Single => {
+                "The connector is a 50 ohm port from the pad to the ground beside it, not its \
+                 real shape: check the winner with the maker's 3D model if you have one."
+            }
+            Kind::Pair { .. } => {
+                "Both pads change alike, over one cut-out. The connector is a 100 ohm port \
+                 between them, not its real shape; S11 is the pair's (Sdd11, 100 ohm)."
+            }
+            Kind::Pin { .. } => {
+                "The connector is a 50 ohm PTFE coax standing on the board, its pin 10 mil \
+                 thinner than the hole: check the winner with the maker's 3D model if you have one."
+            }
+        }
+    }
+
+    /// The design in words.
+    pub fn words(&self, d: &Design) -> String {
+        if self.is_pin() {
+            return match self.layers_cut(d) {
+                0 => format!("pad {:.1} mil, planes opened by their clearance alone", d.w),
+                _ => format!(
+                    "pad {:.1} mil, planes opened {:.1} mil past it",
+                    d.w, d.void
+                ),
+            };
+        }
+        let two = if self.is_pair() { "two pads" } else { "pad" };
+        let mut out = format!("{two} {:.1} x {:.1} mil", d.w, d.l);
+        if d.depth < 1.0 {
+            out += ", no ground cut-out";
+        } else {
+            out += &format!(
+                ", ground cut {:.1} mil past the pad{} on {:.0} layer{}",
+                d.void,
+                if self.is_pair() { "s" } else { "" },
+                d.depth,
+                if d.depth > 1.0 { "s" } else { "" }
+            );
+        }
+        if self.has_vias() {
+            out += &format!(", ground vias {:.1} mil from it", d.via);
+        }
+        out
+    }
+
+    /// How many of the layers under it design `d` cuts.
+    fn layers_cut(&self, d: &Design) -> usize {
+        let h = self.span(d);
+        if h[0] + d.void <= 0.5 || h[1] + d.void <= 0.5 {
+            return 0;
+        }
+        match self.kind {
+            // Through every plane, or left to the pours' own clearance.
+            Kind::Pin { .. } if d.void > 0.0 => self.under.len(),
+            Kind::Pin { .. } => 0,
+            _ => (d.depth.max(0.0) as usize).min(self.under.len()),
+        }
+    }
+
+    /// The middle of what changes: the pad's, or between a pair's two.
+    fn centre(&self, board: &Board) -> P {
+        let at = |i: usize| mil(board.geometry.pads[i].at);
+        let c = at(self.pad);
+        match self.kind {
+            Kind::Pair { mate, .. } => {
+                let q = at(mate);
+                [(c[0] + q[0]) / 2.0, (c[1] + q[1]) / 2.0]
+            }
+            _ => c,
+        }
+    }
+
+    /// Half the size of all pads together.
+    fn span(&self, d: &Design) -> P {
+        let mut h = self.halves(d);
+        h[1 - self.axis] += self.spread;
+        h
+    }
+
+    /// The cut-out's outline.
+    fn opening(&self, board: &Board, d: &Design) -> Vec<P> {
+        let (c, h) = (self.centre(board), self.span(d));
+        let h = [h[0] + d.void, h[1] + d.void];
+        if self.is_pin() {
+            return circle(c, h[0]);
+        }
+        [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+            .map(|(u, v)| [c[0] + u * h[0], c[1] + v * h[1]])
+            .to_vec()
+    }
+
     /// Whether ground vias stand beside the pad that can be moved.
     pub fn has_vias(&self) -> bool {
         !self.vias.is_empty()
@@ -343,6 +575,41 @@ impl PadJob {
     pub fn offers(&self, board: &Board) -> Vec<Vary> {
         let n = self.now;
         let r = |v: f64| (v * 2.0).round() / 2.0;
+        if let Kind::Pin { bore_r, .. } = self.kind {
+            let g = &board.geometry;
+            let hole = g.pads[self.pad].hole.mil();
+            let c = self.centre(board);
+            // The planes stay joined to the ground pins and vias round it.
+            let near = |at: Point, r: f64| {
+                let q = mil(at);
+                Some((q[0] - c[0]).hypot(q[1] - c[1]) - r).filter(|d| *d > hole / 2.0)
+            };
+            let holes = (g.pads.iter().enumerate())
+                .filter(|(i, p)| *i != self.pad && p.hole.0 > 0)
+                .filter_map(|(_, p)| near(p.at, p.hole.mil() / 2.0));
+            let holes = holes.chain((g.vias.iter()).filter_map(|v| near(v.at, v.hole.mil() / 2.0)));
+            let room = holes.fold(f64::MAX, f64::min) - n.w / 2.0 - 5.0;
+            let mut w = Vary {
+                key: "w",
+                on: true,
+                // A ring of 6 mil round the hole at least.
+                lo: r((0.7 * n.w).max(hole + 12.0).min(n.w)),
+                hi: r((1.3 * n.w).min(2.0 * bore_r - 12.0).max(n.w)),
+                step: 0.5,
+            };
+            let ok = |w: f64| self.fits(board, &Design { w, ..n }).is_ok();
+            while w.hi > n.w && !ok(w.hi) {
+                w.hi = (w.hi - w.step).max(n.w);
+            }
+            let void = Vary {
+                key: "void",
+                on: true,
+                lo: 5.0,
+                hi: r(room.clamp(10.0, 100.0)),
+                step: 0.5,
+            };
+            return vec![w, void];
+        }
         let mut out = vec![
             Vary {
                 key: "w",
@@ -378,7 +645,7 @@ impl PadJob {
             out.push(Vary {
                 key: "via",
                 on: false,
-                lo: r((0.6 * n.via).max(8.0)),
+                lo: r((0.6 * n.via).max(8.0).min(n.via)),
                 hi: r((1.6 * n.via).min(VIA_REACH)),
                 step: 0.5,
             });
@@ -406,21 +673,26 @@ impl PadJob {
         out
     }
 
+    /// Half of one pad.
     fn halves(&self, d: &Design) -> P {
-        if self.axis == 0 {
+        if self.is_pin() {
+            [d.w / 2.0; 2]
+        } else if self.axis == 0 {
             [d.l / 2.0, d.w / 2.0]
         } else {
             [d.w / 2.0, d.l / 2.0]
         }
     }
 
-    /// Pour cutouts centred on the pad, square to it, under it.
+    /// Pour cutouts centred on the pad, square to it, under it (round
+    /// ones at a pin).
     fn own_cutouts(&self, board: &Board) -> Vec<usize> {
-        let c = mil(board.geometry.pads[self.pad].at);
+        let c = self.centre(board);
+        let corners = if self.is_pin() { 32 } else { 4 };
         (board.geometry.cutouts.iter().enumerate())
             .filter(|(_, q)| {
                 let b = bounds(q);
-                q.outline.len() == 4
+                q.outline.len() == corners
                     && matches!(q.layer, LayerRef::Copper(l) if self.under.contains(&l))
                     && ((b[0] + b[2]) / 2.0 - c[0]).abs() < 0.1
                     && ((b[1] + b[3]) / 2.0 - c[1]).abs() < 0.1
@@ -429,8 +701,9 @@ impl PadJob {
             .collect()
     }
 
-    fn sized(&self, board: &Board, d: &Design) -> Pad {
-        let mut p = board.geometry.pads[self.pad].clone();
+    /// Pad `i` as design `d` makes it.
+    fn sized(&self, board: &Board, i: usize, d: &Design) -> Pad {
+        let mut p = board.geometry.pads[i].clone();
         let (new, old) = (self.halves(d), self.halves(&self.now));
         let c = p.at;
         for q in &mut p.outline {
@@ -452,6 +725,13 @@ impl PadJob {
         }
         if (y * 2.0 - p.size_y.mil()).abs() > 1e-3 {
             p.size_y = Length::from_mil(y * 2.0);
+        }
+        let more = d.w - self.now.w;
+        if self.is_pin() && more.abs() > 1e-3 {
+            for l in &mut p.stack {
+                l.size_x = Length::from_mil(l.size_x.mil() + more);
+                l.size_y = Length::from_mil(l.size_y.mil() + more);
+            }
         }
         p
     }
@@ -483,42 +763,82 @@ impl PadJob {
     /// distance it has now, where that is less than the rule).
     pub fn fits(&self, board: &Board, d: &Design) -> Result<(), String> {
         let g = &board.geometry;
+        let rule = |n: Option<u32>| crate::pour::pour_gaps(board, n).smd.max(3.0);
+        let own = self.pads();
+        let rings: Vec<[Vec<P>; 2]> = (own.iter())
+            .map(|&i| [outline_of(&g.pads[i]), outline_of(&self.sized(board, i, d))])
+            .collect();
+        if let [a, b] = &rings[..] {
+            let gap = rule(Some(self.net)).min(ring_ring(&a[0], &b[0]));
+            if ring_ring(&a[1], &b[1]) < gap - 0.01 {
+                return Err("the two pads come too near to each other".into());
+            }
+        }
+        if let Kind::Pin { bore_r, .. } = self.kind {
+            if d.w / 2.0 > bore_r - 5.0 {
+                return Err("the pad reaches the connector's body".into());
+            }
+            if d.w < g.pads[self.pad].hole.mil() + 8.0 {
+                return Err("no copper is left round the hole".into());
+            }
+        }
+        for (&i, [old, new]) in own.iter().zip(&rings) {
+            self.keeps_clear(board, d, i, old, new)?;
+        }
+        Ok(())
+    }
+
+    /// Pad `me` of `fits`, its outline now and in design `d`.
+    fn keeps_clear(
+        &self,
+        board: &Board,
+        d: &Design,
+        me: usize,
+        old: &Vec<P>,
+        new: &Vec<P>,
+    ) -> Result<(), String> {
+        let g = &board.geometry;
+        let own = self.pads();
+        let net = g.pads[me].net;
         let name = |n: Option<u32>| {
             n.and_then(|n| board.nets.get(n as usize))
                 .map_or("copper with no net".to_string(), |n| n.name.clone())
         };
         let rule = |n: Option<u32>| crate::pour::pour_gaps(board, n).smd.max(3.0);
-        let old = ring_of(&g.pads[self.pad]);
-        let new = ring_of(&self.sized(board, d));
-        let gap = rule(Some(self.net));
+        // A pin has copper on every layer.
+        let on = |l: &LayerRef| match l {
+            LayerRef::Copper(l) => self.is_pin() || *l == self.layer,
+            _ => false,
+        };
+        let gap = rule(net);
         let check = |dist: &dyn Fn(&[P]) -> f64, n: Option<u32>| -> Result<(), String> {
-            let need = gap.min(dist(&old));
-            if dist(&new) < need - 0.01 {
+            let need = gap.min(dist(old));
+            if dist(new) < need - 0.01 {
                 return Err(format!("the pad comes too near to {}", name(n)));
             }
             Ok(())
         };
         if new != old {
-            let other = |n: Option<u32>| n != Some(self.net);
-            for p in g
-                .pads
-                .iter()
-                .filter(|p| on_layer(p, self.layer) && other(p.net))
-            {
+            let other = |n: Option<u32>| n != net;
+            for (i, p) in g.pads.iter().enumerate() {
+                let here = on(&p.layer) || p.layer == LayerRef::AllCopper;
+                if own.contains(&i) || !here || !other(p.net) {
+                    continue;
+                }
                 let r = ring_of(p);
                 check(&|a| ring_ring(a, &r), p.net)?;
             }
             for t in g
                 .tracks
                 .iter()
-                .filter(|t| t.layer == LayerRef::Copper(self.layer) && other(t.net) && !t.text)
+                .filter(|t| on(&t.layer) && other(t.net) && !t.text)
             {
                 let (a, b, w) = (mil(t.start), mil(t.end), t.width.mil() / 2.0);
                 check(&|r| (seg_ring(a, b, r) - w).max(0.0), t.net)?;
             }
-            for f in g.polygons.iter().filter(|f| {
-                f.layer == LayerRef::Copper(self.layer) && f.pour.is_none() && other(f.net)
-            }) {
+            for f in
+                (g.polygons.iter()).filter(|f| on(&f.layer) && f.pour.is_none() && other(f.net))
+            {
                 let r: Vec<P> = f.outline.iter().map(|&q| mil(q)).collect();
                 if r.len() >= 3 {
                     check(&|a| ring_ring(a, &r), f.net)?;
@@ -529,7 +849,7 @@ impl PadJob {
         // every other net's copper on their layers.
         let moved = |i: usize| self.vias.iter().find(|v| v.0 == i);
         for (i, v) in g.vias.iter().enumerate() {
-            if v.net == Some(self.net) {
+            if v.net == net {
                 continue;
             }
             let r = v.diameter.mil() / 2.0;
@@ -537,9 +857,9 @@ impl PadJob {
             let shift = moved(i).filter(|_| self.moves_vias(d));
             let at = shift.map_or(at0, |m| self.via_at(board, i, m.1, d));
             let layers = v.from_layer.min(v.to_layer)..=v.from_layer.max(v.to_layer);
-            if layers.contains(&self.layer) {
-                let need = gap.min((seg_ring(at0, at0, &old) - r).max(0.0));
-                if seg_ring(at, at, &new) - r < need - 0.01 {
+            if self.is_pin() || layers.contains(&self.layer) {
+                let need = gap.min((seg_ring(at0, at0, old) - r).max(0.0));
+                if seg_ring(at, at, new) - r < need - 0.01 {
                     return Err(format!(
                         "the pad comes too near to a via of {}",
                         name(v.net)
@@ -560,7 +880,7 @@ impl PadJob {
                 }
             }
             for (k, p) in g.pads.iter().enumerate() {
-                if k != self.pad
+                if !own.contains(&k)
                     && p.net != v.net
                     && layers.clone().any(|l| on_layer(p, l))
                     && seg_ring(at, at, &ring_of(p)) - r < gap - 0.01
@@ -600,8 +920,8 @@ impl PadJob {
         self.fits(board, d)?;
         let g = &board.geometry;
         let mut out = Vec::new();
-        let new = self.halves(d);
-        let c = mil(g.pads[self.pad].at);
+        let new = self.span(d);
+        let c = self.centre(board);
         let reach = |h: P, m: f64| {
             [
                 c[0] - h[0] - m,
@@ -610,11 +930,13 @@ impl PadJob {
                 c[1] + h[1] + m,
             ]
         };
-        let old = self.halves(&self.now);
+        let old = self.span(&self.now);
         if (new[0] - old[0]).abs() > 1e-3 || (new[1] - old[1]).abs() > 1e-3 {
             let before = Prims::of(board);
             let mut after = before.clone();
-            after.pads[self.pad] = self.sized(board, d);
+            for i in self.pads() {
+                after.pads[i] = self.sized(board, i, d);
+            }
             out.push(Edit::Parts {
                 before: Box::new(before),
                 after: Box::new(after),
@@ -634,14 +956,9 @@ impl PadJob {
         // The cut-out: the old one out, the new one in.
         let own = self.own_cutouts(board);
         let hv = [new[0] + d.void, new[1] + d.void];
-        let n = if hv[0] > 0.5 && hv[1] > 0.5 {
-            (d.depth.max(0.0) as usize).min(self.under.len())
-        } else {
-            0
-        };
-        let ring: Vec<Point> = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
-            .iter()
-            .map(|(u, v)| Point::mil(c[0] + u * hv[0], c[1] + v * hv[1]))
+        let n = self.layers_cut(d);
+        let ring: Vec<Point> = (self.opening(board, d).iter())
+            .map(|q| Point::mil(q[0], q[1]))
             .collect();
         let fresh: Vec<Polygon> = self.under[..n]
             .iter()
@@ -712,17 +1029,12 @@ impl PadJob {
     /// Other nets' tracks that run over or under the cut-out and lose the
     /// ground beside them.
     pub fn warnings(&self, board: &Board, d: &Design) -> Vec<String> {
-        let n = (d.depth as usize).min(self.under.len());
+        let n = self.layers_cut(d);
         if n == 0 {
             return Vec::new();
         }
-        let (c, h) = (mil(board.geometry.pads[self.pad].at), self.halves(d));
-        let hv = [h[0] + d.void, h[1] + d.void];
-        if hv[0] <= 0.5 || hv[1] <= 0.5 {
-            return Vec::new();
-        }
-        let ring =
-            crate::shape::rect_ring([c[0] - hv[0], c[1] - hv[1]], [c[0] + hv[0], c[1] + hv[1]]);
+        let ring = self.opening(board, d);
+        let ours = |n: Option<u32>| self.pads().iter().any(|&i| board.geometry.pads[i].net == n);
         let mut nets: std::collections::BTreeSet<String> = Default::default();
         for t in &board.geometry.tracks {
             let LayerRef::Copper(l) = t.layer else {
@@ -730,7 +1042,7 @@ impl PadJob {
             };
             // On a layer beside one that is cut, but not the pad's own.
             let by = self.under[..n].iter().any(|&u| u.abs_diff(l) <= 1);
-            if l != self.layer && by && t.net != Some(self.net) && !t.text {
+            if l != self.layer && by && !ours(t.net) && !t.text {
                 let e = seg_ring(mil(t.start), mil(t.end), &ring) - t.width.mil() / 2.0;
                 if e <= 0.0 {
                     let name = t.net.and_then(|n| board.nets.get(n as usize));
@@ -831,8 +1143,12 @@ impl PadJob {
     /// The cut-out about the pad of a board (as it is), with the line's
     /// wave port first and the connector's lumped port last.
     pub fn model(&self, board: &Board) -> Result<(Model, Vec<Part>), String> {
-        let (mut m, parts, _) = crate::cutout::model(board, self.win, true, 1.0, &[self.net])
-            .map_err(|e| {
+        let nets: Vec<u32> = match self.kind {
+            Kind::Pair { other, .. } => vec![self.net, other],
+            _ => vec![self.net],
+        };
+        let (mut m, parts, _) =
+            crate::cutout::model(board, self.win, true, 1.0, &nets).map_err(|e| {
                 if e.contains("nothing to drive") {
                     NO_LINE.to_string()
                 } else {
@@ -842,6 +1158,27 @@ impl PadJob {
         let pins = m.lumped.len() - parts.len();
         if !m.ports.iter().any(|p| !p.passive) {
             return Err(NO_LINE.into());
+        }
+        match self.kind {
+            Kind::Single => {}
+            Kind::Pair { .. } => {
+                let driven: Vec<&Port> = m.ports.iter().filter(|p| !p.passive).collect();
+                if driven.len() != 1 || !matches!(driven[0].mode, Mode::Diff { .. }) {
+                    return Err(
+                        "the pair's two lines do not run side by side where they leave the pads"
+                            .into(),
+                    );
+                }
+                if pins != 1 {
+                    return Err("the pair's two pads do not face each other".into());
+                }
+                return Ok((m, parts));
+            }
+            Kind::Pin { .. } => {
+                m.lumped.truncate(parts.len());
+                self.stand_coax(board, &mut m);
+                return Ok((m, parts));
+            }
         }
         // Copper poured again can differ from the file's: another side then.
         let ground = crate::cutout::ground_nets(board);
@@ -871,8 +1208,74 @@ impl PadJob {
         Ok((m, parts))
     }
 
+    /// The connector's coax on the board: its body with PTFE and the pin in
+    /// it, the pin down through the hole, and a matched port at its mouth.
+    fn stand_coax(&self, board: &Board, m: &mut Model) {
+        let Kind::Pin {
+            on_top,
+            pin_r,
+            bore_r,
+            body,
+        } = self.kind
+        else {
+            return;
+        };
+        let st = crate::fdtd::stack(&board.stackup);
+        let (top, bottom) = (-st.sheet[0] * MIL, -st.sheet[st.sheet.len() - 1] * MIL);
+        let q = self.centre(board);
+        let c = [(q[0] - self.win[0]) * MIL, (q[1] - self.win[1]) * MIL];
+        // The connector's side is as long as its coax; the pin's tail has
+        // air round it on the other.
+        let (from, to, tail) = if on_top {
+            m.hi[2] = top + COAX * MIL;
+            m.lo[2] = m.lo[2].min(bottom - 2.5 * TAIL * MIL);
+            (top, m.hi[2], bottom - TAIL * MIL)
+        } else {
+            m.lo[2] = bottom - COAX * MIL;
+            m.hi[2] = m.hi[2].max(top + 2.5 * TAIL * MIL);
+            (m.lo[2], bottom, top + TAIL * MIL)
+        };
+        let b = body * MIL;
+        m.solids.push(Solid {
+            shape: Shape::Box {
+                lo: [c[0] - b, c[1] - b, from],
+                hi: [c[0] + b, c[1] + b, to],
+            },
+            fill: Fill::Pec { net: 0 },
+        });
+        let rod = |r: f64, lo: f64, hi: f64, fill: Fill| Solid {
+            shape: Shape::Cyl {
+                axis: 2,
+                c,
+                r: r * MIL,
+                lo,
+                hi,
+            },
+            fill,
+        };
+        let ptfe = Fill::Dielectric {
+            er: PTFE,
+            tand: 0.0003,
+        };
+        let net = self.net + 1;
+        m.solids.push(rod(bore_r, from, to, ptfe));
+        m.solids
+            .push(rod(pin_r, from.min(tail), to.max(tail), Fill::Pec { net }));
+        let half = (bore_r + 10.0) * MIL;
+        m.ports.push(Port {
+            name: "connector".into(),
+            axis: 2,
+            high: on_top,
+            lo: [c[0] - half, c[1] - half],
+            hi: [c[0] + half, c[1] + half],
+            mode: Mode::Tem { signal: net },
+            deembed: 0.0,
+            passive: true,
+        });
+    }
+
     /// Solves a board's cut-out over `sweep` (GHz): S11 in dB seen from
-    /// the line, the other end in 50 ohm.
+    /// the line, the other end matched (50 ohm, a pair 100).
     pub fn s11(
         &self,
         board: &Board,
@@ -885,8 +1288,10 @@ impl PadJob {
             .map(|p| planar::parse_load(&p.designator, &p.value))
             .collect();
         let mut setup = setup.clone();
+        let ohms = self.ohms();
+        setup.z_ref = Some(ohms);
         setup.loads = (parts.iter().zip(&loads))
-            .filter_map(|(p, l)| l.map(|l| (p.port, l.gamma(setup.f_adapt, 50.0))))
+            .filter_map(|(p, l)| l.map(|l| (p.port, l.gamma(setup.f_adapt, ohms))))
             .collect();
         let sol = fem3d::solve(&m, &setup, progress)?;
         let s = planar::with_loads(&sol, &parts, &loads);
@@ -897,6 +1302,90 @@ impl PadJob {
             .map(|(f, s)| (*f, 20.0 * s[0].abs().max(1e-9).log10()))
             .collect())
     }
+}
+
+/// The other pad of a pair: its partner net's nearest surface pad on the
+/// same part and layer.
+fn mate_of(board: &Board, pad: usize, net: u32) -> Option<(usize, u32)> {
+    let other = crate::cutout::partner(board, net)?;
+    let g = &board.geometry;
+    let p = &g.pads[pad];
+    let c = mil(p.at);
+    (g.pads.iter().enumerate())
+        .filter(|(_, q)| {
+            q.net == Some(other)
+                && q.component == p.component
+                && q.layer == p.layer
+                && q.hole.0 == 0
+        })
+        .map(|(i, q)| (i, (mil(q.at)[0] - c[0]).hypot(mil(q.at)[1] - c[1])))
+        .filter(|x| x.1 <= PAIR_REACH)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| (i, other))
+}
+
+/// Half the distance between a pair's pads, which lie side by side along
+/// `o`.
+fn pair_spread(p: &Pad, q: &Pad, o: usize) -> Result<f64, String> {
+    let (a, b) = (half(p), half(q));
+    let same = |a: P, b: P| (a[0] - b[0]).abs() < 0.5 && (a[1] - b[1]).abs() < 0.5;
+    if !matches!((a, b), (Some(a), Some(b)) if same(a, b)) {
+        return Err("the pair's two pads are not alike".into());
+    }
+    let d = [mil(q.at)[0] - mil(p.at)[0], mil(q.at)[1] - mil(p.at)[1]];
+    if d[1 - o].abs() > 1.0 || d[o].abs() < 1.0 {
+        return Err("the pair's two pads are not side by side across their lines".into());
+    }
+    Ok(d[o].abs() / 2.0)
+}
+
+/// A coaxial connector's pin: ground pins of its part stand round it.
+fn pin_of(board: &Board, pad: usize, line: u8, nl: usize, ground: &[bool]) -> Result<Kind, String> {
+    let g = &board.geometry;
+    let p = &g.pads[pad];
+    let (x, y, hole) = (p.size_x.mil(), p.size_y.mil(), p.hole.mil());
+    if (x - y).abs() > 0.5 || !p.outline.is_empty() || p.fab.slot.0 > 0 {
+        return Err("the pin's pad is not round or square".into());
+    }
+    let c = mil(p.at);
+    let posts: Vec<P> = (g.pads.iter())
+        .filter(|q| {
+            q.hole.0 > 0
+                && q.component == p.component
+                && q.net.is_some_and(|n| ground.get(n as usize) == Some(&true))
+        })
+        .map(|q| [mil(q.at)[0] - c[0], mil(q.at)[1] - c[1]])
+        .filter(|q| q[0].hypot(q[1]) < 300.0)
+        .collect();
+    if posts.len() < 2 {
+        return Err(
+            "no ground pins stand round it: of through-hole pins only a coaxial connector's can \
+             be optimised"
+                .into(),
+        );
+    }
+    let side = p.component.and_then(|c| board.components.get(c as usize));
+    let on_top = match side {
+        Some(c) => c.side == Side::Top,
+        None => line as usize == nl - 1,
+    };
+    if (on_top && line == 0) || (!on_top && line as usize == nl - 1) {
+        return Err(
+            "its line runs under the connector's body, which would short it: route it on another \
+             layer"
+                .into(),
+        );
+    }
+    // The pin is a little thinner than its hole; PTFE round it for 50 ohm.
+    let pin_r = (hole - 10.0).max(0.6 * hole) / 2.0;
+    let bore_r = pin_r * (50.0 * PTFE.sqrt() / 59.96).exp();
+    let far = (posts.iter().flatten()).fold(0.0, |a: f64, v| a.max(v.abs()));
+    Ok(Kind::Pin {
+        on_top,
+        pin_r,
+        bore_r,
+        body: (far + 25.0).max(bore_r + 40.0),
+    })
 }
 
 fn bounds(p: &Polygon) -> [f64; 4] {
@@ -1032,6 +1521,14 @@ fn trial(
     };
     let (curve, error) = match r {
         Ok(c) => (c, None),
+        Err(e) if e.contains("cannot hold the driven copper") => {
+            let e = format!(
+                "the tracks here are too fine for a mesh of {} unknowns: allow more, such as {}",
+                setup.max_unknowns,
+                4 * setup.max_unknowns
+            );
+            (Vec::new(), Some(e))
+        }
         Err(e) => (Vec::new(), Some(e)),
     };
     Trial {
@@ -1106,6 +1603,12 @@ pub fn run(
         .collect();
     // Start from the usual cure for a wide pad, not again from the board
     // as drawn: the first ground layer cut to the pad's edges.
+    if let (true, Some(i)) = (job.is_pin(), space.names.iter().position(|k| k == "void")) {
+        // A pin's planes opened half way.
+        if start[i] < space.lo[i] {
+            start[i] = ((space.lo[i] + space.hi[i]) / 2.0).round();
+        }
+    }
     if let Some(i) = space.names.iter().position(|k| k == "depth") {
         if start[i] < 1.0 {
             start[i] = 1.0f64.clamp(space.lo[i], space.hi[i]);
@@ -1352,5 +1855,203 @@ mod tests {
         assert!(PadJob::new(&n, 0).unwrap_err().contains("no track"));
         n.geometry.pads[0].net = Some(0);
         assert!(PadJob::new(&n, 0).unwrap_err().contains("ground pad"));
+    }
+
+    /// The test board with a pair instead: two 40 x 60 mil pads 60 apart,
+    /// 8 mil lines 8 apart leaving them to the right.
+    fn pair_board() -> Board {
+        let mut b = board();
+        b.nets[1].name = "D_P".into();
+        b.nets[2].name = "D_N".into();
+        let g = &mut b.geometry;
+        g.polygons.clear();
+        let (pad, line) = (g.pads[0].clone(), g.tracks[0].clone());
+        g.pads.clear();
+        g.tracks.clear();
+        for (net, s) in [(1, 1.0), (2, -1.0)] {
+            g.pads.push(Pad {
+                net: Some(net),
+                name: net.to_string(),
+                at: Point::mil(0.0, 30.0 * s),
+                size_y: Length::from_mil(40.0),
+                ..pad.clone()
+            });
+            let way = [[0.0, 30.0], [30.0, 30.0], [52.0, 8.0], [390.0, 8.0]];
+            for w in way.windows(2) {
+                g.tracks.push(Track {
+                    net: Some(net),
+                    start: Point::mil(w[0][0], w[0][1] * s),
+                    end: Point::mil(w[1][0], w[1][1] * s),
+                    width: Length::from_mil(8.0),
+                    ..line.clone()
+                });
+            }
+        }
+        for v in &mut g.vias {
+            let y = v.at.y.mil();
+            v.at.y = Length::from_mil(y + 25.0 * y.signum());
+        }
+        crate::pour::pour_missing(&mut b);
+        b
+    }
+
+    /// The test board with an SMA's pin instead, its body on top and the
+    /// line on the bottom.
+    fn pin_board() -> Board {
+        let mut b = board();
+        let g = &mut b.geometry;
+        g.polygons.clear();
+        g.vias.clear();
+        g.tracks[0].layer = LayerRef::Copper(3);
+        let p = &mut g.pads[0];
+        p.layer = LayerRef::AllCopper;
+        p.hole = Length::from_mil(60.0);
+        p.size_x = Length::from_mil(90.0);
+        p.size_y = Length::from_mil(90.0);
+        p.shape = crate::PadShape::Round;
+        for (x, y) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+            let mut q = g.pads[0].clone();
+            q.net = Some(0);
+            q.name = "2".into();
+            q.at = Point::mil(100.0 * x, 100.0 * y);
+            g.pads.push(q);
+        }
+        crate::pour::pour_missing(&mut b);
+        b
+    }
+
+    #[test]
+    fn a_pair_changes_together_over_one_cutout() {
+        let b = pair_board();
+        let job = PadJob::new(&b, 1).expect("job");
+        assert!(job.is_pair() && job.ohms() == 100.0);
+        assert_eq!((job.now.w, job.now.l, job.pads()), (40.0, 60.0, vec![1, 0]));
+        assert!((job.now.via - 30.0).abs() < 1e-6, "{:?}", job.now);
+        let (m, _) = job.model(&b).expect("model");
+        let driven: Vec<_> = m.ports.iter().filter(|p| !p.passive).collect();
+        assert!(driven.len() == 1 && matches!(driven[0].mode, Mode::Diff { .. }));
+        assert_eq!(m.lumped.last().map(|l| (l.r, l.dir)), Some((100.0, 1)));
+        let mut d = Design {
+            w: 34.0,
+            void: 6.0,
+            depth: 1.0,
+            ..job.now
+        };
+        job.leave_vias(&mut d);
+        let c = job.board_with(&b, &d).expect("board");
+        for p in &c.geometry.pads {
+            assert!((p.size_y.mil() - 34.0).abs() < 1e-3);
+        }
+        // One opening: 30 + 17 + 6 across the lines, 36 along them.
+        assert_eq!(c.geometry.cutouts.len(), 1);
+        assert!(!copper_at(&c, 1, [0.0, 0.0]) && !copper_at(&c, 1, [34.0, 51.0]));
+        assert!(copper_at(&c, 1, [0.0, 55.0]) && copper_at(&c, 1, [39.0, 0.0]));
+        assert_eq!(
+            format!("{:?}", c.geometry.vias),
+            format!("{:?}", b.geometry.vias)
+        );
+        let again = PadJob::new(&c, 0).expect("job");
+        for k in job.keys() {
+            let (x, y) = (again.now.get(k).unwrap(), d.get(k).unwrap());
+            assert!((x - y).abs() < 0.01, "{k} {x} {y}");
+        }
+        // They stop before they touch.
+        let e = job.fits(&b, &Design { w: 58.0, ..job.now });
+        assert!(e.unwrap_err().contains("each other"));
+        // Lines that run apart are two single ones.
+        let mut far = pair_board();
+        far.geometry.tracks.retain(|t| t.end.x.mil() < 31.0);
+        for t in &mut far.geometry.tracks {
+            t.end.x = Length::from_mil(390.0);
+        }
+        far.geometry.polygons.clear();
+        crate::pour::pour_missing(&mut far);
+        assert!(!PadJob::new(&far, 0).expect("job").is_pair());
+    }
+
+    #[test]
+    fn a_coax_pin_opens_every_plane() {
+        let b = pin_board();
+        let job = PadJob::new(&b, 0).expect("job");
+        assert!(job.is_pin() && job.layer == 3);
+        assert_eq!(job.keys(), ["w", "void"]);
+        let (m, _) = job.model(&b).expect("model");
+        // The line is driven; the coax's mouth, on top, is matched.
+        assert_eq!(m.ports.iter().filter(|p| !p.passive).count(), 1);
+        let mouth = m.ports.last().expect("a port");
+        assert!(mouth.passive && mouth.axis == 2 && mouth.high && m.lumped.is_empty());
+        let o = job.offers(&b);
+        let void = o.iter().find(|v| v.key == "void").expect("void");
+        // As far as the ground pins' holes, 141 - 30 away.
+        assert!((void.hi - 61.5).abs() < 1.0, "{void:?}");
+        let d = Design {
+            w: 80.0,
+            void: 30.0,
+            ..job.now
+        };
+        let c = job.board_with(&b, &d).expect("board");
+        assert_eq!(c.geometry.cutouts.len(), 3);
+        for l in 0..3 {
+            assert!(!copper_at(&c, l, [69.0, 0.0]) && copper_at(&c, l, [72.0, 0.0]));
+        }
+        assert!(copper_at(&c, 3, [-60.0, 0.0]));
+        let again = PadJob::new(&c, 0).expect("job");
+        assert!((again.now.void - 30.0).abs() < 0.01, "{:?}", again.now);
+        // A line on the connector's own side would run into its body.
+        let mut same = pin_board();
+        same.geometry.tracks[0].layer = LayerRef::Copper(0);
+        same.components.push(crate::Component {
+            designator: "J1".into(),
+            footprint: "SMA".into(),
+            library_ref: None,
+            x: Length(0),
+            y: Length(0),
+            rotation_deg: 0.0,
+            side: Side::Top,
+            sheet: None,
+            params: Default::default(),
+            locked: false,
+        });
+        for p in &mut same.geometry.pads {
+            p.component = Some(0);
+        }
+        assert!(PadJob::new(&same, 0).unwrap_err().contains("body"));
+        // And a header's pin is not a coax.
+        let mut lone = pin_board();
+        lone.geometry.pads.truncate(1);
+        assert!(PadJob::new(&lone, 0).unwrap_err().contains("coaxial"));
+    }
+
+    /// Debug: S11 of the pair and the pin as drawn and opened, at two sizes
+    /// of mesh. `PAD=pair|pin W=.. VOID=.. DOF=..`
+    #[test]
+    #[ignore]
+    fn debug_pair_and_pin() {
+        let var = |k: &str, d: f64| {
+            std::env::var(k)
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(d)
+        };
+        let pin = std::env::var("PAD").is_ok_and(|v| v == "pin");
+        let b = if pin { pin_board() } else { pair_board() };
+        let job = PadJob::new(&b, 0).expect("job");
+        let mut d = Design {
+            w: var("W", job.now.w),
+            void: var("VOID", 0.0),
+            depth: var("DEPTH", 1.0),
+            ..job.now
+        };
+        job.leave_vias(&mut d);
+        let mut plan = Plan::new(&job, &b, 1.0, 6.0);
+        plan.unknowns = var("DOF", 90_000.0) as usize;
+        let ts = solve_both(&b, &job, &plan, d, &|m| {
+            eprintln!("{m}");
+            true
+        });
+        for t in ts {
+            println!("{:?} {:.0} s {:?}", t.design, t.secs, t.error);
+            println!("{:.2?}", t.curve);
+        }
     }
 }

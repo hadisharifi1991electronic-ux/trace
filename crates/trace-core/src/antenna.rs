@@ -1378,6 +1378,11 @@ pub struct ProximityPatch {
     pub er2: f64,
     pub tand2: f64,
     pub h2: f64,
+    /// A board over the patch, which is printed on its underside (h3 0:
+    /// none). With er2 1 the patch hangs on spacers over an air gap.
+    pub er3: f64,
+    pub tand3: f64,
+    pub h3: f64,
     /// Patch length (y, resonant) and width (x).
     pub l: f64,
     pub w: f64,
@@ -1421,6 +1426,9 @@ impl ProximityPatch {
             er2: er,
             tand2: 0.0009,
             h2,
+            er3: 3.66,
+            tand3: 0.0037,
+            h3: 0.0,
             l: r1(l),
             w: r1(w),
             wf: r1(wf),
@@ -1435,8 +1443,8 @@ impl ProximityPatch {
     }
 
     pub const KEYS: &'static [&'static str] = &[
-        "er1", "tand1", "h1", "er2", "tand2", "h2", "l", "w", "wf", "ov", "ls", "ws", "sd", "lf",
-        "margin", "air",
+        "er1", "tand1", "h1", "er2", "tand2", "h2", "er3", "tand3", "h3", "l", "w", "wf", "ov",
+        "ls", "ws", "sd", "lf", "margin", "air",
     ];
 
     pub fn get(&self, key: &str) -> Option<f64> {
@@ -1447,6 +1455,9 @@ impl ProximityPatch {
             "er2" => self.er2,
             "tand2" => self.tand2,
             "h2" => self.h2,
+            "er3" => self.er3,
+            "tand3" => self.tand3,
+            "h3" => self.h3,
             "l" => self.l,
             "w" => self.w,
             "wf" => self.wf,
@@ -1469,6 +1480,9 @@ impl ProximityPatch {
             "er2" => &mut self.er2,
             "tand2" => &mut self.tand2,
             "h2" => &mut self.h2,
+            "er3" => &mut self.er3,
+            "tand3" => &mut self.tand3,
+            "h3" => &mut self.h3,
             "l" => &mut self.l,
             "w" => &mut self.w,
             "wf" => &mut self.wf,
@@ -1538,16 +1552,20 @@ impl ProximityPatch {
         } else {
             sheet(c.h1, &rect(-hw, by0, hw, end), 1)
         });
+        let mut solids = vec![dbox([-bx, by0, 0.0], [bx, by1, c.h1], c.er1, c.tand1)];
+        if c.er2 > 1.0 {
+            solids.push(dbox([-bx, by0, c.h1], [bx, by1, z2], c.er2, c.tand2));
+        }
+        if c.h3 > 0.0 {
+            solids.push(dbox([-bx, by0, z2], [bx, by1, z2 + c.h3], c.er3, c.tand3));
+        }
         Ok(Model {
             spec_ghz: None,
             lo: [(-bx - a) * MM, (by0 - a) * MM, (-a) * MM],
-            hi: [(bx + a) * MM, (by1 + a) * MM, (z2 + a) * MM],
+            hi: [(bx + a) * MM, (by1 + a) * MM, (z2 + c.h3.max(0.0) + a) * MM],
             walls: [Wall::Radiation; 6],
             er: 1.0,
-            solids: vec![
-                dbox([-bx, by0, 0.0], [bx, by1, c.h1], c.er1, c.tand1),
-                dbox([-bx, by0, c.h1], [bx, by1, z2], c.er2, c.tand2),
-            ],
+            solids,
             sheets,
             ports: Vec::new(),
             copper: None,
@@ -2293,6 +2311,16 @@ mod tests {
         // A stub that runs off the board, or off the line, is refused.
         assert!(ProximityPatch { ls: 40.0, ..p }.model().is_err());
         assert!(ProximityPatch { sd: 30.0, ..p }.model().is_err());
+        // The patch on spacers under its own board: no solid in the gap.
+        let hung = ProximityPatch {
+            er2: 1.0,
+            h3: 0.508,
+            ..p
+        }
+        .model()
+        .unwrap();
+        assert_eq!(hung.solids.len(), 2);
+        assert!((hung.hi[2] - m.hi[2] - 0.508e-3).abs() < 1e-9);
         let none = ProximityPatch { ls: 0.0, ..p }.model().unwrap();
         assert!(none.sheets.iter().all(|s| s.poly.len() == 4));
     }

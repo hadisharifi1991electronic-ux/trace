@@ -958,3 +958,5 @@ Groups on the move: `trace_core::group::Group` sorts the free copper on a
 selection into its own (`all`) and what stretches (`ends`); `groupview.rs`
 keeps it for the drag (`app.carrying`) and draws it, in 2D and for 3D.
 `returnlist.rs` lists `returns::worst` of the whole board in the background.
+`returnfix::Fixer` finds the vias or the capacitor spot for a `returns::Break`:
+it tries spots with `stitch::Spotter` and asks `Map::way` again with them.

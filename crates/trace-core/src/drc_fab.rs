@@ -695,10 +695,10 @@ fn silk(board: &Board, info: &NetInfo, open: &[Opening], n: u8, out: &mut Vec<Vi
 
 /// A silkscreen stroke: side (copper layer it faces), ends, half width,
 /// the item it comes from and its part.
-type Stroke = (u8, P, P, f64, Item, Option<u32>);
+pub(crate) type Stroke = (u8, P, P, f64, Item, Option<u32>);
 
 /// Every silkscreen stroke of the board, arcs cut into short pieces.
-fn silk_strokes(board: &Board, n: u8) -> Vec<Stroke> {
+pub(crate) fn silk_strokes(board: &Board, n: u8) -> Vec<Stroke> {
     let g = &board.geometry;
     // Silk strokes: (side, a, b, half width, item, part).
     let mut strokes: Vec<Stroke> = Vec::new();
@@ -849,7 +849,7 @@ fn closest(a: P, b: P, c: P, d: P) -> P {
 
 /// Each part's outline for placement checks: the rectangle, turned with
 /// the part, around its pads. Parts without pads have none.
-fn part_outlines(board: &Board) -> Vec<Option<(crate::Side, Vec<P>)>> {
+pub(crate) fn part_outlines(board: &Board) -> Vec<Outline> {
     use crate::place::Placement;
     let mut corners: Vec<Vec<P>> = vec![Vec::new(); board.components.len()];
     for p in &board.geometry.pads {

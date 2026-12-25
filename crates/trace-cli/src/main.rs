@@ -92,6 +92,7 @@ USAGE:
                                                 and splits, crosstalk between parallel tracks (also broadside)
     trace returns <board> [net]                 Where return currents leave their track: the nets with the longest
                                                 detours at gaps and layer changes, or every one of a net
+    trace returns <board> --fix <out>           Puts in the ground vias that bring them back, checked for clearance
     trace impedance <board> [--field]           Stack-up, widths for 50/100 ohm, and the impedance of each pair;
                                                 with --field, nets from the field solver, pour beside tracks
                                                 counted as coplanar ground
@@ -902,6 +903,7 @@ pub fn main() -> ExitCode {
         }
         ["check", file] => check(file),
         ["returns", file] => returns(file, None),
+        ["returns", file, "--fix", out] => returns_fix(file, out),
         ["returns", file, net] => returns(file, Some(net)),
         ["drc", file] => drc(file, 15),
         ["drc", file, "--all"] => drc(file, usize::MAX),
@@ -3842,6 +3844,24 @@ fn impedance(file: &str, field: bool) -> Res {
     Ok(())
 }
 
+/// Puts in the vias that bring return currents back to their tracks.
+fn returns_fix(file: &str, out: &str) -> Res {
+    use trace_core::returns::{worst, Break, Map};
+    let b = board(file)?;
+    let map = Map::new(&b);
+    let rows = worst(&b, &map, &Default::default(), &Default::default());
+    let all: Vec<&Break> = rows.iter().map(|r| &r.1).collect();
+    let (placed, helped) = trace_core::returnfix::Fixer::new(&b, &map).all(&all);
+    println!(
+        "{} vias, which help at {helped} of {} places",
+        placed.vias.len(),
+        rows.len()
+    );
+    save_with(b, &placed, out)?;
+    println!("saved {out}");
+    Ok(())
+}
+
 /// Where the return currents cannot stay under their tracks.
 fn returns(file: &str, only: Option<&str>) -> Res {
     let board = board(file)?;
@@ -3870,6 +3890,7 @@ fn returns(file: &str, only: Option<&str>) -> Res {
         }
     }
     rows.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)));
+    let fixer = trace_core::returnfix::Fixer::new(&board, &map);
     if only.is_none() {
         println!("{} nets whose return current leaves the track", rows.len());
     }
@@ -3882,6 +3903,17 @@ fn returns(file: &str, only: Option<&str>) -> Res {
                 b.from[1],
                 b.words(&|v| format!("{v:.0} mil"))
             );
+            if let Some(f) = fixer.fix(b) {
+                let at = |p: &[f64; 2]| format!("({:.0}, {:.0})", p[0], p[1]);
+                let what = match &f.cap {
+                    Some((p, side)) => format!("a capacitor at {} on the {side:?} side", at(p)),
+                    None => {
+                        let all: Vec<String> = f.vias.iter().map(at).collect();
+                        format!("vias at {}", all.join(" and "))
+                    }
+                };
+                println!("        {what}: {:.0} mil", f.long);
+            }
         }
     }
     Ok(())

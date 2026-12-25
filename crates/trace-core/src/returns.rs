@@ -30,8 +30,8 @@ const SHARE: f64 = 80.0;
 /// The longest way looked for, mil.
 pub const REACH: f64 = 2000.0;
 /// What a via and a capacitor count for, mil of plane.
-const VIA: f64 = 20.0;
-const CAP: f64 = 60.0;
+pub(crate) const VIA: f64 = 20.0;
+pub(crate) const CAP: f64 = 60.0;
 
 /// A line on a copper layer.
 pub type Leg = (u8, Vec<P>);
@@ -60,6 +60,8 @@ pub struct Break {
     pub vias: usize,
     /// Capacitors it goes through.
     pub caps: Vec<String>,
+    /// The planes it leaves and those it goes on in.
+    pub(crate) on: [Vec<Copper>; 2],
 }
 
 impl Break {
@@ -107,15 +109,15 @@ pub struct Return {
 
 /// A way from plane to plane.
 #[derive(Clone, Copy)]
-struct Hop {
+pub(crate) struct Hop {
     /// The net and layers it starts from, and those it goes to.
-    from: Option<u32>,
-    to: Option<u32>,
-    layers: (u8, u8),
+    pub from: Option<u32>,
+    pub to: Option<u32>,
+    pub layers: (u8, u8),
     /// The place it comes out.
-    out: P,
-    cost: f64,
-    cap: Option<u32>,
+    pub out: P,
+    pub cost: f64,
+    pub cap: Option<u32>,
 }
 
 type Cell = (u8, i32, i32);
@@ -131,7 +133,7 @@ fn place(c: Cell) -> P {
     [c.1 as f64 * STEP, c.2 as f64 * STEP]
 }
 
-fn far(a: P, b: P) -> f64 {
+pub(crate) fn far(a: P, b: P) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
@@ -177,7 +179,7 @@ pub fn worst(
 
 /// The planes of a board and the ways between them.
 pub struct Map {
-    planes: Planes,
+    pub(crate) planes: Planes,
     geo: Vec<LayerGeometry>,
     hops: HashMap<(i32, i32), Vec<Hop>>,
     nets: Vec<Option<u32>>,
@@ -194,7 +196,7 @@ struct State {
 }
 
 /// A plane's copper: its layer and net.
-type Copper = (u8, Option<u32>);
+pub(crate) type Copper = (u8, Option<u32>);
 
 /// A look at the track: the place and its layer.
 type Look = (P, u8);
@@ -426,7 +428,7 @@ impl Map {
             let round = far(from, to);
             if back.is_none() || round > SHORT {
                 flush(&mut run, &s.on, out);
-                let found = self.way(board, (&s.on, from), (&next, to));
+                let found = self.way(board, (&s.on, from), (&next, to), &[]);
                 let mut b = Break {
                     why: if now == was { Why::Gap } else { Why::Change },
                     from,
@@ -440,6 +442,7 @@ impl Map {
                     long: 0.0,
                     vias: 0,
                     caps: Vec::new(),
+                    on: [s.on.clone(), next.clone()],
                 };
                 if let Some((legs, vias, caps)) = found {
                     let long = |l: &Leg| -> f64 { l.1.windows(2).map(|w| far(w[0], w[1])).sum() };
@@ -464,11 +467,12 @@ impl Map {
 
     /// The shortest way through the planes from one place to another, with
     /// the vias and the capacitors on it.
-    fn way(
+    pub(crate) fn way(
         &self,
         board: &Board,
         (a, from): (&[Copper], P),
         (b, to): (&[Copper], P),
+        more: &[(P, f64, Hop)],
     ) -> Option<(Vec<Leg>, usize, Vec<String>)> {
         // Off a clear ring, the plane begins a little further on.
         let near = |on: &[Copper], p: P| -> Vec<Cell> {
@@ -543,7 +547,10 @@ impl Map {
                     }
                 }
             }
-            for h in self.hops.get(&(c.1, c.2)).into_iter().flatten() {
+            let new = (more.iter())
+                .filter(|m| far(m.0, here) <= m.1)
+                .map(|m| &m.2);
+            for h in (self.hops.get(&(c.1, c.2)).into_iter().flatten()).chain(new) {
                 let within = (h.layers.0..=h.layers.1).contains(&c.0);
                 if h.from != whose || !within {
                     continue;
@@ -945,5 +952,51 @@ mod tests {
         let r = Map::new(&b).of(&b, 1).unwrap();
         assert!(r.breaks[0].way.is_none());
         assert_eq!(r.breaks[0].nets, ["GND", "VCC"]);
+    }
+
+    #[test]
+    fn a_via_or_a_capacitor_brings_the_current_back() {
+        use crate::returnfix::{place, Fixer};
+        let mut b = board();
+        b.geometry.polygons = vec![
+            plane(0, 1, [0.0, 2000.0], None),
+            plane(0, 2, [0.0, 2000.0], None),
+        ];
+        b.geometry.tracks = vec![track(0, [100.0, 1000.0]), track(3, [1000.0, 1900.0])];
+        b.geometry.vias = vec![via(1, 1000.0, 500.0), via(0, 1000.0, 900.0)];
+        let map = Map::new(&b);
+        let k = map.of(&b, 1).unwrap().breaks.remove(0);
+        let fixer = Fixer::new(&b, &map);
+        let f = fixer.fix(&k).unwrap();
+        assert!(f.vias.len() == 1 && f.long < 150.0, "{f:?}");
+        assert!(far(f.vias[0], [1000.0, 500.0]) < 60.0, "{f:?}");
+        // Two like it need the via only once.
+        let (placed, helped) = fixer.all(&[&k, &k]);
+        assert_eq!((placed.vias.len(), helped), (1, 2));
+        // On the board it does what was said.
+        let mut with = b.clone();
+        for e in place(&b, &f).unwrap().edits(&b) {
+            e.apply(&mut with);
+        }
+        let left = Map::new(&with).of(&with, 1).unwrap().breaks;
+        assert!(left.iter().all(|k| k.long < 150.0), "{left:?}");
+        // Planes of two nets: a capacitor, on the top.
+        b.geometry.polygons[1].net = Some(2);
+        let map = Map::new(&b);
+        let k = map.of(&b, 1).unwrap().breaks.remove(0);
+        let f = Fixer::new(&b, &map).fix(&k).unwrap();
+        assert!(f.vias.is_empty() && f.cap.is_some(), "{f:?}");
+        // A slot, with the net on another layer: a via on each side.
+        let slot = Some([980.0, 50.0, 1020.0, 950.0]);
+        b.geometry.polygons = vec![
+            plane(0, 1, [0.0, 2000.0], slot),
+            plane(0, 2, [0.0, 2000.0], None),
+        ];
+        b.geometry.tracks = vec![track(0, [100.0, 1900.0])];
+        b.geometry.vias.clear();
+        let map = Map::new(&b);
+        let k = map.of(&b, 1).unwrap().breaks.remove(0);
+        let f = Fixer::new(&b, &map).fix(&k).unwrap();
+        assert!(f.vias.len() == 2 && f.long < 250.0, "{f:?}");
     }
 }

@@ -5843,16 +5843,23 @@ impl eframe::App for App {
             let mm = self.studio.mm;
             (self.returnlist).show(ctx, scene, &self.returns, mm)
         });
-        if let Some(g) = go {
-            self.go_board();
-            self.mode3d = false;
-            self.returns.on = true;
-            self.selected = Some(g.net);
-            self.whole_net = Some(g.net);
-            self.marker = None;
-            self.focus = Some(Focus::Area(g.area.map(|v| v as f32)));
-            self.needs_fit = false;
-            self.message = Some((g.words, false));
+        match go {
+            Some(returnlist::Ask::Go(net, area, words)) => {
+                self.go_board();
+                self.mode3d = false;
+                self.returns.on = true;
+                self.selected = Some(net);
+                self.whole_net = Some(net);
+                self.marker = None;
+                self.focus = Some(Focus::Area(area.map(|v| v as f32)));
+                self.needs_fit = false;
+                self.message = Some((words, false));
+            }
+            Some(returnlist::Ask::Vias(label, placed)) => {
+                let edits = (self.scene.as_ref()).map(|s| placed.edits(&s.board));
+                self.apply_edits(&label, edits.unwrap_or_default());
+            }
+            None => {}
         }
         let var_act = self
             .scene

@@ -1859,6 +1859,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             if app.returns.on {
                 app.returns.keep(ui.ctx(), &scene.board, scene.stamp, n);
                 marks = app.returns.draw(ui, &view, (scene.stamp, n), app.studio.mm);
+                if let Some(f) = app.returnlist.fix((scene.stamp, n)) {
+                    crate::returnview::draw_fix(&mut marks, &view, f);
+                }
                 lines.retain(|l| l.0 != crate::netcard::GO);
             }
             lines.extend(app.returns.lines(scene.stamp, n, app.studio.mm));

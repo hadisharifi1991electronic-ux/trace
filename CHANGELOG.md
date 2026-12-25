@@ -14,6 +14,13 @@ is moved to the Recycle Bin.
 - **Return current: worst places** (Review strip, Reports menu): every place
   on the board where a return current leaves its track, the worst first, to
   step through; pairs only if you like.
+- **It also says how to bring the current back**: where a via of the plane's
+  net, or one on each side of a gap, makes the way much shorter, with the way
+  drawn in green, and adds it in one click, or all of them at once. Between
+  planes of two nets it shows a free spot for a capacitor. `trace returns`
+  prints them too, and `trace returns <board> --fix <out>` puts the vias in.
+- Via stitching and fences keep to each net's own clearance rule, not only
+  the board's: a via next to a 90 ohm pair could sit too close.
 - Space turns a group while it is dragged, in the layout about the pointer
   and in 3D about the part held. In the split view the layout shows the
   whole group where it will land. In the layout it now moves by whole steps

@@ -207,6 +207,36 @@ impl ReturnView {
     }
 }
 
+/// What would bring the current back: the new vias, or the spot for a
+/// capacitor, and its way then.
+pub fn draw_fix(out: &mut Vec<Shape>, view: &View, f: &trace_core::returnfix::Fix) {
+    let at = |p: &[f64; 2]| view.to_screen(p[0] as f32, p[1] as f32);
+    for (_, pts) in &f.way {
+        let pts: Vec<Pos2> = pts.iter().map(at).collect();
+        for s in [
+            Stroke::new(6.0_f32, Color32::from_black_alpha(190)),
+            Stroke::new(3.0_f32, GOOD),
+        ] {
+            out.push(Shape::line(pts.clone(), s));
+        }
+    }
+    let ring = |out: &mut Vec<Shape>, p: &[f64; 2], r: f32| {
+        let (p, r) = (at(p), (r * view.scale).max(6.0));
+        for s in [
+            Stroke::new(6.0_f32, Color32::BLACK),
+            Stroke::new(3.0_f32, GOOD),
+        ] {
+            out.push(Shape::circle_stroke(p, r, s));
+        }
+    };
+    for p in &f.vias {
+        ring(out, p, 12.0);
+    }
+    if let Some((p, _)) = &f.cap {
+        ring(out, p, 38.0);
+    }
+}
+
 /// Where a break is, with its way round.
 pub fn room(b: &Break) -> [f64; 4] {
     let ends = [b.from, b.to];
@@ -252,7 +282,7 @@ pub fn brief(b: &Break, net: &str, mm: bool) -> String {
     format!("{far}   {net}   {why}{nets}{caps}")
 }
 
-fn length(v: f64, mm: bool) -> String {
+pub fn length(v: f64, mm: bool) -> String {
     if mm {
         format!("{:.1} mm", v * 0.0254)
     } else {

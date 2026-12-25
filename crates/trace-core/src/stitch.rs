@@ -442,6 +442,9 @@ pub(crate) fn hole_ring(c: P, r: f64) -> Vec<Point> {
 /// Everything a new via is checked against.
 struct Site {
     obstacles: Obstacles,
+    /// The clearance each net's own rule asks, and the most of them.
+    rooms: Vec<f64>,
+    most: f64,
     /// Copper areas, with the board's keepouts and cutouts (net `None`,
     /// always in the way).
     copper: Vec<Area>,
@@ -482,7 +485,13 @@ impl Site {
             let c = pt(v.at);
             vias.entry((cell(c[0]), cell(c[1]))).or_default().push(c);
         }
+        let rules = crate::rules::Resolver::new(board);
+        let rooms: Vec<f64> = (0..board.nets.len() as u32)
+            .map(|n| rules.clearance(n).map_or(0.0, |c| c.0))
+            .collect();
         Site {
+            most: rooms.iter().copied().fold(0.0, f64::max),
+            rooms,
             obstacles: Obstacles::new(board),
             copper,
             blocked,
@@ -547,6 +556,20 @@ impl Site {
         {
             return Err(Why::Clearance);
         }
+        // And as far as each net's own rule says.
+        if self.most > r.clearance {
+            let mut near = false;
+            for l in v.from..=v.to {
+                let mut see = |_, n: Option<u32>, gap: f64| {
+                    let room = n.and_then(|n| self.rooms.get(n as usize));
+                    near |= room.is_some_and(|&room| gap < room);
+                };
+                (self.obstacles).hits(Some(l), c, c, rp, &[Some(net)], self.most, &mut see);
+            }
+            if near {
+                return Err(Why::Clearance);
+            }
+        }
         let span = |a: &Area| (v.from..=v.to).any(|l| a.on(l));
         if self
             .blocked
@@ -599,6 +622,74 @@ impl Site {
             .entry((cell(c[0]), cell(c[1])))
             .or_default()
             .push(c);
+    }
+}
+
+/// Tries single spots for vias of any net, and keeps those taken.
+pub struct Spotter {
+    site: Site,
+    pub via: ViaSpec,
+    rules: Rules,
+    pub placed: Placed,
+}
+
+impl Spotter {
+    pub fn new(board: &Board) -> Spotter {
+        Spotter {
+            site: Site::new(board, u32::MAX),
+            via: ViaSpec::of(board),
+            rules: Rules::of(board),
+            placed: Placed {
+                vias: Vec::new(),
+                holes: Vec::new(),
+                tried: 0,
+                skipped: Skipped::default(),
+            },
+        }
+    }
+
+    fn apart(&self) -> f64 {
+        // So that the holes they cut in a plane stay apart as well.
+        2.05 * (self.via.pad.max(self.via.drill) / 2.0 + self.rules.clearance) + 1.0
+    }
+
+    /// Whether a via of `net` can go at `c`, joining its copper on two
+    /// layers or more.
+    pub fn fits(&self, c: P, net: u32) -> bool {
+        let apart = self.apart();
+        let free = |v: &Via| (v.at.x.mil() - c[0]).hypot(v.at.y.mil() - c[1]) >= apart;
+        self.placed.vias.iter().all(free)
+            && (self.site.check(c, net, &self.via, &self.rules, 0.0)).is_ok()
+    }
+
+    /// Places it; false when it does not fit.
+    pub fn take(&mut self, c: P, net: u32) -> bool {
+        if !self.fits(c, net) {
+            return false;
+        }
+        let Ok(cuts) = self.site.check(c, net, &self.via, &self.rules, 0.0) else {
+            return false;
+        };
+        let ring = hole_ring(
+            c,
+            self.via.pad.max(self.via.drill) / 2.0 + self.rules.clearance,
+        );
+        self.placed.vias.push(via_at(c, net, &self.via));
+        (self.placed.holes).extend(cuts.into_iter().map(|i| (i, ring.clone())));
+        true
+    }
+
+    /// Whether an outer layer is free of pads, tracks, vias and keepouts
+    /// within `r` of `c`, on the board.
+    pub fn free(&self, c: P, layer: u8, r: f64) -> bool {
+        let on = (self.site.outline.as_ref())
+            .is_none_or(|o| o.contains(c) && !o.edge_within(c, r + self.rules.edge));
+        let hit = |a: &Area, r: f64| a.contains(c) || a.edge_within(c, r);
+        on && !(self.site.slots.iter()).any(|s| hit(s, r + self.rules.edge))
+            && !(self.site.blocked.iter()).any(|a| a.on(layer) && hit(a, r))
+            && (self.site.obstacles)
+                .check_span_via(c, 2.0 * r, &[], self.rules.clearance, layer, layer)
+                .is_none()
     }
 }
 

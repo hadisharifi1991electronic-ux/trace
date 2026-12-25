@@ -19,6 +19,7 @@ use std::collections::{HashMap, HashSet};
 
 #[path = "drc_fab.rs"]
 mod fab;
+pub(crate) use fab::{part_outlines, silk_strokes};
 #[path = "drc_more.rs"]
 mod more;
 #[path = "drc_si.rs"]

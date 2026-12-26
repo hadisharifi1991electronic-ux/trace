@@ -82,6 +82,7 @@ pub mod pi;
 pub mod place;
 pub mod planar;
 pub mod pour;
+pub mod proxarray;
 pub mod push;
 pub mod query;
 pub mod relayer;

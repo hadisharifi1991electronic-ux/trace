@@ -13,6 +13,11 @@ is moved to the Recycle Bin.
   over it** (`cut`), to solder a connector to the line.
 - **An SMA on the top, a plated hole to a buried line**: `trace fem sma_via`,
   with the hole through the board or blind, its pads, openings and ground vias.
+- **New antenna: four proximity-coupled patches with their combiner**
+  (`patch_proximity_2x2`, "Proximity patches, 2 x 2"), ending in one 50 ohm line.
+  It starts from an RO4350B design for 3.8 to 4.2 GHz. Only half of it is
+  solved, the other half being its mirror image.
+- The far field now counts the half behind a symmetry plane too.
 
 ## 0.124.15 (2026-12-25)
 

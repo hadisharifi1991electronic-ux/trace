@@ -1377,6 +1377,7 @@ fn label(kind: &str) -> &'static str {
         "patch_inset" => "Inset-fed patch",
         "patch_probe" => "Probe-fed patch (SMA)",
         "patch_proximity" => "Proximity-coupled patch",
+        "patch_proximity_2x2" => "Proximity patches, 2 x 2",
         "stacked_patch" => "Stacked patch (SMA)",
         "dipole" => "Dipole",
         "pifa" => "PIFA",

@@ -702,6 +702,22 @@ off, 3.6-5.3 dBi straight ahead. At 18 mm it fails (-7.1; paper said -14).
 Through and blind holes come out alike in Trace. The 5880 size and the
 starting sizes were only solved on the coarse mesh: expect them 1-2% high.
 
+`patch_proximity_2x2` (2026-12-26, `proxarray.rs`, `ProxArray`): four of these
+patches, 52 x 52 mm apart, reactive 4-to-1 combiner on the buried layer, one
+edge line. Half model (`half=1`, magnetic wall at x = 0): its port reads 100 ohm
+for 50 (`z_port`). `feed=0` ports at the patches, `feed=2` combiner alone.
+Spacings are `px`/`py` because `dx`/`dy` are `trace fem`'s array keys.
+Solved as one model, 970k unknowns: 3.629-4.295 GHz, -11.8 dB worst in 3.8-4.2,
+gain 12.5/12.1/10.7 dBi at 3.8/4.0/4.2, E-plane lobe on the connector side only
+6.8/5.0/3.4 dB down. Not yet checked in HFSS. Lessons: under 400k unknowns the
+answer is wrong (S11 -0.3 dB); a combiner solved alone and joined to the patches
+on paper is off by 6 dB or more (the bar and stubs couple); what works is a
+circuit model with corrections fitted to the full solves, stepped a little at a
+time (5-8 solves). `yt` sets the phase between the pairs: tuning it for S11 alone
+tilts the beam and raises the lobe. 57 mm apart matches better but the lobe is
+2.8 dB down; at 47 mm it could not be matched.
+The far field (`farfield.rs`) adds the mirror half behind a magnetic wall.
+
 Dip depth is not a mesh question (2026-12-11, cloud, 15 GB): patch245
 with radiation walls at maxdof=1.15M converged to dS 0.020 in 6 passes
 (1.03M unknowns, 7.6 GB peak; 1.45M runs out of 15 GB) and its dip is

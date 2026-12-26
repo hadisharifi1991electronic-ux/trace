@@ -11,7 +11,7 @@
 //! |L_θ - η N_φ|²) / (32 π² η), N = ∫ J e^{jk r̂·r'} dS, L likewise with M
 //! (Balanis, ch. 12).
 
-use crate::fem3d::{FieldGrid, Model, C3};
+use crate::fem3d::{FieldGrid, Model, Wall, C3};
 use faer::c64;
 
 const C0: f64 = 299_792_458.0;
@@ -631,8 +631,13 @@ pub fn compute(
     // The Huygens box: the model box two grid steps in on every side.
     let inset = 2.0 * h;
     // (Inside a PML: on its inner face.)
-    let lo: [f64; 3] = std::array::from_fn(|a| model.lo[a] + inset + model.walls[2 * a].pml());
-    let hi: [f64; 3] = std::array::from_fn(|a| model.hi[a] - inset - model.walls[2 * a + 1].pml());
+    // (Up to a symmetry plane, where the other half's goes on.)
+    let off = |w: Wall| match w {
+        Wall::Magnetic => 0.0,
+        w => inset + w.pml(),
+    };
+    let lo: [f64; 3] = std::array::from_fn(|a| model.lo[a] + off(model.walls[2 * a]));
+    let hi: [f64; 3] = std::array::from_fn(|a| model.hi[a] - off(model.walls[2 * a + 1]));
     if (0..3).any(|a| hi[a] <= lo[a]) {
         return Err("the model box is too small for a Huygens surface".into());
     }
@@ -730,6 +735,40 @@ pub fn compute(
                 p_diel += 0.5 * w * eps0 * eps.im.abs() * e2 * h * h * h;
             }
         }
+    }
+    // The half behind a symmetry plane (a perfect magnetic wall): electric
+    // currents keep their tangential part and turn the normal one, magnetic
+    // currents the other way round.
+    for w in 0..6 {
+        if model.walls[w] != Wall::Magnetic {
+            continue;
+        }
+        let (a, at) = (
+            w / 2,
+            if w % 2 == 0 {
+                model.lo[w / 2]
+            } else {
+                model.hi[w / 2]
+            },
+        );
+        for k in 0..pts.len() {
+            let (mut r, mut n) = (pts[k].r, pts[k].n);
+            r[a] = 2.0 * at - r[a];
+            n[a] = -n[a];
+            let (mut j, mut m) = jm[k];
+            for b in 0..3 {
+                if b == a {
+                    j[b] = -j[b];
+                } else {
+                    m[b] = -m[b];
+                }
+            }
+            let da = pts[k].da;
+            pts.push(Pt { r, n, da });
+            jm.push((j, m));
+        }
+        p_flux *= 2.0;
+        p_diel *= 2.0;
     }
     // Directions.
     let nt = (180.0 / step).round() as usize + 1;
@@ -1136,5 +1175,26 @@ mod tests {
         assert!(ff.pol_share(pk, 0) > 0.99);
         assert!(ff.axial_ratio_db(pk) > 30.0);
         assert!((db(ff.gain(pk)) - 1.76).abs() < 0.2);
+        // Only x > 0, the rest behind a magnetic wall: the same pattern.
+        let m = n / 2;
+        let mut half = model.clone();
+        half.lo[0] = 0.0;
+        half.walls[0] = Wall::Magnetic;
+        let right = |v: &[[f32; 6]]| -> Vec<[f32; 6]> {
+            let on = |i: &usize| i % n >= m;
+            (0..v.len()).filter(on).map(|i| v[i]).collect()
+        };
+        let g2 = FieldGrid {
+            lo: half.lo,
+            n: [n - m, n, n],
+            e: right(&g.e),
+            hf: right(&g.hf),
+            ..g
+        };
+        let f2 = compute(&half, &g2, None, 3.0).unwrap();
+        for (a, b) in ff.u.iter().zip(&f2.u) {
+            assert!((a - b).abs() < 0.02 * ff.u[pk], "{a} {b}");
+        }
+        assert!((f2.p_flux / ff.p_flux - 1.0).abs() < 0.01);
     }
 }

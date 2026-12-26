@@ -1601,6 +1601,8 @@ pub enum Antenna {
     Stacked(StackedPatch),
     Inset(InsetPatch),
     Proximity(ProximityPatch),
+    /// Four of them in a square with their combiner.
+    ProxArray(crate::proxarray::ProxArray),
     Dipole(Dipole),
     Monopole(Monopole),
     Pifa(Pifa),
@@ -1808,6 +1810,10 @@ impl Antenna {
                 a.inset = r1(a.inset * k);
             }
             Antenna::Proximity(a) => {
+                a.l = r1(a.l * k);
+                a.ov = r1(a.ov * k);
+            }
+            Antenna::ProxArray(a) => {
                 a.l = r1(a.l * k);
                 a.ov = r1(a.ov * k);
             }
@@ -2064,6 +2070,8 @@ impl Antenna {
     pub fn z_port(&self) -> f64 {
         match self {
             Antenna::Vivaldi(a) => a.rp,
+            // Half of it: half the current, 100 ohm for 50.
+            Antenna::ProxArray(a) if a.half > 0.5 && a.feed == 1.0 => 100.0,
             _ => 50.0,
         }
     }
@@ -2084,6 +2092,7 @@ impl Antenna {
         "patch_inset",
         "patch_probe",
         "patch_proximity",
+        "patch_proximity_2x2",
         "stacked_patch",
         "dipole",
         "monopole",
@@ -2099,6 +2108,9 @@ impl Antenna {
             "patch_inset" => Antenna::Inset(InsetPatch::for_freq(f_ghz, er, tand, h)),
             "patch_probe" => Antenna::Stacked(StackedPatch::probe_patch(f_ghz)),
             "patch_proximity" => Antenna::Proximity(ProximityPatch::for_freq(f_ghz)),
+            "patch_proximity_2x2" => {
+                Antenna::ProxArray(crate::proxarray::ProxArray::for_freq(f_ghz))
+            }
             "stacked_patch" => Antenna::Stacked(StackedPatch::for_band(f_ghz * 0.95, f_ghz * 1.05)),
             "dipole" => Antenna::Dipole(Dipole::for_freq(f_ghz)),
             "monopole" => Antenna::Monopole(Monopole::for_freq(f_ghz)),
@@ -2114,6 +2126,7 @@ impl Antenna {
             Antenna::Stacked(_) => StackedPatch::KEYS,
             Antenna::Inset(_) => InsetPatch::KEYS,
             Antenna::Proximity(_) => ProximityPatch::KEYS,
+            Antenna::ProxArray(_) => crate::proxarray::ProxArray::KEYS,
             Antenna::Dipole(_) => Dipole::KEYS,
             Antenna::Monopole(_) => Monopole::KEYS,
             Antenna::Pifa(_) => Pifa::KEYS,
@@ -2187,6 +2200,7 @@ impl Antenna {
                 _ => return None,
             },
             (Antenna::Proximity(a), k) => return a.get(k),
+            (Antenna::ProxArray(a), k) => return a.get(k),
             (Antenna::Pifa(a), k) => return a.get(k),
             (Antenna::Slot(a), k) => return a.get(k),
             (Antenna::Vivaldi(a), k) => return a.get(k),
@@ -2198,6 +2212,7 @@ impl Antenna {
             Antenna::Stacked(a) => a.set(key, v),
             Antenna::Inset(a) => a.set(key, v),
             Antenna::Proximity(a) => a.set(key, v),
+            Antenna::ProxArray(a) => a.set(key, v),
             Antenna::Dipole(a) => a.set(key, v),
             Antenna::Monopole(a) => a.set(key, v),
             Antenna::Pifa(a) => a.set(key, v),
@@ -2211,6 +2226,7 @@ impl Antenna {
             Antenna::Stacked(a) => a.describe(),
             Antenna::Inset(a) => a.describe(),
             Antenna::Proximity(a) => a.describe(),
+            Antenna::ProxArray(a) => a.describe(),
             Antenna::Dipole(a) => a.describe(),
             Antenna::Monopole(a) => a.describe(),
             Antenna::Pifa(a) => a.describe(),
@@ -2233,6 +2249,7 @@ impl Antenna {
             Antenna::Stacked(a) => (a.model()?, a.air),
             Antenna::Inset(a) => (a.model()?, a.air),
             Antenna::Proximity(a) => (a.model()?, a.air),
+            Antenna::ProxArray(a) => (a.model()?, a.air),
             Antenna::Dipole(a) => (a.model()?, a.air),
             Antenna::Monopole(a) => (a.model()?, a.air),
             Antenna::Pifa(a) => (a.model()?, a.air),

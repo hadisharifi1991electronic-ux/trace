@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+## 0.124.17 (2026-12-26)
+
 - **A real SMA connector in 3D**: the edge-mount SMA of the patch array and of
   "Edge launch" boards is now a STEP model with a round, threaded barrel, PTFE,
   centre contact, flange and legs.
@@ -18,9 +20,6 @@ is moved to the Recycle Bin.
 - 3D view: round faces written in two halves are no longer cut off, and small
   round parts are smoother.
 - `trace convert BOARD out.tracepcb` writes a board Trace can open again.
-
-## 0.124.16 (2026-12-26)
-
 - **Edge launch (SMA): connectors whose pin is thinner on the board than
   inside**, such as Amphenol's 132289 (`core_r`, "Pin radius inside").
 - Edge launch: a strip so wide at the board's edge that it would touch the

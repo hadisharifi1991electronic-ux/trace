@@ -144,11 +144,14 @@ pub enum Kind {
     /// Copper of another net on a plated edge's band, or a plated edge
     /// off the outline.
     EdgePlating,
+    /// Copper on a layer that its place on the board does not have (a step
+    /// or a rigid-flex zone).
+    MissingLayer,
     Unrouted,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 29] = [
+    pub const ALL: [Kind; 30] = [
         Kind::Short,
         Kind::Clearance,
         Kind::Width,
@@ -177,6 +180,7 @@ impl Kind {
         Kind::Length,
         Kind::Unpoured,
         Kind::EdgePlating,
+        Kind::MissingLayer,
         Kind::Unrouted,
     ];
     pub fn label(self) -> &'static str {
@@ -209,6 +213,7 @@ impl Kind {
             Kind::Length => "Length",
             Kind::Unpoured => "Modified polygon",
             Kind::EdgePlating => "Plated edge",
+            Kind::MissingLayer => "Missing layer",
             Kind::Unrouted => "Unrouted net",
         }
     }
@@ -233,6 +238,7 @@ impl Kind {
                 | Kind::ViasUnderSmd
                 | Kind::AcuteAngle
                 | Kind::EdgePlating
+                | Kind::MissingLayer
         )
     }
 }
@@ -2614,7 +2620,8 @@ pub fn describe(board: &Board, v: &Violation) -> String {
         | Kind::AcuteAngle
         | Kind::Length
         | Kind::Unpoured
-        | Kind::EdgePlating => more::describe(board, v),
+        | Kind::EdgePlating
+        | Kind::MissingLayer => more::describe(board, v),
         _ => fab::describe(board, v),
     }
 }

@@ -5,6 +5,17 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **Board step** (Place menu, Planes tools): areas of the board where the
+  upper or lower layers stop, so that an inner layer lies open for a
+  connector or a cavity. Draw a line across the board and click the side that
+  gets the step, draw a box (a corner, or a pocket inside the board), or type
+  the width of a strip along an edge. The card shows the cut and what is left;
+  click another copper layer to change it, in 2D or in 3D.
+- Pours keep back from a step on the layers it takes away, and the rule check
+  has a new kind, **Missing layer**: copper left where its layer is gone.
+- 3D: a solder mask opening drawn over the whole board no longer hangs in the
+  air over a step.
+
 ## 0.124.19 (2026-12-26)
 
 - **Altium export: the board in Altium's 3D view.** The file now holds the

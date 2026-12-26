@@ -123,6 +123,7 @@ pub mod spice_thermal;
 pub mod spice_tol;
 pub mod stackfile;
 pub mod stdparts;
+pub mod step;
 pub mod stitch;
 pub mod swap;
 pub mod symbol;

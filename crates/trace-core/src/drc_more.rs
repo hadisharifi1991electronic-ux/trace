@@ -61,6 +61,32 @@ pub(super) fn check(
     lengths(board, info, out);
     unpoured(board, out);
     edge_plating(board, items, out);
+    missing_layer(board, out);
+}
+
+/// Copper where a step or a rigid-flex zone has taken its layer away.
+fn missing_layer(board: &Board, out: &mut Vec<Violation>) {
+    for l in crate::step::lost_copper(board) {
+        out.push(Violation {
+            kind: Kind::MissingLayer,
+            layer: Some(l.layer),
+            at: l.at,
+            nets: [l.net, None],
+            items: [None, None],
+            objects: [
+                Some(match l.what {
+                    "track" => Obj::Track,
+                    "via" => Obj::Via,
+                    "pad" => Obj::SmdPad,
+                    _ => Obj::Region,
+                }),
+                None,
+            ],
+            found: 0.0,
+            need: 0.0,
+            rule: board.zones.get(l.zone).map_or("", |z| &z.name).into(),
+        });
+    }
 }
 
 /// Parts taller or lower than their Height rule allows, from the parts'
@@ -745,6 +771,15 @@ pub(super) fn describe(board: &Board, v: &Violation) -> String {
             v.objects[0].map_or("copper", Obj::label).to_lowercase(),
             net(v.nets[1]),
             v.need
+        ),
+        Kind::MissingLayer => format!(
+            "{} {} on {}, a layer {} does not have",
+            net(v.nets[0]),
+            v.objects[0].map_or("copper", Obj::label).to_lowercase(),
+            (v.layer
+                .and_then(|l| board.stackup.copper_layers().nth(l as usize)))
+            .map_or("?", |l| l.name.as_str()),
+            v.rule
         ),
         _ => String::new(),
     }

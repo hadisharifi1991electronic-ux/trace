@@ -82,6 +82,7 @@ mod sinceview;
 mod smithwin;
 mod snipwin;
 mod split;
+mod steptool;
 mod stitchwin;
 mod studio;
 mod swapwin;
@@ -209,6 +210,8 @@ pub enum Tool {
     /// Lines, boxes, circles and arcs off copper.
     Line,
     Shape,
+    /// Areas where the upper or lower layers stop.
+    Step,
     /// Single vias.
     Via,
     /// Pads of no part, and mounting holes.
@@ -267,6 +270,7 @@ pub struct App {
     cursor: Option<[f32; 2]>,
     needs_fit: bool,
     mode3d: bool,
+    steps: steptool::StepTool,
     view3d: view3d::View3d,
     /// The 3D model window for vias and cut-outs picked on the board.
     model3d: model3d::Model3dWindow,
@@ -473,6 +477,7 @@ impl App {
             cursor: None,
             needs_fit: false,
             mode3d: false,
+            steps: Default::default(),
             view3d: view3d::View3d::default(),
             model3d: Default::default(),
             antenna: Default::default(),
@@ -711,6 +716,16 @@ impl App {
                     if let (Ok(x), Ok(y), Ok(s)) = (x.parse(), y.parse(), s.parse()) {
                         app.needs_fit = false;
                         app.focus = Some(Focus::Point([x, y], s));
+                    }
+                }
+            } else if let Some(rest) = w.strip_prefix("step") {
+                // step[:SIDE,MIL,OPEN[,3d]]: the Board step tool, with a
+                // strip made along that edge down to that copper layer.
+                app.set_tool(Tool::Step);
+                if let Some(scene) = &app.scene {
+                    if let Some((l, e)) = app.steps.open_spec(&scene.board, rest) {
+                        app.mode3d = rest.ends_with(",3d");
+                        app.apply_edits(&l, e);
                     }
                 }
             } else if let Some(rest) = w.strip_prefix("move:") {
@@ -2868,6 +2883,8 @@ impl App {
         self.edit.dim.clear();
         self.lines.pts.clear();
         self.shape.reset();
+        self.steps.reset();
+        self.steps.picked = None;
         if tool != Tool::Shape {
             self.shape.picked = None;
         }
@@ -3182,6 +3199,7 @@ impl App {
                 (Tool::Measure, None) => "Click the first point.",
                 (Tool::Measure, Some(Measure { b: None, .. })) => "Click the second point.",
                 (Tool::Measure, Some(_)) => "Click to start a new measurement, Esc to clear.",
+                (Tool::Step, _) => "Board step: choose how to draw it and how deep it goes in the Board step card; Ctrl+click picks a step, Esc to leave.",
                 (Tool::Bond, _) if self.bond_from.is_none() => {
                     "Bond wire: click the pad on the die (the ball end)."
                 }
@@ -3370,6 +3388,7 @@ impl App {
                                 mi(ui, a, true, "Polygon pour cutout", Act::Shape(Kind::Cutout));
                                 mi(ui, a, true, "Board outline", Act::Shape(Kind::Outline));
                                 mi(ui, a, true, "Board cutout", Act::Shape(Kind::BoardCutout));
+                                mi(ui, a, true, "Board step", Act::Tool(Tool::Step));
                             }) {
                                 *a = Some(Act::Shape(Kind::Pour));
                             }
@@ -5147,6 +5166,10 @@ impl eframe::App for App {
                 self.set_tool(Tool::Select);
             } else if self.bond_from.is_some() {
                 self.bond_from = None;
+            } else if self.tool == Tool::Step {
+                if !self.steps.reset() && self.steps.picked.take().is_none() {
+                    self.set_tool(Tool::Select);
+                }
             } else if self.tool == Tool::Bond {
                 self.set_tool(Tool::Select);
             } else if self.measure.is_some() {
@@ -5728,6 +5751,27 @@ impl eframe::App for App {
                 self.edit.sel = sel;
                 self.message = Some((text, false));
             }
+            None => {}
+        }
+        let mm = self.studio.mm;
+        let solid = self.mode3d;
+        let stepped = match (&self.scene, self.tool) {
+            (Some(s), Tool::Step) if !self.mode_sch && !self.mode_fp && !self.studio.home => {
+                (self.steps).card(ctx, &s.board, s.stamp, mm, solid)
+            }
+            _ => None,
+        };
+        match stepped {
+            Some(steptool::StepAct::Edit(label, edits)) => self.apply_edits(&label, edits),
+            Some(steptool::StepAct::Show(at, text)) => {
+                let p = [at[0] as f32, at[1] as f32];
+                self.mode3d = false;
+                self.focus = Some(Focus::Point(p, 3.0));
+                self.needs_fit = false;
+                self.marker = Some(p);
+                self.message = Some((text, false));
+            }
+            Some(steptool::StepAct::Solid(on)) => self.mode3d = on,
             None => {}
         }
         let flexed = self

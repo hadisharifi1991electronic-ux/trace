@@ -1095,6 +1095,14 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   half in the solver, `farfield` and exports; `Model::whole` and
   `FieldGrid::whole` are for pictures only. `Scene::stretched` scales z, so
   field lookups go through `Scene::real`.
+- **Board step tool** (2026-12-26): `trace_core::step` makes a step, a rigid
+  `flex::Zone` without the layers over (or under) one copper layer: `split` (a
+  line cuts the outline), `clip` (a box), `strip` (along an edge), `depth`,
+  `thickness`, `missing(board, layer)` (where a layer does not exist; pours and
+  the 3D mask openings are cut by it) and `lost_copper` (the rule check's
+  `Kind::MissingLayer`). `steptool.rs` is the tool and its card, which also
+  shows in 3D; edits are `Edit::Flex`, which now pours again where zones
+  changed. Screenshots: `TRACE_OPEN=step` or `step:right,300,1,3d`.
 - **Stack-up in the board's 3D view** (`stack3d.rs`, a child of `view3d.rs`):
   `Options::{layers, tall, gap}`; `stack()` takes the options and every height
   comes from it, so what reads a height for the user goes through

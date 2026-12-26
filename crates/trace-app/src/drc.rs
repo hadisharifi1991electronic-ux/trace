@@ -104,6 +104,7 @@ pub fn color(kind: Kind) -> Color32 {
         Kind::AcuteAngle => Color32::from_rgb(255, 140, 90),
         Kind::Length => Color32::from_rgb(120, 255, 200),
         Kind::Unpoured => Color32::from_rgb(200, 255, 120),
+        Kind::MissingLayer => Color32::from_rgb(255, 150, 60),
         Kind::EdgePlating => Color32::from_rgb(255, 190, 90),
         Kind::Unrouted => Color32::from_rgb(120, 180, 255),
     }

@@ -870,6 +870,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         Some(f) => app.bond_from = Some(f),
                     }
                 }
+                Tool::Step => {
+                    let raw = [x as f64, y as f64];
+                    if ui.input(|i| i.modifiers.command) {
+                        app.steps.reset();
+                        app.steps.pick(&scene.board, raw);
+                    } else {
+                        match app.steps.click(&scene.board, at.map(|v| v as f64), raw) {
+                            Some(Ok((l, e))) => {
+                                pending_label = l;
+                                pending = Some(e);
+                            }
+                            Some(Err(why)) => app.message = Some((why, true)),
+                            None => {}
+                        }
+                    }
+                }
                 Tool::Cut => app.cut.click(),
                 Tool::Measure => {
                     app.measure = match app.measure {
@@ -1731,6 +1747,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if resp.double_clicked() && app.tool == Tool::Shape && shape_ring.is_none() {
         shape_ring = app.shape.finish();
     }
+    if app.tool == Tool::Step {
+        let to = |p: [f32; 2]| p.map(|v| v as f64);
+        (app.steps).draw(
+            &mut shapes,
+            &view,
+            &scene.board,
+            snapped.map(to),
+            pointer.map(to),
+        );
+    }
     if app.tool == Tool::Shape {
         let layer = crate::shapetool::layer_of(app.active);
         let cursor = snapped.map(|p| [p[0] as f64, p[1] as f64]);
@@ -2019,6 +2045,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             egui::FontId::proportional(12.0),
             room_color,
         ));
+    }
+
+    // Steps in the board, unless that window draws every zone.
+    if !(app.flex.open && app.flex.overlay) {
+        let on = app.tool == Tool::Step;
+        crate::steptool::marks(&mut shapes, ui, &view, &scene.board, app.steps.picked, on);
     }
 
     // Rigid-flex zones (flex teal, rigid grey), bends (orange, with the

@@ -982,6 +982,7 @@ impl App {
             Tool::Via => Some("Via"),
             Tool::Pad => Some("Pad"),
             Tool::Shape => Some("Shapes and Pours"),
+            Tool::Step => Some("Board Step"),
             Tool::Bond => Some("Bond Wires"),
             _ => None,
         };

@@ -1418,15 +1418,43 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
             .filter(|p| p.layer == LayerRef::Other(id) && p.outline.len() >= 3)
             .map(|p| ring(&bld, &p.outline))
             .collect();
+        // None over a step, whose face lies lower: shapes with holes.
+        let gone: Vec<Vec<Vec<[f64; 2]>>> = trace_core::step::missing(board, layer as u8)
+            .iter()
+            .map(|s| {
+                (s.iter())
+                    .map(|r| {
+                        (r.iter())
+                            .map(|p| bld.pt(p[0] as f32, p[1] as f32).map(f64::from))
+                            .collect()
+                    })
+                    .collect()
+            })
+            .collect();
+        let whole = opens.iter().map(|o| vec![vec![o.clone()]]);
+        let faces: Vec<Vec<Vec<[f64; 2]>>> = if gone.is_empty() {
+            whole.flatten().collect()
+        } else {
+            whole
+                .flat_map(|o| o.overlay(&gone, OverlayRule::Difference, FillRule::NonZero))
+                .collect()
+        };
         if opens.is_empty() {
             continue;
         }
         let f32s = |c: &Vec<[f64; 2]>| -> Vec<[f32; 2]> {
             c.iter().map(|q| [q[0] as f32, q[1] as f32]).collect()
         };
-        for o in &opens {
+        for o in &faces {
             // Bare laminate, as an area this large shows it.
-            mask_opening(&mut bld, layer, &f32s(o), None, CORE);
+            let (v, t) = tessellate(&o.iter().map(f32s).collect::<Vec<_>>());
+            let (z, nz) = if layer == 0 {
+                (lam_t + 0.001, 1.0)
+            } else {
+                (lam_b - 0.001, -1.0)
+            };
+            bld.shine = MATTE;
+            bld.face(&v, &t, z, nz, CORE);
         }
         let copper: Vec<Vec<Vec<[f64; 2]>>> = g
             .polygons

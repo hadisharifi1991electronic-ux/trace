@@ -475,6 +475,7 @@ impl App {
             Tool::Via => "Add via",
             Tool::Pad => "Add pad",
             Tool::Shape => "Shape",
+            Tool::Step => "Board step",
             Tool::Bond => "Bond wire",
         };
         ui.label(RichText::new(tool).strong());

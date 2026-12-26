@@ -109,6 +109,7 @@ impl Mode {
                 ("Place", "Via stitching and fences…"),
                 ("Place", "Keepout region"),
                 ("Place", "Board cutout"),
+                ("Place", "Board step"),
             ],
             Mode::Review => &[
                 ("Tools", "Walk through the problems"),

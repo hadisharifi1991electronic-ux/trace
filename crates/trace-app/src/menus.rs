@@ -763,6 +763,17 @@ impl App {
         ) {
             self.draw_shape(trace_core::shape::Kind::BoardCutout);
         }
+        if item(
+            ui,
+            has,
+            "Board step",
+            "",
+            "An area where the upper or lower layers stop, so that an inner layer lies open",
+        ) {
+            self.go_board();
+            self.mode3d = false;
+            self.set_tool(Tool::Step);
+        }
         ui.separator();
         if item(
             ui,

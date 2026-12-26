@@ -1038,6 +1038,14 @@ fn pour_among(board: &Board, book: &Book, areas: &[Polygon], index: usize) -> Ve
         let holes = holes.map(|h| h.into_iter().rev().collect());
         groups.push(std::iter::once(ring).chain(holes).collect());
     }
+    // Where a zone of the board lacks this layer there is nothing to pour
+    // on; the end of the layer there is a board edge like any other.
+    let bare = match def.layer {
+        LayerRef::Copper(l) => crate::step::missing(board, l),
+        _ => Vec::new(),
+    };
+    let ends: Vec<Vec<P>> = bare.iter().flatten().cloned().collect();
+    groups.extend(bare);
     // Keep back from the board edge, and from its cutouts: no copper over a
     // hole in the board, whatever the rule.
     let edge = outline_clearance(board, def.net);
@@ -1047,7 +1055,7 @@ fn pour_among(board: &Board, book: &Book, areas: &[Polygon], index: usize) -> Ve
         .collect();
     if edge > 0.0 {
         let ring: Vec<P> = g.outline.iter().map(|&q| mil(q)).collect();
-        for ring in std::iter::once(&ring).chain(&holes) {
+        for ring in std::iter::once(&ring).chain(&holes).chain(&ends) {
             let n = ring.len();
             for i in 0..n {
                 add(capsule(ring[i], ring[(i + 1) % n], edge), &mut cuts);
@@ -1255,8 +1263,16 @@ fn touched(board: &Board, e: &Edit) -> Option<([f64; 4], Vec<u8>)> {
             let b = crate::place::area(board, *index, *from, *to)?;
             Some((b, (0..n).collect()))
         }
+        Edit::Flex { before, after } => {
+            // Where layers come or go.
+            let (b, a) = (&before.0, &after.0);
+            let changed = (b.iter().filter(|z| !a.contains(z)))
+                .chain(a.iter().filter(|z| !b.contains(z)))
+                .flat_map(|z| z.outline.iter().map(|&q| mil(q)));
+            let ring: Vec<P> = changed.collect();
+            (!ring.is_empty()).then(|| (bbox(&ring), (0..n).collect()))
+        }
         Edit::Fab { .. }
-        | Edit::Flex { .. }
         | Edit::Mechanical { .. }
         | Edit::Rules { .. }
         | Edit::Classes { .. }
@@ -1666,6 +1682,39 @@ mod tests {
             (left - (1_000_000.0 - 220.0 * 220.0)).abs() < 100.0,
             "{left}"
         );
+    }
+
+    #[test]
+    fn a_step_without_the_layer_has_no_copper() {
+        let mut b = board();
+        let LayerRef::Copper(l) = b.geometry.pours[0].layer else {
+            panic!("a copper pour");
+        };
+        b.stackup = crate::newdoc::stackup(4, 1.6);
+        let open = crate::step::Depth {
+            open: l + 1,
+            from_below: false,
+        };
+        let ring = [
+            [800.0, 0.0],
+            [1000.0, 0.0],
+            [1000.0, 1000.0],
+            [800.0, 1000.0],
+        ];
+        let z = crate::step::zone(&b, &ring, open).unwrap();
+        let whole = copper(&pour(&b, 0));
+        let e = Edit::Flex {
+            before: Box::default(),
+            after: Box::new((vec![z.clone()], Vec::new())),
+        };
+        b.zones.push(z);
+        let got = pour(&b, 0);
+        assert!(got
+            .iter()
+            .all(|f| f.outline.iter().all(|q| q.x.mil() < 800.1)));
+        assert!(copper(&got) > 0.7 * whole && copper(&got) < 0.81 * whole);
+        // Making the step pours again by itself.
+        assert!(repour_after(&b, &[e]).is_some());
     }
 
     #[test]

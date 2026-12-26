@@ -971,7 +971,7 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
         cap.layers = (0..n)
             .map(|i| (st.cu[i], layer_color(i), Vec::new()))
             .collect();
-        cap.slices = st.diel.iter().copied().collect();
+        cap.slices = st.diel.to_vec();
         // Resin fills the copper layers between the copper.
         for i in (1..last).filter(|_| !apart) {
             cap.slices.push((st.cu[i], PREPREG));

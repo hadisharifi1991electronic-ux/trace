@@ -710,7 +710,7 @@ Spacings are `px`/`py` because `dx`/`dy` are `trace fem`'s array keys.
 Solved as one model, 970k unknowns: 3.629-4.295 GHz, -11.8 dB worst in 3.8-4.2,
 gain 12.5/12.1/10.7 dBi at 3.8/4.0/4.2, E-plane lobe on the connector side only
 6.8/5.0/3.4 dB down. HFSS on that first version (2026-12-26): without the SMA
-3.665-4.320, -11.4 dB (Trace 0.6% low, S within 0.03, gain within 0.2 dB); with
+3.665-4.320, -11.4 dB (Trace 0.6% low, S within 0.03, gain within 0.2 dB at 3.8 and 4.0, 1.2 dB low at 4.2 on 600k unknowns); with
 it -9.7 dB at 4.16 (tolerances -9.3 to -10.1), so the connector counts: joined
 on paper it had said -11.9. Version 2 (now the default) adds two sections to the
 line down (`d4 l4 w4 d5 l5 w5`), found by circuit on HFSS's own curves and

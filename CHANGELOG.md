@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+## 0.124.18 (2026-12-26)
+
 - **The stack-up in 3D**: the board's edge shows every layer in its own colour
   (cores, prepreg, bond films). "Stackup" (S) names each one beside the board
   with its material, permittivity and true thickness; sliders draw the layers

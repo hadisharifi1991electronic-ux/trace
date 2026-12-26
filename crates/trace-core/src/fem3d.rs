@@ -353,6 +353,140 @@ pub struct Lumped {
     pub r: f64,
 }
 
+impl Model {
+    /// Both halves of a model split at a symmetry plane, to look at (its
+    /// lumped ports too: not a model to solve). Copper and boards that end
+    /// at the plane go on through it.
+    pub fn whole(&self) -> Model {
+        let mut m = self.clone();
+        for a in 0..3 {
+            let low = m.walls[2 * a] == Wall::Magnetic;
+            if !low && m.walls[2 * a + 1] != Wall::Magnetic {
+                continue;
+            }
+            let w = if low { m.lo[a] } else { m.hi[a] };
+            let far = |x: f64| 2.0 * w - x;
+            let on = |x: f64| (x - w).abs() < 1e-8;
+            // Which of a shape's own two coordinates runs along `a`.
+            let own = |axis: usize| {
+                let (u, v) = others(axis);
+                (u == a).then_some(0).or((v == a).then_some(1))
+            };
+            let mut more = Vec::new();
+            for s in &mut m.solids {
+                let mut t = s.clone();
+                let joined = match (&mut s.shape, &mut t.shape) {
+                    (Shape::Box { lo, hi }, Shape::Box { lo: l2, hi: h2 }) => {
+                        (l2[a], h2[a]) = (far(hi[a]), far(lo[a]));
+                        let touch = on(lo[a]) || on(hi[a]);
+                        if touch {
+                            (lo[a], hi[a]) = (lo[a].min(l2[a]), hi[a].max(h2[a]));
+                        }
+                        touch
+                    }
+                    (
+                        Shape::Cyl {
+                            axis, c, lo, hi, ..
+                        },
+                        Shape::Cyl {
+                            c: c2,
+                            lo: l2,
+                            hi: h2,
+                            ..
+                        },
+                    ) => {
+                        if *axis == a {
+                            (*l2, *h2) = (far(*hi), far(*lo));
+                            false
+                        } else if let Some(k) = own(*axis) {
+                            c2[k] = far(c[k]);
+                            on(c[k])
+                        } else {
+                            false
+                        }
+                    }
+                    _ => false,
+                };
+                if !joined {
+                    more.push(t);
+                }
+            }
+            // (Among the dielectrics the order says which wins: the mirrored
+            // ones never overlap this half's.)
+            m.solids.extend(more);
+            let mut more = Vec::new();
+            for s in &mut m.sheets {
+                let Some(k) = own(s.axis) else {
+                    let at = far(s.at);
+                    more.push(Sheet { at, ..s.clone() });
+                    continue;
+                };
+                let n = s.poly.len();
+                let edge: Vec<usize> = (0..n)
+                    .filter(|&i| on(s.poly[i][k]) && on(s.poly[(i + 1) % n][k]))
+                    .collect();
+                let turn = |p: &[f64; 2]| {
+                    let mut q = *p;
+                    q[k] = far(q[k]);
+                    q
+                };
+                let holes: Vec<_> = (s.holes.iter())
+                    .map(|(p, q, r)| (turn(p), turn(q), *r))
+                    .collect();
+                if let ([i], None) = (&edge[..], s.disc) {
+                    // Round from the edge's end back to its start, then the
+                    // mirror image the other way about.
+                    let half: Vec<[f64; 2]> = (1..=n).map(|d| s.poly[(i + d) % n]).collect();
+                    let back = half
+                        .iter()
+                        .rev()
+                        .skip(1)
+                        .take(n.saturating_sub(2))
+                        .map(turn);
+                    s.poly = half.iter().copied().chain(back).collect();
+                    s.holes.extend(holes);
+                } else {
+                    let disc = s.disc.map(|(c, r)| (turn(&c), r));
+                    if s.disc.is_some_and(|(c, _)| on(c[k])) {
+                        continue;
+                    }
+                    more.push(Sheet {
+                        poly: s.poly.iter().map(turn).collect(),
+                        holes,
+                        disc,
+                        ..s.clone()
+                    });
+                }
+            }
+            m.sheets.extend(more);
+            for p in &mut m.ports {
+                if let Some(k) = own(p.axis) {
+                    let (l, h) = (far(p.hi[k]), far(p.lo[k]));
+                    if on(p.lo[k]) || on(p.hi[k]) {
+                        (p.lo[k], p.hi[k]) = (p.lo[k].min(l), p.hi[k].max(h));
+                    }
+                }
+            }
+            for p in &mut m.lumped {
+                if let Some(k) = own(p.axis) {
+                    let (l, h) = (far(p.hi[k]), far(p.lo[k]));
+                    if on(p.lo[k]) || on(p.hi[k]) {
+                        (p.lo[k], p.hi[k]) = (p.lo[k].min(l), p.hi[k].max(h));
+                    }
+                }
+            }
+            if low {
+                m.lo[a] = far(m.hi[a]);
+                m.walls[2 * a] = m.walls[2 * a + 1];
+            } else {
+                m.hi[a] = far(m.lo[a]);
+                m.walls[2 * a + 1] = m.walls[2 * a];
+            }
+        }
+        m
+    }
+}
+
 impl Lumped {
     /// The global axis the current runs along.
     pub fn current_axis(&self) -> usize {
@@ -441,6 +575,21 @@ pub struct FieldAsk {
     /// this angular step (degrees): a coupled array's embedded element
     /// patterns, to steer afterwards with `farfield::combine`.
     pub each: Option<f64>,
+    /// Cut planes to keep the fields on as well, for 1 W in
+    /// (`Solution::map`): exact at their nodes, not read off the grid.
+    pub planes: Vec<PlaneAsk>,
+}
+
+/// A cut plane: `axis` = `at`, and its nodes along the other two axes (in
+/// increasing axis order, values rising), metres. Past a symmetry plane the
+/// other half's fields are given.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlaneAsk {
+    pub name: String,
+    pub axis: usize,
+    pub at: f64,
+    pub u: Vec<f64>,
+    pub v: Vec<f64>,
 }
 
 /// E and H phasors (per unit mode at the excited port) on a regular grid
@@ -456,6 +605,101 @@ pub struct FieldGrid {
     /// Per node: x, y, z as (re, im).
     pub e: Vec<[f32; 6]>,
     pub hf: Vec<[f32; 6]>,
+    /// The current in each level of flat copper, on a finer grid of its own.
+    pub sheets: Vec<SheetCurrent>,
+    /// The power that drives these fields, both halves of a mirrored model
+    /// (W); 0 when not known.
+    pub watts: f64,
+}
+
+/// The current in the flat copper at one height, both its faces together
+/// (a patch carries most of it underneath), for the same drive as the grid
+/// it comes with. Both halves of a mirrored model.
+#[derive(Clone, Debug)]
+pub struct SheetCurrent {
+    /// Height (m), the first node, the spacing and the counts in x and y.
+    pub at: f64,
+    pub lo: [f64; 2],
+    pub h: [f64; 2],
+    pub n: [usize; 2],
+    /// Per node, A/m: x (re, im), y (re, im); row by row, y rising.
+    pub j: Vec<[f32; 4]>,
+}
+
+impl SheetCurrent {
+    /// The current at a point (between the four nodes round it).
+    pub fn at(&self, p: [f64; 2]) -> C3 {
+        let (mut i, mut f) = ([0usize; 2], [0.0; 2]);
+        for a in 0..2 {
+            let u = ((p[a] - self.lo[a]) / self.h[a]).clamp(0.0, (self.n[a] - 1) as f64);
+            i[a] = (u as usize).min(self.n[a].saturating_sub(2));
+            f[a] = u - i[a] as f64;
+        }
+        let mut s = [0.0f64; 4];
+        for k in 0..4 {
+            let (x, y) = (k & 1, k >> 1);
+            let w =
+                (if x == 1 { f[0] } else { 1.0 - f[0] }) * (if y == 1 { f[1] } else { 1.0 - f[1] });
+            let v = self.j[(i[1] + y) * self.n[0] + i[0] + x];
+            for (s, v) in s.iter_mut().zip(v) {
+                *s += w * v as f64;
+            }
+        }
+        [c64::new(s[0], s[1]), c64::new(s[2], s[3]), czero()]
+    }
+}
+
+impl FieldGrid {
+    /// The grid over both halves of a mirrored model (`Model::whole`).
+    pub fn whole(&self, model: &Model) -> FieldGrid {
+        let mut g = self.clone();
+        for a in 0..3 {
+            let low = model.walls[2 * a] == Wall::Magnetic;
+            if !low && model.walls[2 * a + 1] != Wall::Magnetic {
+                continue;
+            }
+            // On the wall's own nodes the two halves meet.
+            let n = g.n;
+            let m = 2 * n[a] - 1;
+            let mut to = n;
+            to[a] = m;
+            let mut e = Vec::with_capacity(to[0] * to[1] * to[2]);
+            let mut hf = Vec::with_capacity(e.capacity());
+            for k in 0..to[2] {
+                for j in 0..to[1] {
+                    for i in 0..to[0] {
+                        let mut q = [i, j, k];
+                        let c = n[a] - 1;
+                        let far = if low { q[a] < c } else { q[a] > c };
+                        q[a] = match (low, far) {
+                            (true, true) => c - q[a],
+                            (true, false) => q[a] - c,
+                            (false, true) => 2 * c - q[a],
+                            (false, false) => q[a],
+                        };
+                        let ix = (q[2] * n[1] + q[1]) * n[0] + q[0];
+                        let (mut x, mut y) = (g.e[ix], g.hf[ix]);
+                        if far {
+                            for b in 0..3 {
+                                let v = if b == a { &mut x } else { &mut y };
+                                v[2 * b] = -v[2 * b];
+                                v[2 * b + 1] = -v[2 * b + 1];
+                            }
+                        }
+                        e.push(x);
+                        hf.push(y);
+                    }
+                }
+            }
+            if low {
+                g.lo[a] -= (n[a] - 1) as f64 * g.h;
+            }
+            g.n = to;
+            g.e = e;
+            g.hf = hf;
+        }
+        g
+    }
 }
 
 pub type C3 = [c64; 3];
@@ -575,6 +819,248 @@ fn field_grid(
         n,
         e,
         hf,
+        sheets: Vec::new(),
+        watts: 0.0,
+    }
+}
+
+/// The current of one solution in every level of flat copper: what the
+/// field along it jumps by from one face to the other.
+fn sheet_currents(
+    model: &Model,
+    mesh: &Mesh,
+    asm: &Assembled,
+    sol: &[c64],
+    ask: &FieldAsk,
+) -> Vec<SheetCurrent> {
+    // A few microns off the copper: the first elements' own field.
+    const OFF: f64 = 5e-6;
+    let mut levels: Vec<(f64, [f64; 4])> = Vec::new();
+    for s in model.sheets.iter().filter(|s| s.axis == 2) {
+        let b = match s.disc {
+            Some((c, r)) => [c[0] - r, c[1] - r, c[0] + r, c[1] + r],
+            None => s
+                .poly
+                .iter()
+                .fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| {
+                    [
+                        b[0].min(p[0]),
+                        b[1].min(p[1]),
+                        b[2].max(p[0]),
+                        b[3].max(p[1]),
+                    ]
+                }),
+        };
+        if b[2] <= b[0] || b[3] <= b[1] {
+            continue;
+        }
+        match levels.iter_mut().find(|l| (l.0 - s.at).abs() < 1e-7) {
+            Some(l) => {
+                for a in 0..2 {
+                    l.1[a] = l.1[a].min(b[a]);
+                    l.1[a + 2] = l.1[a + 2].max(b[a + 2]);
+                }
+            }
+            None => levels.push((s.at, b)),
+        }
+    }
+    let mut out = Vec::new();
+    for (z, mut b) in levels {
+        for a in 0..2 {
+            if model.walls[2 * a] == Wall::Magnetic {
+                b[a] = 2.0 * model.lo[a] - b[a + 2];
+            } else if model.walls[2 * a + 1] == Wall::Magnetic {
+                b[a + 2] = 2.0 * model.hi[a] - b[a];
+            }
+        }
+        let len = [b[2] - b[0], b[3] - b[1]];
+        let step = len[0].max(len[1]) / 400.0;
+        let n = len.map(|l| ((l / step).ceil() as usize + 1).max(2));
+        let h = [len[0] / (n[0] - 1) as f64, len[1] / (n[1] - 1) as f64];
+        let line = |a: usize| {
+            (0..n[a])
+                .map(|i| b[a] + i as f64 * h[a])
+                .collect::<Vec<_>>()
+        };
+        let plane = |d: f64| PlaneAsk {
+            name: String::new(),
+            axis: 2,
+            at: z + d,
+            u: line(0),
+            v: line(1),
+        };
+        let two = FieldAsk {
+            planes: vec![plane(OFF), plane(-OFF)],
+            ..ask.clone()
+        };
+        // (Power 1 and no mirror: as the solution stands.)
+        let mirrored = (0..3)
+            .filter(|&a| {
+                model.walls[2 * a] == Wall::Magnetic || model.walls[2 * a + 1] == Wall::Magnetic
+            })
+            .count();
+        let m = plane_map(model, mesh, asm, sol, &two, 0.5f64.powi(mirrored as i32));
+        let (up, down) = (&m.planes[0], &m.planes[1]);
+        // z x (H over - H under); no field on a side that is all metal.
+        let at = |p: &crate::emfield::Plane, a: usize, i: usize| {
+            p.h[a][i].map(|v| if v.is_finite() { v } else { 0.0 })
+        };
+        let mut j = Vec::with_capacity(n[0] * n[1]);
+        for y in 0..n[1] {
+            for x in 0..n[0] {
+                let i = (n[1] - 1 - y) * n[0] + x;
+                let (hx, gx) = (at(up, 0, i), at(down, 0, i));
+                let (hy, gy) = (at(up, 1, i), at(down, 1, i));
+                j.push([gy[0] - hy[0], gy[1] - hy[1], hx[0] - gx[0], hx[1] - gx[1]]);
+            }
+        }
+        out.push(SheetCurrent {
+            at: z,
+            lo: [b[0], b[1]],
+            h,
+            n,
+            j,
+        });
+    }
+    out
+}
+
+/// Samples one solution on the cut planes asked for. `watts`: the power the
+/// solution's incident waves carry into the model; the map is for 1 W into
+/// the whole of it, the mirrored half included.
+fn plane_map(
+    model: &Model,
+    mesh: &Mesh,
+    asm: &Assembled,
+    sol: &[c64],
+    ask: &FieldAsk,
+    watts: f64,
+) -> crate::emfield::FieldMap {
+    use crate::fieldmap;
+    let w = 2.0 * std::f64::consts::PI * ask.f_ghz * 1e9;
+    let to_h = c64::new(0.0, 1.0 / (w * 4.0e-7 * std::f64::consts::PI));
+    // The symmetry plane across an axis: where it is.
+    let mirror = |a: usize| {
+        if model.walls[2 * a] == Wall::Magnetic {
+            Some(model.lo[a])
+        } else if model.walls[2 * a + 1] == Wall::Magnetic {
+            Some(model.hi[a])
+        } else {
+            None
+        }
+    };
+    let whole = watts * 2f64.powi((0..3).filter(|&a| mirror(a).is_some()).count() as i32);
+    let scale = 1.0 / whole.max(1e-300).sqrt();
+    // Where a coordinate lies in the model, and whether across a plane.
+    let fold = |a: usize, x: f64| -> (f64, bool) {
+        match mirror(a) {
+            Some(m) if x < model.lo[a] - 1e-9 || x > model.hi[a] + 1e-9 => (2.0 * m - x, true),
+            _ => (x, false),
+        }
+    };
+    let mut b = Vec::new();
+    let mut planes = Vec::new();
+    let mut outlines = Vec::new();
+    for q in &ask.planes {
+        let (cu, cv) = others(q.axis);
+        let (at, at_far) = fold(q.axis, q.at);
+        let mut out = fieldmap::blank(q);
+        let (nu, nv) = (q.u.len(), q.v.len());
+        // The nodes along each axis by where they lie in the model.
+        let sorted = |a: usize, n: &[f64]| {
+            let mut s: Vec<(f64, usize, bool)> = (n.iter().enumerate())
+                .map(|(i, &x)| {
+                    let (x, far) = fold(a, x);
+                    (x, i, far)
+                })
+                .collect();
+            s.sort_by(|a, b| a.0.total_cmp(&b.0));
+            s
+        };
+        let (us, vs) = (sorted(cu, &q.u), sorted(cv, &q.v));
+        let range = |s: &[(f64, usize, bool)], lo: f64, hi: f64| {
+            s.partition_point(|x| x.0 < lo - 1e-10)..s.partition_point(|x| x.0 <= hi + 1e-10)
+        };
+        for (ti, t) in asm.tets.iter().enumerate() {
+            let pts = tet_nodes(mesh, t);
+            let ext = |a: usize| {
+                pts.iter()
+                    .fold((f64::MAX, f64::MIN), |r, p| (r.0.min(p[a]), r.1.max(p[a])))
+            };
+            let (l, h) = ext(q.axis);
+            if at < l - 1e-10 || at > h + 1e-10 || asm.dof[ti].iter().all(|x| x.is_none()) {
+                continue;
+            }
+            let (ul, uh) = ext(cu);
+            let ur = range(&us, ul, uh);
+            if ur.is_empty() {
+                continue;
+            }
+            let (vl, vh) = ext(cv);
+            let vr = range(&vs, vl, vh);
+            let geo = tet_geo(pts);
+            for &(v, j, vf) in &vs[vr] {
+                for &(u, i, uf) in &us[ur.clone()] {
+                    let mut p = [0.0; 3];
+                    p[q.axis] = at;
+                    p[cu] = u;
+                    p[cv] = v;
+                    let l: [f64; 4] =
+                        std::array::from_fn(|m| dot(geo.g[m], sub(p, pts[(m + 1) % 4])));
+                    if l.iter().any(|&x| x < -1e-9) {
+                        continue;
+                    }
+                    let (ev, curl) = field_at(asm, &geo, ti, sol, &l, &mut b);
+                    // Across a magnetic wall: E keeps its part along the
+                    // wall and turns the part across it, H the other way.
+                    let mut far = [false; 3];
+                    far[q.axis] = at_far;
+                    far[cu] = uf;
+                    far[cv] = vf;
+                    let odd = far.iter().filter(|&&f| f).count() % 2 == 1;
+                    let n = (nv - 1 - j) * nu + i;
+                    for a in 0..3 {
+                        let es = if far[a] { -scale } else { scale };
+                        let hs = if odd { -es } else { es };
+                        let hv = curl[a] * to_h * hs;
+                        out.e[a][n] = [(ev[a].re * es) as f32, (ev[a].im * es) as f32];
+                        out.h[a][n] = [hv.re as f32, hv.im as f32];
+                    }
+                }
+            }
+        }
+        for (j, &v) in q.v.iter().enumerate() {
+            for (i, &u) in q.u.iter().enumerate() {
+                let mut p = [0.0; 3];
+                p[q.axis] = at;
+                p[cu] = fold(cu, u).0;
+                p[cv] = fold(cv, v).0;
+                let n = (nv - 1 - j) * nu + i;
+                out.er[n] = model.eps_at(p).re as f32;
+                let near = |s: &&Sheet| {
+                    s.axis == q.axis && s.net != 0 && (0.0..=0.15e-3).contains(&(at - s.at))
+                };
+                let in_metal = (model.solids.iter())
+                    .rev()
+                    .find(|s| inside(&s.shape, p, 0.0))
+                    .is_some_and(|s| matches!(s.fill, Fill::Pec { .. }));
+                out.metal[n] = in_metal
+                    || model.sheets.iter().filter(near).any(|s| {
+                        let mut on = p;
+                        on[q.axis] = s.at;
+                        on_sheet(s, on, 1e-9)
+                    });
+            }
+        }
+        outlines.push(fieldmap::outlines(model, q));
+        planes.push(out);
+    }
+    crate::emfield::FieldMap {
+        f_ghz: ask.f_ghz,
+        title: "Trace".into(),
+        planes,
+        outlines,
+        reference: None,
     }
 }
 
@@ -639,6 +1125,8 @@ pub struct Solution {
     pub unknowns: usize,
     /// The fields asked for in the setup.
     pub fields: Option<FieldGrid>,
+    /// The fields on the cut planes asked for, for 1 W in.
+    pub map: Option<crate::emfield::FieldMap>,
     /// Each port's own far field, when asked (`FieldAsk::each`).
     pub embedded: Vec<crate::farfield::FarField>,
 }
@@ -8233,6 +8721,7 @@ pub fn solve(
         .chain(model.lumped.iter().map(|l| l.name.clone()))
         .collect();
     let mut embedded = Vec::new();
+    let mut map = None;
     let fields = match &setup.fields {
         Some(ask) => {
             progress(&format!("fields at {:.3} GHz for the 3D view", ask.f_ghz));
@@ -8259,10 +8748,27 @@ pub fn solve(
                     embedded.push(crate::farfield::compute(model, &g, None, step)?);
                 }
             }
+            // The power each port's unit wave carries in (`solve_at`).
+            let watts = |pe: usize| -> f64 {
+                let np = asm.ports.len();
+                if pe < np {
+                    asm.ports[pe].norm.powi(2) / 2.0
+                } else {
+                    model.lumped[pe - np].r / 8.0
+                }
+            };
+            let both = (0..6)
+                .filter(|&f| model.walls[f] == Wall::Magnetic)
+                .fold(1.0, |k, _| k * 2.0);
             if ask.weights.is_empty() {
                 let p = ask.port.min(sols.len().saturating_sub(1));
-                sols.get(p).map(|sol| {
-                    field_grid(
+                if let (Some(sol), false) = (sols.get(p), ask.planes.is_empty()) {
+                    map = Some(plane_map(model, &mesh, &asm, sol, ask, watts(p)));
+                }
+                sols.get(p).map(|sol| FieldGrid {
+                    sheets: sheet_currents(model, &mesh, &asm, sol, ask),
+                    watts: watts(p) * both,
+                    ..field_grid(
                         model,
                         &mesh,
                         &asm,
@@ -8281,7 +8787,18 @@ pub fn solve(
                         *a += *w * *b;
                     }
                 }
-                (len > 0).then(|| field_grid(model, &mesh, &asm, &sum, ask, "array".into()))
+                let p: f64 = (ask.weights.iter().enumerate())
+                    .take(sols.len())
+                    .map(|(k, w)| w.norm_sqr() * watts(k))
+                    .sum();
+                if len > 0 && !ask.planes.is_empty() {
+                    map = Some(plane_map(model, &mesh, &asm, &sum, ask, p));
+                }
+                (len > 0).then(|| FieldGrid {
+                    sheets: sheet_currents(model, &mesh, &asm, &sum, ask),
+                    watts: p * both,
+                    ..field_grid(model, &mesh, &asm, &sum, ask, "array".into())
+                })
             }
         }
         None => None,
@@ -8304,6 +8821,7 @@ pub fn solve(
         tets: mesh.tets.len(),
         unknowns: last_unknowns,
         fields,
+        map,
         embedded,
     })
 }
@@ -8794,6 +9312,7 @@ mod tests {
             tets: 0,
             unknowns: 0,
             fields: None,
+            map: None,
             embedded: Vec::new(),
         };
         let (fd, db) = r.dip(0).unwrap();
@@ -8827,6 +9346,7 @@ mod tests {
                 tets: 0,
                 unknowns: 0,
                 fields: None,
+                map: None,
                 embedded: Vec::new(),
             };
             let k = sol.resonance(0).unwrap();

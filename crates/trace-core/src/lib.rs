@@ -45,6 +45,7 @@ pub mod farfield;
 pub mod fdtd;
 pub mod fem3d;
 pub mod field;
+pub mod fieldmap;
 pub mod file;
 pub mod flex;
 pub mod font;

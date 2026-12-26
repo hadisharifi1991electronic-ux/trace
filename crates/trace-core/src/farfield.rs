@@ -1154,6 +1154,8 @@ mod tests {
             n: [n; 3],
             e,
             hf,
+            sheets: Vec::new(),
+            watts: 0.0,
         };
         let ff = compute(&model, &g, None, 3.0).unwrap();
         let d = ff.directivity(ff.peak());

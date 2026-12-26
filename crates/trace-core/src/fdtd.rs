@@ -3360,6 +3360,7 @@ impl FieldCapture {
                     h,
                     er,
                     metal: metal_v,
+                    over: false,
                 });
                 outlines.push(lines);
             }
@@ -3375,6 +3376,7 @@ impl FieldCapture {
                 ),
                 planes,
                 outlines,
+                reference: None,
             });
         }
         maps

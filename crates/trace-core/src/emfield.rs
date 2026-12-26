@@ -49,8 +49,11 @@ pub struct Plane {
     pub h: [Vec<[f32; 2]>; 3],
     /// Relative permittivity at each node.
     pub er: Vec<f32>,
-    /// Copper at each node.
+    /// Copper at each node (or just under it, `over`).
     pub metal: Vec<bool>,
+    /// The plane lies over the copper, not in it: its fields are drawn
+    /// there too, and nodes without any are inside metal or unknown.
+    pub over: bool,
 }
 
 /// The fields of one solve at one frequency.
@@ -62,6 +65,8 @@ pub struct FieldMap {
     /// Outlines to draw over the picture (pads, barrels, traces), per
     /// plane: polylines in (u, v) mil.
     pub outlines: Vec<Vec<Vec<[f64; 2]>>>,
+    /// The same planes from elsewhere (HFSS), to compare with.
+    pub reference: Option<Box<FieldMap>>,
 }
 
 /// What to draw.
@@ -391,7 +396,7 @@ impl Plane {
                     } else {
                         AIR
                     }
-                } else if self.metal[n] && q != Quantity::Current {
+                } else if self.metal[n] && !self.over && q != Quantity::Current {
                     METAL
                 } else {
                     colour(scale_t(v, top, range_db, q.db_per_decade()))
@@ -410,7 +415,7 @@ impl Plane {
 }
 
 /// A vertical scale bar `h` px high: colours, dB ticks, the top value.
-fn scale_bar(q: Quantity, top: f64, range: f64, h: usize) -> Raster {
+pub(crate) fn scale_bar(q: Quantity, top: f64, range: f64, h: usize) -> Raster {
     let w = 150;
     let mut r = Raster::new(w, h, [255, 255, 255]);
     let (y0, y1) = (26usize, h.saturating_sub(10).max(40));

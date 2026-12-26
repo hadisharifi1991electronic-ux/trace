@@ -98,6 +98,11 @@ USAGE:
     trace impedance <board> [--field]           Stack-up, widths for 50/100 ohm, and the impedance of each pair;
                                                 with --field, nets from the field solver, pour beside tracks
                                                 counted as coplanar ground
+    trace fields <map.tracefield> [out.gif|out.png] [--plane N] [--quantity E|H|energy|current] [--range 30]
+              [--phases 0,45,90,135] [--hfss ZIP|FOLDER]
+                                                Fields a 3D solve kept (trace fem ... fields=map.tracefield
+                                                [fields_hfss=ZIP|FOLDER]) on cut planes, through the cycle, and
+                                                how closely they agree with HFSS's
     trace field <board>                         2D field solver on each layer: widths for 50 ohm and 100 ohm
                                                 pairs, delay and loss, beside the formulas' answers
     trace field <board> <layer> <w> [s] [--ground G] [out.svg]
@@ -349,7 +354,7 @@ USAGE:
               --render FILE.png|FILE.gif|FILE.html|FILE.glb [--field e|h|j|none] [--field-ghz F] [--field-port N]
               [--view AZ,EL[,ZOOM]] [--cut y=MIL|x=MIL|none] [--phase DEG] [--range 40]
               [--size 1200x800] [--copper 1.4] [--no-laminate] [--frames 24] [--geometry-only] [--vectors]
-              [--style cad|dark] [--no-outlines]
+              [--style cad|dark] [--no-outlines] [--air|--no-air] [--tall N (heights times N)]
                                                 A realistic ray-cast picture: copper with its thickness, plated
                                                 barrels with their holes, pads, antipads, see-through laminate,
                                                 wave ports, cut open through the signal via by default. --field e|h
@@ -574,12 +579,20 @@ struct RenderOpts {
     /// Draw the geometry and stop before solving.
     only: bool,
     copper: f64,
+    /// The air box: shown or not (else by what is drawn).
+    air: Option<bool>,
+    /// Heights drawn this many times too tall.
+    tall: Option<f64>,
 }
 
 impl RenderOpts {
     /// Takes --render FILE (.png or .gif, repeatable) and its options out
     /// of the arguments.
     fn take(args: &mut Vec<String>) -> Result<Option<RenderOpts>, String> {
+        // (`trace fields` has a --range of its own.)
+        if args.first().is_some_and(|a| a == "fields") {
+            return Ok(None);
+        }
         let mut r = RenderOpts {
             out: Vec::new(),
             // The CAD look (white, green laminate, gold copper) unless
@@ -594,6 +607,8 @@ impl RenderOpts {
             frames: 24,
             only: false,
             copper: 1.4,
+            air: None,
+            tall: None,
         };
         let mut i = 0;
         let mut any = false;
@@ -675,6 +690,18 @@ impl RenderOpts {
                     r.view.laminate = false;
                     1
                 }
+                "--no-air" => {
+                    r.air = Some(false);
+                    1
+                }
+                "--air" => {
+                    r.air = Some(true);
+                    1
+                }
+                "--tall" => {
+                    r.tall = Some(val(i)?.parse().map_err(|_| "--tall N (heights times N)")?);
+                    2
+                }
                 "--no-outlines" => {
                     r.view.outlines = false;
                     1
@@ -719,6 +746,7 @@ impl RenderOpts {
                 points: 1_500_000,
                 weights: Vec::new(),
                 each: None,
+                planes: Vec::new(),
             }
         })
     }
@@ -766,9 +794,23 @@ fn render_model(
         return Ok(false);
     }
     let t0 = std::time::Instant::now();
-    let sc = render3d::Scene::new(model, r.copper, 1.0);
+    // Both halves of a model split at a symmetry plane.
+    let whole = model.whole();
+    let both = fields.map(|g| g.whole(model));
+    let fields = both.as_ref();
     let mut v = r.view.clone();
+    let current = v.overlay == render3d::Overlay::J;
+    let mut sc = render3d::Scene::new(&whole, r.copper, 1.0);
+    // An antenna's board is thin and its box all air: the current is seen
+    // whole, without the box, the layers drawn apart.
+    let airy = sc.airy();
+    let tall = r.tall.unwrap_or(if airy && current { 4.0 } else { 1.0 });
+    if tall > 1.0 {
+        sc = render3d::Scene::stretched(&whole, r.copper, 1.0, tall);
+    }
+    v.air = r.air.unwrap_or(!airy || !current);
     v.cut = match r.cut {
+        None if airy && current => None,
         None => Some(sc.default_cut()),
         Some(c) => c,
     };
@@ -911,6 +953,7 @@ pub fn main() -> ExitCode {
         ["drc", file, "--all"] => drc(file, usize::MAX),
         ["impedance", file] => impedance(file, false),
         ["impedance", file, "--field"] => impedance(file, true),
+        ["fields", file, rest @ ..] => fields_cmd(file, rest),
         ["field", file] => field_layers(file),
         ["field", file, layer, w, rest @ ..] => field_one(file, layer, w, rest),
         ["panel", file, grid, out, rest @ ..] => panel(file, grid, out, rest),
@@ -2338,10 +2381,37 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
             // An X2AS-class SMT crossover on its test board; dimensions in
             // mm by name (trace_core::crossover::Crossover::KEYS).
             const GENERIC: &[&str] = &[
-                "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
-                "interp", "refine", "fill", "openems", "farfield", "ff_step", "ff_ref", "ff_kind",
-                "ff_f", "ff_html", "ff_svg", "pml", "shrink", "wideband", "array", "dx", "dy",
-                "steer", "taper",
+                "f",
+                "sweep",
+                "zref",
+                "ds",
+                "passes",
+                "maxdof",
+                "hfss",
+                "ref",
+                "order",
+                "lambda",
+                "interp",
+                "refine",
+                "fill",
+                "openems",
+                "fields",
+                "fields_hfss",
+                "farfield",
+                "ff_step",
+                "ff_ref",
+                "ff_kind",
+                "ff_f",
+                "ff_html",
+                "ff_svg",
+                "pml",
+                "shrink",
+                "wideband",
+                "array",
+                "dx",
+                "dy",
+                "steer",
+                "taper",
             ];
             let mut c = trace_core::crossover::Crossover::default();
             for (k, v) in &kv {
@@ -2363,10 +2433,37 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
             // default); keys trace_core::launch::SmaTop::KEYS (w g h in
             // mil, the rest mm).
             const GENERIC: &[&str] = &[
-                "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
-                "interp", "refine", "fill", "openems", "farfield", "ff_step", "ff_ref", "ff_kind",
-                "ff_f", "ff_html", "ff_svg", "pml", "shrink", "wideband", "array", "dx", "dy",
-                "steer", "taper",
+                "f",
+                "sweep",
+                "zref",
+                "ds",
+                "passes",
+                "maxdof",
+                "hfss",
+                "ref",
+                "order",
+                "lambda",
+                "interp",
+                "refine",
+                "fill",
+                "openems",
+                "fields",
+                "fields_hfss",
+                "farfield",
+                "ff_step",
+                "ff_ref",
+                "ff_kind",
+                "ff_f",
+                "ff_html",
+                "ff_svg",
+                "pml",
+                "shrink",
+                "wideband",
+                "array",
+                "dx",
+                "dy",
+                "steer",
+                "taper",
             ];
             let mut c = trace_core::launch::SmaTop::default();
             for (k, v) in &kv {
@@ -2387,10 +2484,37 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
             // An SMA on the top, a plated hole to a buried line; mm, keys
             // trace_core::viasma::ViaSma::KEYS.
             const GENERIC: &[&str] = &[
-                "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
-                "interp", "refine", "fill", "openems", "farfield", "ff_step", "ff_ref", "ff_kind",
-                "ff_f", "ff_html", "ff_svg", "pml", "shrink", "wideband", "array", "dx", "dy",
-                "steer", "taper",
+                "f",
+                "sweep",
+                "zref",
+                "ds",
+                "passes",
+                "maxdof",
+                "hfss",
+                "ref",
+                "order",
+                "lambda",
+                "interp",
+                "refine",
+                "fill",
+                "openems",
+                "fields",
+                "fields_hfss",
+                "farfield",
+                "ff_step",
+                "ff_ref",
+                "ff_kind",
+                "ff_f",
+                "ff_html",
+                "ff_svg",
+                "pml",
+                "shrink",
+                "wideband",
+                "array",
+                "dx",
+                "dy",
+                "steer",
+                "taper",
             ];
             let mut c = trace_core::viasma::ViaSma::default();
             for (k, v) in &kv {
@@ -2412,10 +2536,38 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
             // trace_core::edgelaunch::EdgeLaunch::KEYS and w1 g1 l1 w2 ...
             // (mm). whole=1: the connector's outside too.
             const GENERIC: &[&str] = &[
-                "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
-                "interp", "refine", "fill", "openems", "farfield", "ff_step", "ff_ref", "ff_kind",
-                "ff_f", "ff_html", "ff_svg", "pml", "shrink", "wideband", "array", "dx", "dy",
-                "steer", "taper", "whole",
+                "f",
+                "sweep",
+                "zref",
+                "ds",
+                "passes",
+                "maxdof",
+                "hfss",
+                "ref",
+                "order",
+                "lambda",
+                "interp",
+                "refine",
+                "fill",
+                "openems",
+                "fields",
+                "fields_hfss",
+                "farfield",
+                "ff_step",
+                "ff_ref",
+                "ff_kind",
+                "ff_f",
+                "ff_html",
+                "ff_svg",
+                "pml",
+                "shrink",
+                "wideband",
+                "array",
+                "dx",
+                "dy",
+                "steer",
+                "taper",
+                "whole",
             ];
             if num("whole", 0.0)? == 0.0 {
                 println!("half the launch (its middle is a magnetic wall): 100 ohm here is 50");
@@ -2431,10 +2583,38 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
             // in mm by name (trace_core::antenna::StackedPatch::KEYS),
             // starting from the formulas for band=LO:HI GHz.
             const GENERIC: &[&str] = &[
-                "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
-                "interp", "refine", "fill", "openems", "farfield", "ff_step", "ff_ref", "ff_kind",
-                "ff_f", "ff_html", "ff_svg", "band", "pml", "shrink", "wideband", "array", "dx",
-                "dy", "steer", "taper",
+                "f",
+                "sweep",
+                "zref",
+                "ds",
+                "passes",
+                "maxdof",
+                "hfss",
+                "ref",
+                "order",
+                "lambda",
+                "interp",
+                "refine",
+                "fill",
+                "openems",
+                "fields",
+                "fields_hfss",
+                "farfield",
+                "ff_step",
+                "ff_ref",
+                "ff_kind",
+                "ff_f",
+                "ff_html",
+                "ff_svg",
+                "band",
+                "pml",
+                "shrink",
+                "wideband",
+                "array",
+                "dx",
+                "dy",
+                "steer",
+                "taper",
             ];
             let mut a = match kv.get("band") {
                 Some(b) => {
@@ -2485,10 +2665,43 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
                 )
             })?;
             const GENERIC: &[&str] = &[
-                "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
-                "interp", "refine", "fill", "openems", "farfield", "ff_step", "ff_ref", "ff_kind",
-                "ff_f", "ff_html", "ff_svg", "pml", "shrink", "wideband", "tune", "array", "dx",
-                "dy", "steer", "taper", "vary", "band", "goal", "coupled", "board",
+                "f",
+                "sweep",
+                "zref",
+                "ds",
+                "passes",
+                "maxdof",
+                "hfss",
+                "ref",
+                "order",
+                "lambda",
+                "interp",
+                "refine",
+                "fill",
+                "openems",
+                "fields",
+                "fields_hfss",
+                "farfield",
+                "ff_step",
+                "ff_ref",
+                "ff_kind",
+                "ff_f",
+                "ff_html",
+                "ff_svg",
+                "pml",
+                "shrink",
+                "wideband",
+                "tune",
+                "array",
+                "dx",
+                "dy",
+                "steer",
+                "taper",
+                "vary",
+                "band",
+                "goal",
+                "coupled",
+                "board",
             ];
             for (k, v) in &kv {
                 if GENERIC.contains(k) {
@@ -2618,6 +2831,10 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
     // An antenna's is against its own port.
     let own = ant_vary.as_ref().map_or(50.0, |a| a.z_port());
     let zref = num("zref", if kind == "waveguide" { 0.0 } else { own })?;
+    let hfss_fields = match kv.get("fields_hfss") {
+        Some(p) => Some(trace_export::fields::open(Path::new(p), num("ff_f", f)?)?),
+        None => None,
+    };
     let setup = fem3d::Setup {
         f_adapt: f,
         sweep,
@@ -2643,7 +2860,9 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
         z_ref: if zref > 0.0 { Some(zref) } else { None },
         // farfield=OUT.csv: the far field (from the fields at ff_f, the
         // adaptive frequency by default) on a fine field grid.
-        fields: match kv.get("farfield") {
+        // fields=OUT.tracefield: E and H on cut planes, for every phase
+        // (fields_hfss=ZIP|FOLDER: on the planes HFSS exported, beside its).
+        fields: match kv.get("farfield").or(kv.get("fields")) {
             Some(_) => {
                 let ff_f = num("ff_f", f)?;
                 // A coupled array: all ports driven for the steering and
@@ -2662,6 +2881,11 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
                     points: 2_000_000,
                     weights,
                     each: None,
+                    planes: match (&hfss_fields, kv.contains_key("fields")) {
+                        (Some(h), _) => trace_core::fieldmap::same_planes(h),
+                        (None, true) => trace_core::fieldmap::planes_for(&model),
+                        _ => Vec::new(),
+                    },
                 })
             }
             None => render_ask(f),
@@ -2867,6 +3091,16 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
         std::fs::write(o, r.touchstone()).map_err(|e| format!("{o}: {e}"))?;
         println!("wrote {o}");
     }
+    if let (Some(path), Some(m)) = (kv.get("fields"), &r.map) {
+        let mut m = m.clone();
+        if let Some(h) = hfss_fields {
+            let turn = m.set_reference(h)?;
+            println!("HFSS's phase starts {turn:.1} degrees ahead (another place in the feed); taken out");
+        }
+        fields_report(&m);
+        std::fs::write(path, m.to_bytes()?).map_err(|e| format!("{path}: {e}"))?;
+        println!("wrote {path} (Trace: Antenna > Fields > Open; or trace fields {path} out.gif)");
+    }
     if let Some(path) = kv.get("farfield") {
         let kind_name = kind;
         let g = r
@@ -2945,6 +3179,94 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
                 println!("against {rp}: {l}");
             }
         }
+    }
+    Ok(())
+}
+
+/// The planes of a field map, and how each agrees with HFSS's.
+fn fields_report(m: &trace_core::emfield::FieldMap) {
+    use trace_core::emfield::{si, Quantity};
+    println!(
+        "fields at {} GHz, 1 W in, {} planes:",
+        m.f_ghz,
+        m.planes.len()
+    );
+    let agree = m.agreement();
+    for (i, p) in m.planes.iter().enumerate() {
+        println!(
+            "  {i}: {} ({} x {} points), |E| up to {} V/m, |H| up to {} A/m",
+            p.name,
+            p.u.len(),
+            p.v.len(),
+            si(m.plane_top(i, Quantity::E)),
+            si(m.plane_top(i, Quantity::H))
+        );
+        if let Some(a) = agree.get(i) {
+            println!(
+                "     like HFSS: E {:.1}%, H {:.1}%; level E {:+.2} dB, H {:+.2} dB; phase E {:+.1}, H {:+.1} deg ({} points)",
+                a.like[0] * 100.0,
+                a.like[1] * 100.0,
+                a.level_db[0],
+                a.level_db[1],
+                a.ahead[0],
+                a.ahead[1],
+                a.points
+            );
+        }
+    }
+}
+
+/// `trace fields MAP [OUT.gif|OUT.png|OUT.tracefield] [--plane N]
+/// [--quantity E|H|energy|current] [--range DB] [--hfss ZIP|FOLDER]
+/// [--phases 0,45,90,135]`.
+fn fields_cmd(file: &str, rest: &[&str]) -> Res {
+    use trace_core::emfield::{png, Quantity};
+    let (mut plane, mut q, mut range) = (0usize, Quantity::E, 30.0f64);
+    let mut phases = vec![0.0, 45.0, 90.0, 135.0];
+    let (mut out, mut hfss) = (None, None);
+    let mut it = rest.iter();
+    while let Some(&a) = it.next() {
+        let mut val = || it.next().copied().ok_or(format!("{a}: a value"));
+        match a {
+            "--plane" => plane = val()?.parse()?,
+            "--quantity" => {
+                q = Quantity::parse(val()?).ok_or("--quantity E|H|energy|current")?;
+            }
+            "--range" => range = val()?.parse()?,
+            "--hfss" => hfss = Some(val()?),
+            "--phases" => {
+                phases = val()?
+                    .split(',')
+                    .map(str::parse)
+                    .collect::<Result<_, _>>()?;
+            }
+            _ if a.starts_with("--") => return Err(format!("unknown option {a}").into()),
+            _ => out = Some(a),
+        }
+    }
+    let mut m = trace_export::fields::open(Path::new(file), 0.0)?;
+    if let Some(h) = hfss {
+        let r = trace_export::fields::open(Path::new(h), m.f_ghz)?;
+        let turn = m.set_reference(r)?;
+        println!("HFSS's phase starts {turn:.1} degrees ahead; taken out");
+    }
+    fields_report(&m);
+    if plane >= m.planes.len() {
+        return Err(format!("--plane 0 to {}", m.planes.len() - 1).into());
+    }
+    if let Some(out) = out {
+        let low = out.to_ascii_lowercase();
+        let bytes = if low.ends_with(".gif") {
+            m.pair_gif(plane, q, range, 24)
+        } else if low.ends_with(".png") {
+            png(&m.sheet(plane, q, range, &phases))
+        } else if low.ends_with(".tracefield") {
+            m.to_bytes()?
+        } else {
+            return Err("write .gif, .png or .tracefield".into());
+        };
+        std::fs::write(out, bytes)?;
+        println!("wrote {out}");
     }
     Ok(())
 }

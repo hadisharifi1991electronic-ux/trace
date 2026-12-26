@@ -13,11 +13,21 @@ use trace_core::optimize::{self, Method, Space};
 
 const C0: f64 = 299_792_458.0;
 
+/// For the 3D window: the model, its title, the frequency (GHz), the
+/// pattern and the fields, when solved.
+type To3d = (
+    Model,
+    String,
+    f64,
+    Option<FarField>,
+    Option<fem3d::FieldGrid>,
+);
+
 /// A finished solve: the antenna as solved (tuned, maybe), its S11 sweep
 /// and the element's far field, with the tuning steps.
 struct Done {
     ant: Antenna,
-    sol: Solution,
+    sol: Box<Solution>,
     ff: FarField,
     steps: Vec<(String, f64, f64)>,
 }
@@ -75,7 +85,7 @@ pub struct AntennaWindow {
     auto_coupled: bool,
     note: Option<String>,
     /// A model for the 3D window, taken by the app.
-    to_3d: Option<(Model, String, f64, Option<FarField>)>,
+    to_3d: Option<To3d>,
     /// Open the 3D window with the pattern once solved (`TRACE_OPEN=...:3d`).
     auto_3d: bool,
     /// Solve on the next frame (`TRACE_OPEN=antenna:...`).
@@ -89,6 +99,7 @@ pub struct AntennaWindow {
     opt_go: bool,
     /// Show the Optimise section open.
     opt_open: bool,
+    fields: crate::fieldwin::FieldWindow,
 }
 
 /// The Optimise section: method, budget, goals, what to vary.
@@ -170,13 +181,34 @@ impl Default for AntennaWindow {
             opt_vary: None,
             opt_go: false,
             opt_open: false,
+            fields: Default::default(),
         }
     }
 }
 
 impl AntennaWindow {
+    /// The fields window, beside this one.
+    pub fn show_fields(&mut self, ctx: &egui::Context) {
+        self.fields.show(ctx, self.f_ghz);
+    }
+
+    /// Opens a field map file (screenshots): `PATH[|view]`.
+    pub fn open_fields(&mut self, spec: &str) {
+        let (p, view) = spec.split_once('|').unwrap_or((spec, ""));
+        self.fields.load(std::path::Path::new(p), self.f_ghz);
+        self.fields.preset(view);
+    }
+
+    /// The last solve's fields, while the antenna is still the one solved.
+    fn solved_fields(&self) -> Option<fem3d::FieldGrid> {
+        let d = self.done.as_ref()?;
+        (format!("{:?}", d.ant) == format!("{:?}", self.ant))
+            .then(|| d.sol.fields.clone())
+            .flatten()
+    }
+
     /// A model the user asked to see in the 3D window (taken once).
-    pub fn take_3d(&mut self) -> Option<(Model, String, f64, Option<FarField>)> {
+    pub fn take_3d(&mut self) -> Option<To3d> {
         self.to_3d.take()
     }
 
@@ -350,7 +382,10 @@ impl AntennaWindow {
         }
         if let Some(r) = &self.run {
             match r.rx.try_recv() {
-                Ok(Ok(d)) => {
+                Ok(Ok(mut d)) => {
+                    if let Some(m) = d.sol.map.take() {
+                        self.fields.set(m);
+                    }
                     self.ant = d.ant;
                     self.done = Some(d);
                     self.run = None;
@@ -361,7 +396,8 @@ impl AntennaWindow {
                     if std::mem::take(&mut self.auto_3d) {
                         if let Ok(m) = self.ant.model() {
                             let name = label(self.kind_name()).to_string();
-                            self.to_3d = Some((m, name, self.f_ghz, self.shown.clone()));
+                            let g = self.solved_fields();
+                            self.to_3d = Some((m, name, self.f_ghz, self.shown.clone(), g));
                         }
                     }
                 }
@@ -459,6 +495,7 @@ impl AntennaWindow {
                         points: 1_000_000,
                         weights: Vec::new(),
                         each: Some(2.0),
+                        planes: Vec::new(),
                     }),
                     ..fem3d::Setup::default()
                 };
@@ -685,6 +722,7 @@ impl AntennaWindow {
                             label(self.kind_name()).to_string(),
                             self.f_ghz,
                             self.shown.clone(),
+                            self.solved_fields(),
                         ))
                     }
                     Err(e) => self.note = Some(e),
@@ -696,12 +734,32 @@ impl AntennaWindow {
             ui.colored_label(Color32::from_rgb(230, 120, 100), n);
         }
         let Some(d) = &self.done else {
-            ui.weak("Solve to see S11, the pattern and the gain.");
+            ui.horizontal(|ui| {
+                ui.weak("Solve to see S11, the pattern, the gain and the fields.");
+                if ui
+                    .button("Fields…")
+                    .on_hover_text("Open a saved field map, or HFSS's fields to compare with")
+                    .clicked()
+                {
+                    self.fields.open = true;
+                }
+            });
             self.exports(ui, false);
             return;
         };
         for (i, (dims, f, s)) in d.steps.iter().enumerate() {
             ui.weak(format!("tune {}: {dims}: dip {f:.3} GHz {s:.1} dB", i + 1));
+        }
+        if self.fields.has()
+            && ui
+                .button("Fields…")
+                .on_hover_text(
+                    "E, H, energy density and the copper's current on cut planes, at any phase \
+                     of the cycle; and beside HFSS's",
+                )
+                .clicked()
+        {
+            self.fields.open = true;
         }
         s11_plot(ui, &d.sol, self.f_ghz);
         ui.label(s11_summary(&d.sol));
@@ -1319,6 +1377,7 @@ impl AntennaWindow {
         let line = Arc::new(Mutex::new("meshing".to_string()));
         let stop = Arc::new(AtomicBool::new(false));
         let (l2, s2, c) = (line.clone(), stop.clone(), ctx.clone());
+        let planes = self.fields.wanted();
         std::thread::spawn(move || {
             let mut progress = |m: &str| {
                 if let Ok(mut l) = l2.lock() {
@@ -1350,6 +1409,7 @@ impl AntennaWindow {
                         points: 2_000_000,
                         weights: Vec::new(),
                         each: None,
+                        planes: planes.unwrap_or_else(|| trace_core::fieldmap::planes_for(&model)),
                     }),
                     ..base
                 };
@@ -1361,7 +1421,7 @@ impl AntennaWindow {
                 let ff = farfield::compute(&model, g, Some(sol.s[k][0].norm()), 2.0)?;
                 Ok(Done {
                     ant,
-                    sol,
+                    sol: Box::new(sol),
                     ff,
                     steps,
                 })

@@ -6,7 +6,7 @@
 //! (|E|, |H|) or on the copper (surface current), at any phase.
 
 use crate::emfield::{self, Raster};
-use crate::fem3d::{FieldGrid, Fill, Mode, Model, Shape};
+use crate::fem3d::{FieldGrid, Fill, Mode, Model, Shape, C3};
 use faer::c64;
 
 const MIL: f64 = 25.4e-6;
@@ -132,6 +132,8 @@ pub struct View {
     pub vectors: bool,
     /// CAD style: dark outlines on edges and silhouettes.
     pub outlines: bool,
+    /// The air box round the model.
+    pub air: bool,
     pub title: String,
 }
 
@@ -154,6 +156,7 @@ impl Default for View {
             laminate: true,
             vectors: false,
             outlines: true,
+            air: true,
             title: String::new(),
         }
     }
@@ -229,9 +232,64 @@ pub struct Scene {
     barrel: Option<[f64; 2]>,
     /// The driven signal nets and their ports' names (CAD colours).
     legend: Vec<(u32, String)>,
+    /// What the picture is framed on: the box, or the board alone when
+    /// the box is mostly air.
+    frame: (V, V),
+    /// Heights are drawn this many times too tall.
+    tall: f64,
 }
 
 impl Scene {
+    /// As `new`, heights drawn `tall` times too tall: thin boards come
+    /// apart, and what is under the upper copper shows.
+    pub fn stretched(model: &Model, copper: f64, plating: f64, tall: f64) -> Scene {
+        let mut m = model.clone();
+        let k = tall.max(1.0);
+        m.lo[2] *= k;
+        m.hi[2] *= k;
+        for s in &mut m.solids {
+            match &mut s.shape {
+                Shape::Box { lo, hi } => {
+                    lo[2] *= k;
+                    hi[2] *= k;
+                }
+                Shape::Cyl {
+                    axis: 2, lo, hi, ..
+                } => {
+                    *lo *= k;
+                    *hi *= k;
+                }
+                Shape::Cyl { c, .. } => c[1] *= k,
+            }
+        }
+        for s in &mut m.sheets {
+            if s.axis == 2 {
+                s.at *= k;
+            } else {
+                s.poly.iter_mut().for_each(|p| p[1] *= k);
+                for (a, b, _) in &mut s.holes {
+                    a[1] *= k;
+                    b[1] *= k;
+                }
+                if let Some((c, _)) = &mut s.disc {
+                    c[1] *= k;
+                }
+            }
+        }
+        for p in m.ports.iter_mut().filter(|p| p.axis != 2) {
+            p.lo[1] *= k;
+            p.hi[1] *= k;
+        }
+        let mut sc = Scene::new(&m, copper, plating);
+        sc.tall = k;
+        sc
+    }
+
+    /// Where a point of the picture is in the model, metres.
+    fn real(&self, p: V) -> V {
+        [p[0] * MIL, p[1] * MIL, p[2] * MIL / self.tall]
+    }
+
     /// A net's copper colour in the CAD style: ground gold, each driven
     /// signal net its own (in legend order), any other signal silver.
     fn net_colour(&self, net: u32) -> V {
@@ -754,7 +812,24 @@ impl Scene {
                 }
             }
         }
+        // Mostly air (an antenna's box): framed on the board and copper.
+        let (mut flo, mut fhi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        let solid = (items.iter().map(|i| (i.lo, i.hi))).chain(diel.iter().map(|d| (d.lo, d.hi)));
+        for (l, h) in solid {
+            for a in 0..3 {
+                flo[a] = flo[a].min(l[a]);
+                fhi[a] = fhi[a].max(h[a]);
+            }
+        }
+        let size = |l: V, h: V| dot(sub(h, l), sub(h, l)).sqrt();
+        let frame = if flo[0] <= fhi[0] && size(flo, fhi) < 0.8 * size(box_lo, box_hi) {
+            (flo, fhi)
+        } else {
+            (box_lo, box_hi)
+        };
         let mut sc = Scene {
+            frame,
+            tall: 1.0,
             items,
             nodes: Vec::new(),
             diel,
@@ -769,11 +844,17 @@ impl Scene {
     }
 
     pub fn centre(&self) -> V {
-        mul(add(self.lo, self.hi), 0.5)
+        mul(add(self.frame.0, self.frame.1), 0.5)
     }
 
     pub fn radius(&self) -> f64 {
-        dot(sub(self.hi, self.lo), sub(self.hi, self.lo)).sqrt() / 2.0
+        let d = sub(self.frame.1, self.frame.0);
+        dot(d, d).sqrt() / 2.0
+    }
+
+    /// Is the box mostly air (an antenna's)?
+    pub fn airy(&self) -> bool {
+        self.frame != (self.lo, self.hi)
     }
 
     /// A cut through the first signal barrel (else the middle), across y.
@@ -938,7 +1019,50 @@ struct Paint<'a> {
     instant: bool,
     top_e: f64,
     top_h: f64,
+    top_j: f64,
     range: f64,
+}
+
+impl Paint<'_> {
+    /// The current at a point of the copper (outward normal `nf`), and the
+    /// top of its scale: from the copper's own map where it is flat, else
+    /// from the field beside it.
+    fn current(&self, sc: &Scene, p: V, nf: V) -> C3 {
+        let q = sc.real(p);
+        let near = |s: &&crate::fem3d::SheetCurrent| {
+            // (Within the drawn copper's thickness.)
+            (s.at * sc.tall - p[2] * MIL).abs() < 3.0 * MIL
+        };
+        if let Some(s) = self.g.sheets.iter().find(near) {
+            return s.at([q[0], q[1]]);
+        }
+        let mut q = q;
+        for a in 0..3 {
+            q[a] += nf[a] * self.g.h * 0.9;
+        }
+        let (_, h) = self.g.at(q);
+        let n = nf.map(|x| c64::new(x, 0.0));
+        [
+            n[1] * h[2] - n[2] * h[1],
+            n[2] * h[0] - n[0] * h[2],
+            n[0] * h[1] - n[1] * h[0],
+        ]
+    }
+}
+
+/// The top of the current's scale: all but the sharpest edges.
+fn top_current(g: &FieldGrid) -> Option<f64> {
+    let mut v: Vec<f64> = (g.sheets.iter())
+        .flat_map(|s| &s.j)
+        .map(|j| j.iter().map(|x| (*x as f64).powi(2)).sum::<f64>().sqrt())
+        .collect();
+    let max = v.iter().copied().fold(0.0, f64::max);
+    v.retain(|x| *x > 0.01 * max);
+    if v.is_empty() {
+        return None;
+    }
+    v.sort_by(f64::total_cmp);
+    Some(v[((v.len() as f64 * 0.99) as usize).min(v.len() - 1)])
 }
 
 fn mag(v: &[c64; 3], rot: c64, instant: bool) -> f64 {
@@ -1189,7 +1313,7 @@ fn cast(sc: &Scene, paint: Option<&Paint>, v: &View, cam: &Cam, d: V, sy: f64) -
             t_end = tc;
             done = true;
         } else if let Some(pt) = paint.filter(|_| matches!(v.overlay, Overlay::E | Overlay::H)) {
-            let (e, h) = pt.g.at(mul(p, MIL));
+            let (e, h) = pt.g.at(sc.real(p));
             let (val, top) = if v.overlay == Overlay::E {
                 (mag(&e, pt.rot, pt.instant), pt.top_e)
             } else {
@@ -1224,12 +1348,8 @@ fn cast(sc: &Scene, paint: Option<&Paint>, v: &View, cam: &Cam, d: V, sy: f64) -
                 copper
             };
             if let (Some(pt), Overlay::J) = (paint, v.overlay) {
-                let q = add(p, mul(nf, pt.g.h / MIL * 0.9));
-                let (_, h) = pt.g.at(mul(q, MIL));
-                // Tangential H: the surface current.
-                let hn: c64 = h[0] * nf[0] + h[1] * nf[1] + h[2] * nf[2];
-                let ht = [h[0] - hn * nf[0], h[1] - hn * nf[1], h[2] - hn * nf[2]];
-                let tt = emfield::scale_t(mag(&ht, pt.rot, pt.instant), pt.top_h, pt.range, 20.0);
+                let j = pt.current(sc, p, nf);
+                let tt = emfield::scale_t(mag(&j, pt.rot, pt.instant), pt.top_j, pt.range, 20.0);
                 base = lerp3(mul(COPPER, 0.25), lin(emfield::colour(tt)), 0.9);
                 let c = shade_matte(base, n, d, key, fill);
                 col = add(
@@ -1264,7 +1384,9 @@ fn cast(sc: &Scene, paint: Option<&Paint>, v: &View, cam: &Cam, d: V, sy: f64) -
                             n
                         })
                     };
-                    layers.push((a, dl.green, 0.88, Some(n)));
+                    // (Glass, when the current under it is to be seen.)
+                    let glass = v.overlay == Overlay::J && paint.is_some();
+                    layers.push((a, dl.green, if glass { 0.10 } else { 0.88 }, Some(n)));
                 } else {
                     let alpha = 1.0 - (-(b - a) / thick).exp();
                     // A faint sheen where the ray enters the board.
@@ -1273,7 +1395,7 @@ fn cast(sc: &Scene, paint: Option<&Paint>, v: &View, cam: &Cam, d: V, sy: f64) -
             }
         }
     }
-    if cad && v.cut.is_none() {
+    if cad && v.air && v.cut.is_none() {
         // The air box: its near faces, and its far ones where nothing
         // stands in front of them.
         if bt0 > 0.0 {
@@ -1412,6 +1534,7 @@ pub fn render(sc: &Scene, fields: Option<&FieldGrid>, v: &View) -> Raster {
             instant: v.phase.is_some(),
             top_e: top_of(g, false),
             top_h: top_of(g, true),
+            top_j: top_current(g).unwrap_or_else(|| top_of(g, true)),
             range: v.range_db,
         }
     });
@@ -1504,7 +1627,7 @@ fn decorate(r: &mut Raster, sc: &Scene, cam: &Cam, v: &View, paint: Option<&Pain
             if k & 4 == 0 { lo[2] } else { hi[2] },
         ]
     };
-    for a in 0..8usize {
+    for a in (0..8usize).filter(|_| v.air) {
         for bit in [1usize, 2, 4] {
             let b = a | bit;
             if b == a {
@@ -1634,6 +1757,11 @@ fn decorate(r: &mut Raster, sc: &Scene, cam: &Cam, v: &View, paint: Option<&Pain
         }
         _ => "Copper, laminate and wave ports".into(),
     };
+    let sub_t = if sc.tall > 1.0 {
+        format!("{sub_t}, heights x{}", sc.tall)
+    } else {
+        sub_t
+    };
     r.text([size * 1.2, size * 4.0], size * 0.85, &sub_t, ink2);
     // CAD legend, lower right: ground, then each driven net by its ports.
     if cad && v.overlay == Overlay::None {
@@ -1678,19 +1806,32 @@ fn decorate(r: &mut Raster, sc: &Scene, cam: &Cam, v: &View, paint: Option<&Pain
         for i in 0..=steps {
             let db = -(i as f64) * pt.range / steps as f64;
             let y = y0 as f64 + bh as f64 * (i as f64 / steps as f64);
-            r.line([x0 as f64 - 3.0, y], [x0 as f64, y], [220, 220, 225]);
+            r.line([x0 as f64 - 3.0, y], [x0 as f64, y], ink2);
             r.text(
                 [x0 as f64 + bw as f64 + 5.0, y + size * 0.35],
-                size * 0.75,
+                size * 0.85,
                 &format!("{db:.0}"),
-                [220, 220, 225],
+                ink,
             );
         }
+        // What 0 dB stands for, for 1 W in.
+        let (top, unit) = match v.overlay {
+            Overlay::E => (pt.top_e, "V/m"),
+            Overlay::J => (pt.top_j, "A/m"),
+            _ => (pt.top_h, "A/m"),
+        };
+        let head = if pt.g.watts > 0.0 {
+            let t = top / pt.g.watts.sqrt();
+            format!("0 dB = {} {unit}, 1 W in", emfield::si(t))
+        } else {
+            "dB".to_string()
+        };
+        let tw = Raster::text_width(size * 0.85, &head);
         r.text(
-            [x0 as f64 - size, y0 as f64 - size * 0.9],
-            size * 0.75,
-            "dB",
-            [220, 220, 225],
+            [w as f64 - tw - size, y0 as f64 - size * 0.9],
+            size * 0.85,
+            &head,
+            ink,
         );
     }
 }
@@ -1901,7 +2042,7 @@ fn cut_arrows(r: &mut Raster, sc: &Scene, cam: &Cam, v: &View, pt: &Paint) {
             if sc.in_copper(p) {
                 continue;
             }
-            let (e, hh) = pt.g.at(mul(p, MIL));
+            let (e, hh) = pt.g.at(sc.real(p));
             let f = instant(if is_e { &e } else { &hh }, pt.rot);
             let m = dot(f, f).sqrt();
             let t = emfield::scale_t(m, top, pt.range, 20.0).min(1.0);
@@ -2083,13 +2224,9 @@ fn flow_lines(r: &mut Raster, sc: &Scene, cam: &Cam, v: &View, pt: &Paint) {
                     let Some((p, nf)) = first_copper(sc, v, cam.eye, d) else {
                         continue;
                     };
-                    let q = add(p, mul(nf, pt.g.h / MIL * 0.9));
-                    let (_, hh) = pt.g.at(mul(q, MIL));
-                    let hr = instant(&hh, pt.rot);
-                    // J = n x H, along the surface.
-                    let j = cross(nf, hr);
+                    let j = instant(&pt.current(sc, p, nf), pt.rot);
                     let m = dot(j, j).sqrt();
-                    let t = emfield::scale_t(m, pt.top_h, pt.range, 20.0);
+                    let t = emfield::scale_t(m, pt.top_j, pt.range, 20.0);
                     if t <= 0.0 {
                         continue;
                     }
@@ -2342,6 +2479,8 @@ mod tests {
             n,
             e: vec![[0.0, 0.0, 0.0, 0.0, 1.0, 0.0]; cnt],
             hf: vec![[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]; cnt],
+            sheets: Vec::new(),
+            watts: 0.0,
         };
         let mut v = View {
             w: 240,
@@ -2376,5 +2515,61 @@ mod tests {
         v.vectors = true;
         let lines = render(&sc, Some(&g), &v);
         assert_ne!(plain.rgb, lines.rgb);
+    }
+
+    #[test]
+    fn half_an_antenna_is_drawn_whole() {
+        use crate::fem3d::{SheetCurrent, Wall};
+        // A strip split along its middle by a magnetic wall.
+        let mut m = fem3d::line(fem3d::LineKind::Microstrip, 10.0, 5.0, 4.0, 0.0, 30.0);
+        let w = m.whole();
+        assert_eq!(w.sheets.len(), m.sheets.len());
+        m.walls[0] = Wall::Magnetic;
+        m.lo[0] = 0.0;
+        m.sheets.truncate(1);
+        m.sheets[0].poly = vec![[0.0, 0.0], [1e-4, 0.0], [1e-4, 5e-4], [0.0, 5e-4]];
+        let w = m.whole();
+        assert!((w.lo[0] + m.hi[0]).abs() < 1e-12);
+        // One piece, with no seam at the wall.
+        assert_eq!(w.sheets.len(), 1);
+        let p = &w.sheets[0].poly;
+        let area: f64 = (0..p.len())
+            .map(|i| (p[i], p[(i + 1) % p.len()]))
+            .map(|(a, b)| (a[0] * b[1] - b[0] * a[1]) / 2.0)
+            .sum();
+        assert!((area.abs() - 2e-4 * 5e-4).abs() < 1e-14, "{area} {p:?}");
+        // The fields: along the wall E is even, through it odd.
+        let n = [3usize, 2, 2];
+        let val = |i: usize| [1.0 * (i % 3) as f32, 0.0, 5.0, 0.0, 7.0, 0.0];
+        let g = FieldGrid {
+            f_ghz: 1.0,
+            port: "P1".into(),
+            lo: m.lo,
+            h: 1e-4,
+            n,
+            e: (0..12).map(val).collect(),
+            hf: (0..12).map(val).collect(),
+            sheets: vec![SheetCurrent {
+                at: 0.0,
+                lo: [0.0; 2],
+                h: [1e-4; 2],
+                n: [2, 2],
+                j: vec![
+                    [0.0; 4],
+                    [2.0, 0.0, 0.0, 0.0],
+                    [0.0; 4],
+                    [2.0, 0.0, 0.0, 0.0],
+                ],
+            }],
+            watts: 1.0,
+        };
+        let b = g.whole(&m);
+        assert_eq!(b.n, [5, 2, 2]);
+        assert!((b.lo[0] + 2e-4).abs() < 1e-12);
+        assert_eq!((b.e[0][0], b.e[4][0]), (-2.0, 2.0));
+        assert_eq!((b.e[0][2], b.e[4][2]), (5.0, 5.0));
+        assert_eq!((b.hf[0][0], b.hf[0][2]), (2.0, -5.0));
+        // Half way between the nodes, half the current.
+        assert!((g.sheets[0].at([5e-5, 5e-5])[0].re - 1.0).abs() < 1e-9);
     }
 }

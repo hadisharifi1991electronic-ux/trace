@@ -5,6 +5,18 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **Antenna designer: fields versus phase.** "Fields..." shows E, H, the
+  energy density and the current on planes over, between and through the
+  copper, at any phase or moving through the cycle, for 1 W in. HFSS's
+  exported fields open beside them, with how alike the two are.
+- **The 3D current picture of an antenna** shows the whole antenna (both
+  halves of a symmetric one), framed on the board, without the box of air and
+  through glassy laminate. "Height" draws the layers apart. The current is
+  that of both faces of the copper, with its value in A/m for 1 W.
+- 3D model: an antenna just solved opens with its fields; no second solve.
+- `trace fem antenna ... fields=OUT.tracefield`, `trace fields`, and
+  `--tall N`, `--air`, `--no-air` for `--render`.
+
 ## 0.124.17 (2026-12-26)
 
 - **A real SMA connector in 3D**: the edge-mount SMA of the patch array and of

@@ -1079,3 +1079,14 @@ Compare a refill with the file's own fill after any change here:
 `cargo run --release -p trace --example refill -- X.kicad_pcb` (`NEAR=x,y,r`
 prints what lies at a spot). Known differences: pours the file left unfilled
 or stale, and KiCad's demo boards whose stored fill is older than the board.
+
+- **Fields versus phase** (`fieldmap.rs`, `fem3d::plane_map`, app `fieldwin.rs`,
+  `trace_export::fields`): maps are peak phasors (e^{jwt}) for 1 W into the
+  whole antenna. HFSS's export at phase 90 is minus the imaginary part. The two
+  models start the feed at different places: one common phase is taken out.
+- **3D current** (`SheetCurrent`, `render3d::Paint::current`): flat copper shows
+  z x (H over - H under) from its own map, sampled 5 um off each face; other
+  copper reads H beside it on the coarse grid. `FieldGrid` and the model stay a
+  half in the solver, `farfield` and exports; `Model::whole` and
+  `FieldGrid::whole` are for pictures only. `Scene::stretched` scales z, so
+  field lookups go through `Scene::real`.

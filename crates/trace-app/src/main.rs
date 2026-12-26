@@ -25,6 +25,7 @@ mod emiwin;
 mod fabwin;
 mod fanwin;
 mod fieldview;
+mod fieldwin;
 mod flexwin;
 mod fpview;
 mod fpwizwin;
@@ -594,6 +595,9 @@ impl App {
         // `TRACE_OPEN=rules[:kind]` opens the rules editor at start (for
         // screenshots and tests).
         if let Ok(w) = std::env::var("TRACE_OPEN") {
+            if let Some(rest) = w.strip_prefix("fields:") {
+                app.antenna.open_fields(rest);
+            }
             if let Some(rest) = w.strip_prefix("antenna:") {
                 // antenna:KIND:GHZ[:UNKNOWNS]: the Antenna window, solving.
                 app.antenna.open_spec(rest);
@@ -5539,9 +5543,13 @@ impl eframe::App for App {
         }
         // The antenna designer and the 3D model window need no board.
         self.antenna.show(ctx);
-        if let Some((m, title, f, ff)) = self.antenna.take_3d() {
+        self.antenna.show_fields(ctx);
+        if let Some((m, title, f, ff, g)) = self.antenna.take_3d() {
             self.model3d.set_model(m, &title, f);
             self.model3d.set_pattern(ff);
+            if let Some(g) = g {
+                self.model3d.set_fields(&g);
+            }
         }
         self.launch.show(ctx);
         if let Some((m, title, f)) = self.launch.take_3d() {

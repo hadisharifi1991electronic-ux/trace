@@ -8,6 +8,7 @@ pub mod assembly;
 pub mod dxf;
 pub mod fab;
 pub mod fabdraw;
+pub mod fields;
 pub mod ipc2581;
 pub mod kicad;
 pub mod odb;

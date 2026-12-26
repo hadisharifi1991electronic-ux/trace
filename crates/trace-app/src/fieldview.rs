@@ -20,6 +20,7 @@ pub struct FieldView {
     animate: bool,
     map_idx: usize,
     tex: Option<(ViewKey, egui::TextureHandle)>,
+    stamp: u64,
     note: Option<String>,
 }
 
@@ -35,6 +36,7 @@ impl Default for FieldView {
             animate: false,
             map_idx: 0,
             tex: None,
+            stamp: 0,
             note: None,
         }
     }
@@ -63,6 +65,19 @@ impl FieldView {
             vec![self.ghz]
         } else {
             Vec::new()
+        }
+    }
+
+    /// `q=energy,plane=2,phase=45,range=30`: what is shown at first.
+    pub fn preset(&mut self, spec: &str) {
+        for (k, v) in spec.split(',').filter_map(|o| o.split_once('=')) {
+            match k {
+                "q" => self.q = Quantity::parse(v).unwrap_or(self.q),
+                "plane" => self.plane = v.parse().unwrap_or(0),
+                "phase" => self.phase = v.parse().ok(),
+                "range" => self.range = v.parse().unwrap_or(self.range),
+                _ => {}
+            }
         }
     }
 
@@ -141,6 +156,10 @@ impl FieldView {
         let p = &m.planes[self.plane];
         if self.q == Quantity::Current && !p.has_copper() {
             ui.weak("No copper on this plane.");
+            return;
+        }
+        if p.over {
+            self.fine(ui, ctx, m);
             return;
         }
         // Shared scale: the quantity's peak over every plane of this map
@@ -239,6 +258,69 @@ impl FieldView {
                 }
             }
         });
+        if let Some(n) = &self.note {
+            ui.weak(n);
+        }
+    }
+
+    /// A map of the 3D FEM's: its plane, beside HFSS's when there is one.
+    fn fine(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, m: &FieldMap) {
+        let key = (
+            self.map_idx,
+            self.plane,
+            Quantity::ALL.iter().position(|&q| q == self.q).unwrap_or(0),
+            self.range as i32,
+            self.phase.map_or(-1, |p| (p * 10.0) as i32),
+        );
+        // (A new solve or reference is another map at the same place.)
+        let sum = m.planes[self.plane].e[0].iter().flatten().take(4000);
+        let stamp = sum.fold(m.reference.is_some() as u64, |h, v| {
+            h.rotate_left(5) ^ v.to_bits() as u64
+        });
+        if self.tex.as_ref().is_none_or(|(k, _)| *k != key) || self.stamp != stamp {
+            let w = if m.reference.is_some() { 520 } else { 760 };
+            let img = m.pair(self.plane, self.q, self.range, self.phase, w);
+            let ci = egui::ColorImage::from_rgb([img.w, img.h], &img.rgb);
+            let tex = ctx.load_texture("field-pair", ci, egui::TextureOptions::LINEAR);
+            self.tex = Some((key, tex));
+            self.stamp = stamp;
+        }
+        if let Some((_, tex)) = &self.tex {
+            let size = tex.size_vec2();
+            // As large as fits the window, with the rows over and under it.
+            let high = (ui.clip_rect().height() - 150.0).max(200.0) * size.x / size.y;
+            let w = ui.available_width().min(size.x).min(high).max(200.0);
+            ui.image((tex.id(), egui::vec2(w, size.y * w / size.x)));
+        }
+        ui.weak("For 1 W into the port. The scale's top leaves out the sharpest edge peaks.");
+        if let Some(a) = m.agreement().get(self.plane) {
+            ui.label(format!(
+                "Likeness with HFSS on this plane: E {:.1}%, H {:.1}%. Trace's level: E {:+.2} dB, H {:+.2} dB.",
+                a.like[0] * 100.0,
+                a.like[1] * 100.0,
+                a.level_db[0],
+                a.level_db[1]
+            ))
+            .on_hover_text(
+                "Likeness: strength, direction and phase of the field together, over every point \
+                 both have (100%: the same pattern). The phase common to the whole antenna is \
+                 taken out first: the two do not start it at the same place in the feed.",
+            );
+        }
+        if ui.button("Save animation (GIF)…").clicked() {
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("GIF", &["gif"])
+                .set_file_name("fields.gif")
+                .save_file()
+            {
+                self.note = Some(
+                    match std::fs::write(&path, m.pair_gif(self.plane, self.q, self.range, 24)) {
+                        Ok(()) => format!("Saved {}", path.display()),
+                        Err(e) => format!("Could not save: {e}"),
+                    },
+                );
+            }
+        }
         if let Some(n) = &self.note {
             ui.weak(n);
         }

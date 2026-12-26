@@ -57,6 +57,8 @@ pub struct Model3dWindow {
     pattern: Option<Arc<FarField>>,
     show_pattern: bool,
     pattern_db: f64,
+    /// Heights are drawn this many times too tall.
+    tall: f64,
 }
 
 impl Default for Model3dWindow {
@@ -88,6 +90,7 @@ impl Default for Model3dWindow {
             still: 0,
             pattern: None,
             show_pattern: true,
+            tall: 1.0,
             pattern_db: 30.0,
         }
     }
@@ -96,9 +99,15 @@ impl Default for Model3dWindow {
 impl Model3dWindow {
     /// Shows `model`; `f_ghz` is the frequency offered for the fields.
     pub fn set_model(&mut self, model: Model, title: &str, f_ghz: f64) {
-        let sc = Scene::new(&model, 1.4, 1.0);
+        // Both halves are shown of a model split at a symmetry plane; the
+        // solve and the exports keep to the half.
+        let sc = Scene::new(&model.whole(), 1.4, 1.0);
         let (ax, at) = sc.default_cut();
-        self.cut_on = true;
+        // An antenna is looked at whole, without its box of air.
+        self.cut_on = !sc.airy();
+        self.view.air = !sc.airy();
+        self.tall = 1.0;
+        self.show_pattern = true;
         self.cut_axis = ax;
         self.cut_at = at;
         self.scene = Some(Arc::new(sc));
@@ -113,6 +122,37 @@ impl Model3dWindow {
         self.note = None;
         self.pattern = None;
         self.open = true;
+    }
+
+    /// Fields solved elsewhere for this very model.
+    pub fn set_fields(&mut self, g: &FieldGrid) {
+        let Some(m) = &self.model else {
+            return;
+        };
+        self.fields = Some(Arc::new(g.whole(m)));
+        self.show_first();
+    }
+
+    /// The first overlay once there are fields: |E| on a cut, else the
+    /// current on the copper.
+    fn show_first(&mut self) {
+        if self.view.overlay == Overlay::None {
+            self.view.overlay = if self.cut_on { Overlay::E } else { Overlay::J };
+            // The pattern would hide it.
+            self.show_pattern = false;
+            if self.scene.as_ref().is_some_and(|s| s.airy()) {
+                self.set_tall(4.0);
+            }
+        }
+        self.tex = None;
+    }
+
+    fn set_tall(&mut self, k: f64) {
+        if let Some(m) = self.model.as_ref().filter(|_| k != self.tall) {
+            self.scene = Some(Arc::new(Scene::stretched(&m.whole(), 1.4, 1.0, k)));
+            self.tall = k;
+            self.tex = None;
+        }
     }
 
     /// Uncut: a part is looked at from outside.
@@ -217,13 +257,11 @@ impl Model3dWindow {
         if let Some(r) = &self.run {
             match r.rx.try_recv() {
                 Ok(Ok(g)) => {
-                    self.fields = g.map(Arc::new);
-                    if self.view.overlay == Overlay::None {
-                        // |E| shows on a cut; the current on the copper.
-                        self.view.overlay = if self.cut_on { Overlay::E } else { Overlay::J };
-                    }
                     self.run = None;
-                    self.tex = None;
+                    match g {
+                        Some(g) => self.set_fields(&g),
+                        None => self.fields = None,
+                    }
                 }
                 Ok(Err(e)) => {
                     self.note = Some(e);
@@ -288,6 +326,16 @@ impl Model3dWindow {
                 ui.checkbox(&mut self.view.outlines, "Outlines");
             }
             ui.checkbox(&mut self.view.laminate, "Laminate");
+            ui.checkbox(&mut self.view.air, "Air box");
+            let mut k = self.tall;
+            ui.add(
+                egui::Slider::new(&mut k, 1.0..=20.0)
+                    .step_by(1.0)
+                    .prefix("x")
+                    .text("height"),
+            )
+            .on_hover_text("Draws heights too tall, so the layers of a thin board come apart");
+            self.set_tall(k);
             ui.checkbox(&mut self.view.shadows, "Shadows");
             if self.pattern.is_some() {
                 ui.checkbox(&mut self.show_pattern, "3D pattern")
@@ -471,7 +519,8 @@ impl Model3dWindow {
         v.samples = if quick { 1 } else { 2 };
         v.shadows = v.shadows && !quick;
         let key = format!(
-            "{v:?}{:?}",
+            "{v:?}{}{:?}",
+            self.tall,
             self.fields.as_ref().map(|f| Arc::as_ptr(f) as usize)
         );
         if self.tex.as_ref().is_none_or(|t| t.0 != key) {
@@ -621,6 +670,7 @@ impl Model3dWindow {
                 points: 1_200_000,
                 weights: Vec::new(),
                 each: None,
+                planes: Vec::new(),
             }),
             ..fem3d::Setup::default()
         };

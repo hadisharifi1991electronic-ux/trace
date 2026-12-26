@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+## 0.124.19 (2026-12-26)
+
 - **Altium export: the board in Altium's 3D view.** The file now holds the
   layer stack in all the forms Altium writes, the drill pairs and the 3D view
   settings (the board was drawn as copper sheets with no body, and a step in

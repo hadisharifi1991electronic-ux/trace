@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+## 0.124.16 (2026-12-26)
+
 - **Edge launch (SMA): connectors whose pin is thinner on the board than
   inside**, such as Amphenol's 132289 (`core_r`, "Pin radius inside").
 - Edge launch: a strip so wide at the board's edge that it would touch the

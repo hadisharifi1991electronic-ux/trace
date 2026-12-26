@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use trace_core::{LayerKind, LayerRef, PadShape, Side};
 
+#[path = "stack3d.rs"]
+mod layers;
 #[path = "touch3d.rs"]
 mod touch;
 pub use touch::{Act, Hold, Lit, Shift, Spot};
@@ -52,6 +54,9 @@ pub struct Mesh {
     section: Option<Arc<CapSrc>>,
     /// The parts' bodies, to point at.
     bodies: Vec<touch::Body>,
+    /// The board's edge, for the stack-up's labels: outline and (bottom,
+    /// top) of each part of one thickness.
+    rims: Vec<layers::Rim>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -150,8 +155,8 @@ const Z_SILK: f32 = 0.020;
 struct Stack {
     /// Each copper layer's (bottom, top), top layer first.
     cu: Vec<[f32; 2]>,
-    /// Each dielectric's (bottom, top) and whether it is a core.
-    diel: Vec<([f32; 2], bool)>,
+    /// Each dielectric's (bottom, top) and colour.
+    diel: Vec<([f32; 2], [u8; 3])>,
     /// The laminate's faces under the outer copper (bottom, top).
     lam: [f32; 2],
     /// Half the board's thickness.
@@ -159,6 +164,10 @@ struct Stack {
     /// Copper and laminate in turn, as `flex::body_layers` lists them:
     /// (bottom, top) and whether it is copper.
     rows: Vec<([f32; 2], bool)>,
+    /// The rows' colours.
+    tint: Vec<[u8; 3]>,
+    /// The rows' true heights, when drawn too tall or apart.
+    flat: Vec<[f32; 2]>,
 }
 
 impl Stack {
@@ -198,7 +207,7 @@ fn drop_at(
     }
 }
 
-fn stack(board: &trace_core::Board, n: usize) -> Stack {
+fn stack(board: &trace_core::Board, n: usize, opt: Options) -> Stack {
     let rows: Vec<&trace_core::StackLayer> = board
         .stackup
         .layers
@@ -237,6 +246,7 @@ fn stack(board: &trace_core::Board, n: usize) -> Stack {
         }
         ok
     };
+    let tint = layers::tints(&rows);
     let mut cu = Vec::new();
     let mut diel = Vec::new();
     let half;
@@ -244,23 +254,12 @@ fn stack(board: &trace_core::Board, n: usize) -> Stack {
     if usable {
         half = total / 2.0;
         let mut z = half;
-        let mut cores = 0;
-        for l in &rows {
+        for (l, c) in rows.iter().zip(&tint) {
             let z0 = z - th(l);
             if matches!(l.kind, LayerKind::Copper) {
                 cu.push([z0, z]);
             } else if z0 < z {
-                let name = format!("{} {}", l.name, l.material.as_deref().unwrap_or(""))
-                    .to_ascii_lowercase();
-                let core = if name.contains("core") {
-                    true
-                } else if name.contains("prepreg") || name.contains("pp") {
-                    false
-                } else {
-                    cores += 1;
-                    cores % 2 == 1
-                };
-                diel.push(([z0, z], core));
+                diel.push(([z0, z], *c));
             }
             z = z0;
         }
@@ -284,7 +283,8 @@ fn stack(board: &trace_core::Board, n: usize) -> Stack {
             cu.push([z - c, z]);
             z -= c;
             if i + 1 < n.max(1) || n <= 1 {
-                diel.push(([z - gap, z], i % 2 == 1 || n <= 2));
+                let core = i % 2 == 1 || n <= 2;
+                diel.push(([z - gap, z], if core { CORE } else { PREPREG }));
                 z -= gap;
             }
         }
@@ -314,13 +314,19 @@ fn stack(board: &trace_core::Board, n: usize) -> Stack {
     } else {
         -half
     };
-    Stack {
+    let mut st = Stack {
         cu,
         diel,
         lam: [lam_bot, lam_top],
         half,
+        flat: out.iter().map(|r| r.0).collect(),
         rows: out,
+        tint,
+    };
+    if opt.fold == 0 {
+        st.spread(opt.tall as f32, opt.gap as f32 * GAP_STEP);
     }
+    st
 }
 
 /// A triangle in the board plane, mm.
@@ -887,7 +893,16 @@ pub struct Options {
     pub section: bool,
     /// A light studio backdrop, as a product photo (else a dark one).
     pub studio: bool,
+    /// The stack-up named beside the board, copper shown at its edge.
+    pub layers: bool,
+    /// Layers drawn this many times too thick.
+    pub tall: u8,
+    /// Layers drawn this far apart, in `GAP_STEP`s.
+    pub gap: u8,
 }
+
+/// Steps of `Options::gap`, mm.
+const GAP_STEP: f32 = 0.1;
 
 impl Default for Options {
     fn default() -> Self {
@@ -900,6 +915,9 @@ impl Default for Options {
             xray: false,
             section: false,
             studio: true,
+            layers: false,
+            tall: 1,
+            gap: 0,
         }
     }
 }
@@ -931,7 +949,8 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
     let board = &scene.board;
     let n = scene.copper_count.max(1) as usize;
     let last = n - 1;
-    let st = stack(board, n);
+    let st = stack(board, n, opt);
+    let apart = opt.gap > 0 && opt.fold == 0;
     let t = st.half;
     let (mask, mask_cu, silk) = opt.mask.colors(board.look3d);
     // Inner copper only shows through clear laminate or a cut.
@@ -945,15 +964,6 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
             .find(|l| l.slot == Slot::Copper(i as u8))
             .map_or(COPPER, |l| l.color)
     };
-    // Top and side colour of copper on a layer.
-    let cu_color = |i: usize| -> ([u8; 3], [u8; 3]) {
-        if !opt.xray && (i == 0 || i == last) {
-            (mask_cu, shade(mask_cu, 0.82))
-        } else {
-            let c = layer_color(i);
-            (c, shade(c, 0.72))
-        }
-    };
     // Inner layers are built always: hidden by the laminate from outside,
     // but there when the camera goes in between the layers.
     let wanted = |i: usize| i < n;
@@ -961,13 +971,9 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
         cap.layers = (0..n)
             .map(|i| (st.cu[i], layer_color(i), Vec::new()))
             .collect();
-        cap.slices = st
-            .diel
-            .iter()
-            .map(|(z, core)| (*z, if *core { CORE } else { PREPREG }))
-            .collect();
+        cap.slices = st.diel.iter().copied().collect();
         // Resin fills the copper layers between the copper.
-        for i in 1..last {
+        for i in (1..last).filter(|_| !apart) {
             cap.slices.push((st.cu[i], PREPREG));
         }
     }
@@ -1049,7 +1055,7 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
         let cuts: Vec<_> = slots.iter().map(mil).collect();
         trace_core::flex::steps(board, &mil(&ring), &cuts)
     };
-    let slabs: Vec<Slab> = if steps.is_empty() {
+    let mut slabs: Vec<Slab> = if steps.is_empty() {
         let mut rings = vec![ring.clone()];
         rings.extend(slots);
         vec![Slab {
@@ -1074,6 +1080,41 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
             })
             .collect()
     };
+    // A side with no solder mask at all: openings over all of its face.
+    let unmasked = [(0usize, 37u8), (last, 38)].map(|(i, id)| {
+        let up = usize::from(i == 0);
+        let area = |r: &[[f32; 2]]| polygon_area(r).abs();
+        let face: f32 = (slabs.iter())
+            .filter(|s| s.z[up] == st.lam[up])
+            .filter_map(|s| s.rings.first())
+            .map(|r| area(r))
+            .sum();
+        let open = (g.polygons.iter().chain(&g.areas))
+            .filter(|p| p.layer == LayerRef::Other(id))
+            .map(|p| {
+                let r: Vec<_> = (p.outline.iter())
+                    .map(|q| bld.pt(mil(q.x), mil(q.y)))
+                    .collect();
+                area(&r)
+            })
+            .fold(0.0, f32::max);
+        let all = face > 0.0 && open > 0.98 * face;
+        for s in slabs.iter_mut().filter(|s| all && s.z[up] == st.lam[up]) {
+            s.c[up] = CORE;
+        }
+        all.then_some(i)
+    });
+    // Top and side colour of copper on a layer.
+    let cu_color = |i: usize| -> ([u8; 3], [u8; 3]) {
+        if !opt.xray && unmasked.contains(&Some(i)) {
+            (FINISH, shade(COPPER, 0.85))
+        } else if !opt.xray && (i == 0 || i == last) {
+            (mask_cu, shade(mask_cu, 0.82))
+        } else {
+            let c = layer_color(i);
+            (c, shade(c, 0.72))
+        }
+    };
     let [lam_bot, lam_top] = st.lam;
     for slab in &slabs {
         let mut rings = slab.rings.clone();
@@ -1089,12 +1130,31 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
         }
         bld.tag = TAG_DIEL;
         bld.shine = if opt.xray { MATTE } else { MASK_GLOSS };
-        bld.face(&v, &tr, slab.z[1], 1.0, slab.c[1]);
-        bld.face(&v, &tr, slab.z[0], -1.0, slab.c[0]);
+        // One body, or each layer by itself when they are drawn apart.
+        let sheets: Vec<([f32; 2], [u8; 3])> = (st.diel.iter())
+            .filter(|(z, _)| apart && z[0] >= slab.z[0] - 1e-4 && z[1] <= slab.z[1] + 1e-4)
+            .copied()
+            .collect();
+        if sheets.is_empty() {
+            bld.face(&v, &tr, slab.z[1], 1.0, slab.c[1]);
+            bld.face(&v, &tr, slab.z[0], -1.0, slab.c[0]);
+        }
+        for (k, (z, c)) in sheets.iter().enumerate() {
+            let outer = |on: bool, m: [u8; 3]| if on { m } else { *c };
+            bld.face(&v, &tr, z[1], 1.0, outer(k == 0, slab.c[1]));
+            bld.face(&v, &tr, z[0], -1.0, outer(k + 1 == sheets.len(), slab.c[0]));
+        }
         bld.shine = MATTE;
+        let bands = if sheets.is_empty() {
+            st.bands(slab.z, opt.layers)
+        } else {
+            sheets
+        };
         for s in &slab.rings {
             for i in 0..s.len() {
-                bld.wall(s[i], s[(i + 1) % s.len()], slab.z[0], slab.z[1], EDGE);
+                for (z, c) in &bands {
+                    bld.wall(s[i], s[(i + 1) % s.len()], z[0], z[1], *c);
+                }
             }
         }
         if let Some(cap) = bld.cap.as_mut() {
@@ -1103,6 +1163,9 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
                 .map(|t| [v[t[0] as usize], v[t[1] as usize], v[t[2] as usize]])
                 .collect();
             cap.boards.push((slab.z, tris));
+        }
+        if let Some(r) = slab.rings.first() {
+            bld.m.rims.push((r.clone(), slab.z));
         }
     }
     bld.tag = TAG_MISC;
@@ -2817,6 +2880,7 @@ pub struct View3d {
     parts: usize,
     cut_src: Option<Arc<CapSrc>>,
     cut_built: Option<(Section, usize)>,
+    rims: Vec<layers::Rim>,
     touch: touch::Touch,
     lit_built: Option<Lit>,
     /// The 2D view's focus as last seen, to follow a new one.
@@ -2858,6 +2922,7 @@ impl Default for View3d {
             parts: 0,
             cut_src: None,
             cut_built: None,
+            rims: Vec::new(),
             touch: Default::default(),
             lit_built: None,
             focus: None,
@@ -2895,6 +2960,9 @@ impl View3d {
                 "noparts" => self.options.parts = false,
                 "guess" => self.options.guess = true,
                 "nosilk" => self.options.silk = false,
+                "layers" => self.options.layers = true,
+                "tall" => self.options.tall = f.clamp(1.0, 20.0) as u8,
+                "gap" => self.options.gap = (f / GAP_STEP).round().clamp(0.0, 200.0) as u8,
                 "hide" => {
                     for r in val.split(';') {
                         let (a, b) = r.split_once('-').unwrap_or((r, r));
@@ -3272,6 +3340,7 @@ pub fn show(
         v.cut_src = mesh.section.take();
         v.cut_built = None;
         v.touch.bodies = std::mem::take(&mut mesh.bodies);
+        v.rims = std::mem::take(&mut mesh.rims);
         v.lit_built = None;
         if first {
             v.camera.fit(mesh.radius);
@@ -3480,6 +3549,7 @@ pub fn show(
     }
 
     v.marks(scene, &ui.painter_at(rect), rect, lit);
+    v.name_layers(scene, &ui.painter_at(rect), rect, mm);
     let mut act = v.point(scene, ui, &resp, mm, lit);
     v.cube(ui, rect);
 
@@ -3526,6 +3596,9 @@ pub fn show(
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut opt.xray, "X-ray")
                         .on_hover_text("Clear laminate and mask, so the inner layers show (X)");
+                    ui.checkbox(&mut opt.layers, "Stackup").on_hover_text(
+                        "Every layer of the stack-up named beside the board, with its material and thickness (S)",
+                    );
                     let can_cut = opt.fold == 0;
                     ui.add_enabled(can_cut, egui::Checkbox::new(&mut opt.section, "Section"))
                         .on_hover_text("Cut the board open with a plane and look at the cut face");
@@ -3555,6 +3628,25 @@ pub fn show(
                         act = Some(Act::Clearance);
                     }
                 });
+                if opt.layers && opt.fold == 0 {
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::Slider::new(&mut opt.tall, 1..=20)
+                                .prefix("x")
+                                .text("thickness"),
+                        )
+                        .on_hover_text("Draws the layers this many times too thick, so thin ones show");
+                    });
+                    let mut mm = opt.gap as f32 * GAP_STEP;
+                    ui.add(
+                        egui::Slider::new(&mut mm, 0.0..=20.0)
+                            .step_by(GAP_STEP as f64)
+                            .suffix(" mm")
+                            .text("apart"),
+                    )
+                    .on_hover_text("Pulls the layers apart");
+                    opt.gap = (mm / GAP_STEP).round() as u8;
+                }
                 if opt.section && opt.fold == 0 {
                     ui.horizontal(|ui| {
                         ui.label("Cut");
@@ -3582,7 +3674,7 @@ pub fn show(
                 if hint {
                     ui.label(
                     RichText::new(
-                        "Drag to turn, right-drag to pan, scroll to zoom.\nClick a part or a track to light it, double-click to go to it.\nDrag a lit part to move it: Space turns it, Ctrl takes its tracks along.\nT top, B flip over, X X-ray, M measure, F whole board.",
+                        "Drag to turn, right-drag to pan, scroll to zoom.\nClick a part or a track to light it, double-click to go to it.\nDrag a lit part to move it: Space turns it, Ctrl takes its tracks along.\nT top, B flip over, X X-ray, S stackup, M measure, F whole board.",
                     )
                     .small(),
                 );
@@ -3682,7 +3774,7 @@ mod tests {
             .map(|m| trace_step::mesh(&m.step).ok().map(Arc::new))
             .collect();
         let m = build(&scene, Options::default(), &models);
-        let half = stack(&scene.board, 3).half;
+        let half = stack(&scene.board, 3, Options::default()).half;
         // Highest laminate or copper over the board, either side of the
         // step (8 mm in from the lower edge), the connector left out.
         let b = scene.bounds;

@@ -1090,3 +1090,7 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   half in the solver, `farfield` and exports; `Model::whole` and
   `FieldGrid::whole` are for pictures only. `Scene::stretched` scales z, so
   field lookups go through `Scene::real`.
+- **Stack-up in the board's 3D view** (`stack3d.rs`, a child of `view3d.rs`):
+  `Options::{layers, tall, gap}`; `stack()` takes the options and every height
+  comes from it, so what reads a height for the user goes through
+  `Stack::real`. `TRACE_OPEN=3d:layers,tall=3,gap=6` for screenshots.

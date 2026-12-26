@@ -5,6 +5,11 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **The stack-up in 3D**: the board's edge shows every layer in its own colour
+  (cores, prepreg, bond films). "Stackup" (S) names each one beside the board
+  with its material, permittivity and true thickness; sliders draw the layers
+  thicker or pull them apart.
+- 3D: no green lines round copper on a board without solder mask.
 - **Antenna designer: fields versus phase.** "Fields..." shows E, H, the
   energy density and the current on planes over, between and through the
   copper, at any phase or moving through the cycle, for 1 W in. HFSS's

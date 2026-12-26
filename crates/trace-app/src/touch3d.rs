@@ -314,7 +314,12 @@ impl View3d {
 
     /// The place on the board's surface under a point of the view, mil.
     pub fn place(&self, scene: &Scene, rect: Rect, at: Pos2) -> Option<[f32; 2]> {
-        let half = stack(&scene.board, scene.copper_count.max(1) as usize).half;
+        let half = stack(
+            &scene.board,
+            scene.copper_count.max(1) as usize,
+            self.options,
+        )
+        .half;
         let z = if self.camera.pitch < 0.0 { -half } else { half };
         let (o, d) = self.camera.ray(rect, at);
         let k = (z - o[2]) / d[2];
@@ -337,7 +342,7 @@ impl View3d {
     }
 
     /// Whether the section plane has cut a point away.
-    fn cut_away(&self, p: P3) -> bool {
+    pub(super) fn cut_away(&self, p: P3) -> bool {
         let s = self.section;
         self.options.section && -s.keep() * (p[s.axis] - s.pos) > 0.0
     }
@@ -398,7 +403,7 @@ impl View3d {
         }
         let bld = plain(scene);
         let n = scene.copper_count.max(1) as usize;
-        let st = stack(&scene.board, n);
+        let st = stack(&scene.board, n, self.options);
         let down = d[2] < 0.0;
         let mut order: Vec<usize> = (0..n).collect();
         if !down {
@@ -568,6 +573,9 @@ impl View3d {
         if key(egui::Key::X) {
             self.options.xray = !self.options.xray;
         }
+        if key(egui::Key::S) {
+            self.options.layers = !self.options.layers;
+        }
         if key(egui::Key::M) {
             self.touch.start_measuring(!self.touch.measuring);
         }
@@ -643,7 +651,7 @@ impl View3d {
                 }
                 self.touch.tape.extend(p);
             }
-            self.draw_tape(&painter, rect, p, mm);
+            self.draw_tape(scene, &painter, rect, p, mm);
             return None;
         }
         if resp.double_clicked() {
@@ -709,7 +717,7 @@ impl View3d {
                 let mine = || self.touch.bodies.iter().filter(|b| b.part == Some(p));
                 let lo = mine().fold([f32::MAX; 3], |a, b| [0, 1, 2].map(|k| a[k].min(b.lo[k])));
                 let hi = mine().fold([f32::MIN; 3], |a, b| [0, 1, 2].map(|k| a[k].max(b.hi[k])));
-                let half = stack(board, scene.copper_count.max(1) as usize).half;
+                let half = stack(board, scene.copper_count.max(1) as usize, self.options).half;
                 let tall = if c.side == Side::Top {
                     hi[2] - half
                 } else {
@@ -764,7 +772,12 @@ impl View3d {
     /// part on its way.
     pub(super) fn marks(&self, scene: &Scene, painter: &egui::Painter, rect: Rect, lit: &Lit) {
         let bld = plain(scene);
-        let half = stack(&scene.board, scene.copper_count.max(1) as usize).half;
+        let half = stack(
+            &scene.board,
+            scene.copper_count.max(1) as usize,
+            self.options,
+        )
+        .half;
         // Where the pointer is in the 2D view beside this one.
         if let Some([x, y]) = self.cross {
             let c = bld.pt(x, y);
@@ -844,7 +857,14 @@ impl View3d {
         }
     }
 
-    fn draw_tape(&self, painter: &egui::Painter, rect: Rect, next: Option<P3>, mm: bool) {
+    fn draw_tape(
+        &self,
+        scene: &Scene,
+        painter: &egui::Painter,
+        rect: Rect,
+        next: Option<P3>,
+        mm: bool,
+    ) {
         let mark = Color32::from_rgb(255, 230, 0);
         let mut ends = self.touch.tape.clone();
         if ends.len() < 2 {
@@ -860,6 +880,12 @@ impl View3d {
         }
         for p in on.iter().flatten() {
             painter.circle(*p, 4.5, mark, Stroke::new(1.5_f32, Color32::BLACK));
+        }
+        // Heights as they are, though the layers may be drawn apart.
+        let n = scene.copper_count.max(1) as usize;
+        let st = stack(&scene.board, n, self.options);
+        for e in &mut ends {
+            e[2] = st.real(e[2]);
         }
         let say = if let [a, b] = ends[..] {
             let q = sub(b, a);
@@ -990,7 +1016,7 @@ impl View3d {
     pub(super) fn lit_mesh(&self, scene: &Scene, lit: &Lit) -> Mesh {
         let mut bld = plain(scene);
         let n = scene.copper_count.max(1) as usize;
-        let st = stack(&scene.board, n);
+        let st = stack(&scene.board, n, self.options);
         let color = |i: usize| {
             let c = (scene.layers.iter())
                 .find(|l| l.slot == Slot::Copper(i as u8))

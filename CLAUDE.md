@@ -692,12 +692,14 @@ SMA for it: Amphenol 132289 (dims from KiCad's STEP: pin 0.38 r on the board
 4.6 long, core 0.635 r, bore 2.1 r, legs 3.74-4.76, flange 9.52 x 1.65, slot
 1.73). `trace fem edge_launch h=1.524 w=3.1 g=2.1 pin_r=0.38 core_r=0.635
 steps=0 zref=100`: -26 dB (half model: 100 ohm ports, so zref=100, else it
-reads -7 dB). `cut=8` exposes the line (6-12 scanned): -16.2 dB worst with the SMA joined
-on paper, HFSS script given, not run yet. Spare (Hadi: connector on top):
-`trace fem sma_via` (`viasma.rs`, Amphenol 132134-10, hole 0.6 r, ground
-opening 1.2 r, neck 2.3): -21 to -23 dB alone; 31 mm before the patch gives
--12 to -16 dB, the pattern with its body only in HFSS (script given, not run).
-Through and blind holes come out alike. The 5880 size and the
+reads -7 dB). `cut=8` exposes the line (6-12 scanned). HFSS (whole model, 2026-12-26):
+3.730-4.280 GHz, -13.2 dB worst in band (joined on paper: -15 to -16), six
+tolerance cases -12.2 to -13.9; gain 6.1-6.9 dBi, beam tilted 20 deg.
+Spare (Hadi: connector on top): `trace fem sma_via` (`viasma.rs`, Amphenol
+132134-10, hole 0.6 r, ground opening 1.2 r, neck 2.3): 31 mm before the patch
+HFSS 3.545-4.240, -12.6 (paper -12.7), cases -10.9 to -12.8; beam peak 32 deg
+off, 3.6-5.3 dBi straight ahead. At 18 mm it fails (-7.1; paper said -14).
+Through and blind holes come out alike in Trace. The 5880 size and the
 starting sizes were only solved on the coarse mesh: expect them 1-2% high.
 
 Dip depth is not a mesh question (2026-12-11, cloud, 15 GB): patch245

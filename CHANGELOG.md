@@ -5,6 +5,12 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **Altium export: the board in Altium's 3D view.** The file now holds the
+  layer stack in all the forms Altium writes, the drill pairs and the 3D view
+  settings (the board was drawn as copper sheets with no body, and a step in
+  it was lost), and STEP models carry the checksum Altium expects (connectors
+  showed as an empty box). Waiting for a look in Altium itself.
+
 ## 0.124.18 (2026-12-26)
 
 - **The stack-up in 3D**: the board's edge shows every layer in its own colour

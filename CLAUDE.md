@@ -737,6 +737,10 @@ step. Altium: `V9_SUBSTACKn_*`, per layer `V9_STACK_LAYERk_{stack id}CONTEXT`
 `SPLITLINEn` and `BENDINGLINEn` in 1/10000 mil from the board's or region's
 lower left corner; learnt from a real rigid-flex board, not yet opened in
 Altium. `ProxArray::board` makes the array with `cut` as such a board.
+`altium_layers.rs` (2026-12-26) writes the rest of the board record as real
+files have it: sections parted by `\r|RECORD=Board`, `V9_MASTERSTACK`,
+`V9_CACHE_LAYERn`, the `_V8` twins with the same ids, `LAYER1..82`,
+`LAYERPAIRn` and `3DCONFIGURATION`; Hadi's Altium showed only copper before.
 
 Connector models (2026-12-26): `connmodel.rs` writes STEP files with exact
 faces (`Step::plate`, `Step::turned`, rounds in halves); `EdgeSma` is the
@@ -745,7 +749,8 @@ entity by entity (`step_graft.rs`), facets only where that fails. Check STEP
 output with gmsh (OpenCASCADE: `pip install gmsh` in a venv outside the repo;
 list solids, face types, boxes, volumes). `.tracepcb` keeps `Geometry::models`
 beside the board (`file.rs`, zlib + base64). Altium: `/Models/N` + `Data`,
-bodies with `MODELTYPE=1`; the `CHECKSUM` rule is unknown (we write a CRC-32),
+bodies with `MODELTYPE=1`; `CHECKSUM` = sum of byte x index mod 2^32, the first byte counted once (all 2246
+models of three real designs), signed in `Models/Data`, unsigned at the body,
 and a part on inner copper gets `LAYER=MIDn` with that layer's
 `COMPONENTPLACEMENT=1`. trace-step drops triangles outside a shell's bounds:
 those must count points along the edges, not only the corners.

@@ -13,6 +13,7 @@
 //! layer to layer use Altium's full-stack mode with a size per layer.
 
 use crate::altium_dims;
+use crate::altium_layers::{self, checksum, section, Layers, Numbered};
 use std::io::{Cursor, Write};
 use trace_core::footprint::{Footprint, Library};
 use trace_core::note::{Note, What};
@@ -495,6 +496,15 @@ pub(crate) fn text_record(out: &mut Vec<u8>, props: &[(String, String)]) {
     out.extend_from_slice(&bytes);
 }
 
+/// The same as Altium has it inside a binary record and in the list of
+/// models: without the first bar.
+pub(crate) fn inner_record(out: &mut Vec<u8>, props: &[(String, String)]) {
+    let mut b = Vec::new();
+    text_record(&mut b, props);
+    out.extend_from_slice(&(b.len() as u32 - 5).to_le_bytes());
+    out.extend_from_slice(&b[5..]);
+}
+
 /// One binary record: type byte, then each subrecord with its length.
 pub(crate) fn binary_record(out: &mut Vec<u8>, kind: u8, subs: &[&[u8]]) {
     out.push(kind);
@@ -892,7 +902,7 @@ impl<'a> Writer<'a> {
             .write_all(&(models.len() as u32).to_le_bytes())?;
         let mut list = Vec::new();
         for (i, m) in models.iter().enumerate() {
-            text_record(
+            inner_record(
                 &mut list,
                 &[
                     p("EMBED", "TRUE"),
@@ -902,7 +912,7 @@ impl<'a> Writer<'a> {
                     p("ROTY", "0.000"),
                     p("ROTZ", "0.000"),
                     p("DZ", "0"),
-                    p("CHECKSUM", m.sum.to_string()),
+                    p("CHECKSUM", (m.sum as i32).to_string()),
                     p("NAME", m.name.clone()),
                 ],
             );
@@ -1105,44 +1115,34 @@ impl<'a> Writer<'a> {
             };
             (Length(h), e, material(first))
         };
-        // Older numbered stack: copper layers chained top to bottom.
+        // The older numbered stack: copper layers chained top to bottom.
+        let mut old = std::collections::BTreeMap::new();
         let ids: Vec<u8> = (0..n).map(|i| self.copper_layer(i).v6).collect();
         for (i, &id) in ids.iter().enumerate() {
             let prev = if i == 0 { 0 } else { ids[i - 1] };
             let next = ids.get(i + 1).copied().unwrap_or(0);
             let (h, k, m) = gap(i as u8);
-            v.extend([
-                p(&format!("LAYER{id}NAME"), name(i as u8)),
-                p(&format!("LAYER{id}PREV"), prev.to_string()),
-                p(&format!("LAYER{id}NEXT"), next.to_string()),
-                p(&format!("LAYER{id}MECHENABLED"), "FALSE"),
-                p(&format!("LAYER{id}COPTHICK"), mil(cu(i as u8))),
-                p(&format!("LAYER{id}DIELTYPE"), "0"),
-                p(&format!("LAYER{id}DIELCONST"), format!("{k:.3}")),
-                p(&format!("LAYER{id}DIELHEIGHT"), mil(h)),
-                p(&format!("LAYER{id}DIELMATERIAL"), m),
-            ]);
+            let own = Numbered {
+                name: name(i as u8),
+                prev,
+                next,
+                copper: mil(cu(i as u8)),
+                diel: ["1".into(), format!("{k:.3}"), mil(h), m],
+            };
+            old.insert(id, own);
         }
-        v.extend([
-            p("LAYER57NAME", "Mechanical 1"),
-            p("LAYER57PREV", "0"),
-            p("LAYER57NEXT", "0"),
-            p("LAYER57MECHENABLED", "TRUE"),
-            p("TOPTYPE", "3"),
-            p("TOPCONST", "3.500"),
-            p("TOPHEIGHT", "0.4mil"),
-            p("TOPMATERIAL", "Solder Resist"),
-            p("BOTTOMTYPE", "3"),
-            p("BOTTOMCONST", "3.500"),
-            p("BOTTOMHEIGHT", "0.4mil"),
-            p("BOTTOMMATERIAL", "Solder Resist"),
-            p("SHOWTOPDIELECTRIC", "FALSE"),
-            p("SHOWBOTTOMDIELECTRIC", "FALSE"),
-        ]);
 
         // Altium 19 stack: every physical layer, top to bottom.
+        section(v);
+        let from = v.len();
         let sub = self.main_stack.clone();
         v.extend([
+            p("V9_MASTERSTACK_STYLE", "0"),
+            p("V9_MASTERSTACK_ID", self.guid()),
+            p("V9_MASTERSTACK_NAME", "Master layer stack"),
+            p("V9_MASTERSTACK_SHOWTOPDIELECTRIC", "FALSE"),
+            p("V9_MASTERSTACK_SHOWBOTTOMDIELECTRIC", "FALSE"),
+            p("V9_MASTERSTACK_ISFLEX", "FALSE"),
             p("V9_SUBSTACK0_ID", sub.clone()),
             p("V9_SUBSTACK0_NAME", "Board Layer Stack"),
             p("V9_SUBSTACK0_SHOWTOPDIELECTRIC", "FALSE"),
@@ -1166,6 +1166,7 @@ impl<'a> Writer<'a> {
                 p(&key("TYPE"), "1"),
             ]);
         }
+        let stacks_end = v.len();
         enum L {
             Plain(&'static str, u32),
             Mask(&'static str, u32),
@@ -1288,10 +1289,70 @@ impl<'a> Writer<'a> {
                 }
             }
         }
+        // The mechanical layers in use; parts' bodies lie on the 13th.
+        let g = &b.geometry;
+        let mut mech = vec![1u8, 13];
+        let on = (g.tracks.iter().map(|t| &t.layer))
+            .chain(g.arcs.iter().map(|t| &t.layer))
+            .chain(g.notes.iter().map(|t| &t.layer))
+            .chain(g.polygons.iter().map(|t| &t.layer));
+        mech.extend(on.filter_map(|l| match l {
+            LayerRef::Mechanical(k) => Some((*k).clamp(1, 16)),
+            _ => None,
+        }));
+        let more = {
+            let (master, stack) = v[from..].split_at(stacks_end - from);
+            let layers = Layers {
+                stack,
+                mech: &mech,
+                guid: &mut || self.guid(),
+            };
+            layers.write(master)
+        };
+        v.extend(more);
+        v.extend([
+            p("TOPTYPE", "3"),
+            p("TOPCONST", "3.500"),
+            p("TOPHEIGHT", "0.4mil"),
+            p("TOPMATERIAL", "Solder Resist"),
+            p("BOTTOMTYPE", "3"),
+            p("BOTTOMCONST", "3.500"),
+            p("BOTTOMHEIGHT", "0.4mil"),
+            p("BOTTOMMATERIAL", "Solder Resist"),
+            p("LAYERSTACKSTYLE", "0"),
+            p("SHOWTOPDIELECTRIC", "FALSE"),
+            p("SHOWBOTTOMDIELECTRIC", "FALSE"),
+        ]);
+        altium_layers::numbered(v, &old, &mech);
+        // What the drills go between: the whole board, then each other span
+        // a via has, in the stacks that hold both its ends.
+        let mut spans = vec![(0, n - 1)];
+        for w in &g.vias {
+            let s = (w.from_layer.min(w.to_layer), w.from_layer.max(w.to_layer));
+            let s = (s.0, s.1.min(n - 1));
+            if s.0 < s.1 && !spans.contains(&s) {
+                spans.push(s);
+            }
+        }
+        for (k, &(a, z)) in spans.iter().enumerate() {
+            let key = |f: &str| format!("LAYERPAIR{k}{f}");
+            v.push(p(&key("LOW"), self.copper_layer(a).name));
+            v.push(p(&key("HIGH"), self.copper_layer(z).name));
+            v.push(p(&key("DRILLGUIDE"), "FALSE"));
+            v.push(p(&key("DRILLDRAWING"), "FALSE"));
+            let zones = self.zone_stacks.iter().filter(|(_, zone, _)| {
+                let has = |i: u8| zone.layers.iter().any(|l| l.eq_ignore_ascii_case(&name(i)));
+                has(a) && has(z)
+            });
+            let ids = std::iter::once(&sub).chain(zones.map(|z| &z.2));
+            for (j, id) in ids.enumerate() {
+                v.push(p(&key(&format!("SUBSTACK_{j}")), id.clone()));
+            }
+        }
+        altium_layers::view3d(v, [196, 184, 132]);
     }
 
-    /// Extruded bodies (parts drawn as raised outlines). STEP models are
-    /// not written.
+    /// Parts' bodies: raised outlines, and STEP models by id and checksum.
     fn bodies6(&mut self, models: &[Embedded]) -> (u32, Vec<u8>) {
         let mut out = Vec::new();
         let mut n = 0;
@@ -1356,7 +1417,7 @@ impl<'a> Writer<'a> {
                 v.push(p("MODEL.EXTRUDED.MINZ", mil(lo)));
                 v.push(p("MODEL.EXTRUDED.MAXZ", mil(hi)));
             }
-            text_record(&mut body, &v);
+            inner_record(&mut body, &v);
             body.extend_from_slice(&(outline.len() as u32).to_le_bytes());
             let turn = if m.is_some() { 0.0 } else { b.rotation_deg };
             let (sn, cs) = turn.to_radians().sin_cos();
@@ -1394,7 +1455,7 @@ impl<'a> Writer<'a> {
             h[3..13].copy_from_slice(&[0xff; 10]);
             put_u16(&mut h, 14, (s.rings.len() - 1) as u16);
             let mut body = h.to_vec();
-            text_record(
+            inner_record(
                 &mut body,
                 &[
                     p("V7_LAYER", "MULTILAYER"),
@@ -2127,7 +2188,7 @@ impl<'a> Writer<'a> {
             if g.bars != 0 {
                 props.push(p("KEEPOUTRESTRICTIONS", g.bars.to_string()));
             }
-            text_record(&mut body, &props);
+            inner_record(&mut body, &props);
             let ring = |body: &mut Vec<u8>, pts: &[Point]| {
                 let mut pts = pts.to_vec();
                 if pts.len() > 1 && pts.first() == pts.last() {
@@ -2200,7 +2261,7 @@ struct Embedded {
     id: String,
     name: String,
     /// Tells models apart; how Altium works its own out is not known.
-    sum: i32,
+    sum: u32,
     /// Corners of the box round it, mm.
     corners: Vec<[f64; 3]>,
 }
@@ -2242,8 +2303,6 @@ fn embedded(w: &mut Writer) -> Vec<Embedded> {
     for (i, m) in models.iter().enumerate() {
         let (lo, hi) = (meshes.get(i).and_then(|m| m.as_ref()?.bounds()))
             .unwrap_or(([-0.5, -0.5, 0.0], [0.5, 0.5, 1.0]));
-        let mut crc = flate2::Crc::new();
-        crc.update(&m.step);
         out.push(Embedded {
             id: w.guid(),
             name: if m.name.is_empty() {
@@ -2251,7 +2310,7 @@ fn embedded(w: &mut Writer) -> Vec<Embedded> {
             } else {
                 m.name.replace('|', "_")
             },
-            sum: crc.sum() as i32,
+            sum: checksum(&m.step),
             corners: (0..8)
                 .map(|c| [0, 1, 2].map(|k| f64::from(if c >> k & 1 == 0 { lo[k] } else { hi[k] })))
                 .collect(),
@@ -2638,5 +2697,23 @@ mod new_board_tests {
         assert_eq!(back.components[0].side, trace_core::Side::Top);
         let has = |s: &str| bytes.windows(s.len()).any(|w| w == s.as_bytes());
         assert!(has("LAYER=MID1|"));
+        // The stack in all of Altium's forms, in sections, with the 3D view:
+        // without them its 3D view draws the copper and no board.
+        for s in [
+            "\r|RECORD=Board|V9_MASTERSTACK_STYLE=0",
+            "|V9_CACHE_LAYER0_",
+            "|LAYERMASTERSTACK_V8ID={",
+            "|LAYERSUBSTACK_V8_1NAME=Connector step",
+            "|LAYER_V8_4_{",
+            "|LAYER82NAME=Via Holes",
+            "|LAYERPAIR1LOW=MID1|LAYERPAIR1HIGH=BOTTOM",
+            "`CFG3D.SHOWBOARDCORE=TRUE",
+        ] {
+            assert!(has(s), "{s}");
+        }
+        // The model's checksum: signed in the list, unsigned at the body.
+        let sum = super::checksum(&g.models[0].step);
+        assert!(has(&format!("|CHECKSUM={}|", sum as i32)));
+        assert!(has(&format!("|MODEL.CHECKSUM={sum}|")));
     }
 }

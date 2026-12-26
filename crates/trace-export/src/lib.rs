@@ -3,6 +3,7 @@
 
 pub mod altium;
 mod altium_dims;
+mod altium_layers;
 pub mod altium_rt;
 pub mod assembly;
 pub mod dxf;

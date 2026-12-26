@@ -387,6 +387,8 @@ fn vias(board: &Board, info: &NetInfo, out: &mut Vec<Violation>) {
             };
             let (d, h) = (v.diameter.mil(), v.hole.mil());
             let lim = |k: &str| style.mil(r, k);
+            // Rules are written to 0.01 mil: 0.45 mm is 17.72 there.
+            const TOL: f64 = 0.006;
             let bad = [
                 (d, lim("MINWIDTH"), true),
                 (d, lim("MAXWIDTH"), false),
@@ -394,7 +396,7 @@ fn vias(board: &Board, info: &NetInfo, out: &mut Vec<Violation>) {
                 (h, lim("MAXHOLEWIDTH"), false),
             ]
             .into_iter()
-            .find(|&(x, l, min)| l.is_some_and(|l| if min { x < l - 1e-6 } else { x > l + 1e-6 }));
+            .find(|&(x, l, min)| l.is_some_and(|l| if min { x < l - TOL } else { x > l + TOL }));
             if let Some((found, Some(need), _)) = bad {
                 out.push(viol(
                     Kind::ViaStyle,

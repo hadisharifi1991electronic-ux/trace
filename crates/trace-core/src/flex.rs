@@ -221,6 +221,135 @@ pub fn zone_thickness(board: &Board, z: &Zone) -> (f64, usize) {
     )
 }
 
+/// The layers that make up the board's thickness, top to bottom.
+pub fn body_layers(board: &Board) -> Vec<&crate::StackLayer> {
+    (board.stackup.layers.iter())
+        .filter(|l| matches!(l.kind, LayerKind::Copper | LayerKind::Dielectric))
+        .collect()
+}
+
+/// First and last of [`body_layers`] a zone has.
+fn span(body: &[&crate::StackLayer], z: &Zone) -> Option<(usize, usize)> {
+    let has = |l: &&crate::StackLayer| z.layers.iter().any(|n| n.eq_ignore_ascii_case(&l.name));
+    Some((body.iter().position(has)?, body.iter().rposition(has)?))
+}
+
+/// The first and last of [`body_layers`] at a point: less than all of them
+/// in a zone without the outer layers.
+pub fn span_at(board: &Board, p: [f64; 2]) -> (usize, usize) {
+    let body = body_layers(board);
+    let all = (0, body.len().saturating_sub(1));
+    zone_at(board, p)
+        .and_then(|z| span(&body, &board.zones[z]))
+        .unwrap_or(all)
+}
+
+/// The same under a part (by the middle of its pads, as an edge
+/// connector's own origin may be off the board), else at `at`.
+pub fn span_under(board: &Board, comp: Option<u32>, at: [f64; 2]) -> (usize, usize) {
+    if board.zones.is_empty() {
+        return span_at(board, at);
+    }
+    let pads: Vec<[f64; 2]> = (board.geometry.pads.iter())
+        .filter(|p| comp.is_some() && p.component == comp)
+        .map(|p| pt(&p.at))
+        .collect();
+    if pads.is_empty() {
+        return span_at(board, at);
+    }
+    let n = pads.len() as f64;
+    span_at(
+        board,
+        [0, 1].map(|k| pads.iter().map(|p| p[k]).sum::<f64>() / n),
+    )
+}
+
+/// A zone's outline with its corners that lie on the board's edge moved just
+/// past it: rounding would else leave a wall of no width along the edge.
+fn past_edge(zone: &[Point], outline: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    const NEAR: f64 = 0.02;
+    let n = outline.len();
+    let edges = || (0..n).map(|i| (outline[i], outline[(i + 1) % n]));
+    let turn: f64 = edges().map(|(a, b)| a[0] * b[1] - b[0] * a[1]).sum();
+    (zone.iter().map(pt))
+        .map(|p| {
+            let mut q = p;
+            for (a, b) in edges() {
+                let d = [b[0] - a[0], b[1] - a[1]];
+                let len = d[0].hypot(d[1]);
+                if len < 1e-9 {
+                    continue;
+                }
+                let r = [p[0] - a[0], p[1] - a[1]];
+                let along = (r[0] * d[0] + r[1] * d[1]) / len;
+                let off = (r[0] * d[1] - r[1] * d[0]) / len;
+                if off.abs() < NEAR && along > -NEAR && along < len + NEAR {
+                    let k = 2.0 * NEAR * turn.signum() / len;
+                    q = [q[0] + d[1] * k, q[1] - d[0] * k];
+                }
+            }
+            q
+        })
+        .collect()
+}
+
+/// A part of the board of one thickness.
+#[derive(Clone, Debug)]
+pub struct Step {
+    /// The zone, or none for the board outside the thinner zones.
+    pub zone: Option<usize>,
+    /// First and last of [`body_layers`] there.
+    pub span: (usize, usize),
+    /// Outline, then the holes in it, mil.
+    pub rings: Vec<Vec<[f64; 2]>>,
+}
+
+/// The board split where its thickness changes: the zones that lack outer
+/// layers, and the rest. Empty where no zone does. `outline` is the board's
+/// and `cutouts` its inner cut-outs, mil.
+pub fn steps(board: &Board, outline: &[[f64; 2]], cutouts: &[Vec<[f64; 2]>]) -> Vec<Step> {
+    use i_overlay::core::fill_rule::FillRule;
+    use i_overlay::core::overlay_rule::OverlayRule;
+    use i_overlay::float::single::SingleFloatOverlay;
+    let body = body_layers(board);
+    let all = (0, body.len().saturating_sub(1));
+    let thin: Vec<(usize, (usize, usize))> = (board.zones.iter().enumerate())
+        .filter(|(_, z)| z.outline.len() >= 3)
+        .filter_map(|(i, z)| Some((i, span(&body, z)?)))
+        .filter(|(_, s)| *s != all)
+        .collect();
+    if thin.is_empty() || outline.len() < 3 {
+        return Vec::new();
+    }
+    type Shapes = Vec<Vec<Vec<[f64; 2]>>>;
+    let cut = |a: &Shapes, b: &Vec<Vec<[f64; 2]>>, rule| -> Shapes {
+        if b.is_empty() {
+            return a.clone();
+        }
+        a.overlay(b, rule, FillRule::NonZero)
+    };
+    let none: Vec<Vec<[f64; 2]>> = Vec::new();
+    let whole: Shapes =
+        vec![outline.to_vec()].overlay(&none, OverlayRule::Union, FillRule::NonZero);
+    let mut left = cut(&whole, &cutouts.to_vec(), OverlayRule::Difference);
+    let mut out = Vec::new();
+    // The last listed wins where zones overlap, as in `zone_at`.
+    for (i, span) in thin.into_iter().rev() {
+        let ring = vec![past_edge(&board.zones[i].outline, outline)];
+        for rings in cut(&left, &ring, OverlayRule::Intersect) {
+            let zone = Some(i);
+            out.push(Step { zone, span, rings });
+        }
+        left = cut(&left, &ring, OverlayRule::Difference);
+    }
+    out.extend(left.into_iter().map(|rings| Step {
+        zone: None,
+        span: all,
+        rings,
+    }));
+    out
+}
+
 /// Least inner bend radius for a flex this thick with this many copper
 /// layers (IPC-2223 static: 6x one layer, 12x two, 24x more; dynamic:
 /// 100x), mil.
@@ -1234,5 +1363,32 @@ mod tests {
         let f0 = fold(&b, 0.0).unwrap();
         let (q, _) = f0.map([1000.0, 50.0, 3.0]);
         assert!((q[0] - 1000.0).abs() < 1e-6 && (q[2] - 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_zone_without_outer_layers_is_a_step_in_the_board() {
+        let mut b = board();
+        let sq = |x0: f64, x1: f64| vec![[x0, 0.0], [x1, 0.0], [x1, 100.0], [x0, 100.0]];
+        b.zones = vec![Zone {
+            outline: rect(80.0, -10.0, 130.0, 110.0),
+            layers: ["FLEX2", "PP2", "BOT"].map(String::from).to_vec(),
+            ..Default::default()
+        }];
+        let hole = vec![[10.0, 10.0], [20.0, 10.0], [20.0, 20.0], [10.0, 20.0]];
+        let s = steps(&b, &sq(0.0, 100.0), &[hole]);
+        assert_eq!(s.len(), 2);
+        let (z, rest) = (&s[0], &s[1]);
+        assert_eq!((z.zone, z.span, z.rings.len()), (Some(0), (4, 6), 1));
+        assert_eq!((rest.zone, rest.span, rest.rings.len()), (None, (0, 6), 2));
+        let x = |s: &Step| {
+            let v = s.rings[0].iter().map(|p| p[0]);
+            (v.clone().fold(f64::MAX, f64::min), v.fold(0.0, f64::max))
+        };
+        assert_eq!((x(z), x(rest)), ((80.0, 100.0), (0.0, 80.0)));
+        assert_eq!(span_at(&b, [90.0, 50.0]), (4, 6));
+        assert_eq!(span_at(&b, [50.0, 50.0]), (0, 6));
+        // A zone with every layer changes nothing.
+        b.zones[0].layers = b.stackup.layers.iter().map(|l| l.name.clone()).collect();
+        assert!(steps(&b, &sq(0.0, 100.0), &[]).is_empty());
     }
 }

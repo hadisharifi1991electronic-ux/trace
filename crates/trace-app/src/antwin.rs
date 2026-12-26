@@ -868,6 +868,13 @@ impl AntennaWindow {
                         );
                 }
             }
+            if let Antenna::ProxArray(a) = &self.ant {
+                let tip = "The array as a Trace or Altium board, to be made: \
+                           with cut set, the upper boards end short of the connector";
+                if ui.button("Board…").on_hover_text(tip).clicked() {
+                    self.note = save_board(a);
+                }
+            }
             if solved {
                 if ui.button("Pattern page (HTML)…").clicked() {
                     if let (Some(ff), Some(p)) = (
@@ -1390,6 +1397,30 @@ fn label(kind: &str) -> &'static str {
 /// f ± 15%, 61 points.
 fn sweep(f: f64) -> Vec<f64> {
     (0..61).map(|i| f * (0.85 + 0.005 * i as f64)).collect()
+}
+
+/// Saves the array as a board, by the file's ending.
+fn save_board(a: &trace_core::proxarray::ProxArray) -> Option<String> {
+    let p = rfd::FileDialog::new()
+        .add_filter("Trace board", &["tracepcb"])
+        .add_filter("Altium board", &["PcbDoc"])
+        .set_file_name("patch_array.tracepcb")
+        .save_file()?;
+    let done = a.board().and_then(|b| {
+        if p.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("PcbDoc"))
+        {
+            let name = p.file_name().unwrap_or_default().to_string_lossy();
+            let d = trace_export::to_altium(&b, &name).map_err(|e| e.to_string())?;
+            std::fs::write(&p, d).map_err(|e| e.to_string())
+        } else {
+            trace_core::file::save(&b, &p)
+        }
+    });
+    Some(match done {
+        Ok(()) => format!("Wrote {}", p.display()),
+        Err(e) => e,
+    })
 }
 
 fn save(what: &str, ext: &str, name: &str) -> Option<std::path::PathBuf> {

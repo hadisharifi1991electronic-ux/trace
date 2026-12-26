@@ -56,6 +56,8 @@ USAGE:
                                                 Z0 differential), f (adapt GHz), sweep=lo:hi:n, ds, passes, zref (0 = port Z0;
                                                 default 50, the waveguide its own TE10 impedance),
                                                 maxdof (unknowns cap), order=1|2 (element order; 1: finer mesh per unknown)
+                                                board=out.tracepcb|out.PcbDoc: patch_proximity_2x2 as a board,
+                                                with cut=MM its upper boards end short of the connector
                                                 hfss=out.py: write the model as an HFSS IronPython script instead
                                                 openems=out.py: write it as an openEMS (FDTD) Python script instead
                                                 farfield=out.csv: the far field (gain, directivity, efficiency,
@@ -2486,7 +2488,7 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
                 "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "ref", "order", "lambda",
                 "interp", "refine", "fill", "openems", "farfield", "ff_step", "ff_ref", "ff_kind",
                 "ff_f", "ff_html", "ff_svg", "pml", "shrink", "wideband", "tune", "array", "dx",
-                "dy", "steer", "taper", "vary", "band", "goal", "coupled",
+                "dy", "steer", "taper", "vary", "band", "goal", "coupled", "board",
             ];
             for (k, v) in &kv {
                 if GENERIC.contains(k) {
@@ -2501,6 +2503,23 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
                 }
             }
             println!("{ak}: {}", a.describe());
+            // board=FILE: the antenna as a board instead of a solve.
+            if let Some(out) = kv.get("board") {
+                let trace_core::antenna::Antenna::ProxArray(a) = &a else {
+                    return Err(format!("{ak}: board= is for patch_proximity_2x2"));
+                };
+                let b = a.board()?;
+                let p = Path::new(out);
+                if out.to_ascii_lowercase().ends_with(".pcbdoc") {
+                    let name = p.file_name().unwrap_or_default().to_string_lossy();
+                    let d = trace_export::to_altium(&b, &name).map_err(|e| e.to_string())?;
+                    std::fs::write(p, d).map_err(|e| format!("{out}: {e}"))?;
+                } else {
+                    trace_core::file::save(&b, p)?;
+                }
+                println!("wrote {out}");
+                return Ok(());
+            }
             // tune=N: up to N solves moving the resonant size until the
             // S11 dip sits on f.
             let tune = num("tune", 0.0)? as usize;

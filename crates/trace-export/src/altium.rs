@@ -578,6 +578,12 @@ pub(crate) struct Writer<'a> {
     /// into an existing board whose layer numbers are set; empty numbers
     /// them in order.
     copper_ids: Vec<u8>,
+    /// Id of the board's own layer stack, and of one for each zone that
+    /// lacks some of the layers (index into the board's zones).
+    main_stack: String,
+    zone_stacks: Vec<(usize, &'a trace_core::flex::Zone, String)>,
+    /// The board parted into those zones and the rest.
+    steps: Vec<trace_core::flex::Step>,
 }
 
 impl<'a> Writer<'a> {
@@ -629,6 +635,26 @@ impl<'a> Writer<'a> {
             shift,
             ids: 0,
             copper_ids: Vec::new(),
+            main_stack: String::new(),
+            zone_stacks: Vec::new(),
+            steps: Vec::new(),
+        }
+    }
+
+    /// Finds the zones that need a layer stack of their own.
+    fn find_zones(&mut self) {
+        self.main_stack = self.guid();
+        let pts = |r: &Vec<Point>| -> Vec<[f64; 2]> {
+            r.iter().map(|q| [q.x.mil(), q.y.mil()]).collect()
+        };
+        let g = &self.b.geometry;
+        let cuts: Vec<_> = g.slots.iter().map(pts).collect();
+        self.steps = trace_core::flex::steps(self.b, &pts(&g.outline), &cuts);
+        for i in 0..self.b.zones.len() {
+            if self.steps.iter().any(|s| s.zone == Some(i)) {
+                let id = self.guid();
+                self.zone_stacks.push((i, &self.b.zones[i], id));
+            }
         }
     }
 
@@ -770,6 +796,7 @@ impl<'a> Writer<'a> {
 
     fn run(mut self, name: &str) -> std::io::Result<Vec<u8>> {
         let mut streams: Vec<(&str, u32, Vec<u8>)> = Vec::new();
+        self.find_zones();
         let board = self.board6(name);
         streams.push(("Board6", 1, board));
         let (n, nets) = self.nets6();
@@ -791,14 +818,19 @@ impl<'a> Writer<'a> {
         let (n, texts, wide) = self.texts6();
         streams.push(("Texts6", n, texts));
         streams.push(("WideStrings6", n, wide));
+        let (n, bodies) = self.bodies6();
+        streams.push(("ComponentBodies6", n, bodies));
         let (n, dims) = self.dimensions6();
         streams.push(("Dimensions6", n, dims));
+        if !self.steps.is_empty() {
+            let (n, regions) = self.board_regions();
+            streams.push(("BoardRegions", n, regions));
+        }
         for s in [
             "Classes6",
             "Polygons6",
             "Fills6",
             "ShapeBasedRegions6",
-            "ComponentBodies6",
             "DifferentialPairs6",
             "Models",
             "Connections6",
@@ -909,6 +941,15 @@ impl<'a> Writer<'a> {
             p("NAME", ""),
             p("POURINDEX", "-1"),
             p("IGNOREVIOLATIONS", "FALSE"),
+        ]);
+        let lines = self.split_lines();
+        if !lines.is_empty() {
+            v.push(p("SPLITLINECOUNT", lines.len().to_string()));
+            for (i, l) in lines.into_iter().enumerate() {
+                v.push(p(&format!("SPLITLINE{i}"), l));
+            }
+        }
+        v.extend([
             p("SHEETX", "1000mil"),
             p("SHEETY", "1000mil"),
             p("SHEETWIDTH", "10000mil"),
@@ -962,26 +1003,19 @@ impl<'a> Writer<'a> {
         let n = self.copper;
         let names: Vec<String> = b.stackup.copper_layers().map(|l| l.name.clone()).collect();
         let copper_t: Vec<Length> = b.stackup.copper_layers().map(|l| l.thickness).collect();
-        let diel: Vec<(Length, f64, String)> = b
-            .stackup
-            .layers
-            .iter()
-            .filter(|l| l.kind == LayerKind::Dielectric)
-            .map(|l| {
-                (
-                    l.thickness,
-                    l.dielectric_constant.unwrap_or(4.2),
-                    l.material.clone().unwrap_or_else(|| "FR-4".into()),
-                )
-            })
-            .collect();
-        let dfs: Vec<Option<f64>> = b
-            .stackup
-            .layers
-            .iter()
-            .filter(|l| l.kind == LayerKind::Dielectric)
-            .map(|l| l.loss_tangent)
-            .collect();
+        // The dielectrics under each copper layer: several sheets may lie
+        // between two of them.
+        let mut sheets: Vec<Vec<&trace_core::StackLayer>> = vec![Vec::new(); n as usize];
+        let mut above = None::<usize>;
+        for l in &b.stackup.layers {
+            match (l.kind, above) {
+                (LayerKind::Copper, a) => above = Some(a.map_or(0, |a| a + 1)),
+                (LayerKind::Dielectric, Some(a)) if a + 1 < n as usize => sheets[a].push(l),
+                _ => {}
+            }
+        }
+        let material =
+            |l: &trace_core::StackLayer| l.material.clone().unwrap_or_else(|| "FR-4".into());
         let name = |i: u8| -> String {
             names
                 .get(i as usize)
@@ -1004,13 +1038,25 @@ impl<'a> Writer<'a> {
                 .filter(|t| t.0 > 0)
                 .unwrap_or(Length::from_mm(0.035))
         };
-        // Dielectric between copper i and i + 1; spread 1.6 mm when unknown.
+        // All between copper i and i + 1 as one; spread 1.6 mm when unknown.
         let gap = |i: u8| {
-            diel.get(i as usize).cloned().unwrap_or((
-                Length::from_mm(1.6 / (n - 1) as f64),
-                4.2,
-                "FR-4".into(),
-            ))
+            let s = sheets.get(i as usize).map_or(&[][..], |v| &v[..]);
+            let Some(first) = s.first() else {
+                return (
+                    Length::from_mm(1.6 / (n - 1) as f64),
+                    4.2,
+                    "FR-4".to_string(),
+                );
+            };
+            let k = |l: &trace_core::StackLayer| l.dielectric_constant.unwrap_or(4.2);
+            let h: i64 = s.iter().map(|l| l.thickness.0).sum();
+            // (In series, as the sheets of one capacitor.)
+            let e = if s.len() == 1 || h <= 0 {
+                k(first)
+            } else {
+                h as f64 / s.iter().map(|l| l.thickness.0 as f64 / k(l)).sum::<f64>()
+            };
+            (Length(h), e, material(first))
         };
         // Older numbered stack: copper layers chained top to bottom.
         let ids: Vec<u8> = (0..n).map(|i| self.copper_layer(i).v6).collect();
@@ -1048,7 +1094,7 @@ impl<'a> Writer<'a> {
         ]);
 
         // Altium 19 stack: every physical layer, top to bottom.
-        let sub = self.guid();
+        let sub = self.main_stack.clone();
         v.extend([
             p("V9_SUBSTACK0_ID", sub.clone()),
             p("V9_SUBSTACK0_NAME", "Board Layer Stack"),
@@ -1059,21 +1105,40 @@ impl<'a> Writer<'a> {
             p("V9_SUBSTACK0_USEDBYPRIMS", "TRUE"),
             p("V9_SUBSTACK0_TYPE", "1"),
         ]);
+        // A stack for each zone that lacks some of the layers.
+        for (i, (_, z, id)) in self.zone_stacks.iter().enumerate() {
+            let key = |f: &str| format!("V9_SUBSTACK{}_{f}", i + 1);
+            v.extend([
+                p(&key("ID"), id.clone()),
+                p(&key("NAME"), z.name.clone()),
+                p(&key("SHOWTOPDIELECTRIC"), "FALSE"),
+                p(&key("SHOWBOTTOMDIELECTRIC"), "FALSE"),
+                p(&key("ISFLEX"), if z.flex { "TRUE" } else { "FALSE" }),
+                p(&key("SERVICE"), "FALSE"),
+                p(&key("USEDBYPRIMS"), "FALSE"),
+                p(&key("TYPE"), "1"),
+            ]);
+        }
         enum L {
             Plain(&'static str, u32),
             Mask(&'static str, u32),
             Copper(u8),
-            Diel(u8),
+            /// The numbered dielectric: under copper i, its j-th sheet.
+            Diel(u32, u8, usize),
         }
         let mut layers = vec![
             L::Plain("Top Paste", 0x0103_0008),
             L::Plain("Top Overlay", 0x0103_0006),
             L::Mask("Top Solder", 0x0103_000A),
         ];
+        let mut diels = 0;
         for i in 0..n {
             layers.push(L::Copper(i));
             if i + 1 < n {
-                layers.push(L::Diel(i));
+                for j in 0..sheets[i as usize].len().max(1) {
+                    layers.push(L::Diel(diels, i, j));
+                    diels += 1;
+                }
             }
         }
         layers.extend([
@@ -1085,6 +1150,22 @@ impl<'a> Writer<'a> {
             let key = |f: &str| format!("V9_STACK_LAYER{k}_{f}");
             v.push(p(&key(&format!("{sub}CONTEXT")), "0"));
             v.push(p(&key(&format!("{sub}USEDBYPRIMS")), "FALSE"));
+            // 1: not in that zone's stack.
+            for (_, z, id) in &self.zone_stacks {
+                let has = |name: &str| z.layers.iter().any(|l| l.eq_ignore_ascii_case(name));
+                let there = match l {
+                    L::Copper(i) => has(&name(*i)),
+                    L::Diel(_, i, j) => (sheets[*i as usize].get(*j)).is_none_or(|l| has(&l.name)),
+                    // Paste, mask and ink go with the outer copper.
+                    L::Plain(s, _) | L::Mask(s, _) => {
+                        let outer = if s.starts_with("Top") { 0 } else { n - 1 };
+                        has(s) || has(&name(outer))
+                    }
+                };
+                let there = if there { "0" } else { "1" };
+                v.push(p(&key(&format!("{id}CONTEXT")), there));
+                v.push(p(&key(&format!("{id}USEDBYPRIMS")), "FALSE"));
+            }
             let id = self.guid();
             v.push(p(&key("ID"), id));
             match l {
@@ -1117,14 +1198,40 @@ impl<'a> Writer<'a> {
                     };
                     v.push(p(&key("COMPONENTPLACEMENT"), place));
                 }
-                L::Diel(i) => {
-                    let (h, k, m) = gap(*i);
-                    v.push(p(&key("NAME"), format!("Dielectric {}", i + 1)));
-                    v.push(p(&key("LAYERID"), (0x0104_0001 + *i as u32).to_string()));
+                L::Diel(d, i, j) => {
+                    let sheet = sheets[*i as usize].get(*j).copied();
+                    let (h, k, m) = sheet.map_or_else(
+                        || gap(*i),
+                        |l| {
+                            let k = l.dielectric_constant.unwrap_or(4.2);
+                            (l.thickness, k, material(l))
+                        },
+                    );
+                    // Several sheets keep their own names, by which a zone
+                    // knows them.
+                    let own = sheet.filter(|l| {
+                        !l.name.is_empty()
+                            && (sheets[*i as usize].len() > 1 || !self.zone_stacks.is_empty())
+                    });
+                    let words = own.map_or(String::new(), |l| format!("{} {m}", l.name));
+                    let words = words.to_ascii_lowercase();
+                    let kind = if ["prepreg", "film", "bond"]
+                        .iter()
+                        .any(|w| words.contains(w))
+                    {
+                        "2"
+                    } else if words.contains("core") || d % 2 == 0 {
+                        "1"
+                    } else {
+                        "2"
+                    };
+                    let name = own.map_or(format!("Dielectric {}", d + 1), |l| l.name.clone());
+                    v.push(p(&key("NAME"), name));
+                    v.push(p(&key("LAYERID"), (0x0104_0001 + d).to_string()));
                     v.push(p(&key("USEDBYPRIMS"), "FALSE"));
-                    v.push(p(&key("DIELTYPE"), if i % 2 == 0 { "1" } else { "2" }));
+                    v.push(p(&key("DIELTYPE"), kind));
                     v.push(p(&key("DIELCONST"), format!("{k:.3}")));
-                    if let Some(df) = dfs.get(*i as usize).copied().flatten() {
+                    if let Some(df) = sheet.and_then(|l| l.loss_tangent) {
                         v.push(p(&key("DIELLOSSTANGENT"), format!("{df:.4}")));
                     }
                     v.push(p(&key("DIELHEIGHT"), mil(h)));
@@ -1132,6 +1239,162 @@ impl<'a> Writer<'a> {
                 }
             }
         }
+    }
+
+    /// Extruded bodies (parts drawn as raised outlines). STEP models are
+    /// not written.
+    fn bodies6(&mut self) -> (u32, Vec<u8>) {
+        let mut out = Vec::new();
+        let mut n = 0;
+        for b in &self.b.geometry.bodies {
+            let Some(e) = b.extruded.as_ref().filter(|e| e.outline.len() >= 3) else {
+                continue;
+            };
+            let id = self.guid();
+            let mut h = [0u8; 18];
+            h[0] = 69;
+            h[1] = 0x0c;
+            h[3..13].copy_from_slice(&[0xff; 10]);
+            put_u16(&mut h, 7, b.component.map_or(u16::MAX, |c| c as u16));
+            let mut body = h.to_vec();
+            let [cr, cg, cb] = e.color.map(u32::from);
+            text_record(
+                &mut body,
+                &[
+                    p("V7_LAYER", "MECHANICAL13"),
+                    p("NAME", " "),
+                    p("KIND", "0"),
+                    p("SUBPOLYINDEX", "-1"),
+                    p("UNIONINDEX", "0"),
+                    p("ARCRESOLUTION", "0.5mil"),
+                    p("ISSHAPEBASED", "FALSE"),
+                    p("CAVITYHEIGHT", "0mil"),
+                    p("STANDOFFHEIGHT", mil(e.lo)),
+                    p("OVERALLHEIGHT", mil(e.hi)),
+                    p("BODYPROJECTION", if b.bottom { "1" } else { "0" }),
+                    p("BODYCOLOR3D", (cr | cg << 8 | cb << 16).to_string()),
+                    p("BODYOPACITY3D", format!("{:.3}", b.opacity)),
+                    p("IDENTIFIER", ""),
+                    p("TEXTURE", ""),
+                    p("MODELID", id),
+                    p("MODEL.CHECKSUM", "0"),
+                    p("MODEL.EMBED", "FALSE"),
+                    p("MODEL.NAME", ""),
+                    p("MODEL.2D.X", self.xmil(b.at.x)),
+                    p("MODEL.2D.Y", self.ymil(b.at.y)),
+                    p("MODEL.2D.ROTATION", "0.000"),
+                    p("MODEL.3D.ROTX", "0.000"),
+                    p("MODEL.3D.ROTY", "0.000"),
+                    p("MODEL.3D.ROTZ", "0.000"),
+                    p("MODEL.3D.DZ", "0mil"),
+                    p("MODEL.MODELTYPE", "0"),
+                    p("MODEL.EXTRUDED.MINZ", mil(e.lo)),
+                    p("MODEL.EXTRUDED.MAXZ", mil(e.hi)),
+                ],
+            );
+            body.extend_from_slice(&(e.outline.len() as u32).to_le_bytes());
+            let (sn, cs) = b.rotation_deg.to_radians().sin_cos();
+            for q in &e.outline {
+                let x = b.at.x.mil() + q[0] * cs - q[1] * sn;
+                let y = b.at.y.mil() + q[0] * sn + q[1] * cs;
+                let q = Point::mil(x, y);
+                body.extend_from_slice(&(self.x(q.x) as f64).to_le_bytes());
+                body.extend_from_slice(&(self.y(q.y) as f64).to_le_bytes());
+            }
+            out.push(12);
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend(body);
+            n += 1;
+        }
+        (n, out)
+    }
+
+    /// The board's regions, each with its layer stack: written where zones
+    /// lack some of the layers (else Altium makes the one region itself).
+    fn board_regions(&self) -> (u32, Vec<u8>) {
+        let mut out = Vec::new();
+        let mut n = 0;
+        for s in &self.steps {
+            let zone = s
+                .zone
+                .and_then(|z| self.zone_stacks.iter().find(|k| k.0 == z));
+            let (name, id) = match zone {
+                Some((_, z, id)) => (z.name.as_str(), id),
+                None => ("Board", &self.main_stack),
+            };
+            let mut h = [0u8; 18];
+            h[0] = 56;
+            h[1] = 0x0c;
+            h[3..13].copy_from_slice(&[0xff; 10]);
+            put_u16(&mut h, 14, (s.rings.len() - 1) as u16);
+            let mut body = h.to_vec();
+            text_record(
+                &mut body,
+                &[
+                    p("V7_LAYER", "MULTILAYER"),
+                    p("NAME", name),
+                    p("LAYER", "KEEPOUT"),
+                    p("KEEPOUT", "TRUE"),
+                    p("ISBOARDCUTOUT", "TRUE"),
+                    p("KIND", "0"),
+                    p("SUBPOLYINDEX", "-1"),
+                    p("UNIONINDEX", "0"),
+                    p("ARCRESOLUTION", "0.5mil"),
+                    p("ISSHAPEBASED", "FALSE"),
+                    p("CAVITYHEIGHT", "0mil"),
+                    p("OBJECTKIND", "BoardRegion"),
+                    p("BENDINGLINECOUNT", "0"),
+                    p("LOCKED3D", if s.zone.is_none() { "TRUE" } else { "FALSE" }),
+                    p("LAYERSTACKID", id.clone()),
+                ],
+            );
+            for ring in &s.rings {
+                body.extend_from_slice(&(ring.len() as u32).to_le_bytes());
+                for q in ring {
+                    let q = Point::mil(q[0], q[1]);
+                    body.extend_from_slice(&(self.x(q.x) as f64).to_le_bytes());
+                    body.extend_from_slice(&(self.y(q.y) as f64).to_le_bytes());
+                }
+            }
+            out.push(11);
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend(body);
+            n += 1;
+        }
+        (n, out)
+    }
+
+    /// The straight lines that part the zones from the rest of the board,
+    /// as Altium keeps them: from the board's lower left corner.
+    fn split_lines(&self) -> Vec<String> {
+        let Some(rest) = self.steps.iter().find(|s| s.zone.is_none()) else {
+            return Vec::new();
+        };
+        let (mut x0, mut y0) = (i32::MAX, i32::MAX);
+        for q in &self.b.geometry.outline {
+            x0 = x0.min(self.x(q.x));
+            y0 = y0.min(self.y(q.y));
+        }
+        let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < 0.01;
+        let edges = |r: &[[f64; 2]]| -> Vec<[[f64; 2]; 2]> {
+            (0..r.len()).map(|i| [r[i], r[(i + 1) % r.len()]]).collect()
+        };
+        let main: Vec<_> = rest.rings.iter().flat_map(|r| edges(r)).collect();
+        let mut out = Vec::new();
+        for s in self.steps.iter().filter(|s| s.zone.is_some()) {
+            for [a, b] in s.rings.iter().flat_map(|r| edges(r)) {
+                if !main.iter().any(|m| near(m[0], b) && near(m[1], a)) {
+                    continue;
+                }
+                let at = |q: [f64; 2]| {
+                    let q = Point::mil(q[0], q[1]);
+                    (self.x(q.x) - x0, self.y(q.y) - y0)
+                };
+                let ((ax, ay), (bx, by)) = (at(a), at(b));
+                out.push(format!("{ax};{ay};{bx};{by}"));
+            }
+        }
+        out
     }
 
     /// The board's rules, for kinds whose record Trace knows.
@@ -2194,5 +2457,50 @@ mod new_board_tests {
         let less: Vec<_> = x.iter().filter(|t| !y.contains(t)).collect();
         assert!(more.is_empty() && less.is_empty(), "{more:#?} {less:#?}");
         assert_eq!(x.len(), y.len());
+    }
+
+    #[test]
+    fn a_zone_and_all_its_sheets_come_back() {
+        let a = trace_core::proxarray::ProxArray {
+            cut: 8.0,
+            ..Default::default()
+        };
+        let b = a.board().unwrap();
+        let bytes = super::to_altium(&b, "t.PcbDoc").unwrap();
+        let path = std::env::temp_dir().join(format!("trace-step-{}.PcbDoc", std::process::id()));
+        std::fs::write(&path, &bytes).unwrap();
+        let back = trace_altium::read_pcbdoc(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+        // Every sheet between the copper layers, not only the first.
+        let rows = |b: &Board| -> Vec<(String, i64)> {
+            (trace_core::flex::body_layers(b).iter())
+                .map(|l| (l.name.clone(), (l.thickness.mm() * 1000.0).round() as i64))
+                .collect()
+        };
+        assert_eq!(rows(&back), rows(&b));
+        assert_eq!(back.zones.len(), 1);
+        let z = &back.zones[0];
+        assert_eq!((z.name.as_str(), z.flex), ("Connector step", false));
+        for l in ["Lines", "Core 3", "Ground", "Bottom Solder"] {
+            assert!(z.layers.iter().any(|k| k == l), "{l}");
+        }
+        for l in ["Patches", "Core 1", "Bond film 2", "Top Solder"] {
+            assert!(z.layers.iter().all(|k| k != l), "{l}");
+        }
+        let pts = |b: &Board| -> Vec<[f64; 2]> {
+            (b.geometry.outline.iter())
+                .map(|q| [q.x.mil(), q.y.mil()])
+                .collect()
+        };
+        assert_eq!(trace_core::flex::steps(&back, &pts(&back), &[]).len(), 2);
+        // The connector's body as well.
+        let n = |b: &Board| {
+            b.geometry
+                .bodies
+                .iter()
+                .filter(|b| b.extruded.is_some())
+                .count()
+        };
+        assert_eq!(n(&back), n(&b));
     }
 }

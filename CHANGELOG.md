@@ -20,6 +20,19 @@ is moved to the Recycle Bin.
   3.65 to 4.35 GHz. Only half of it is
   solved, the other half being its mirror image.
 - The far field now counts the half behind a symmetry plane too.
+- Boards that lack their upper (or lower) layers in places: a zone without the
+  outer layers is a real step in the 3D view, its section and the STEP file, and
+  parts on it sit at its height.
+- Altium boards with several layer stacks: their regions and bends are read as
+  zones, and zones are written as Altium's board regions with a stack of their
+  own.
+- Altium export: every dielectric between two copper layers is written, not only
+  the first, and so are parts' extruded bodies.
+- "Board…" in the antenna window saves the 2 x 2 patch array as a Trace or
+  Altium board, SMA and all (`trace fem antenna patch_proximity_2x2 board=...`).
+- Solder mask openings of a board read from Altium show in 3D again.
+- Rule check: vias in whole hundredths of a millimetre no longer fail the via
+  rule filled in from their own size (it is rounded to 0.01 mil).
 
 ## 0.124.15 (2026-12-25)
 

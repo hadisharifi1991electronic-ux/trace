@@ -589,6 +589,7 @@ fn own_bodies(
     own: &mut std::collections::HashSet<usize>,
 ) -> usize {
     let g = &board.geometry;
+    let (rows, whole) = (row_z(board, t), t);
     // Parts sharing one model file share one product.
     let mut same: std::collections::HashMap<&[u8], u32> = Default::default();
     let twin: Vec<u32> = g
@@ -623,6 +624,8 @@ fn own_bodies(
             format!("{}_{}", comp.designator, n)
         };
         let (x0, y0) = (body.at.x.mm(), body.at.y.mm());
+        let at = [body.at.x.mil(), body.at.y.mil()];
+        let [low, t] = faces(board, &rows, whole, body.component, at);
         if let Some(e) = &body.extruded {
             let (s, c) = body.rotation_deg.to_radians().sin_cos();
             let mut v: Vec<[f64; 2]> = e
@@ -642,7 +645,7 @@ fn own_bodies(
             }
             let (lo, hi) = (e.lo.mm(), e.hi.mm());
             let (z0, z1) = if body.bottom {
-                (-hi, -lo)
+                (low - hi, low - lo)
             } else {
                 (t + lo, t + hi)
             };
@@ -691,7 +694,7 @@ fn own_bodies(
         let flip = if body.bottom { -1.0 } else { 1.0 };
         let col = |j: usize| [m[0][j], flip * m[1][j], flip * m[2][j]];
         let dz = body.standoff.mm();
-        let z = if body.bottom { -dz } else { t + dz };
+        let z = if body.bottom { low - dz } else { t + dz };
         let to = w.axis([x0, y0, z], col(2), col(0));
         k += 1;
         place_at(w, k, top, p, &d, to);
@@ -799,6 +802,33 @@ fn copper_z(board: &Board, t: f64) -> Vec<[f64; 2]> {
         z -= d;
     }
     out
+}
+
+/// The same for every copper and laminate layer (`flex::body_layers`).
+fn row_z(board: &Board, t: f64) -> Vec<[f64; 2]> {
+    let body = trace_core::flex::body_layers(board);
+    let total: f64 = body.iter().map(|l| l.thickness.mm()).sum();
+    let k = if total > 0.0 { t / total } else { 0.0 };
+    let mut z = t;
+    (body.iter())
+        .map(|l| {
+            let top = z;
+            z -= l.thickness.mm() * k;
+            [z, top]
+        })
+        .collect()
+}
+
+/// The board's bottom and top face under a part.
+fn faces(board: &Board, rows: &[[f64; 2]], t: f64, comp: Option<u32>, at: [f64; 2]) -> [f64; 2] {
+    if board.zones.is_empty() {
+        return [0.0, t];
+    }
+    let (a, z) = trace_core::flex::span_under(board, comp, at);
+    match (rows.get(z), rows.get(a)) {
+        (Some(lo), Some(hi)) => [lo[0], hi[1]],
+        _ => [0.0, t],
+    }
 }
 
 /// A triangle mesh as a FACETED_BREP: shared points, a poly loop per
@@ -1108,9 +1138,57 @@ fn board_into(
     }
 
     let top = product(w, cx, name, None);
-    let pcb = prism(w, "PCB", &rings, 0.0, t);
-    styled.push(style(w, pcb, [26, 92, 52]));
-    let bp = product(w, cx, &format!("{name}_PCB"), Some(pcb));
+    let steps = {
+        let mil = |r: &Vec<Point>| -> Vec<[f64; 2]> {
+            r.iter().map(|q| [q.x.mil(), q.y.mil()]).collect()
+        };
+        let g = &board.geometry;
+        let cuts: Vec<_> = g.slots.iter().map(mil).collect();
+        trace_core::flex::steps(board, &mil(&g.outline), &cuts)
+    };
+    let solids: Vec<usize> = if steps.is_empty() {
+        vec![prism(w, "PCB", &rings, 0.0, t)]
+    } else {
+        // Zones without the outer layers: a solid for each thickness.
+        let z = row_z(board, t);
+        (steps.iter())
+            .map(|s| {
+                let mut own: Vec<Ring> = (s.rings.iter())
+                    .map(|r| Ring::Poly(r.iter().map(|q| q.map(|v| v * 0.0254)).collect()))
+                    .collect();
+                let shape: Vec<Vec<[f64; 2]>> = (own.iter())
+                    .filter_map(|r| match r {
+                        Ring::Poly(p) => Some(p.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                // The drilled holes that lie in it, clear of its edges.
+                own.extend(rings[1 + n_cut..].iter().filter_map(|r| {
+                    let (c, reach) = match r {
+                        Ring::Circle(c, r) => (*c, *r),
+                        Ring::Poly(p) => {
+                            let n = p.len() as f64;
+                            let c = [0, 1].map(|k| p.iter().map(|q| q[k]).sum::<f64>() / n);
+                            let far = |q: &[f64; 2]| (q[0] - c[0]).hypot(q[1] - c[1]);
+                            (c, p.iter().map(far).fold(0.0, f64::max))
+                        }
+                    };
+                    let within = inside(&shape[0], c)
+                        && shape[1..].iter().all(|h| !inside(h, c))
+                        && shape.iter().all(|h| edge_dist(h, c) > reach + gap);
+                    within.then(|| match r {
+                        Ring::Circle(c, r) => Ring::Circle(*c, *r),
+                        Ring::Poly(p) => Ring::Poly(p.clone()),
+                    })
+                }));
+                prism(w, "PCB", &own, z[s.span.1][0], z[s.span.0][1])
+            })
+            .collect()
+    };
+    for s in &solids {
+        styled.push(style(w, *s, [26, 92, 52]));
+    }
+    let bp = product_of(w, cx, &format!("{name}_PCB"), &solids);
     let mut k = 1;
     place(w, k, top, bp, "PCB");
     if opt.parts {
@@ -1127,7 +1205,12 @@ fn board_into(
             .filter(|b| !off.contains(&b.component) && !own.contains(&b.component))
         {
             let d = &board.components[b.component].designator;
-            let (z0, z1) = b.z(t);
+            let c = &board.components[b.component];
+            let at = [c.x.mil(), c.y.mil()];
+            let [low, up] = faces(board, &row_z(board, t), t, Some(b.component as u32), at);
+            let (z0, z1) = b.z(up);
+            let sink = if b.bottom { low } else { 0.0 };
+            let (z0, z1) = (z0 + sink, z1 + sink);
             let ring = Ring::Poly(b.corners.to_vec());
             let s = prism(w, d, &[ring], z0, z1);
             styled.push(style(w, s, b.colour));
@@ -1592,5 +1675,23 @@ mod tests {
         // Its top is the loop height over the board's top copper.
         let top = pts.iter().map(|p| p[2]).fold(f64::MIN, f64::max);
         assert!(top > 0.1, "{top}");
+    }
+
+    #[test]
+    fn a_zone_without_upper_layers_is_a_lower_solid() {
+        let a = trace_core::proxarray::ProxArray {
+            cut: 8.0,
+            ..Default::default()
+        };
+        let b = a.board().unwrap();
+        let (s, rep) = to_step(&b, "array", &StepOptions::default()).unwrap();
+        assert_eq!(s.matches("MANIFOLD_SOLID_BREP('PCB'").count(), 2);
+        // The step's top: the lines on the lower board, over the ground.
+        let z = 0.035 + 1.524 + 0.035;
+        assert!((rep.thickness - 4.879).abs() < 0.01);
+        assert!(
+            s.contains(&format!(",{z})")) || s.contains(&format!(",{z:.3})")),
+            "no {z}"
+        );
     }
 }

@@ -2,6 +2,7 @@ use crate::records::{f64_at, i32_at, split_binary, split_pcb, u16_at, Props};
 use crate::{Container, Error, Result};
 use std::collections::BTreeMap;
 use std::path::Path;
+use trace_core::flex::{Bend, Zone};
 use trace_core::note::{Note, What};
 use trace_core::*;
 
@@ -438,6 +439,107 @@ pub(crate) fn parse_region(b: &[u8], layers: &LayerMap) -> Option<Polygon> {
         .map(|(p, _)| p)
 }
 
+/// A region record's outline and its holes, from byte `i`.
+fn region_rings(b: &[u8], mut i: usize, holes: usize) -> Option<Vec<Vec<Point>>> {
+    let mut ring = || -> Option<Vec<Point>> {
+        let n = i32_at(b, i)? as usize;
+        i += 4;
+        let mut pts = Vec::with_capacity(n.min(100_000));
+        for _ in 0..n {
+            let (x, y) = (f64_at(b, i)?, f64_at(b, i + 8)?);
+            i += 16;
+            pts.push(Point {
+                x: Length::from_mil(x / 10_000.0),
+                y: Length::from_mil(y / 10_000.0),
+            });
+        }
+        Some(pts)
+    };
+    (0..=holes).map(|_| ring()).collect()
+}
+
+/// The board's regions whose layer stack lacks some of the layers or is
+/// flex, as zones, and the bends on them. `regions` is the BoardRegions
+/// stream; `p` the board's record, which lists the stacks: 1 for a layer
+/// that is not in one.
+fn parse_board_regions(p: &Props, regions: &[u8]) -> (Vec<Zone>, Vec<Bend>) {
+    let (mut zones, mut bends) = (Vec::new(), Vec::new());
+    for r in split_binary(regions, 1) {
+        let mut read = || -> Option<()> {
+            let b = r[0];
+            let plen = i32_at(b, 18)? as usize;
+            let t = Props::parse(&String::from_utf8_lossy(b.get(22..22 + plen)?));
+            let outline = region_rings(b, 22 + plen, 0)?.pop()?;
+            let id = t.get("LAYERSTACKID")?;
+            let k = (0..)
+                .map_while(|k| Some((k, p.get(&format!("V9_SUBSTACK{k}_ID"))?)))
+                .find(|(_, s)| s.eq_ignore_ascii_case(id))?
+                .0;
+            let flex = p.bool(&format!("V9_SUBSTACK{k}_ISFLEX"));
+            let mut layers = Vec::new();
+            let mut whole = true;
+            for i in 0.. {
+                let Some(name) = p.get(&format!("V9_STACK_LAYER{i}_NAME")) else {
+                    break;
+                };
+                if p.get(&format!("V9_STACK_LAYER{i}_{id}CONTEXT")) == Some("1") {
+                    whole = false;
+                } else {
+                    layers.push(name.to_string());
+                }
+            }
+            if outline.len() < 3 || (whole && !flex) {
+                return None;
+            }
+            // Bending lines run from the region's lower left corner: angle,
+            // radius, order, then the two ends.
+            let low = |f: fn(&Point) -> f64| outline.iter().map(f).fold(f64::MAX, f64::min);
+            let (x0, y0) = (low(|q| q.x.mil()), low(|q| q.y.mil()));
+            for i in 0..t.int("BENDINGLINECOUNT").unwrap_or(0) {
+                let Some(v) = t.get(&format!("BENDINGLINE{i}")) else {
+                    break;
+                };
+                let v: Vec<f64> = v.split(';').map_while(|x| x.trim().parse().ok()).collect();
+                let [angle, radius, _, ax, ay, bx, by] = v[..] else {
+                    continue;
+                };
+                let mil = |v: f64| v / 10_000.0;
+                let (ax, ay) = (x0 + mil(ax), y0 + mil(ay));
+                let (bx, by) = (x0 + mil(bx), y0 + mil(by));
+                let len = (bx - ax).hypot(by - ay);
+                let half = mil(radius) * angle.to_radians().abs() / 2.0;
+                if len < 1e-6 || half <= 0.0 {
+                    continue;
+                }
+                let (nx, ny) = (-(by - ay) / len * half, (bx - ax) / len * half);
+                bends.push(Bend {
+                    name: format!("Bend {}", bends.len() + 1),
+                    area: vec![
+                        Point::mil(ax - nx, ay - ny),
+                        Point::mil(bx - nx, by - ny),
+                        Point::mil(bx + nx, by + ny),
+                        Point::mil(ax + nx, ay + ny),
+                    ],
+                    radius: Length::from_mil(mil(radius)),
+                    angle_deg: angle,
+                    dynamic: false,
+                    axis_deg: Some((by - ay).atan2(bx - ax).to_degrees()),
+                });
+            }
+            zones.push(Zone {
+                name: t.str("NAME"),
+                flex,
+                outline,
+                layers,
+                stiffener: false,
+            });
+            Some(())
+        };
+        let _ = read();
+    }
+    (zones, bends)
+}
+
 /// A copper region, or a polygon cutout (`true`): an area pours leave empty.
 pub(crate) fn parse_any_region(b: &[u8], layers: &LayerMap) -> Option<(Polygon, bool)> {
     let mut layer = layers.get(*b.first()?);
@@ -454,23 +556,9 @@ pub(crate) fn parse_any_region(b: &[u8], layers: &LayerMap) -> Option<(Polygon, 
     {
         return None;
     }
-    let mut i = 22 + plen;
-    let mut ring = || -> Option<Vec<Point>> {
-        let n = i32_at(b, i)? as usize;
-        i += 4;
-        let mut pts = Vec::with_capacity(n.min(100_000));
-        for _ in 0..n {
-            let (x, y) = (f64_at(b, i)?, f64_at(b, i + 8)?);
-            i += 16;
-            pts.push(Point {
-                x: Length::from_mil(x / 10_000.0),
-                y: Length::from_mil(y / 10_000.0),
-            });
-        }
-        Some(pts)
-    };
-    let outline = ring()?;
-    let holes = (0..holes).map(|_| ring()).collect::<Option<Vec<_>>>()?;
+    let mut rings = region_rings(b, 22 + plen, holes)?.into_iter();
+    let outline = rings.next()?;
+    let holes = rings.collect();
     let poly = Polygon {
         teardrop: false,
         layer,
@@ -1001,6 +1089,9 @@ fn read_binary(path: &Path) -> Result<Board> {
     }
     read_models(&mut c, g)?;
     g.outline = parse_outline(&board_props);
+    if let Some(d) = c.stream("/BoardRegions/Data")? {
+        (board.zones, board.bends) = parse_board_regions(&board_props, &d);
+    }
     board.stats.tracks = g.tracks.len();
     board.stats.vias = g.vias.len();
     board.stats.pads = g.pads.len();

@@ -726,6 +726,18 @@ tilts the beam and raises the lobe. 57 mm apart matches better but the lobe is
 2.8 dB down; at 47 mm it could not be matched.
 The far field (`farfield.rs`) adds the mirror half behind a magnetic wall.
 
+Steps in a board (2026-12-26): `flex::steps(board, outline, cutouts)` parts the
+board into zones whose first or last copper/laminate layer is missing and the
+rest (empty where none is); `flex::body_layers` are the layers its spans count,
+`span_under` the span beneath a part. Used by the 3D view (`Stack::rows`,
+`lam_of`), STEP (`row_z`, `faces`) and the Altium writer (`find_zones`,
+`board_regions`, `split_lines`). A zone that only lacks inner layers is not a
+step. Altium: `V9_SUBSTACKn_*`, per layer `V9_STACK_LAYERk_{stack id}CONTEXT`
+(0 there, 1 left out), `BoardRegions` records (type 11, `LAYERSTACKID`),
+`SPLITLINEn` and `BENDINGLINEn` in 1/10000 mil from the board's or region's
+lower left corner; learnt from a real rigid-flex board, not yet opened in
+Altium. `ProxArray::board` makes the array with `cut` as such a board.
+
 Dip depth is not a mesh question (2026-12-11, cloud, 15 GB): patch245
 with radiation walls at maxdof=1.15M converged to dS 0.020 in 6 passes
 (1.03M unknowns, 7.6 GB peak; 1.45M runs out of 15 GB) and its dip is

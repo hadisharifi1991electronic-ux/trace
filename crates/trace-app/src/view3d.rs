@@ -113,6 +113,8 @@ const BARREL: [u8; 3] = [196, 116, 66];
 const EDGE: [u8; 3] = [190, 170, 120];
 const CORE: [u8; 3] = [214, 196, 140];
 const PREPREG: [u8; 3] = [184, 160, 102];
+/// A flex's cover film.
+const POLYIMIDE: [u8; 3] = [190, 120, 40];
 const DRILL_WALL: [u8; 3] = [150, 136, 96];
 
 /// Shine of polished copper and gold, and of everything else. Below
@@ -154,6 +156,46 @@ struct Stack {
     lam: [f32; 2],
     /// Half the board's thickness.
     half: f32,
+    /// Copper and laminate in turn, as `flex::body_layers` lists them:
+    /// (bottom, top) and whether it is copper.
+    rows: Vec<([f32; 2], bool)>,
+}
+
+impl Stack {
+    /// The laminate's faces (bottom, top) where only these rows are there.
+    fn lam_of(&self, (a, z): (usize, usize)) -> [f32; 2] {
+        match (self.rows.get(z), self.rows.get(a)) {
+            (Some(&(lo, lo_cu)), Some(&(hi, hi_cu))) if a != z => {
+                [lo[lo_cu as usize], hi[!hi_cu as usize]]
+            }
+            _ => self.lam,
+        }
+    }
+
+    /// The board's faces (bottom, top), copper and all, over those rows.
+    fn faces_of(&self, (a, z): (usize, usize)) -> [f32; 2] {
+        match (self.rows.get(z), self.rows.get(a)) {
+            (Some((lo, _)), Some((hi, _))) => [lo[0], hi[1]],
+            _ => [-self.half, self.half],
+        }
+    }
+}
+
+/// How far the board's surface under a part lies below its usual height,
+/// on the part's side: a zone without the outer layers.
+fn drop_at(
+    board: &trace_core::Board,
+    st: &Stack,
+    comp: Option<u32>,
+    at: [f64; 2],
+    bottom: bool,
+) -> f32 {
+    let [lo, hi] = st.faces_of(trace_core::flex::span_under(board, comp, at));
+    if bottom {
+        st.half + lo
+    } else {
+        st.half - hi
+    }
 }
 
 fn stack(board: &trace_core::Board, n: usize) -> Stack {
@@ -198,11 +240,12 @@ fn stack(board: &trace_core::Board, n: usize) -> Stack {
     let mut cu = Vec::new();
     let mut diel = Vec::new();
     let half;
-    if ncu == n && total > 0.2 && parted {
+    let usable = ncu == n && total > 0.2 && parted;
+    if usable {
         half = total / 2.0;
         let mut z = half;
         let mut cores = 0;
-        for l in rows {
+        for l in &rows {
             let z0 = z - th(l);
             if matches!(l.kind, LayerKind::Copper) {
                 cu.push([z0, z]);
@@ -246,6 +289,25 @@ fn stack(board: &trace_core::Board, n: usize) -> Stack {
             }
         }
     }
+    // Each row's heights; without usable ones the laminate fills the gaps.
+    let mut out = Vec::with_capacity(rows.len());
+    let (mut z, mut c) = (half, 0);
+    for l in &rows {
+        if matches!(l.kind, LayerKind::Copper) {
+            let q = cu.get(c).copied().unwrap_or([-half, -half]);
+            out.push((q, true));
+            z = q[0];
+            c += 1;
+        } else {
+            let z0 = if usable {
+                z - th(l)
+            } else {
+                cu.get(c).map_or(-half, |q: &[f32; 2]| q[1])
+            };
+            out.push(([z0, z], false));
+            z = z0;
+        }
+    }
     let lam_top = cu[0][0];
     let lam_bot = if cu.len() > 1 {
         cu[cu.len() - 1][1]
@@ -257,6 +319,7 @@ fn stack(board: &trace_core::Board, n: usize) -> Stack {
         diel,
         lam: [lam_bot, lam_top],
         half,
+        rows: out,
     }
 }
 
@@ -269,8 +332,8 @@ type Tri2 = [[f32; 2]; 3];
 struct CapSrc {
     /// Copper on each layer: (bottom, top), colour, triangles.
     layers: Vec<([f32; 2], [u8; 3], Vec<Tri2>)>,
-    /// The laminate, its holes left out.
-    board: Vec<[[f32; 2]; 3]>,
+    /// The laminate, its holes left out, by thickness: (bottom, top).
+    boards: Vec<([f32; 2], Vec<Tri2>)>,
     /// Dielectric slices: (bottom, top), colour.
     slices: Vec<([f32; 2], [u8; 3])>,
     /// Plated barrels: centre, inner and outer radius, (bottom, top).
@@ -609,6 +672,22 @@ impl Builder {
     }
 }
 
+/// Inside an outline and outside the holes in it.
+fn in_rings(rings: &[Vec<[f32; 2]>], p: [f32; 2]) -> bool {
+    let odd = |r: &Vec<[f32; 2]>| {
+        (0..r.len())
+            .filter(|&i| {
+                let (a, b) = (r[i], r[(i + 1) % r.len()]);
+                (a[1] > p[1]) != (b[1] > p[1])
+                    && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
+            })
+            .count()
+            % 2
+            == 1
+    };
+    rings.iter().filter(|r| odd(r)).count() % 2 == 1
+}
+
 fn circle_pts(x: f32, y: f32, r: f32, n: usize) -> Vec<[f32; 2]> {
     (0..n)
         .map(|i| {
@@ -940,48 +1019,98 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
     if ring.len() > 3 && ring.first() == ring.last() {
         ring.pop();
     }
-    let mut rings = vec![ring.clone()];
-    for s in &scene.slots {
-        rings.push(s.iter().map(|p| bld.pt(p[0], p[1])).collect());
-    }
-    for &(c, r, _) in &holes {
-        rings.push(circle_pts(c[0], c[1], r, segments(r).max(10)));
-    }
-    let (mut v, mut tr) = tessellate(&rings);
-    if tr.is_empty() {
-        // Overlapping holes can upset the tessellator: a plain slab then.
-        (v, tr) = tessellate(std::slice::from_ref(&ring));
-    }
-    let [lam_bot, lam_top] = st.lam;
+    let slots: Vec<Vec<[f32; 2]>> = (scene.slots.iter())
+        .map(|s| s.iter().map(|p| bld.pt(p[0], p[1])).collect())
+        .collect();
     // In X-ray the clear laminate hides nothing and fights nothing: without
     // these faces the far side's copper would be bare outlines.
     if !opt.xray {
         bld.lam = st.lam;
     }
-    bld.tag = TAG_DIEL;
-    bld.shine = if opt.xray { MATTE } else { MASK_GLOSS };
-    bld.face(&v, &tr, lam_top, 1.0, mask);
-    bld.face(&v, &tr, lam_bot, -1.0, mask);
-    bld.shine = MATTE;
-    for i in 0..ring.len() {
-        let (a, c) = (ring[i], ring[(i + 1) % ring.len()]);
-        bld.wall(a, c, lam_bot, lam_top, EDGE);
+    // The laminate in parts of one thickness: outline and cut-outs, faces
+    // (bottom, top) and their colours. Mostly one part; a zone that lacks
+    // outer layers is a lower step, its bare laminate in sight.
+    struct Slab {
+        rings: Vec<Vec<[f32; 2]>>,
+        z: [f32; 2],
+        c: [[u8; 3]; 2],
     }
-    for s in rings[1..1 + scene.slots.len()].iter().cloned() {
-        for i in 0..s.len() {
-            bld.wall(s[i], s[(i + 1) % s.len()], lam_bot, lam_top, EDGE);
+    let steps = {
+        let mil = |r: &Vec<[f32; 2]>| -> Vec<[f64; 2]> {
+            (r.iter())
+                .map(|p| {
+                    [
+                        (p[0] / MM_PER_MIL + cx) as f64,
+                        (p[1] / MM_PER_MIL + cy) as f64,
+                    ]
+                })
+                .collect()
+        };
+        let cuts: Vec<_> = slots.iter().map(mil).collect();
+        trace_core::flex::steps(board, &mil(&ring), &cuts)
+    };
+    let slabs: Vec<Slab> = if steps.is_empty() {
+        let mut rings = vec![ring.clone()];
+        rings.extend(slots);
+        vec![Slab {
+            rings,
+            z: st.lam,
+            c: [mask; 2],
+        }]
+    } else {
+        let end = st.rows.len().saturating_sub(1);
+        (steps.iter())
+            .map(|s| {
+                let flex = s.zone.is_some_and(|z| board.zones[z].flex);
+                let bare = if flex { POLYIMIDE } else { CORE };
+                let face = |outer: bool| if outer { mask } else { bare };
+                Slab {
+                    rings: (s.rings.iter())
+                        .map(|r| r.iter().map(|p| bld.pt(p[0] as f32, p[1] as f32)).collect())
+                        .collect(),
+                    z: st.lam_of(s.span),
+                    c: [face(s.span.1 == end), face(s.span.0 == 0)],
+                }
+            })
+            .collect()
+    };
+    let [lam_bot, lam_top] = st.lam;
+    for slab in &slabs {
+        let mut rings = slab.rings.clone();
+        for &(c, r, _) in &holes {
+            if slabs.len() == 1 || in_rings(&slab.rings, c) {
+                rings.push(circle_pts(c[0], c[1], r, segments(r).max(10)));
+            }
         }
-    }
-    if let Some(cap) = bld.cap.as_mut() {
-        cap.board = tr
-            .chunks_exact(3)
-            .map(|t| [v[t[0] as usize], v[t[1] as usize], v[t[2] as usize]])
-            .collect();
+        let (mut v, mut tr) = tessellate(&rings);
+        if tr.is_empty() {
+            // Overlapping holes can upset the tessellator: a plain slab then.
+            (v, tr) = tessellate(&slab.rings[..1]);
+        }
+        bld.tag = TAG_DIEL;
+        bld.shine = if opt.xray { MATTE } else { MASK_GLOSS };
+        bld.face(&v, &tr, slab.z[1], 1.0, slab.c[1]);
+        bld.face(&v, &tr, slab.z[0], -1.0, slab.c[0]);
+        bld.shine = MATTE;
+        for s in &slab.rings {
+            for i in 0..s.len() {
+                bld.wall(s[i], s[(i + 1) % s.len()], slab.z[0], slab.z[1], EDGE);
+            }
+        }
+        if let Some(cap) = bld.cap.as_mut() {
+            let tris = tr
+                .chunks_exact(3)
+                .map(|t| [v[t[0] as usize], v[t[1] as usize], v[t[2] as usize]])
+                .collect();
+            cap.boards.push((slab.z, tris));
+        }
     }
     bld.tag = TAG_MISC;
     for &(c, r, plated) in &holes {
         if !plated {
-            bld.tube(c[0], c[1], r, lam_bot, lam_top, DRILL_WALL);
+            let [b, t] =
+                (slabs.iter().find(|s| in_rings(&s.rings, c))).map_or([lam_bot, lam_top], |s| s.z);
+            bld.tube(c[0], c[1], r, b, t, DRILL_WALL);
         }
     }
 
@@ -1088,7 +1217,7 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
     // A ring of bare laminate round the copper `land` on outer layer
     // `layer` (`hole` mm drilled through its middle).
     let mask_opening =
-        |bld: &mut Builder, layer: usize, land: &[[f32; 2]], hole: Option<([f32; 2], f32)>| {
+        |bld: &mut Builder, layer: usize, land: &[[f32; 2]], hole: Option<([f32; 2], f32)>, c| {
             let mut rings = vec![land.to_vec()];
             if let Some((c, r)) = hole {
                 rings.push(circle_pts(c[0], c[1], r, segments(r).max(10)));
@@ -1100,7 +1229,7 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
                 (lam_b - 0.001, -1.0)
             };
             bld.shine = MATTE;
-            bld.face(&v, &tr, z, nz, opening);
+            bld.face(&v, &tr, z, nz, c);
         };
     for pad in &g.pads {
         let (x, y) = (mil(pad.at.x), mil(pad.at.y));
@@ -1166,7 +1295,7 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
                 };
                 if wide.len() >= 3 {
                     let h = (hole > 0.0).then(|| (bld.pt(x, y), hole));
-                    mask_opening(&mut bld, layer, &wide, h);
+                    mask_opening(&mut bld, layer, &wide, h, opening);
                 }
             }
             let [z0, mut z1] = st.cu[layer];
@@ -1221,9 +1350,8 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
                 })
                 .collect()
         };
-        let opens: Vec<Vec<[f64; 2]>> = g
-            .polygons
-            .iter()
+        let opens: Vec<Vec<[f64; 2]>> = (g.polygons.iter())
+            .chain(&g.areas)
             .filter(|p| p.layer == LayerRef::Other(id) && p.outline.len() >= 3)
             .map(|p| ring(&bld, &p.outline))
             .collect();
@@ -1234,7 +1362,8 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
             c.iter().map(|q| [q[0] as f32, q[1] as f32]).collect()
         };
         for o in &opens {
-            mask_opening(&mut bld, layer, &f32s(o), None);
+            // Bare laminate, as an area this large shows it.
+            mask_opening(&mut bld, layer, &f32s(o), None, CORE);
         }
         let copper: Vec<Vec<Vec<[f64; 2]>>> = g
             .polygons
@@ -1249,7 +1378,8 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
             .collect();
         // Tracks and arcs that reach into an opening.
         let mut ob = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-        for p in g.polygons.iter().filter(|p| p.layer == LayerRef::Other(id)) {
+        let drawn = g.polygons.iter().chain(&g.areas);
+        for p in drawn.filter(|p| p.layer == LayerRef::Other(id)) {
             for q in &p.outline {
                 let (x, y) = (mil(q.x), mil(q.y));
                 ob = [ob[0].min(x), ob[1].min(y), ob[2].max(x), ob[3].max(y)];
@@ -1333,7 +1463,7 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
             let (top, side) = if untented {
                 let r_open = r + open / 1000.0 * 25.4;
                 let wide = circle_pts(c[0], c[1], r_open, segments(r_open).max(12));
-                mask_opening(&mut bld, layer, &wide, Some((c, hole)));
+                mask_opening(&mut bld, layer, &wide, Some((c, hole)), opening);
                 (FINISH, shade(COPPER, 0.85))
             } else {
                 cu_color(layer)
@@ -1378,8 +1508,8 @@ pub fn build(scene: &Scene, opt: Options, models: &Models) -> Mesh {
     bld.tag = TAG_MISC;
     bld.shine = BODY_GLOSS;
     if opt.parts {
-        let placed = place_models(&mut bld, scene, t, models);
-        let raised = extruded(&mut bld, scene, t);
+        let placed = place_models(&mut bld, scene, &st, models);
+        let raised = extruded(&mut bld, scene, &st);
         // Only what the file brings is shown, unless boxes are asked for:
         // then a board without bodies gets them for all parts. A part whose model could not be read gets a guessed box, once
         // the models are in; parts the file gives no body stay bare.
@@ -1649,10 +1779,17 @@ fn caps(src: &CapSrc, axis: usize, pos: f32, keep: f32) -> Mesh {
             m.idx
                 .extend_from_slice(&[i0, i0 + 1, i0 + 2, i0, i0 + 2, i0 + 3]);
         };
-    let board = spans(&src.board);
-    for (z, c) in &src.slices {
-        for s in &board {
-            quad(&mut m, *s, *z, *c, TAG_MISC, 0.0, MATTE);
+    for (faces, tris) in &src.boards {
+        let board = spans(tris);
+        for (z, c) in &src.slices {
+            let z = [z[0].max(faces[0]), z[1].min(faces[1])];
+            // (The outer sheets always reach the faces.)
+            if z[1] - z[0] < 1e-5 {
+                continue;
+            }
+            for s in &board {
+                quad(&mut m, *s, z, *c, TAG_MISC, 0.0, MATTE);
+            }
         }
     }
     for (i, (z, c, tris)) in src.layers.iter().enumerate() {
@@ -1808,7 +1945,7 @@ fn pad_geom(x: f32, y: f32, shape: PadShape, sx: f32, sy: f32, rot: f32) -> Geom
 fn place_models(
     bld: &mut Builder,
     scene: &Scene,
-    t: f32,
+    st: &Stack,
     models: &Models,
 ) -> std::collections::HashSet<u32> {
     let mut done = std::collections::HashSet::new();
@@ -1849,6 +1986,8 @@ fn place_models(
         let mut m = mul(rot(rz, 2), mul(rot(ry, 1), rot(rx, 0)));
         let dz = body.standoff.mm();
         let (x, y) = (body.at.x.mm() as f32 - ox, body.at.y.mm() as f32 - oy);
+        let at = [body.at.x.mil(), body.at.y.mil()];
+        let t = st.half - drop_at(&scene.board, st, body.component, at, body.bottom);
         let z0;
         if body.bottom {
             // Turned over about the board's x axis, hanging below it.
@@ -1914,7 +2053,7 @@ fn place_models(
 
 /// Altium's extruded bodies: each outline raised between its two heights.
 /// Returns how many.
-fn extruded(bld: &mut Builder, scene: &Scene, t: f32) -> usize {
+fn extruded(bld: &mut Builder, scene: &Scene, st: &Stack) -> usize {
     let board = &scene.board;
     let (ox, oy) = (bld.cx * MM_PER_MIL, bld.cy * MM_PER_MIL);
     let mut n = 0;
@@ -1930,6 +2069,7 @@ fn extruded(bld: &mut Builder, scene: &Scene, t: f32) -> usize {
         let from = bld.mark();
         let (s, c) = body.rotation_deg.to_radians().sin_cos();
         let (ax, ay) = (body.at.x.mil(), body.at.y.mil());
+        let t = st.half - drop_at(board, st, body.component, [ax, ay], body.bottom);
         let ring: Vec<[f32; 2]> = e
             .outline
             .iter()
@@ -3511,7 +3651,7 @@ mod tests {
         };
         let src = CapSrc {
             layers: vec![([0.765, 0.8], COPPER, sq(-2.0, 2.0))],
-            board: sq(-10.0, 10.0),
+            boards: vec![([-0.765, 0.765], sq(-10.0, 10.0))],
             slices: vec![([-0.765, 0.765], CORE)],
             barrels: vec![([0.0, 3.0], 0.1, 0.125, [-0.8, 0.8])],
         };
@@ -3528,5 +3668,41 @@ mod tests {
             merge(vec![[0.0, 1.0], [0.5, 2.0], [3.0, 4.0]]),
             vec![[0.0, 2.0], [3.0, 4.0]]
         );
+    }
+
+    #[test]
+    fn the_board_is_lower_where_a_zone_lacks_the_upper_layers() {
+        let a = trace_core::proxarray::ProxArray {
+            cut: 8.0,
+            ..Default::default()
+        };
+        let scene = Scene::from_board("a.tracepcb".into(), a.board().unwrap());
+        let m = build(&scene, Options::default(), &[]);
+        let half = stack(&scene.board, 3).half;
+        // Highest laminate or copper over the board, either side of the
+        // step (8 mm in from the lower edge), the connector left out.
+        let b = scene.bounds;
+        let low = (scene.board.geometry.outline.iter())
+            .map(|q| q.y.mil() as f32)
+            .fold(f32::MAX, f32::min);
+        let edge = (low - (b[1] + b[3]) / 2.0) * 0.0254 + 8.0;
+        let top = |lo: f32, hi: f32| {
+            (m.verts.iter())
+                .filter(|v| v.p[1] > lo && v.p[1] < hi && v.p[0].abs() > 12.0)
+                .map(|v| v.p[2])
+                .fold(f32::MIN, f32::max)
+        };
+        assert!((top(edge + 0.01, 100.0) - half).abs() < 0.03);
+        // Three boards, two films and the patches' copper less.
+        let low = half - 2.0 * 1.524 - 2.0 * 0.101 - 0.035;
+        let lam = low - 0.035;
+        let t = top(-100.0, edge - 0.01);
+        assert!((t - lam).abs() < 0.003, "{t} {lam}");
+        // The connector's pin lies on the lines.
+        let pin = (m.verts.iter())
+            .filter(|v| v.p[0].abs() < 0.39 && v.p[1] > edge - 7.0 && v.p[1] < edge - 3.0)
+            .map(|v| v.p[2])
+            .fold(f32::MIN, f32::max);
+        assert!((pin - low - 0.76).abs() < 0.01, "{pin} {low}");
     }
 }

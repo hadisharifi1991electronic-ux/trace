@@ -74,6 +74,10 @@ pub fn mesh_all(steps: Vec<std::sync::Arc<Vec<u8>>>) -> Vec<Option<Mesh>> {
     v.unwrap_or_default()
 }
 
+/// Raised whenever the same file comes out as another mesh, so that meshes
+/// kept on disk are made anew.
+pub const REVISION: u32 = 2;
+
 /// Grey for faces the file gives no colour.
 pub const DEFAULT_COLOR: [u8; 3] = [168, 168, 172];
 
@@ -103,7 +107,18 @@ pub fn mesh(data: &[u8]) -> Result<Mesh, String> {
             mend(&mut cs);
             let mut lo = [f64::MAX; 3];
             let mut hi = [f64::MIN; 3];
-            for v in &cs.vertices {
+            // Along the edges as well: a round written in two halves has
+            // its corners on two sides only.
+            use truck_meshalgo::prelude::*;
+            let along = cs.edges.iter().flat_map(|e| {
+                let r = e.curve.try_range_tuple();
+                (1..16).filter_map(move |k| {
+                    let (a, b) = r?;
+                    Some(e.curve.subs(a + (b - a) * k as f64 / 16.0))
+                })
+            });
+            let finite = |p: &Point3| (0..3).all(|k| p[k].is_finite());
+            for v in cs.vertices.iter().copied().chain(along).filter(finite) {
                 for k in 0..3 {
                     lo[k] = lo[k].min(v[k]);
                     hi[k] = hi[k].max(v[k]);
@@ -114,7 +129,7 @@ pub fn mesh(data: &[u8]) -> Result<Mesh, String> {
             } else {
                 ((hi[0] - lo[0]).powi(2) + (hi[1] - lo[1]).powi(2) + (hi[2] - lo[2]).powi(2)).sqrt()
             };
-            let tol = (size * 0.004).clamp(0.002 / scale, 0.05 / scale);
+            let tol = (size * 0.004).clamp(0.002 / scale, 0.025 / scale);
             let pad = size * 0.1 + 0.01;
             let keep = (
                 [lo[0] - pad, lo[1] - pad, lo[2] - pad],

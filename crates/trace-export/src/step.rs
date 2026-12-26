@@ -2,11 +2,15 @@
 //! as a solid with its outline, cut-outs and drilled holes, and each part as
 //! a box sized from its pads, all in one assembly with the parts named by
 //! designator. Parts with 3D bodies are written as those instead: extruded
-//! bodies as prisms, and STEP models (given as meshes) as faceted solids,
-//! one per face colour, each model written once and placed per part.
+//! bodies as prisms, and STEP models with their own exact faces (`graft`; as
+//! facets, one solid per colour, where their file cannot be taken over),
+//! each model written once and placed per part.
 //! Board bottom face at z = 0. Plated runs of the edge are
 //! thin copper solids just outside the outline, the board's full height,
 //! with their bare band on the top and bottom faces.
+
+#[path = "step_graft.rs"]
+mod graft;
 
 use std::fmt::Write;
 use trace_core::body::{part_bodies, PartBody};
@@ -658,9 +662,6 @@ fn own_bodies(
             continue;
         }
         let id = twin.get(body.model as usize).copied().unwrap_or(body.model);
-        let Some(Some(m)) = models.get(id as usize) else {
-            continue;
-        };
         let known = cx.models.borrow().get(&key(id)).copied();
         let p = match known {
             Some(p) => p,
@@ -675,11 +676,22 @@ fn own_bodies(
                 } else {
                     mname
                 };
-                let solids = model_solids(w, &mname, m, styled);
-                if solids.is_empty() {
-                    continue;
-                }
-                let p = faceted_product(w, cx, &mname, &solids);
+                // The model's own faces where its file can be taken over,
+                // else its triangles.
+                let own = g.models.get(id as usize);
+                let p = match own.and_then(|o| graft::graft(w, &o.step)) {
+                    Some(p) => p,
+                    None => {
+                        let Some(Some(m)) = models.get(id as usize) else {
+                            continue;
+                        };
+                        let solids = model_solids(w, &mname, m, styled);
+                        if solids.is_empty() {
+                            continue;
+                        }
+                        faceted_product(w, cx, &mname, &solids)
+                    }
+                };
                 cx.models.borrow_mut().insert(key(id), p);
                 p
             }
@@ -1693,5 +1705,59 @@ mod tests {
             s.contains(&format!(",{z})")) || s.contains(&format!(",{z:.3})")),
             "no {z}"
         );
+    }
+
+    #[test]
+    fn a_connector_keeps_its_round_faces() {
+        let sma = trace_core::connmodel::EdgeSma::default().step("SMA");
+        let m = trace_step::mesh(&sma).unwrap();
+        // As big as the maker's drawing says: barrel, flange, pin, legs.
+        let (lo, hi) = m.bounds().unwrap();
+        let want = [[-4.76, -11.35, -4.38], [4.76, 4.75, 5.14]];
+        for k in 0..3 {
+            assert!((lo[k] as f64 - want[0][k]).abs() < 0.01, "{lo:?}");
+            assert!((hi[k] as f64 - want[1][k]).abs() < 0.01, "{hi:?}");
+        }
+        // Whole all round: each quarter of the barrel has metal at its
+        // outside, and the mesh holds the volume it should.
+        for (sx, sz) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+            let n = (m.positions.iter())
+                .filter(|p| p[1] < -2.0 && sx * p[0] > 1.0 && sz * (p[2] - 0.38) > 1.0)
+                .count();
+            assert!(n > 50, "{sx} {sz}: {n}");
+        }
+        let v: f64 = (m.indices.chunks_exact(3))
+            .map(|t| {
+                let [a, b, c] = [0, 1, 2].map(|k| m.positions[t[k] as usize].map(f64::from));
+                (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+                    + a[2] * (b[0] * c[1] - b[1] * c[0]))
+                    / 6.0
+            })
+            .sum();
+        assert!((v - 431.2).abs() < 9.0, "{v}");
+        // On the board it is taken over whole, without its mesh.
+        let a = trace_core::proxarray::ProxArray {
+            cut: 8.0,
+            ..Default::default()
+        };
+        let (s, rep) = to_step(&a.board().unwrap(), "array", &StepOptions::default()).unwrap();
+        assert_eq!((rep.parts, rep.modelled), (1, 1));
+        let n = |t: &str, k: &str| t.matches(k).count();
+        let own = String::from_utf8(sma).unwrap();
+        for k in ["CYLINDRICAL_SURFACE", "CONICAL_SURFACE"] {
+            assert!(n(&own, k) > 10 && n(&s, k) >= n(&own, k), "{k}");
+        }
+        assert_eq!(n(&s, "FACETED_BREP"), 0);
+        // Read back, it stands on the lines, out past the edge.
+        let (lo, hi) = trace_step::mesh(s.as_bytes()).unwrap().bounds().unwrap();
+        let y0 = a.board().unwrap();
+        let edge = (y0.geometry.outline.iter().map(|q| q.y.mm())).fold(f64::MAX, f64::min);
+        assert!(
+            (lo[1] as f64 - (edge - 11.35)).abs() < 0.02,
+            "{lo:?} {edge}"
+        );
+        let z = 2.0 * 0.035 + 1.524;
+        assert!((lo[2] as f64 - (z - 4.38)).abs() < 0.02, "{lo:?}");
+        assert!((hi[2] as f64 - (z + 5.14)).abs() < 0.02, "{hi:?}");
     }
 }

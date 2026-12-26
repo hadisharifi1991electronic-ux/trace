@@ -582,6 +582,9 @@ pub(crate) struct Writer<'a> {
     /// lacks some of the layers (index into the board's zones).
     main_stack: String,
     zone_stacks: Vec<(usize, &'a trace_core::flex::Zone, String)>,
+    /// For each part soldered on an inner copper layer, as on a step of the
+    /// board: that layer.
+    on_step: Vec<Option<u8>>,
     /// The board parted into those zones and the rest.
     steps: Vec<trace_core::flex::Step>,
 }
@@ -637,6 +640,7 @@ impl<'a> Writer<'a> {
             copper_ids: Vec::new(),
             main_stack: String::new(),
             zone_stacks: Vec::new(),
+            on_step: Vec::new(),
             steps: Vec::new(),
         }
     }
@@ -654,6 +658,23 @@ impl<'a> Writer<'a> {
             if self.steps.iter().any(|s| s.zone == Some(i)) {
                 let id = self.guid();
                 self.zone_stacks.push((i, &self.b.zones[i], id));
+            }
+        }
+        if self.zone_stacks.is_empty() {
+            return;
+        }
+        let last = self.b.stackup.copper_layers().count().saturating_sub(1) as u8;
+        self.on_step = vec![None; self.b.components.len()];
+        for (i, c) in self.b.components.iter().enumerate() {
+            let mut on = (g.pads.iter())
+                .filter(|p| p.component == Some(i as u32))
+                .map(|p| match p.layer {
+                    LayerRef::Copper(l) if l > 0 && l < last => Some(l),
+                    _ => None,
+                });
+            let l = on.next().flatten();
+            if c.side == Side::Top && on.all(|o| o == l) {
+                self.on_step[i] = l;
             }
         }
     }
@@ -818,7 +839,8 @@ impl<'a> Writer<'a> {
         let (n, texts, wide) = self.texts6();
         streams.push(("Texts6", n, texts));
         streams.push(("WideStrings6", n, wide));
-        let (n, bodies) = self.bodies6();
+        let models = embedded(&mut self);
+        let (n, bodies) = self.bodies6(&models);
         streams.push(("ComponentBodies6", n, bodies));
         let (n, dims) = self.dimensions6();
         streams.push(("Dimensions6", n, dims));
@@ -832,7 +854,6 @@ impl<'a> Writer<'a> {
             "Fills6",
             "ShapeBasedRegions6",
             "DifferentialPairs6",
-            "Models",
             "Connections6",
             "FromTos6",
             "Coordinates6",
@@ -865,6 +886,32 @@ impl<'a> Writer<'a> {
             cf.create_stream(format!("/{name}/Data"))?
                 .write_all(&data)?;
         }
+        // The parts' STEP models, each compressed, and their list.
+        cf.create_storage("/Models")?;
+        cf.create_stream("/Models/Header")?
+            .write_all(&(models.len() as u32).to_le_bytes())?;
+        let mut list = Vec::new();
+        for (i, m) in models.iter().enumerate() {
+            text_record(
+                &mut list,
+                &[
+                    p("EMBED", "TRUE"),
+                    p("MODELSOURCE", "Undefined"),
+                    p("ID", m.id.clone()),
+                    p("ROTX", "0.000"),
+                    p("ROTY", "0.000"),
+                    p("ROTZ", "0.000"),
+                    p("DZ", "0"),
+                    p("CHECKSUM", m.sum.to_string()),
+                    p("NAME", m.name.clone()),
+                ],
+            );
+            let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+            z.write_all(&self.b.geometry.models[i].step)?;
+            cf.create_stream(format!("/Models/{i}"))?
+                .write_all(&z.finish()?)?;
+        }
+        cf.create_stream("/Models/Data")?.write_all(&list)?;
         cf.flush()?;
         Ok(cf.into_inner().into_inner())
     }
@@ -1193,6 +1240,8 @@ impl<'a> Writer<'a> {
                         "1"
                     } else if *i + 1 == n {
                         "2"
+                    } else if self.on_step.iter().flatten().any(|l| l == i) {
+                        "1"
                     } else {
                         "0"
                     };
@@ -1243,58 +1292,75 @@ impl<'a> Writer<'a> {
 
     /// Extruded bodies (parts drawn as raised outlines). STEP models are
     /// not written.
-    fn bodies6(&mut self) -> (u32, Vec<u8>) {
+    fn bodies6(&mut self, models: &[Embedded]) -> (u32, Vec<u8>) {
         let mut out = Vec::new();
         let mut n = 0;
         for b in &self.b.geometry.bodies {
-            let Some(e) = b.extruded.as_ref().filter(|e| e.outline.len() >= 3) else {
-                continue;
+            let e = b.extruded.as_ref().filter(|e| e.outline.len() >= 3);
+            let m = models.get(b.model as usize).filter(|_| e.is_none());
+            // Heights over the board, what the body is, and its outline in
+            // mil about its origin, before its turn.
+            let (lo, hi, id, color, outline) = match (e, m) {
+                (Some(e), _) => (e.lo, e.hi, self.guid(), e.color, e.outline.clone()),
+                (_, Some(m)) => {
+                    let ([lo, hi], ring) = m.reach(b);
+                    (lo, hi, m.id.clone(), [128; 3], ring)
+                }
+                _ => continue,
             };
-            let id = self.guid();
             let mut h = [0u8; 18];
             h[0] = 69;
             h[1] = 0x0c;
             h[3..13].copy_from_slice(&[0xff; 10]);
             put_u16(&mut h, 7, b.component.map_or(u16::MAX, |c| c as u16));
             let mut body = h.to_vec();
-            let [cr, cg, cb] = e.color.map(u32::from);
-            text_record(
-                &mut body,
-                &[
-                    p("V7_LAYER", "MECHANICAL13"),
-                    p("NAME", " "),
-                    p("KIND", "0"),
-                    p("SUBPOLYINDEX", "-1"),
-                    p("UNIONINDEX", "0"),
-                    p("ARCRESOLUTION", "0.5mil"),
-                    p("ISSHAPEBASED", "FALSE"),
-                    p("CAVITYHEIGHT", "0mil"),
-                    p("STANDOFFHEIGHT", mil(e.lo)),
-                    p("OVERALLHEIGHT", mil(e.hi)),
-                    p("BODYPROJECTION", if b.bottom { "1" } else { "0" }),
-                    p("BODYCOLOR3D", (cr | cg << 8 | cb << 16).to_string()),
-                    p("BODYOPACITY3D", format!("{:.3}", b.opacity)),
-                    p("IDENTIFIER", ""),
-                    p("TEXTURE", ""),
-                    p("MODELID", id),
-                    p("MODEL.CHECKSUM", "0"),
-                    p("MODEL.EMBED", "FALSE"),
-                    p("MODEL.NAME", ""),
-                    p("MODEL.2D.X", self.xmil(b.at.x)),
-                    p("MODEL.2D.Y", self.ymil(b.at.y)),
-                    p("MODEL.2D.ROTATION", "0.000"),
-                    p("MODEL.3D.ROTX", "0.000"),
-                    p("MODEL.3D.ROTY", "0.000"),
-                    p("MODEL.3D.ROTZ", "0.000"),
-                    p("MODEL.3D.DZ", "0mil"),
-                    p("MODEL.MODELTYPE", "0"),
-                    p("MODEL.EXTRUDED.MINZ", mil(e.lo)),
-                    p("MODEL.EXTRUDED.MAXZ", mil(e.hi)),
-                ],
-            );
-            body.extend_from_slice(&(e.outline.len() as u32).to_le_bytes());
-            let (sn, cs) = b.rotation_deg.to_radians().sin_cos();
-            for q in &e.outline {
+            let [cr, cg, cb] = color.map(u32::from);
+            let deg = |v: f64| format!("{:.3}", v.rem_euclid(360.0));
+            let [rx, ry, rz] = b.model_rotation_deg;
+            let mut v = vec![
+                p("V7_LAYER", "MECHANICAL13"),
+                p("NAME", " "),
+                p("KIND", "0"),
+                p("SUBPOLYINDEX", "-1"),
+                p("UNIONINDEX", "0"),
+                p("ARCRESOLUTION", "0.5mil"),
+                p("ISSHAPEBASED", "FALSE"),
+                p("CAVITYHEIGHT", "0mil"),
+                p("STANDOFFHEIGHT", mil(lo)),
+                p("OVERALLHEIGHT", mil(hi)),
+                p("BODYPROJECTION", if b.bottom { "1" } else { "0" }),
+                p("ARCRESOLUTION", "0.5mil"),
+                p("BODYCOLOR3D", (cr | cg << 8 | cb << 16).to_string()),
+                p("BODYOPACITY3D", format!("{:.3}", b.opacity)),
+                p("IDENTIFIER", ""),
+                p("TEXTURE", ""),
+                p("MODELID", id),
+                p("MODEL.CHECKSUM", m.map_or(0, |m| m.sum).to_string()),
+                p("MODEL.EMBED", if m.is_some() { "TRUE" } else { "FALSE" }),
+                p("MODEL.NAME", m.map_or("", |m| &m.name)),
+                p("MODEL.2D.X", self.xmil(b.at.x)),
+                p("MODEL.2D.Y", self.ymil(b.at.y)),
+                p(
+                    "MODEL.2D.ROTATION",
+                    m.map_or("0.000".into(), |_| deg(b.rotation_deg)),
+                ),
+                p("MODEL.3D.ROTX", m.map_or("0.000".into(), |_| deg(rx))),
+                p("MODEL.3D.ROTY", m.map_or("0.000".into(), |_| deg(ry))),
+                p("MODEL.3D.ROTZ", m.map_or("0.000".into(), |_| deg(rz))),
+                p("MODEL.3D.DZ", m.map_or("0mil".into(), |_| mil(b.standoff))),
+                p("MODEL.MODELTYPE", if m.is_some() { "1" } else { "0" }),
+            ];
+            if m.is_some() {
+                v.push(p("MODEL.MODELSOURCE", "Undefined"));
+            } else {
+                v.push(p("MODEL.EXTRUDED.MINZ", mil(lo)));
+                v.push(p("MODEL.EXTRUDED.MAXZ", mil(hi)));
+            }
+            text_record(&mut body, &v);
+            body.extend_from_slice(&(outline.len() as u32).to_le_bytes());
+            let turn = if m.is_some() { 0.0 } else { b.rotation_deg };
+            let (sn, cs) = turn.to_radians().sin_cos();
+            for q in &outline {
                 let x = b.at.x.mil() + q[0] * cs - q[1] * sn;
                 let y = b.at.y.mil() + q[0] * sn + q[1] * cs;
                 let q = Point::mil(x, y);
@@ -1480,7 +1546,11 @@ impl<'a> Writer<'a> {
                     if c.side == Side::Bottom {
                         "BOTTOM"
                     } else {
-                        "TOP"
+                        // On a step: the copper that is on top there.
+                        (self.b.components.iter())
+                            .position(|o| std::ptr::eq(o, c))
+                            .and_then(|i| self.on_step.get(i).copied().flatten())
+                            .map_or("TOP", |l| self.copper_layer(l).name)
                     },
                 ),
                 p("LOCKED", yes(c.locked)),
@@ -2125,6 +2195,71 @@ pub(crate) struct Region {
     holes: Vec<Vec<Point>>,
 }
 
+/// A part model as it goes into the file.
+struct Embedded {
+    id: String,
+    name: String,
+    /// Tells models apart; how Altium works its own out is not known.
+    sum: i32,
+    /// Corners of the box round it, mm.
+    corners: Vec<[f64; 3]>,
+}
+
+impl Embedded {
+    /// Its heights over the board and its box's outline (mil about the
+    /// body's origin) as `b` places it, turned as the 3D view turns it.
+    fn reach(&self, b: &trace_core::Body3d) -> ([Length; 2], Vec<[f64; 2]>) {
+        let [rx, ry, rz] = b.model_rotation_deg;
+        let turn = |a: f64, b: f64, deg: f64| {
+            let (s, c) = deg.to_radians().sin_cos();
+            (a * c - b * s, a * s + b * c)
+        };
+        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        for &[x, y, z] in &self.corners {
+            let (y, z) = turn(y, z, rx);
+            let (z, x) = turn(z, x, ry);
+            let (x, y) = turn(x, y, rz - b.rotation_deg);
+            let y = if b.bottom { -y } else { y };
+            for (k, v) in [x, y, z].into_iter().enumerate() {
+                lo[k] = lo[k].min(v);
+                hi[k] = hi[k].max(v);
+            }
+        }
+        let up = |z: f64| Length::from_mm(z + b.standoff.mm());
+        let [x0, y0, x1, y1] = [lo[0], lo[1], hi[0], hi[1]].map(|v| v / 0.0254);
+        (
+            [up(lo[2]), up(hi[2])],
+            vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+        )
+    }
+}
+
+/// The board's part models, those that cannot be read as a small box.
+fn embedded(w: &mut Writer) -> Vec<Embedded> {
+    let models = &w.b.geometry.models;
+    let meshes = trace_step::mesh_all(models.iter().map(|m| m.step.clone()).collect());
+    let mut out = Vec::new();
+    for (i, m) in models.iter().enumerate() {
+        let (lo, hi) = (meshes.get(i).and_then(|m| m.as_ref()?.bounds()))
+            .unwrap_or(([-0.5, -0.5, 0.0], [0.5, 0.5, 1.0]));
+        let mut crc = flate2::Crc::new();
+        crc.update(&m.step);
+        out.push(Embedded {
+            id: w.guid(),
+            name: if m.name.is_empty() {
+                format!("Model{}.step", i + 1)
+            } else {
+                m.name.replace('|', "_")
+            },
+            sum: crc.sum() as i32,
+            corners: (0..8)
+                .map(|c| [0, 1, 2].map(|k| f64::from(if c >> k & 1 == 0 { lo[k] } else { hi[k] })))
+                .collect(),
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2493,14 +2628,15 @@ mod new_board_tests {
                 .collect()
         };
         assert_eq!(trace_core::flex::steps(&back, &pts(&back), &[]).len(), 2);
-        // The connector's body as well.
-        let n = |b: &Board| {
-            b.geometry
-                .bodies
-                .iter()
-                .filter(|b| b.extruded.is_some())
-                .count()
-        };
-        assert_eq!(n(&back), n(&b));
+        // The connector's model as well, on the layer it is soldered to.
+        let (g, h) = (&b.geometry, &back.geometry);
+        assert_eq!((h.models.len(), h.bodies.len()), (1, 1));
+        assert_eq!(h.models[0].step, g.models[0].step);
+        assert_eq!(h.models[0].name, g.models[0].name);
+        let on = (h.bodies[0].component, h.bodies[0].standoff);
+        assert_eq!(on, (Some(0), trace_core::Length(0)));
+        assert_eq!(back.components[0].side, trace_core::Side::Top);
+        let has = |s: &str| bytes.windows(s.len()).any(|w| w == s.as_bytes());
+        assert!(has("LAYER=MID1|"));
     }
 }

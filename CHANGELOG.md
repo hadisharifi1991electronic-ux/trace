@@ -5,6 +5,20 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **A real SMA connector in 3D**: the edge-mount SMA of the patch array and of
+  "Edge launch" boards is now a STEP model with a round, threaded barrel, PTFE,
+  centre contact, flange and legs.
+- **STEP export keeps the parts' own faces.** Each part's STEP model goes into
+  the board's file whole, with its round faces and colours, instead of as flat
+  triangles.
+- **Trace boards keep their parts' 3D models** when saved (compressed, each
+  once); before, they were lost.
+- **Altium export embeds the parts' STEP models**, and a part on a step of the
+  board is placed on the copper it is soldered to.
+- 3D view: round faces written in two halves are no longer cut off, and small
+  round parts are smoother.
+- `trace convert BOARD out.tracepcb` writes a board Trace can open again.
+
 ## 0.124.16 (2026-12-26)
 
 - **Edge launch (SMA): connectors whose pin is thinner on the board than

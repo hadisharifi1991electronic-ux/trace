@@ -492,8 +492,8 @@ pub struct Geometry {
     /// False when the source did not say, and unused inner pads may be gone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub per_layer_copper: bool,
-    /// 3D models of parts as the source stores them (STEP text). Not saved
-    /// in Trace boards.
+    /// 3D models of parts as the source stores them (STEP text). A Trace
+    /// board's file keeps them compressed, beside the board (`file.rs`).
     #[serde(skip)]
     pub models: Vec<Model3d>,
     /// Where each part's 3D model sits.

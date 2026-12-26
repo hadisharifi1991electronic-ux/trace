@@ -2596,6 +2596,7 @@ mod mesh_cache {
         }
         let mut h = std::collections::hash_map::DefaultHasher::new();
         env!("CARGO_PKG_VERSION").hash(&mut h);
+        trace_step::REVISION.hash(&mut h);
         step.hash(&mut h);
         Some(dir()?.join(format!("{:016x}-{}.bin", h.finish(), step.len())))
     }
@@ -3677,7 +3678,10 @@ mod tests {
             ..Default::default()
         };
         let scene = Scene::from_board("a.tracepcb".into(), a.board().unwrap());
-        let m = build(&scene, Options::default(), &[]);
+        let models: Vec<_> = (scene.board.geometry.models.iter())
+            .map(|m| trace_step::mesh(&m.step).ok().map(Arc::new))
+            .collect();
+        let m = build(&scene, Options::default(), &models);
         let half = stack(&scene.board, 3).half;
         // Highest laminate or copper over the board, either side of the
         // step (8 mm in from the lower edge), the connector left out.

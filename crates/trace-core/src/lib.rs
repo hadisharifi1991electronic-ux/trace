@@ -24,6 +24,7 @@ pub mod cancel;
 pub mod clear3d;
 pub mod compare;
 pub mod connectivity;
+pub mod connmodel;
 pub mod constraints;
 pub mod crossover;
 pub mod cutout;

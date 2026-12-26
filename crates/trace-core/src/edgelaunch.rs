@@ -711,6 +711,24 @@ impl EdgeLaunch {
             params: Default::default(),
             locked: false,
         });
+        let sma = crate::connmodel::EdgeSma {
+            flange: self.flange,
+            flange_t: self.flange_t,
+            pin_r: self.pin_r,
+            pin_on: self.pin_on,
+            core_r: if self.core_r > 0.0 {
+                self.core_r
+            } else {
+                self.pin_r
+            },
+            leg_span: self.leg_span - self.leg_w,
+            leg_w: self.leg_w,
+            leg_t: self.leg_t,
+            leg_l: self.leg_l,
+            grip: b.stackup.total_thickness().mm(),
+            ..Default::default()
+        };
+        crate::connmodel::mount(&mut b, 0, at([0.0, 0.0]), "SMA_EDGE", sma.step("SMA_EDGE"));
         let mut pad = |layer: u8, net: u32, name: &str, x: f64, w: f64, l: f64| {
             b.geometry.pads.push(Pad {
                 layer: LayerRef::Copper(layer),

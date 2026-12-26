@@ -4053,6 +4053,7 @@ dependencies = [
  "trace-altium",
  "trace-core",
  "trace-gerber",
+ "trace-step",
  "uuid",
  "zip",
 ]

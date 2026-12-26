@@ -439,44 +439,9 @@ impl ProxArray {
         if !(1.4..=1.7).contains(&self.h1) {
             return;
         }
-        let mut raise = |r: Rect, lo: f64, hi: f64| {
-            let mil = |v: f64| v / 0.0254;
-            let outline = [[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]];
-            g.bodies.push(crate::Body3d {
-                component: Some(0),
-                model: u32::MAX,
-                at: pt(0.0, y0),
-                rotation_deg: 0.0,
-                model_rotation_deg: [0.0; 3],
-                standoff: Length(0),
-                bottom: false,
-                opacity: 1.0,
-                extruded: Some(crate::Extrusion {
-                    outline: outline.map(|p| p.map(mil)).to_vec(),
-                    lo: mm(lo),
-                    hi: mm(hi),
-                    color: [212, 175, 85],
-                }),
-            });
-        };
-        // Heights from the lines' copper; the pin lies on it.
-        let (zc, f, t) = (0.38, 4.76, 1.65);
-        raise([-f, -t, f, 0.0], zc - f, zc + f);
-        raise([-zc, 0.0, zc, 4.6], 0.0, 2.0 * zc);
-        for x in [-4.25, 4.25] {
-            let (a, b) = (x - 0.51, x + 0.51);
-            raise([a, 0.0, b, 4.75], 0.0, 1.02);
-            raise([a, 0.0, b, 4.75], -1.73 - 1.02, -1.73);
-        }
-        // The round barrel in level slices.
-        let (r, n) = (3.175, 14);
-        for i in 0..n {
-            let z = |i: usize| -r * (std::f64::consts::PI * i as f64 / n as f64).cos();
-            let (lo, hi) = (z(i), z(i + 1));
-            let m = (lo + hi) / 2.0;
-            let w = (r * r - m * m).sqrt();
-            raise([-w, -t - 9.7, w, -t], zc + lo, zc + hi);
-        }
+        let sma = crate::connmodel::EdgeSma::default();
+        let name = "SMA_132289";
+        crate::connmodel::mount(b, 0, pt(0.0, y0), name, sma.step(name));
     }
 
     pub fn model(&self) -> Result<Model, String> {

@@ -738,6 +738,18 @@ step. Altium: `V9_SUBSTACKn_*`, per layer `V9_STACK_LAYERk_{stack id}CONTEXT`
 lower left corner; learnt from a real rigid-flex board, not yet opened in
 Altium. `ProxArray::board` makes the array with `cut` as such a board.
 
+Connector models (2026-12-26): `connmodel.rs` writes STEP files with exact
+faces (`Step::plate`, `Step::turned`, rounds in halves); `EdgeSma` is the
+edge SMA, `mount` puts it on a board. STEP export takes a model's file over
+entity by entity (`step_graft.rs`), facets only where that fails. Check STEP
+output with gmsh (OpenCASCADE: `pip install gmsh` in a venv outside the repo;
+list solids, face types, boxes, volumes). `.tracepcb` keeps `Geometry::models`
+beside the board (`file.rs`, zlib + base64). Altium: `/Models/N` + `Data`,
+bodies with `MODELTYPE=1`; the `CHECKSUM` rule is unknown (we write a CRC-32),
+and a part on inner copper gets `LAYER=MIDn` with that layer's
+`COMPONENTPLACEMENT=1`. trace-step drops triangles outside a shell's bounds:
+those must count points along the edges, not only the corners.
+
 Dip depth is not a mesh question (2026-12-11, cloud, 15 GB): patch245
 with radiation walls at maxdof=1.15M converged to dS 0.020 in 6 passes
 (1.03M unknowns, 7.6 GB peak; 1.45M runs out of 15 GB) and its dip is

@@ -8782,6 +8782,14 @@ fn convert(file: &str, out: &str) -> Res {
         }
         return Ok(());
     }
+    if lower.ends_with(".tracepcb") {
+        let Design::Board(b) = load(file)? else {
+            return Err("only boards can be written as .tracepcb".into());
+        };
+        trace_core::file::save(&b, Path::new(out))?;
+        println!("wrote {out}");
+        return Ok(());
+    }
     let json = match load(file)? {
         Design::Board(b) => serde_json::to_string_pretty(&b)?,
         Design::Sheet(s) => serde_json::to_string_pretty(&s)?,

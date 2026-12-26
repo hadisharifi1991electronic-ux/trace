@@ -15,7 +15,8 @@ is moved to the Recycle Bin.
   with the hole through the board or blind, its pads, openings and ground vias.
 - **New antenna: four proximity-coupled patches with their combiner**
   (`patch_proximity_2x2`, "Proximity patches, 2 x 2"), ending in one 50 ohm line.
-  It starts from an RO4350B design for 3.8 to 4.2 GHz. Only half of it is
+  It starts from an RO4350B design for 3.8 to 4.2 GHz. The line to the edge can
+  hold two matching sections. Only half of it is
   solved, the other half being its mirror image.
 - The far field now counts the half behind a symmetry plane too.
 

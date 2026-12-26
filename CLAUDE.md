@@ -709,7 +709,14 @@ for 50 (`z_port`). `feed=0` ports at the patches, `feed=2` combiner alone.
 Spacings are `px`/`py` because `dx`/`dy` are `trace fem`'s array keys.
 Solved as one model, 970k unknowns: 3.629-4.295 GHz, -11.8 dB worst in 3.8-4.2,
 gain 12.5/12.1/10.7 dBi at 3.8/4.0/4.2, E-plane lobe on the connector side only
-6.8/5.0/3.4 dB down. Not yet checked in HFSS. Lessons: under 400k unknowns the
+6.8/5.0/3.4 dB down. HFSS on that first version (2026-12-26): without the SMA
+3.665-4.320, -11.4 dB (Trace 0.6% low, S within 0.03, gain within 0.2 dB); with
+it -9.7 dB at 4.16 (tolerances -9.3 to -10.1), so the connector counts: joined
+on paper it had said -11.9. Version 2 (now the default) adds two sections to the
+line down (`d4 l4 w4 d5 l5 w5`), found by circuit on HFSS's own curves and
+corrected by three full solves (a section acts 0.5-1 mm further on and longer
+than drawn): with the SMA -13.6 to -13.9 dB calculated, tolerances -12.6 to
+-14.5; HFSS to confirm. Lessons: under 400k unknowns the
 answer is wrong (S11 -0.3 dB); a combiner solved alone and joined to the patches
 on paper is off by 6 dB or more (the bar and stubs couple); what works is a
 circuit model with corrections fitted to the full solves, stepped a little at a

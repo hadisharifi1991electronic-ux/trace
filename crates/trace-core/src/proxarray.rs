@@ -70,6 +70,14 @@ dims! {
     w3 = 6.9,
     l3 = 5.9,
     wf = 3.1,
+    /// Two matching sections in that line: start from the upper boards'
+    /// edge, length (0: none), width.
+    d4 = 15.0,
+    l4 = 8.4,
+    w4 = 1.6,
+    d5 = 36.4,
+    l5 = 5.6,
+    w5 = 5.9,
     /// Board past the patches; the lines' board past the upper ones, for a
     /// connector.
     margin = 15.0,
@@ -124,6 +132,16 @@ impl ProxArray {
         ]
     }
 
+    /// The line's matching sections: two ends (y) and the width.
+    fn sections(&self) -> Vec<(f64, f64, f64)> {
+        let y = self.outline()[3];
+        [(self.d4, self.l4, self.w4), (self.d5, self.l5, self.w5)]
+            .into_iter()
+            .filter(|q| q.1 > 0.0)
+            .map(|(d, l, w)| (y + d, y + d + l, w))
+            .collect()
+    }
+
     /// The patches and the lines at x > 0 (those from x = 0 are half of
     /// one across the middle).
     pub fn copper(&self) -> (Vec<Rect>, Vec<Rect>) {
@@ -150,7 +168,13 @@ impl ProxArray {
             lines.push([0.0, s.yt - s.w2 / 2.0, x1, s.yt + s.w2 / 2.0]);
             let y3 = s.yt - s.w2 / 2.0;
             lines.push([0.0, y3 - s.l3, s.w3 / 2.0, y3]);
-            lines.push([0.0, s.outline()[1], s.wf / 2.0, y3 - s.l3]);
+            let mut y = s.outline()[1];
+            for (a, b, w) in s.sections() {
+                lines.push([0.0, y, s.wf / 2.0, a]);
+                lines.push([0.0, a, w / 2.0, b]);
+                y = b;
+            }
+            lines.push([0.0, y, s.wf / 2.0, y3 - s.l3]);
         } else {
             lines.push([cx - a, e - s.pa, cx + a, e + s.ov]);
             lines.push([cx - a, -e - s.ov, cx + a, -e + s.pa]);
@@ -191,6 +215,16 @@ impl ProxArray {
             }
             if s.l1 > s.px / 2.0 - s.w2 / 2.0 - 0.5 {
                 return bad("the bar's first length passes the middle (l1, px)");
+            }
+            let mut y = s.outline()[1];
+            for (a, b, w) in s.sections() {
+                if a <= y || w <= 0.0 {
+                    return bad("the line's sections overlap or leave it (d4, l4, d5, l5)");
+                }
+                y = b;
+            }
+            if y >= s.yt - s.w2 / 2.0 - s.l3 {
+                return bad("the line's sections reach the combiner (d4, l4, d5, l5)");
             }
             // The wide bar and the wide line down must not meet.
             if s.px / 2.0 - s.l1 < s.w3 / 2.0 + 0.3 {
@@ -313,12 +347,12 @@ mod tests {
     fn four_patches_and_their_combiner() {
         let a = ProxArray::default();
         let h = a.model().unwrap();
-        assert_eq!((h.sheets.len(), h.lumped.len()), (11, 1));
+        assert_eq!((h.sheets.len(), h.lumped.len()), (15, 1));
         assert_eq!((h.walls[0], h.lumped[0].r), (Wall::Magnetic, 100.0));
         let all = ProxArray { half: 0.0, ..a }.model().unwrap();
-        // The bar's middle and the line down (two widths) are one strip
+        // The bar's middle and the line down (six pieces) are one strip
         // each; all else is there twice.
-        assert_eq!(all.sheets.len(), 1 + 2 * 10 - 3);
+        assert_eq!(all.sheets.len(), 1 + 2 * 14 - 7);
         assert_eq!(all.lumped[0].r, 50.0);
         // Each strip of the combiner touches another.
         let (_, lines) = a.copper();
@@ -341,7 +375,7 @@ mod tests {
         }
         .model()
         .unwrap();
-        assert_eq!((comb.sheets.len(), comb.lumped.len()), (7, 3));
+        assert_eq!((comb.sheets.len(), comb.lumped.len()), (11, 3));
         let four = ProxArray {
             half: 0.0,
             feed: 0.0,
@@ -350,6 +384,8 @@ mod tests {
         assert_eq!(four.model().unwrap().lumped.len(), 4);
         assert!(ProxArray { yt: 16.0, ..a }.model().is_err());
         assert!(ProxArray { px: 20.0, ..a }.model().is_err());
+        assert!(ProxArray { d5: 20.0, ..a }.model().is_err());
+        assert!(ProxArray { l5: 16.0, ..a }.model().is_err());
         let f = ProxArray::for_freq(8.0);
         assert!((f.l - a.l / 2.0).abs() < 1e-9 && f.er == a.er && f.half == 1.0);
     }

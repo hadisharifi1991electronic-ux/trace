@@ -715,8 +715,9 @@ it -9.7 dB at 4.16 (tolerances -9.3 to -10.1), so the connector counts: joined
 on paper it had said -11.9. Version 2 (now the default) adds two sections to the
 line down (`d4 l4 w4 d5 l5 w5`), found by circuit on HFSS's own curves and
 corrected by three full solves (a section acts 0.5-1 mm further on and longer
-than drawn): with the SMA -13.6 to -13.9 dB calculated, tolerances -12.6 to
--14.5; HFSS to confirm. Lessons: under 400k unknowns the
+than drawn): with the SMA -13.6 to -13.9 dB calculated; HFSS gives
+3.650-4.345 GHz, -14.4 dB, worst tolerances -13.5 (patch +0.1) and -14.2
+(er +0.05), gain 11.8-12.4 dBi, connector-side lobe 7.0/4.8/3.8 dB down. Lessons: under 400k unknowns the
 answer is wrong (S11 -0.3 dB); a combiner solved alone and joined to the patches
 on paper is off by 6 dB or more (the bar and stubs couple); what works is a
 circuit model with corrections fitted to the full solves, stepped a little at a

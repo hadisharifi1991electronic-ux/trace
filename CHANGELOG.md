@@ -9,7 +9,7 @@ is moved to the Recycle Bin.
   layer stack in all the forms Altium writes, the drill pairs and the 3D view
   settings (the board was drawn as copper sheets with no body, and a step in
   it was lost), and STEP models carry the checksum Altium expects (connectors
-  showed as an empty box). Waiting for a look in Altium itself.
+  showed as an empty box). Seen right in Altium.
 
 ## 0.124.18 (2026-12-26)
 

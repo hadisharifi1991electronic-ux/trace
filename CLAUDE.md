@@ -735,8 +735,8 @@ rest (empty where none is); `flex::body_layers` are the layers its spans count,
 step. Altium: `V9_SUBSTACKn_*`, per layer `V9_STACK_LAYERk_{stack id}CONTEXT`
 (0 there, 1 left out), `BoardRegions` records (type 11, `LAYERSTACKID`),
 `SPLITLINEn` and `BENDINGLINEn` in 1/10000 mil from the board's or region's
-lower left corner; learnt from a real rigid-flex board, not yet opened in
-Altium. `ProxArray::board` makes the array with `cut` as such a board.
+lower left corner; learnt from a real rigid-flex board, seen right in
+Altium by Hadi (2026-12-26). `ProxArray::board` makes the array with `cut` as such a board.
 `altium_layers.rs` (2026-12-26) writes the rest of the board record as real
 files have it: sections parted by `\r|RECORD=Board`, `V9_MASTERSTACK`,
 `V9_CACHE_LAYERn`, the `_V8` twins with the same ids, `LAYER1..82`,

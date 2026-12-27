@@ -948,7 +948,7 @@ impl Printed {
                     x: mm(q[0]),
                     y: mm(q[1]),
                 },
-                diameter: mm((2.0 * q[2]).min(self.w.max(q[2] + 0.2))),
+                diameter: mm((2.0 * q[2]).min(self.w.max(q[2] + 0.25))),
                 hole: mm(q[2]),
                 rings: vec![],
                 fab: Default::default(),
@@ -1417,6 +1417,38 @@ fn small_solve(n: usize, a: &mut [f64], b: &mut [f64]) {
 mod tests {
     use super::*;
     use crate::filter_line::tests::RO;
+
+    /// The board it is saved as is whole: every resonator grounded by its
+    /// holes, nothing shorted, nothing open; and the clip has the same copper.
+    #[test]
+    fn the_board_is_whole() {
+        let band = Band {
+            shape: Shape::Chebyshev(0.1),
+            order: 3,
+            lo: 3.8,
+            hi: 4.2,
+        };
+        for strip in [false, true] {
+            let mut sub = RO;
+            if strip {
+                (sub.strip, sub.h) = (true, 1.016);
+            }
+            for kind in [Kind::Hairpin, Kind::Interdigital] {
+                let p = Printed::design(Spec::new(kind, sub, band)).unwrap();
+                let b = p.to_board().unwrap();
+                let v = crate::drc::check(&b, 100);
+                let bad: Vec<_> = (v.iter())
+                    .filter(|v| !format!("{:?}", v.kind).contains("Edge"))
+                    .collect();
+                assert!(bad.is_empty(), "{kind:?} {strip}: {bad:?}");
+                let (on, last) = if strip { (1, 2) } else { (0, 1) };
+                let c = p.clip(on, [0, last]);
+                assert_eq!(c.pads.len(), p.copper().0.len());
+                assert_eq!(c.vias.len(), p.copper().1.len());
+                assert_eq!(c.vias.is_empty(), kind == Kind::Hairpin);
+            }
+        }
+    }
 
     #[test]
     fn every_kind_reaches_the_ideal_response() {

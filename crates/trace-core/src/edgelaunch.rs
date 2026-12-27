@@ -953,6 +953,7 @@ pub fn run<L: Launch>(
     }
     on(&first);
     let base = first.fit.as_ref().map_or(f64::MIN, |f| f.value());
+    let patience = (6.0 * first.secs).max(60.0);
     let space = Space {
         names: vary.iter().map(|v| v.key.clone()).collect(),
         lo: vary.iter().map(|v| v.lo).collect(),
@@ -975,9 +976,18 @@ pub fn run<L: Launch>(
         if d.sound().is_err() {
             return Some(1.2 * worst);
         }
-        let t = trial(&d, plan, go);
-        if t.error.is_some() && !go("") {
-            return None;
+        // One the solver cannot get through must not hold up the rest.
+        let t0 = std::time::Instant::now();
+        let mut t = trial(&d, plan, &|m: &str| {
+            t0.elapsed().as_secs_f64() < patience && go(m)
+        });
+        if t.error.is_some() {
+            if !go("") {
+                return None;
+            }
+            if t.secs >= patience {
+                t.error = Some(format!("given up after {:.0} s", t.secs));
+            }
         }
         on(&t);
         let Some(v) = t.fit.as_ref().map(|f| f.value()) else {

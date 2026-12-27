@@ -86,6 +86,8 @@ is moved to the Recycle Bin.
   longer cut (HFSS leaves out what lies inside it by itself; one big cut could
   fail), a failed cut is reported and the air box put back, and a port's
   integration line stays on the port and out of the metal.
+- **Launch optimiser**: a try that takes over six times the first one is given
+  up and the search goes on (one shape held a search for an hour).
 
 ## 0.124.19 (2026-12-26)
 

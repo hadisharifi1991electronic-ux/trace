@@ -42,6 +42,8 @@ is moved to the Recycle Bin.
 - **SIW filters corrected from the 3D solve**, in the Filter window and with
   `rounds=`: the echo of the tapers to microstrip is worked out from the
   solve and the windows and cavities are set again with it.
+- `trace filter ... rounds=` keeps the best round, and warns sooner that a
+  mesh had not settled.
 - **3D field solver: small metal is no longer lost.** The mesh is made finer
   around posts too small for it, and a warning says how many are still left
   out. Before, a coarse mesh dropped them and still looked settled.

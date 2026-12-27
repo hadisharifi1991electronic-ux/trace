@@ -121,6 +121,20 @@ pub fn run(kind: &str, rest: &[&str]) -> Result<(), String> {
             runs.push((m.clone(), sol.f.clone(), s.clone()));
             last = Some((sol.f, s));
         }
+        // Keep the round with the least reflection in the band: on a mesh
+        // that moves, a correction can also make things worse.
+        let worst = |r: &trace_core::filter_any::Run| {
+            (r.1.iter().zip(&r.2))
+                .filter(|(f, _)| **f >= a.band.lo && **f <= a.band.hi)
+                .fold(0.0, |m: f64, (_, s)| m.max(s[0]))
+        };
+        let best = (0..runs.len()).min_by(|x, y| worst(&runs[*x]).total_cmp(&worst(&runs[*y])));
+        if let Some(i) = best.filter(|i| i + 1 < runs.len()) {
+            println!("round {} was the best: kept", i + 1);
+            let (made, f, s) = runs.swap_remove(i);
+            m = made;
+            last = Some((f, s));
+        }
     }
     let write = |p: &str, text: String| -> Result<(), String> {
         std::fs::write(p, text).map_err(|e| format!("{p}: {e}"))?;

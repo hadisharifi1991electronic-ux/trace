@@ -185,7 +185,7 @@ pub fn unsettled(sol: &crate::fem3d::Solution) -> Option<String> {
             break;
         }
     }
-    (d > 0.1).then(|| {
+    (d > 0.05).then(|| {
         format!(
             "The mesh had not settled: its last refinements still moved S by {d:.2}. Allow more unknowns before trusting or correcting by this solve."
         )

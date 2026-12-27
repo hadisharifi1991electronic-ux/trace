@@ -1110,6 +1110,9 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   edgelaunch::run (generic over `Launch`). Needs mesh lines beside the
   line's edges: without, the port's own mesh holds the line 6-16 % off and
   S11 has a floor of -21..-30 dB at DC (edgelaunch.rs still has ~-29). CLI sma.rs.
+  Amphenol at 100k unknowns: vias missing and one pass, S11 at 8 GHz read
+  -21 dB; at 300k -17. Search it with maxdof=240000 or more, band=6:8.
+  `solve` lets missed metal take 80 % of the unknowns (missed_metal loop).
   filter_siw.rs: SIW, a 2D multiple-scattering solve over the vias (no z
   variation), one window at a time, then a line of guide; its 3D model has the
   via rows as a solid wall (`model(false)`), HFSS gets every via

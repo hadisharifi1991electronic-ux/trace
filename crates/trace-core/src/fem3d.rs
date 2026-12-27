@@ -2538,6 +2538,8 @@ impl Model {
 
     /// Which of the solids `of` that are metal the mesh passes over: no
     /// tetrahedron has its middle in them, so they are not there at all.
+    /// Metal wholly outside the model (the other half of a connector cut by
+    /// a symmetry plane) is not missed.
     fn missed_metal(&self, mesh: &Mesh, of: &[usize]) -> Vec<usize> {
         let tol = self.tol();
         let mid: Vec<[f64; 3]> = (mesh.tets.iter())
@@ -2549,7 +2551,11 @@ impl Model {
         (of.iter().copied())
             .filter(|&i| {
                 let s = &self.solids[i];
-                matches!(s.fill, Fill::Pec { .. }) && !mid.iter().any(|p| inside(&s.shape, *p, tol))
+                let (lo, hi) = bounds(&s.shape);
+                let here = (0..3).all(|a| hi[a] > self.lo[a] + tol && lo[a] < self.hi[a] - tol);
+                matches!(s.fill, Fill::Pec { .. })
+                    && here
+                    && !mid.iter().any(|p| inside(&s.shape, *p, tol))
             })
             .collect()
     }
@@ -2558,17 +2564,7 @@ impl Model {
     fn over_metal(&self, mesh: &Mesh, of: &[usize]) -> Vec<bool> {
         let boxes: Vec<([f64; 3], [f64; 3], f64)> = (of.iter())
             .map(|&i| {
-                let (lo, hi) = match self.solids[i].shape {
-                    Shape::Box { lo, hi } => (lo, hi),
-                    Shape::Cyl { axis, c, r, lo, hi } => {
-                        let (u, v) = others(axis);
-                        let (mut a, mut b) = ([0.0; 3], [0.0; 3]);
-                        (a[axis], b[axis]) = (lo, hi);
-                        (a[u], b[u]) = (c[0] - r, c[0] + r);
-                        (a[v], b[v]) = (c[1] - r, c[1] + r);
-                        (a, b)
-                    }
-                };
+                let (lo, hi) = bounds(&self.solids[i].shape);
                 let d = (0..3).map(|a| hi[a] - lo[a]).fold(f64::MAX, f64::min);
                 (lo, hi, d)
             })
@@ -2723,6 +2719,21 @@ fn others(axis: usize) -> (usize, usize) {
         0 => (1, 2),
         1 => (0, 2),
         _ => (0, 1),
+    }
+}
+
+/// The box a solid fits in.
+fn bounds(s: &Shape) -> ([f64; 3], [f64; 3]) {
+    match *s {
+        Shape::Box { lo, hi } => (lo, hi),
+        Shape::Cyl { axis, c, r, lo, hi } => {
+            let (u, v) = others(axis);
+            let (mut a, mut b) = ([0.0; 3], [0.0; 3]);
+            (a[axis], b[axis]) = (lo, hi);
+            (a[u], b[u]) = (c[0] - r, c[0] + r);
+            (a[v], b[v]) = (c[1] - r, c[1] + r);
+            (a, b)
+        }
     }
 }
 
@@ -8223,9 +8234,14 @@ pub fn solve(
     // Posts and vias thinner than the cells fall out of the mesh whole, and
     // every pass then settles nicely on a model without them (a waveguide
     // filter read as an empty guide, dS 0.001): refine about those.
+    // The start mesh alone can be past its third (fine copper edges): leaving
+    // vias out is worse than fewer passes, so these may take most of the
+    // unknowns allowed. At a third, 6 of the 14 ground vias of half a
+    // launch stayed out however many unknowns were given.
+    let most = ((setup.max_unknowns as f64 * 0.8 / per_tet) as usize).max(3 * max_tets / 2);
     let mut missed = model.missed_metal(&mesh, &(0..model.solids.len()).collect::<Vec<_>>());
     for _ in 0..16 {
-        if missed.is_empty() || mesh.tets.len() > 3 * max_tets / 2 {
+        if missed.is_empty() || mesh.tets.len() > most {
             break;
         }
         let marked = model.over_metal(&mesh, &missed);

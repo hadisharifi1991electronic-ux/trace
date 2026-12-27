@@ -797,4 +797,27 @@ mod tests {
         s.set("cut", 0.8);
         assert!(s.check().unwrap_err().contains("plane"));
     }
+
+    /// Every ground via must be in the mesh when the unknowns allow it: 6
+    /// of the Amphenol's 14 (half of it) stayed out at any limit.
+    #[test]
+    fn no_via_left_out_of_the_mesh() {
+        for sma in [SAMTEC, AMPHENOL] {
+            let setup = Setup {
+                f_adapt: 8.0,
+                max_unknowns: 400_000,
+                ..Setup::default()
+            };
+            let said = std::cell::RefCell::new(Vec::new());
+            let m = StandSma::new(sma).model(false).unwrap();
+            // Only the start mesh: stopped before the first solve.
+            let r = fem3d::solve(&m, &setup, |l| {
+                said.borrow_mut().push(l.to_string());
+                !l.contains("copper path") && !l.starts_with("note")
+            });
+            assert!(r.is_err());
+            let said = said.into_inner();
+            assert!(!said.iter().any(|l| l.contains("left out")), "{said:?}");
+        }
+    }
 }

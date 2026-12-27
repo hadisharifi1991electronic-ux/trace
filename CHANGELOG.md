@@ -5,6 +5,11 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **EM solver**: small vias no longer stay out of the mesh when the board's
+  fine copper has filled a third of the unknowns allowed (6 of a launch's 14
+  ground vias were missing at any limit). Metal outside a half model is no
+  longer reported as left out. The launch optimiser's last check now makes
+  sure that its mesh really is finer.
 - **Board step** (Place menu, Planes tools): areas of the board where the
   upper or lower layers stop, so that an inner layer lies open for a
   connector or a cavity. Draw a line across the board and click the side that

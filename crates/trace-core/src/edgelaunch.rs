@@ -1016,7 +1016,7 @@ pub fn run<L: Launch>(
     if found.is_empty() {
         return Ok(None);
     }
-    let fine = Plan {
+    let mut fine = Plan {
         unknowns: plan.unknowns * 2,
         fine: true,
         ..plan.clone()
@@ -1028,7 +1028,17 @@ pub fn run<L: Launch>(
             "checking {} on a finer mesh",
             ["the given", "the best", "the second", "the third"][i]
         ));
-        let c = trial(&t.launch, &fine, go);
+        let mut c = trial(&t.launch, &fine, go);
+        // The start mesh can fill twice the unknowns by itself: the same
+        // mesh again checks nothing.
+        while c.fit.is_some() && c.curve == t.curve && fine.unknowns < 8 * plan.unknowns {
+            fine.unknowns *= 2;
+            go(&format!(
+                "that was the same mesh: again with up to {} unknowns",
+                fine.unknowns
+            ));
+            c = trial(&t.launch, &fine, go);
+        }
         if c.fit.is_none() {
             break;
         }

@@ -173,6 +173,9 @@ pub struct Printed {
     pub miss: f64,
     /// The dials' places where the line network is ideal.
     aim: Vec<f64>,
+    /// How far the dials of the network are to stand from the copper's own
+    /// to answer as 3D solves showed; empty before the first.
+    known: Vec<f64>,
     model: Lines,
 }
 
@@ -279,6 +282,7 @@ impl Printed {
             pf: Vec::new(),
             miss: 0.0,
             aim: Vec::new(),
+            known: Vec::new(),
             model: Lines::Pieces(Arc::new(Modes::none()), Arc::new(Modes::none()), 0.0),
         };
         if spec.kind.low_pass() {
@@ -1078,12 +1082,23 @@ impl Printed {
 
     /// S11 and S21 in dB at each frequency (GHz), losses in.
     pub fn response(&self, f: &[f64]) -> Vec<[f64; 2]> {
-        let Some(net) = self.net() else {
+        let Some(net) = self.net_known() else {
             return Vec::new();
         };
         (f.iter())
             .map(|&f| net.s(f, self.spec.z0, true).map(db))
             .collect()
+    }
+
+    /// The network with what 3D solves taught of it.
+    pub fn net_known(&self) -> Option<Net> {
+        if self.known.is_empty() {
+            return self.net();
+        }
+        let x: Vec<f64> = (self.dials().iter().zip(&self.known))
+            .map(|(a, b)| a + b)
+            .collect();
+        self.turned(&x).net()
     }
 
     /// The dimensions the tuner turns, the filter being the same from
@@ -1285,6 +1300,7 @@ impl Printed {
             .collect();
         let mut p = self.turned(&x);
         p.miss = *miss;
+        p.known = d.clone();
         p
     }
 
@@ -1417,6 +1433,40 @@ fn small_solve(n: usize, a: &mut [f64], b: &mut [f64]) {
 mod tests {
     use super::*;
     use crate::filter_line::tests::RO;
+
+    /// A solve that differs from the network by an offset: the corrected
+    /// filter answers as designed, by the network with that offset known.
+    #[test]
+    fn a_corrected_filter_knows_its_response() {
+        let band = Band {
+            shape: Shape::Chebyshev(0.1),
+            order: 3,
+            lo: 3.8,
+            hi: 4.2,
+        };
+        let p = Printed::design(Spec::new(Kind::Interdigital, RO, band)).unwrap();
+        let f: Vec<f64> = (0..41).map(|i| 3.5 + 0.025 * f64::from(i)).collect();
+        // The "field solver" is the network with every strip longer.
+        let real = |q: &Printed| {
+            let mut x = q.dials();
+            for k in q.tuning() {
+                x[k] += 0.02;
+            }
+            q.turned(&x).response(&f)
+        };
+        let s = (real(&p).iter())
+            .map(|r| r.map(|d| 10f64.powf(d / 20.0)))
+            .collect();
+        let next = p.corrected(&[Solve {
+            of: p.clone(),
+            f: f.clone(),
+            s,
+        }]);
+        assert!((next.len[0] / p.len[0] - (-0.02f64).exp()).abs() < 2e-3);
+        for (a, b) in next.response(&f).iter().zip(p.response(&f)) {
+            assert!((a[1] - b[1]).abs() < 0.3, "{a:?} {b:?}");
+        }
+    }
 
     /// The board it is saved as is whole: every resonator grounded by its
     /// holes, nothing shorted, nothing open; and the clip has the same copper.

@@ -216,7 +216,7 @@ impl Made {
     /// known.
     pub fn s(&self, f: f64) -> Option<[c64; 2]> {
         match self {
-            Made::Printed(p) => Some(p.net()?.s(f, p.spec.z0, true)),
+            Made::Printed(p) => Some(p.net_known()?.s(f, p.spec.z0, true)),
             Made::Waveguide(p) => (f > 1.001 * p.spec.cutoff()).then(|| p.s(f, true)),
             Made::Helical(_) => None,
             Made::Crystal(p) => Some(p.ladder.s(f * 1e9, true)),

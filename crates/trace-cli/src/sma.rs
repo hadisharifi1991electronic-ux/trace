@@ -55,8 +55,10 @@ pub fn run(which: &str, rest: &[&str]) -> crate::Res {
         vary: s.offers(),
         method: Method::Bayes,
         budget: 40,
-        unknowns: 100_000,
-        order: 2,
+        // Order 2 starts too coarse for the round pads and openings: it read
+        // -21 dB where both orders end at -7. Order 1 settles.
+        unknowns: 150_000,
+        order: 1,
         seed: 11,
         fine: false,
     };

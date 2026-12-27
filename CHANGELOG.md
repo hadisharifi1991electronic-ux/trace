@@ -9,7 +9,8 @@ is moved to the Recycle Bin.
   fine copper has filled a third of the unknowns allowed (6 of a launch's 14
   ground vias were missing at any limit). Metal outside a half model is no
   longer reported as left out. The launch optimiser's last check now makes
-  sure that its mesh really is finer.
+  sure that its mesh really is finer. Right-angle SMAs are searched with
+  first-order elements, whose result settles there.
 - **Board step** (Place menu, Planes tools): areas of the board where the
   upper or lower layers stop, so that an inner layer lies open for a
   connector or a cavity. Draw a line across the board and click the side that

@@ -1110,9 +1110,13 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   edgelaunch::run (generic over `Launch`). Needs mesh lines beside the
   line's edges: without, the port's own mesh holds the line 6-16 % off and
   S11 has a floor of -21..-30 dB at DC (edgelaunch.rs still has ~-29). CLI sma.rs.
-  Amphenol in one pass (to 240k unknowns) reads -21 dB at 8 GHz, with or
-  without 6 of its vias; after a second pass (300k) -17. Search it with
-  maxdof=300000, band=7:8, so that every try gets its second pass.
+  Order 2 is NOT to be trusted here: the Amphenol read -21 dB at 8 GHz in
+  one pass, -17 in two, dS 0.16 at the third; order 1 settles at -7 (300k
+  and 600k unknowns), true round posts -5..-7. Sheets' round edges are
+  staircases, so the mesh must be fine. The CLI uses order 1, 150k (a
+  minute a try). Openings about 1.65-1.8 mm beat tight ones there; "open
+  planes are worse" came from the order-2 mesh. Samtec sent (w1=.56 l1=2.7
+  mouth=1.7 cut=1.45): order 2 -28..-31, order 1 -17; HFSS to decide.
   `solve` lets missed metal take 80 % of the unknowns (missed_metal loop).
   filter_siw.rs: SIW, a 2D multiple-scattering solve over the vias (no z
   variation), one window at a time, then a line of guide; its 3D model has the

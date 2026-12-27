@@ -5,6 +5,10 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- `trace optimize sma amphenol`: `down=` cuts the connector's pins short. The
+  pin's tail under the board is an open stub beside the line: at full length
+  it held S11 at -14 dB at 8 GHz whatever the openings.
+
 ## 0.124.20 (2026-12-27)
 
 - **EM solver**: small vias no longer stay out of the mesh when the board's

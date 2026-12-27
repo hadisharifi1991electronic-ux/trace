@@ -136,9 +136,9 @@ impl StandSma {
         s
     }
 
-    pub const KEYS: [&'static str; 21] = [
+    pub const KEYS: [&'static str; 22] = [
         "h1", "h2", "h3", "er1", "er2", "er3", "tand1", "tand2", "tand3", "w", "g", "len", "pad",
-        "mouth", "cut", "deep", "far", "w1", "l1", "via_r", "pitch",
+        "mouth", "cut", "deep", "far", "w1", "l1", "via_r", "pitch", "down",
     ];
 
     pub fn label(k: &str) -> &'static str {
@@ -151,6 +151,7 @@ impl StandSma {
             "w1" => "First stretch of line, width",
             "l1" => "First stretch, length from the pin",
             "w" => "Line width",
+            "down" => "Pins, length from the board's top (cut them shorter)",
             "g" => "Line's gap to the pour",
             _ => "",
         }
@@ -179,6 +180,7 @@ impl StandSma {
             "l1" => &mut self.l1,
             "via_r" => &mut self.via_r,
             "pitch" => &mut self.pitch,
+            "down" => &mut self.sma.down,
             _ => return None,
         })
     }
@@ -277,6 +279,9 @@ impl StandSma {
         }
         if s.mouth < s.pad + 0.12 {
             return bad("the pad touches the pour beside it (pad, mouth)");
+        }
+        if c.through && c.down < s.h.iter().sum::<f64>() + 0.1 {
+            return bad("the pins end inside the board (down)");
         }
         if c.through && (s.cut.min(s.deep) < c.hole + 0.2 || s.far < s.pad + 0.12) {
             return bad("the hole or its pad touches a plane (cut, deep, far)");

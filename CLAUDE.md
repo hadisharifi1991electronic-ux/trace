@@ -1115,6 +1115,10 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
 - HFSS facts, measured: 50 ohm line at 4 GHz, 2D 1.49 dB/m, HFSS solid copper
   1.40, HFSS zero-thickness sheet 2.59 (one- or two-sided alike), fem3d sheet
   1.24, fem3d solid 1.38. Waveguide S must be exported with DoRenorm False.
+- Printed filters in 3D are sheets: `run_of` stores the design `as_sheets()`
+  (network without thickness, `lift` = how much the real copper is higher) and
+  frequencies already lifted; `corrected` takes the lift out again. Solid
+  copper in fem3d does not settle at 850k unknowns (dS 0.2).
 - fem3d `missed_metal`: PEC solids with no tetrahedron inside; the mesh is
   refined about them, `Solution.missed` counts what stays lost.
 - fem3d takes the copper loss of a model with two or more ports off all the

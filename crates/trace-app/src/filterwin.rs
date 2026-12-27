@@ -7,7 +7,7 @@ use eframe::egui::{self, Color32, Stroke};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use trace_core::filter::{Band, Shape};
-use trace_core::filter_any::{design, sizes_of, unsettled, Ask, Family, Made, Run};
+use trace_core::filter_any::{design, lift, run_of, unsettled, Ask, Family, Made, Run};
 use trace_core::filter_ladder::{Branch, Ladder, Part};
 use trace_core::filter_rods::Cavity;
 use trace_core::select::Clip;
@@ -199,9 +199,8 @@ impl FilterWindow {
                 .model()
                 .and_then(|model| fem3d::solve(&model, &m.setup(n), progress))
                 .map(|sol| {
-                    let s = sizes_of(&sol);
                     let care = unsettled(&sol);
-                    ((m, sol.f, s), care)
+                    (run_of(&m, &sol), care)
                 });
             Said::Solved(Box::new(r))
         });
@@ -561,6 +560,15 @@ impl FilterWindow {
         let own = solved.is_some();
         card(ui, "Response", |ui| {
             plot(ui, &m, solved);
+            if let Some(up) = solved.map(|r| lift(&r.0)).filter(|u| *u > 1.0005) {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "The solver has the copper without its thickness: its frequencies are shown {:.1} % up, where the real copper answers.",
+                        100.0 * (up - 1.0)
+                    ))
+                    .weak(),
+                );
+            }
             let [lo, hi] = m.edges();
             let f = m.sweep(601);
             let r = m.response(&f);
@@ -688,7 +696,7 @@ impl FilterWindow {
                             .add_enabled(!busy, egui::Button::new("Go back to it"))
                             .clicked()
                         {
-                            back = Some(r.0.clone());
+                            back = Some(r.0.as_board());
                         }
                     });
                     if let Some(c) = &self.care[i] {

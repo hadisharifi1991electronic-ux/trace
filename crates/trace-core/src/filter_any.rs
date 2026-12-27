@@ -192,8 +192,28 @@ pub fn unsettled(sol: &crate::fem3d::Solution) -> Option<String> {
     })
 }
 
-/// A 3D solve of a design: it, the frequencies (GHz), S11 and S21 as sizes.
+/// A 3D solve of a design: it (printed copper as the solver has it, sheets),
+/// the frequencies (GHz, where the copper with its thickness answers so),
+/// S11 and S21 as sizes.
 pub type Run = (Made, Vec<f64>, Vec<[f64; 2]>);
+
+/// Trace's own 3D solve of `made`.
+pub fn run_of(made: &Made, sol: &crate::fem3d::Solution) -> Run {
+    let of = match made {
+        Made::Printed(p) => Made::Printed(Box::new(p.as_sheets())),
+        m => m.clone(),
+    };
+    let up = lift(&of);
+    (of, sol.f.iter().map(|f| f * up).collect(), sizes_of(sol))
+}
+
+/// How much a 3D solve's frequencies went up for the copper's thickness.
+pub fn lift(of: &Made) -> f64 {
+    match of {
+        Made::Printed(p) => p.lift(),
+        _ => 1.0,
+    }
+}
 
 /// A solve or a measurement of `made` from a Touchstone file (HFSS, a
 /// network analyser), thinned to what a correction needs.
@@ -748,12 +768,23 @@ impl Made {
             max_passes: 14,
             z_ref: z,
             order: 2,
+            // Sharp resonances: one refinement that moves little is no sign
+            // of a settled mesh.
+            delta_s: 0.003,
             also: if lo <= 0.0 {
                 vec![hi / 2.0]
             } else {
                 vec![lo, hi]
             },
             ..Default::default()
+        }
+    }
+
+    /// What a run was made of, to work on again.
+    pub fn as_board(&self) -> Made {
+        match self {
+            Made::Printed(p) => Made::Printed(Box::new(p.as_board())),
+            m => m.clone(),
         }
     }
 
@@ -780,7 +811,7 @@ impl Made {
             .filter_map(|(m, f, s)| match m {
                 Made::Printed(q) => Some(Solve {
                     of: (**q).clone(),
-                    f: f.clone(),
+                    f: f.iter().map(|f| f / q.lift()).collect(),
                     s: s.clone(),
                 }),
                 _ => None,
@@ -831,6 +862,65 @@ pub fn sizes_of(sol: &crate::fem3d::Solution) -> Vec<[f64; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The same hairpin with its copper as sheets and as solid metal
+    /// 0.035 mm thick (TRACE_N unknowns).
+    #[test]
+    #[ignore]
+    fn thick_copper_moves_a_hairpin() {
+        let n = std::env::var("TRACE_N").map_or(200_000, |n| n.parse().unwrap());
+        let made = design(&Ask::new(Family::Printed(Kind::Hairpin))).unwrap();
+        for thick in [false, true] {
+            let mut m = made.model().unwrap();
+            if thick {
+                let flat = |s: &crate::fem3d::Sheet| s.at < 1e-9;
+                for s in m.sheets.iter().filter(|s| !flat(s)) {
+                    let span = |k: usize| {
+                        (s.poly.iter()).fold([f64::MAX, f64::MIN], |a, p| {
+                            [a[0].min(p[k] * 1e3), a[1].max(p[k] * 1e3)]
+                        })
+                    };
+                    let (x, y, z) = (span(0), span(1), s.at * 1e3);
+                    let mut b =
+                        crate::antenna::dbox([x[0], y[0], z], [x[1], y[1], z + 0.035], 1.0, 0.0);
+                    b.fill = crate::fem3d::Fill::Pec { net: s.net };
+                    m.solids.push(b);
+                }
+                m.sheets.retain(flat);
+            }
+            let r = crate::fem3d::solve(&m, &made.setup(n), |_| true).unwrap();
+            for p in &r.passes {
+                println!("thick {thick} pass {} dS {:?}", p.unknowns, p.delta_s);
+            }
+            for (f, s) in r.f.iter().zip(sizes_of(&r)) {
+                let d = s.map(|v| 20.0 * v.max(1e-9).log10());
+                println!("{thick},{f:.4},{:.3},{:.3}", d[0], d[1]);
+            }
+        }
+    }
+
+    /// Copper of 35 um raises a hairpin on 0.5 mm about 1 %, and a solve that answers as sheets do asks for no change.
+    #[test]
+    fn thickness_is_no_fault_of_the_dimensions() {
+        let m = design(&Ask::new(Family::Printed(Kind::Hairpin))).unwrap();
+        let Made::Printed(p) = &m else { panic!() };
+        let q = p.as_sheets();
+        println!("lift {}", q.lift());
+        assert!((1.005..1.02).contains(&q.lift()));
+        assert_eq!(q.as_board().lift(), 1.0);
+        let f = m.sweep(61);
+        let s: Vec<[f64; 2]> = (q.response(&f).iter())
+            .map(|r| r.map(|d| 10f64.powf(d / 20.0)))
+            .collect();
+        let up = f.iter().map(|f| f * q.lift()).collect();
+        let run = (Made::Printed(Box::new(q)), up, s);
+        let Some(Made::Printed(n)) = m.corrected(&[run]) else {
+            panic!()
+        };
+        for (a, b) in n.len.iter().zip(&p.len) {
+            assert!((a / b - 1.0).abs() < 2e-3, "{a} {b}");
+        }
+    }
 
     /// A file of a solve corrects like a solve: here the design's own
     /// response, which asks for no change.

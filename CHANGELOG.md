@@ -52,6 +52,14 @@ is moved to the Recycle Bin.
   window's 3D check (`measured=FILE.s2p` on the command line) takes the result
   of HFSS or a network analyser for this same printed or SIW filter, shows it
   beside the design and corrects the dimensions from it.
+- **3D check of printed filters: the copper's thickness is allowed for.** The
+  solver has copper as sheets; 35 µm on a thin laminate raise a filter by
+  about 1 %, which "Correct the dimensions" took for a fault. The solve is now
+  shown where the real copper answers, and is compared with the lines of
+  sheets when the dimensions are corrected.
+- A filter's 3D solve refines until S moves by less than 0.003, not 0.02: one
+  refinement that changed little could end it far too soon. Fine solves take
+  longer.
 - **3D field solver: small metal is no longer lost.** The mesh is made finer
   around posts too small for it, and a warning says how many are still left
   out. Before, a coarse mesh dropped them and still looked settled.

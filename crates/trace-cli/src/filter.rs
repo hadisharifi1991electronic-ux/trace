@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use trace_core::filter::Shape;
-use trace_core::filter_any::{design, run_from_file, sizes_of, unsettled, Ask, Family, Made};
+use trace_core::filter_any::{design, lift, run_from_file, run_of, unsettled, Ask, Family, Made};
 use trace_core::{fem3d, hfss};
 
 pub const HELP: &str = "trace filter KIND [lo= hi= GHz] [order=N] [ripple=dB | butterworth=1] [z0=]
@@ -103,6 +103,7 @@ pub fn run(kind: &str, rest: &[&str]) -> Result<(), String> {
     let mut last = None;
     if solve.is_some() {
         let mut runs = Vec::new();
+        let mut shapes = Vec::new();
         for i in 0..rounds {
             if i > 0 {
                 let Some(next) = m.corrected(&runs) else {
@@ -117,10 +118,17 @@ pub fn run(kind: &str, rest: &[&str]) -> Result<(), String> {
                 println!("  {l}");
                 true
             })?;
-            let s = sizes_of(&sol);
-            let net = m.response(&sol.f);
+            let (of, f, s) = run_of(&m, &sol);
+            let up = lift(&of);
+            if up > 1.0005 {
+                println!(
+                    "  3D frequencies are {:.1} % up: the solver has the copper without its thickness",
+                    100.0 * (up - 1.0)
+                );
+            }
+            let net = m.response(&f);
             println!("  GHz       design S11   S21     3D S11   S21  (dB)");
-            for (k, f) in sol.f.iter().enumerate() {
+            for (k, f) in f.iter().enumerate() {
                 let d = s[k].map(|v| 20.0 * v.max(1e-9).log10());
                 println!(
                     "  {f:<9.4} {:9.2} {:7.2} {:9.2} {:7.2}",
@@ -130,8 +138,9 @@ pub fn run(kind: &str, rest: &[&str]) -> Result<(), String> {
             if let Some(w) = unsettled(&sol) {
                 println!("  ! {w}");
             }
-            runs.push((m.clone(), sol.f.clone(), s.clone()));
-            last = Some((sol.f, s));
+            shapes.push(m.clone());
+            runs.push((of, f.clone(), s.clone()));
+            last = Some((f, s));
         }
         // Keep the round with the least reflection in the band: on a mesh
         // that moves, a correction can also make things worse.
@@ -143,8 +152,8 @@ pub fn run(kind: &str, rest: &[&str]) -> Result<(), String> {
         let best = (0..runs.len()).min_by(|x, y| worst(&runs[*x]).total_cmp(&worst(&runs[*y])));
         if let Some(i) = best.filter(|i| i + 1 < runs.len()) {
             println!("round {} was the best: kept", i + 1);
-            let (made, f, s) = runs.swap_remove(i);
-            m = made;
+            let (_, f, s) = runs.swap_remove(i);
+            m = shapes.swap_remove(i);
             last = Some((f, s));
         }
     }

@@ -178,6 +178,11 @@ pub struct Printed {
     /// to answer as 3D solves showed; empty before the first.
     known: Vec<f64>,
     model: Lines,
+    /// How much lower in frequency the copper answers as sheets than it
+    /// does with its thickness: 1 where the network has the thickness.
+    lift: f64,
+    /// Of a network of sheets: the lines with the thickness.
+    thick: Option<Lines>,
 }
 
 #[derive(Clone, Debug)]
@@ -285,6 +290,8 @@ impl Printed {
             aim: Vec::new(),
             known: Vec::new(),
             model: Lines::Pieces(Arc::new(Modes::none()), Arc::new(Modes::none()), 0.0),
+            lift: 1.0,
+            thick: None,
         };
         if spec.kind.low_pass() {
             p.low_pass()?;
@@ -308,6 +315,78 @@ impl Printed {
             return Err("No dimensions found for this filter.".into());
         }
         Ok(p)
+    }
+
+    /// The network of this very copper as sheets without thickness, as the
+    /// 3D solver has it. 35 um on a thin laminate raise a filter by 1 %,
+    /// which a correction must not take for a fault of the dimensions.
+    pub fn as_sheets(&self) -> Printed {
+        let mut p = self.clone();
+        let mut sub = self.spec.sub;
+        sub.t = sub.t.min(0.001);
+        let model = match &self.model {
+            Lines::Rods(..) => None,
+            Lines::Coupled(_) => Strips::new(sub, self.w).map(|s| Lines::Coupled(Arc::new(s))),
+            Lines::Pieces(..) => sub.single(self.w).and_then(|(_, narrow)| {
+                let (lw, wide) = sub.single(self.w_lo)?;
+                Some(Lines::Pieces(
+                    narrow,
+                    wide,
+                    sub.open_end(self.w_lo, lw.eeff),
+                ))
+            }),
+        };
+        let Some(model) = model else {
+            return p;
+        };
+        p.thick = Some(std::mem::replace(&mut p.model, model));
+        p.lift = match (self.middle(), p.middle()) {
+            (Some(a), Some(b)) => a / b,
+            _ => 1.0,
+        };
+        p
+    }
+
+    /// The same with its copper's thickness back.
+    pub fn as_board(&self) -> Printed {
+        let mut p = self.clone();
+        if let Some(m) = p.thick.take() {
+            p.model = m;
+            p.lift = 1.0;
+        }
+        p
+    }
+
+    /// How much higher in frequency the real copper answers than this
+    /// network of sheets; 1 for a network with the thickness in it.
+    pub fn lift(&self) -> f64 {
+        self.lift
+    }
+
+    /// The middle of the band 3 dB under its top; a low-pass's edge.
+    fn middle(&self) -> Option<f64> {
+        let b = self.spec.band;
+        let low = self.spec.kind.low_pass();
+        let (lo, hi) = if low {
+            (0.3 * b.hi, 1.7 * b.hi)
+        } else {
+            let w = b.hi - b.lo;
+            ((b.lo - w).max(0.2 * b.lo), b.hi + w)
+        };
+        let f: Vec<f64> = (0..=800)
+            .map(|i| lo + (hi - lo) * f64::from(i) / 800.0)
+            .collect();
+        let s: Vec<f64> = self.response(&f).iter().map(|r| r[1]).collect();
+        let top = (0..s.len()).max_by(|a, b| s[*a].total_cmp(&s[*b]))?;
+        let under = s[top] - 3.0;
+        let cross = |a: usize, b: usize| f[a] + (f[b] - f[a]) * (s[a] - under) / (s[a] - s[b]);
+        let up = (top + 1..s.len()).find(|i| s[*i] < under)?;
+        let high = cross(up - 1, up);
+        if low {
+            return Some(high);
+        }
+        let down = (0..top).rev().find(|i| s[*i] < under)?;
+        Some((cross(down + 1, down) * high).sqrt())
     }
 
     /// A quarter wave of the strips at mid-band.

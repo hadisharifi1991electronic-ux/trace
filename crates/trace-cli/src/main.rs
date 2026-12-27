@@ -1,6 +1,7 @@
 //! `trace`: the command-line front end (also run by `trace-app.exe`
 //! when it is given a command).
 
+mod filter;
 mod view;
 
 use std::path::{Path, PathBuf};
@@ -38,6 +39,10 @@ USAGE:
                                                 the nearest ground vias). try= solves one design beside the board as
                                                 drawn; out= saves the board with the best one. The connector is a
                                                 50 ohm port from the pad to the ground beside it, not its real shape
+    trace filter <edge|hairpin|interdigital|combline|stepped|stubs|cavity-combline|cavity-interdigital|
+                    waveguide|helical|crystal|lc-low|lc-high|lc-band|lc-stop> [lo= hi=] [order=] [key=value ...]
+                                                Designs a filter: dimensions and response; csv=, s2p=, cir=, board=,
+                                                hfss=out.py; solve=N checks it in 3D, rounds=N corrects it from there
     trace fem antenna <patch_inset|patch_probe|patch_proximity|patch_proximity_2x2|stacked_patch|dipole|monopole|pifa|slot|vivaldi>
                     f=GHZ [key=value ...]
                                                 A parametric antenna: starting dimensions for f from the textbook
@@ -893,6 +898,7 @@ pub fn main() -> ExitCode {
         ["pairs", file] => pairs(file, "5mil"),
         ["pairs", file, skew] => pairs(file, skew),
         ["fem", kind, rest @ ..] => fem(kind, rest),
+        ["filter", kind, rest @ ..] => filter::run(kind, rest).map_err(|e| e.into()),
         ["optimize" | "optimise", "pad", file, pad, rest @ ..] => optimize_pad(file, pad, rest),
         ["optimize" | "optimise", "launch", rest @ ..] => optimize_launch(rest),
         ["optimize" | "optimise", "antenna", kind, rest @ ..] => {

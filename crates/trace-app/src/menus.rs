@@ -1064,6 +1064,9 @@ impl App {
         if item(ui, has, "Test points…", "", "") {
             self.tests.open = true;
         }
+        if item(ui, true, "Filter…", "", "Band-pass and low-pass filters from the band you give: microstrip and stripline, cavities, waveguide, helical, crystal and LC; response, dimensions, a 3D check that corrects them, HFSS script") {
+            self.filter.open = true;
+        }
         ui.separator();
         ui.add_enabled_ui(has, |ui| {
             sub(ui, "Signal and power integrity", |ui| {

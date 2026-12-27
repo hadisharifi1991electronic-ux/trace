@@ -1090,7 +1090,12 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   tuning on the network, copper, 3D model). `Printed::corrected` takes
   the 3D solves so far and gives the next copper: one offset for all of them
   (space mapping; one solve alone is ambiguous). filter_rods.rs: round rods in
-  a metal box (`Spec::in_a_box`, interdigital and combline cavities). In a 3D model each island
+  a metal box (`Spec::in_a_box`, interdigital and combline cavities).
+  filter_iris.rs: waveguide cavities by mode matching (0.2% from the 3D
+  solver); filter_ladder.rs: LC and crystal ladders; filter_helix.rs:
+  helical (handbook formulas only, never checked in 3D). filter_any.rs is
+  the one door to all of them (`Ask` -> `Made`) for the CLI (filter.rs) and
+  the window (filterwin.rs; `TRACE_OPEN=filter:hairpin:3.8/4.2:3`). In a 3D model each island
   of copper needs its own net number, and a hole is a square post: a thin rod
   can miss the mesh and leave the strip ungrounded. Check a kind with
   `TRACE_FILTER=Hairpin,150000 cargo test -p trace-core filter_against --

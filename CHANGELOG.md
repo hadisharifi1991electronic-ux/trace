@@ -15,6 +15,13 @@ is moved to the Recycle Bin.
   has a new kind, **Missing layer**: copper left where its layer is gone.
 - 3D: a solder mask opening drawn over the whole board no longer hangs in the
   air over a step.
+- **Filters** (`trace filter KIND`, Tools > Filter…): microstrip and stripline
+  (edge-coupled, hairpin, interdigital, combline, stepped impedance, open
+  stubs), cavities of rods (combline, interdigital), waveguide with irises,
+  helical, crystal ladder and LC. You give the band, the ripple and the
+  order; Trace gives the dimensions, the response with losses, a drawing, a
+  board, a Touchstone file, an HFSS script or a SPICE deck. Printed and
+  cavity filters can be solved in 3D and corrected from the result.
 - **3D field solver: S21 of a filter out of its band.** With copper loss on,
   all of the loss was taken off the wave that gets through, so a deep stop
   band read as nothing at all. The loss now comes off the reflected and the

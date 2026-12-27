@@ -4,6 +4,7 @@
 use crate::filter::{Band, Shape};
 use crate::filter_line::{Modes, Net, Node, Strips, Sub};
 use crate::filter_rods::Cavity;
+use crate::{LayerRef, Length, Point};
 use faer::c64;
 use std::f64::consts::PI;
 use std::sync::Arc;
@@ -240,7 +241,7 @@ fn db(v: c64) -> f64 {
     20.0 * v.re.hypot(v.im).max(1e-9).log10()
 }
 
-fn size(v: c64) -> f64 {
+pub(crate) fn size(v: c64) -> f64 {
     v.re.hypot(v.im)
 }
 
@@ -737,21 +738,7 @@ impl Printed {
         // Each piece of copper that hangs together is a net of its own, a
         // grounded one with its holes too (as a PIFA with its pin): two of
         // one number would be joined where they come near.
-        let touch = |a: &Rect, b: &Rect| {
-            let e = 1e-7;
-            a[0] <= b[2] + e && b[0] <= a[2] + e && a[1] <= b[3] + e && b[1] <= a[3] + e
-        };
-        let mut net: Vec<u32> = (1..=c.len() as u32).collect();
-        for _ in 0..c.len() {
-            for i in 0..c.len() {
-                for j in 0..i {
-                    if touch(&c[i], &c[j]) {
-                        let low = net[i].min(net[j]);
-                        (net[i], net[j]) = (low, low);
-                    }
-                }
-            }
-        }
+        let net = Self::islands(&c);
         let mut solids: Vec<Solid> = vec![crate::antenna::dbox(
             [b[0], b[1], 0.0],
             [b[2], b[3], s.h],
@@ -900,6 +887,193 @@ impl Printed {
             }),
             lumped,
         }
+    }
+
+    /// Pieces of copper that hang together, by number from 1.
+    fn islands(c: &[Rect]) -> Vec<u32> {
+        let mut net: Vec<u32> = (1..=c.len() as u32).collect();
+        for _ in 0..c.len() {
+            for i in 0..c.len() {
+                for j in 0..i {
+                    if touch(&c[i], &c[j]) {
+                        let low = net[i].min(net[j]);
+                        (net[i], net[j]) = (low, low);
+                    }
+                }
+            }
+        }
+        net
+    }
+
+    /// The copper as pads and vias, for putting on a board's layer
+    /// `layer` with its ground on `ground` (two stripline grounds: the
+    /// first and the last layer).
+    pub fn clip(&self, layer: u8, ground: [u8; 2]) -> crate::select::Clip {
+        let mm = Length::from_mm;
+        let at = |x: f64, y: f64| Point { x: mm(x), y: mm(y) };
+        let (c, holes) = self.copper();
+        let b = self.board();
+        crate::select::Clip {
+            pads: (c.iter())
+                .map(|r| crate::Pad {
+                    layer: LayerRef::Copper(layer),
+                    net: None,
+                    component: None,
+                    name: String::new(),
+                    at: at((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0),
+                    size_x: mm(r[2] - r[0]),
+                    size_y: mm(r[3] - r[1]),
+                    hole: Length(0),
+                    shape: crate::PadShape::Rect,
+                    rotation_deg: 0.0,
+                    outline: vec![],
+                    stack: vec![],
+                    fab: Default::default(),
+                })
+                .collect(),
+            vias: self.vias(&holes, ground, None),
+            origin: [(b[0] + b[2]) / 2.0 / 0.0254, (b[1] + b[3]) / 2.0 / 0.0254],
+            ..Default::default()
+        }
+    }
+
+    fn vias(&self, holes: &[[f64; 3]], [from, to]: [u8; 2], net: Option<u32>) -> Vec<crate::Via> {
+        let mm = Length::from_mm;
+        (holes.iter())
+            .map(|q| crate::Via {
+                net,
+                from_layer: from,
+                to_layer: to,
+                at: Point {
+                    x: mm(q[0]),
+                    y: mm(q[1]),
+                },
+                diameter: mm((2.0 * q[2]).min(self.w.max(q[2] + 0.2))),
+                hole: mm(q[2]),
+                rings: vec![],
+                fab: Default::default(),
+            })
+            .collect()
+    }
+
+    /// A board of its own: the filter over its ground, or between two.
+    pub fn to_board(&self) -> Result<crate::Board, String> {
+        use crate::{Board, LayerKind, Net as BoardNet, Polygon, StackLayer};
+        use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
+        use i_overlay::float::single::SingleFloatOverlay;
+        if self.spec.cavity.is_some() {
+            return Err("Rods in a box are no board.".into());
+        }
+        let mm = Length::from_mm;
+        let pt = |x: f64, y: f64| Point { x: mm(x), y: mm(y) };
+        let quad = |r: Rect| {
+            vec![
+                pt(r[0], r[1]),
+                pt(r[2], r[1]),
+                pt(r[2], r[3]),
+                pt(r[0], r[3]),
+            ]
+        };
+        let s = self.spec.sub;
+        let layer = |name: &str, kind, t: f64| StackLayer {
+            name: name.into(),
+            altium_id: None,
+            kind,
+            thickness: mm(t),
+            dielectric_constant: (kind == LayerKind::Dielectric).then_some(s.er),
+            loss_tangent: (kind == LayerKind::Dielectric).then_some(s.tand),
+            roughness_um: None,
+            material: None,
+            spec_ghz: None,
+            etch_factor: None,
+        };
+        let cu = |name: &str| layer(name, LayerKind::Copper, s.t.max(0.009));
+        let (stack, on, grounds, last): (Vec<_>, u8, Vec<u8>, u8) = if s.strip {
+            let core = |n: &str| layer(n, LayerKind::Dielectric, (s.h - s.t) / 2.0);
+            (
+                vec![
+                    cu("Ground top"),
+                    core("Core 1"),
+                    cu("Filter"),
+                    core("Core 2"),
+                    cu("Ground bottom"),
+                ],
+                1,
+                vec![0, 2],
+                2,
+            )
+        } else {
+            let core = layer("Core", LayerKind::Dielectric, s.h);
+            (vec![cu("Filter"), core, cu("Ground")], 0, vec![1], 1)
+        };
+        let (c, holes) = self.copper();
+        let frame = self.board();
+        let island = Self::islands(&c);
+        let hung = |k: u32| {
+            (c.iter().zip(&island)).any(|(r, n)| {
+                *n == k && (holes.iter()).any(|q| touch(r, &[q[0], q[1], q[0], q[1]]))
+            })
+        };
+        let mut b = Board::default();
+        b.stackup.layers = stack;
+        b.geometry.outline = quad(frame);
+        b.nets.push(BoardNet {
+            name: "GND".into(),
+            ..Default::default()
+        });
+        let copper = |layer: u8, net: u32, outline, holes| Polygon {
+            layer: LayerRef::Copper(layer),
+            net: Some(net),
+            outline,
+            holes,
+            pour: None,
+            component: None,
+            teardrop: false,
+        };
+        let mut seen: Vec<u32> = island.clone();
+        seen.sort_unstable();
+        seen.dedup();
+        for k in seen {
+            let own: Vec<&Rect> = (c.iter().zip(&island))
+                .filter(|(_, n)| **n == k)
+                .map(|(r, _)| r)
+                .collect();
+            let net = if hung(k) {
+                0
+            } else {
+                let name = if own.iter().any(|r| r[0] <= frame[0] + 1e-6) {
+                    "IN".to_string()
+                } else if own.iter().any(|r| r[2] >= frame[2] - 1e-6) {
+                    "OUT".to_string()
+                } else {
+                    format!("RES{}", b.nets.len())
+                };
+                b.nets.push(BoardNet {
+                    name,
+                    ..Default::default()
+                });
+                b.nets.len() as u32 - 1
+            };
+            let parts: Vec<Vec<[f64; 2]>> = (own.iter())
+                .map(|r| vec![[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]])
+                .collect();
+            let none: Vec<Vec<[f64; 2]>> = Vec::new();
+            for shape in parts.overlay(&none, OverlayRule::Union, FillRule::NonZero) {
+                let mut rings = shape
+                    .iter()
+                    .map(|r| r.iter().map(|p| pt(p[0], p[1])).collect::<Vec<_>>());
+                let outline = rings.next().unwrap_or_default();
+                let inner = rings.collect();
+                (b.geometry.polygons).push(copper(on, net, outline, inner));
+            }
+        }
+        for g in grounds {
+            (b.geometry.polygons).push(copper(g, 0, quad(frame), vec![]));
+        }
+        b.geometry.vias = self.vias(&holes, [0, last], Some(0));
+        crate::connectivity::analyse(&mut b);
+        b.rules = crate::rules::filled(&b);
+        Ok(b)
     }
 
     /// S11 and S21 in dB at each frequency (GHz), losses in.
@@ -1162,7 +1336,7 @@ impl Printed {
 
 /// Levenberg and Marquardt: from `x`, towards the least square sum of what
 /// `off` gives, no dial moving more than its `stride` at once.
-fn descend(
+pub(crate) fn descend(
     mut x: Vec<f64>,
     off: impl Fn(&[f64]) -> Vec<f64>,
     stride: impl Fn(usize) -> f64,
@@ -1213,7 +1387,13 @@ fn descend(
     (x, r)
 }
 
-fn cost(r: &[f64]) -> f64 {
+/// Do two rectangles meet?
+fn touch(a: &Rect, b: &Rect) -> bool {
+    let e = 1e-7;
+    a[0] <= b[2] + e && b[0] <= a[2] + e && a[1] <= b[3] + e && b[1] <= a[3] + e
+}
+
+pub(crate) fn cost(r: &[f64]) -> f64 {
     r.iter().map(|v| v * v).sum()
 }
 

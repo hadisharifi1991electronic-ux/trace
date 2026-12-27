@@ -1,0 +1,185 @@
+//! `trace filter KIND key=value...`: designs a filter, says its dimensions,
+//! and checks and corrects it in 3D.
+
+use std::collections::HashMap;
+use trace_core::filter::Shape;
+use trace_core::filter_any::{design, sizes_of, Ask, Family, Made};
+use trace_core::{fem3d, hfss};
+
+pub const HELP: &str = "trace filter KIND [lo= hi= GHz] [order=N] [ripple=dB | butterworth=1] [z0=]
+  printed: er= tand= h= t= (mm) [strip=1: h between its two grounds] zr= zhi= zlo= via=
+  waveguide: guide=W,H,IRIS (mm); helical: side=MM
+  crystal: fs= (Hz) lm= (H) rm= c0= (F) width= (Hz); LC: coil=1 starts with the inductor
+  [csv=FILE] [s2p=FILE] [cir=FILE] [board=FILE.tracepcb|PcbDoc] [hfss=OUT.py]
+  [solve=UNKNOWNS] [rounds=N: solve, correct the dimensions, solve again...]";
+
+pub fn run(kind: &str, rest: &[&str]) -> Result<(), String> {
+    let all = Family::all();
+    let family = (all.iter()).find(|f| f.0 == kind).map(|f| f.1).ok_or({
+        let words: Vec<&str> = all.iter().map(|f| f.0).collect();
+        format!("{HELP}\nkinds: {}", words.join(", "))
+    })?;
+    let mut kv: HashMap<&str, &str> = HashMap::new();
+    for r in rest {
+        let (k, v) = r.split_once('=').ok_or(format!("{r}: key=value"))?;
+        kv.insert(k, v);
+    }
+    let mut take = |k: &str| kv.remove(k);
+    let mut a = Ask::new(family);
+    {
+        let mut num = |k: &str, to: &mut f64| -> Result<(), String> {
+            if let Some(v) = take(k) {
+                *to = v.parse().map_err(|_| format!("{k}={v}: a number"))?;
+            }
+            Ok(())
+        };
+        num("lo", &mut a.band.lo)?;
+        num("hi", &mut a.band.hi)?;
+        num("z0", &mut a.z0)?;
+        num("zr", &mut a.zr)?;
+        num("zhi", &mut a.z_hi)?;
+        num("zlo", &mut a.z_lo)?;
+        num("via", &mut a.via)?;
+        num("er", &mut a.sub.er)?;
+        num("tand", &mut a.sub.tand)?;
+        num("h", &mut a.sub.h)?;
+        num("t", &mut a.sub.t)?;
+        num("side", &mut a.side)?;
+        num("fs", &mut a.crystal.fs)?;
+        num("lm", &mut a.crystal.lm)?;
+        num("rm", &mut a.crystal.rm)?;
+        num("c0", &mut a.crystal.c0)?;
+        num("width", &mut a.width_hz)?;
+        let mut order = a.band.order as f64;
+        num("order", &mut order)?;
+        a.band.order = order as usize;
+        let mut ripple = 0.1;
+        num("ripple", &mut ripple)?;
+        a.band.shape = Shape::Chebyshev(ripple);
+    }
+    if take("butterworth") == Some("1") {
+        a.band.shape = Shape::Butterworth;
+    }
+    a.sub.strip = take("strip") == Some("1");
+    a.coil = take("coil") == Some("1");
+    if let Some(g) = take("guide") {
+        let v: Vec<f64> = g.split(',').filter_map(|x| x.parse().ok()).collect();
+        a.guide = Some(v.try_into().map_err(|_| "guide=W,H,IRIS in mm")?);
+    }
+    let csv = take("csv");
+    let s2p = take("s2p");
+    let cir = take("cir");
+    let board = take("board");
+    let script = take("hfss");
+    let solve = take("solve");
+    let rounds: usize = take("rounds").and_then(|v| v.parse().ok()).unwrap_or(1);
+    if let Some(k) = kv.keys().next() {
+        return Err(format!("{k}: not known\n{HELP}"));
+    }
+    let mut m = design(&a)?;
+    println!("{}", family.label());
+    show(&m);
+    let unknowns = match solve {
+        Some(v) => v.parse::<usize>().map_err(|_| "solve=UNKNOWNS")?,
+        None => 250_000,
+    };
+    let mut last = None;
+    if solve.is_some() {
+        let mut runs = Vec::new();
+        for i in 0..rounds {
+            if i > 0 {
+                let Some(next) = m.corrected(&runs) else {
+                    break;
+                };
+                m = next;
+                println!("corrected, round {}:", i + 1);
+                show(&m);
+            }
+            let setup = m.setup(unknowns);
+            let sol = fem3d::solve(&m.model()?, &setup, |l| {
+                println!("  {l}");
+                true
+            })?;
+            let s = sizes_of(&sol);
+            let net = m.response(&sol.f);
+            println!("  GHz       design S11   S21     3D S11   S21  (dB)");
+            for (k, f) in sol.f.iter().enumerate() {
+                let d = s[k].map(|v| 20.0 * v.max(1e-9).log10());
+                println!(
+                    "  {f:<9.4} {:9.2} {:7.2} {:9.2} {:7.2}",
+                    net[k][0], net[k][1], d[0], d[1]
+                );
+            }
+            runs.push((m.clone(), sol.f.clone(), s.clone()));
+            last = Some((sol.f, s));
+        }
+    }
+    let write = |p: &str, text: String| -> Result<(), String> {
+        std::fs::write(p, text).map_err(|e| format!("{p}: {e}"))?;
+        println!("wrote {p}");
+        Ok(())
+    };
+    if let Some(p) = csv {
+        let mut o = String::from("GHz,S11 dB,S21 dB,S11 3D dB,S21 3D dB\n");
+        let f = last.as_ref().map_or(m.sweep(401), |l| l.0.clone());
+        for (k, (f, r)) in f.iter().zip(m.response(&f)).enumerate() {
+            o += &format!("{f:.9},{:.4},{:.4}", r[0], r[1]);
+            if let Some((_, s)) = &last {
+                let d = s[k].map(|v| 20.0 * v.max(1e-9).log10());
+                o += &format!(",{:.4},{:.4}", d[0], d[1]);
+            }
+            o.push('\n');
+        }
+        write(p, o)?;
+    }
+    if let Some(p) = s2p {
+        write(p, m.touchstone()?)?;
+    }
+    if let Some(p) = cir {
+        let l = m
+            .ladder()
+            .ok_or("cir=: only a filter of parts has a SPICE deck")?;
+        let f = m.sweep(2);
+        write(p, l.deck(&family.label(), f[0] * 1e9, f[1] * 1e9))?;
+    }
+    if let Some(p) = script {
+        let title = format!("Trace: {} filter", family.label());
+        let e = hfss::script(&m.model()?, &m.setup(unknowns), &title);
+        write(p, e.script)?;
+        for n in e.notes {
+            println!("  note: {n}");
+        }
+    }
+    if let Some(p) = board {
+        let Made::Printed(f) = &m else {
+            return Err("board=: only a printed filter is a board".into());
+        };
+        let b = f.to_board()?;
+        let path = std::path::Path::new(p);
+        if p.to_lowercase().ends_with(".pcbdoc") {
+            let d = trace_export::to_altium(&b, p).map_err(|e| e.to_string())?;
+            std::fs::write(path, d).map_err(|e| e.to_string())?;
+        } else {
+            trace_core::file::save(&b, path)?;
+        }
+        println!("wrote {p}");
+    }
+    Ok(())
+}
+
+fn show(m: &Made) {
+    for (k, v) in m.sizes() {
+        println!("  {k:<28} {v}");
+    }
+    let [lo, hi] = m.edges();
+    let mid = if lo <= 0.0 {
+        hi / 2.0
+    } else {
+        (lo * hi).sqrt()
+    };
+    let r = m.response(&[mid])[0];
+    println!("  at {mid:.6} GHz: loss {:.2} dB", -r[1]);
+    for w in m.warnings(0.1) {
+        println!("  ! {w}");
+    }
+}

@@ -1,0 +1,673 @@
+//! Any kind of filter behind one door: what to ask for, what came out, its
+//! dimensions, drawing, response, and its 3D model.
+
+use crate::filter::{Band, Shape};
+use crate::filter_copper::{size, Kind, Printed, Rect, Solve, Spec};
+use crate::filter_helix::Helix;
+use crate::filter_iris::{IrisFilter, IrisSpec};
+use crate::filter_ladder::{l_match, lc, si, Crystal, CrystalFilter, Ladder, Pass};
+use crate::filter_line::Sub;
+use crate::filter_rods::Cavity;
+use faer::c64;
+use std::fmt::Write;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family {
+    Printed(Kind),
+    /// Rods in a metal box: interdigital or combline.
+    Cavity(Kind),
+    /// Cavities in rectangular waveguide between irises.
+    Waveguide,
+    Helical,
+    Crystal,
+    Lc(Pass),
+}
+
+impl Family {
+    /// Every kind, with the word the command line knows it by.
+    pub fn all() -> Vec<(&'static str, Family)> {
+        vec![
+            ("edge", Family::Printed(Kind::EdgeCoupled)),
+            ("hairpin", Family::Printed(Kind::Hairpin)),
+            ("interdigital", Family::Printed(Kind::Interdigital)),
+            ("combline", Family::Printed(Kind::Combline)),
+            ("stepped", Family::Printed(Kind::Stepped)),
+            ("stubs", Family::Printed(Kind::OpenStub)),
+            ("cavity-combline", Family::Cavity(Kind::Combline)),
+            ("cavity-interdigital", Family::Cavity(Kind::Interdigital)),
+            ("waveguide", Family::Waveguide),
+            ("helical", Family::Helical),
+            ("crystal", Family::Crystal),
+            ("lc-low", Family::Lc(Pass::Low)),
+            ("lc-high", Family::Lc(Pass::High)),
+            ("lc-band", Family::Lc(Pass::Band)),
+            ("lc-stop", Family::Lc(Pass::Stop)),
+        ]
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Family::Printed(k) => k.label().into(),
+            Family::Cavity(k) => format!("{} cavity", k.label()),
+            Family::Waveguide => "Waveguide, irises".into(),
+            Family::Helical => "Helical resonators".into(),
+            Family::Crystal => "Crystal ladder".into(),
+            Family::Lc(p) => format!("LC {}", p.label().to_lowercase()),
+        }
+    }
+
+    /// Has it a lower band edge? (Else only the upper one counts.)
+    pub fn low_pass(self) -> bool {
+        match self {
+            Family::Printed(k) => k.low_pass(),
+            Family::Lc(p) => p == Pass::Low,
+            _ => false,
+        }
+    }
+}
+
+/// What to design.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ask {
+    pub family: Family,
+    pub band: Band,
+    pub z0: f64,
+    /// Printed kinds.
+    pub sub: Sub,
+    pub zr: f64,
+    pub z_hi: f64,
+    pub z_lo: f64,
+    pub via: f64,
+    /// The box of a cavity filter; None sizes it for the band.
+    pub cavity: Option<Cavity>,
+    /// Waveguide width, height and iris thickness, mm; None the standard
+    /// one for the band.
+    pub guide: Option<[f64; 3]>,
+    /// A helical filter's can, mm; 0 chooses.
+    pub side: f64,
+    /// The crystals, and the bandwidth in Hz (their own frequency sets the
+    /// band).
+    pub crystal: Crystal,
+    pub width_hz: f64,
+    /// An LC ladder that starts with its inductor.
+    pub coil: bool,
+}
+
+impl Ask {
+    pub fn new(family: Family) -> Ask {
+        let (lo, hi) = match family {
+            Family::Printed(k) if k.low_pass() => (0.0, 4.0),
+            Family::Printed(_) => (3.8, 4.2),
+            Family::Cavity(_) => (1.71, 1.79),
+            Family::Waveguide => (9.85, 10.15),
+            Family::Helical => (0.144, 0.148),
+            Family::Crystal => (0.0, 0.0),
+            Family::Lc(_) => (0.09, 0.11),
+        };
+        Ask {
+            family,
+            band: Band {
+                shape: Shape::Chebyshev(0.1),
+                order: if family == Family::Crystal { 6 } else { 3 },
+                lo,
+                hi,
+            },
+            z0: 50.0,
+            sub: Sub {
+                strip: false,
+                er: 3.66,
+                tand: 0.0037,
+                h: 0.508,
+                t: 0.035,
+            },
+            zr: if family == Family::Printed(Kind::Hairpin) {
+                60.0
+            } else {
+                50.0
+            },
+            z_hi: 100.0,
+            z_lo: 22.0,
+            via: 0.4,
+            cavity: None,
+            guide: None,
+            side: 0.0,
+            crystal: Crystal {
+                fs: 8.9985e6,
+                lm: 14e-3,
+                rm: 10.0,
+                c0: 3.5e-12,
+            },
+            width_hz: 2400.0,
+            coil: false,
+        }
+    }
+}
+
+/// A filter that was designed.
+#[derive(Clone, Debug)]
+pub enum Made {
+    Printed(Box<Printed>),
+    Waveguide(IrisFilter),
+    Helical(Helix),
+    Crystal(CrystalFilter),
+    Lc(Pass, Band, Ladder),
+}
+
+/// A 3D solve of a design: it, the frequencies (GHz), S11 and S21 as sizes.
+pub type Run = (Made, Vec<f64>, Vec<[f64; 2]>);
+
+/// A drawing, mm: outline, metal, and round things (x, y, diameter).
+#[derive(Clone, Debug, Default)]
+pub struct Sketch {
+    pub frame: Rect,
+    pub metal: Vec<Rect>,
+    pub rounds: Vec<[f64; 3]>,
+}
+
+pub fn design(a: &Ask) -> Result<Made, String> {
+    if !(1..=11).contains(&a.band.order) {
+        return Err("The order must be from 1 to 11.".into());
+    }
+    if let Shape::Chebyshev(r) = a.band.shape {
+        if !(0.001..=3.0).contains(&r) {
+            return Err("The ripple must be from 0.001 to 3 dB.".into());
+        }
+    }
+    Ok(match a.family {
+        Family::Printed(kind) => Made::Printed(Box::new(Printed::design(Spec {
+            z0: a.z0,
+            zr: a.zr,
+            z_hi: a.z_hi,
+            z_lo: a.z_lo,
+            via: a.via,
+            ..Spec::new(kind, a.sub, a.band)
+        })?)),
+        Family::Cavity(kind) => {
+            if !(a.band.lo > 0.0 && a.band.hi > a.band.lo) {
+                return Err("The band's upper edge must lie over its lower one.".into());
+            }
+            let mut s = Spec::in_a_box(kind, a.band);
+            s.z0 = a.z0;
+            if let Some(c) = a.cavity {
+                s.cavity = Some(c);
+            }
+            Made::Printed(Box::new(Printed::design(s)?))
+        }
+        Family::Waveguide => {
+            let mut s = IrisSpec::new(a.band);
+            if let Some([w, h, t]) = a.guide {
+                (s.a, s.b, s.t) = (w, h, t);
+            }
+            Made::Waveguide(IrisFilter::design(s)?)
+        }
+        Family::Helical => Made::Helical(Helix::design(a.band, a.z0, a.side)?),
+        Family::Crystal => Made::Crystal(CrystalFilter::design(
+            a.crystal,
+            a.band.shape,
+            a.band.order,
+            a.width_hz,
+        )?),
+        Family::Lc(p) => Made::Lc(p, a.band, lc(p, a.band, a.z0, a.coil)?),
+    })
+}
+
+impl Made {
+    /// S11 and S21 at `f` GHz with losses; None where only their sizes are
+    /// known.
+    pub fn s(&self, f: f64) -> Option<[c64; 2]> {
+        match self {
+            Made::Printed(p) => Some(p.net()?.s(f, p.spec.z0, true)),
+            Made::Waveguide(p) => (f > 1.001 * p.spec.cutoff()).then(|| p.s(f, true)),
+            Made::Helical(_) => None,
+            Made::Crystal(p) => Some(p.ladder.s(f * 1e9, true)),
+            Made::Lc(_, _, l) => Some(l.s(f * 1e9, true)),
+        }
+    }
+
+    /// S11 and S21 in dB at each `f` GHz.
+    pub fn response(&self, f: &[f64]) -> Vec<[f64; 2]> {
+        match self {
+            Made::Printed(p) => p.response(f),
+            Made::Waveguide(p) => p.response(f),
+            Made::Helical(p) => p.response(f),
+            Made::Crystal(p) => p.ladder.response(&hz(f)),
+            Made::Lc(_, _, l) => l.response(&hz(f)),
+        }
+    }
+
+    /// The band's edges, GHz (a low-pass's from 0).
+    pub fn edges(&self) -> [f64; 2] {
+        match self {
+            Made::Printed(p) if p.spec.kind.low_pass() => [0.0, p.spec.band.hi],
+            Made::Printed(p) => [p.spec.band.lo, p.spec.band.hi],
+            Made::Waveguide(p) => [p.spec.band.lo, p.spec.band.hi],
+            Made::Helical(p) => [p.band.lo, p.band.hi],
+            Made::Crystal(p) => [-0.5, 0.5].map(|k| (p.f0 + k * p.width) / 1e9),
+            Made::Lc(Pass::Low, b, _) => [0.0, b.hi],
+            Made::Lc(Pass::High, b, _) => [b.lo, 3.0 * b.lo],
+            Made::Lc(_, b, _) => [b.lo, b.hi],
+        }
+    }
+
+    /// Where to plot it: `n` frequencies over the band and both skirts.
+    pub fn sweep(&self, n: usize) -> Vec<f64> {
+        let [lo, hi] = self.edges();
+        let w = hi - lo;
+        let (a, b) = if lo <= 0.0 {
+            (0.02 * hi, 2.5 * hi)
+        } else {
+            ((lo - 1.5 * w).max(0.02 * lo), hi + 1.5 * w)
+        };
+        (0..n)
+            .map(|i| a + (b - a) * i as f64 / (n.max(2) - 1) as f64)
+            .collect()
+    }
+
+    /// The dimensions and what else to know, as (what, value).
+    pub fn sizes(&self) -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = Vec::new();
+        let mut put = |a: String, b: String| v.push((a, b));
+        let mm = |x: f64| format!("{x:.3} mm");
+        match self {
+            Made::Printed(p) => {
+                if let (Some(c), Some((s, rods))) = (&p.spec.cavity, p.rods()) {
+                    put(
+                        "Box inside".into(),
+                        format!("{:.2} × {:.2} × {:.2} mm", s[0], s[1], s[2]),
+                    );
+                    put("Rods".into(), format!("Ø {} mm", c.rod));
+                    for (i, r) in rods.iter().enumerate() {
+                        put(
+                            format!("Rod {}", i + 1),
+                            format!(
+                                "{:.3} mm long, at x = {:.3} mm, from the {}",
+                                r.hi - r.lo,
+                                r.x,
+                                if r.floor { "floor" } else { "lid" }
+                            ),
+                        );
+                    }
+                    put("Tap over the grounded end".into(), mm(p.tap));
+                    put("Tap wire".into(), format!("Ø {} mm", c.wire));
+                    for (i, f) in p.pf.iter().enumerate() {
+                        put(
+                            format!("Rod {}'s end gap", i + 1),
+                            format!("{:.3} mm ({f:.3} pF)", c.end_gap(f * 1e-12)),
+                        );
+                    }
+                    put(
+                        "Unloaded Q of a rod".into(),
+                        format!("{:.0}", c.q(p.spec.band.f0())),
+                    );
+                    return v;
+                }
+                put("Ports' lines".into(), mm(p.wf));
+                if p.spec.kind.low_pass() {
+                    put("Narrow lines".into(), mm(p.w));
+                    put(
+                        if p.spec.kind == Kind::Stepped {
+                            "Wide pieces".into()
+                        } else {
+                            "Stubs' width".into()
+                        },
+                        mm(p.w_lo),
+                    );
+                } else {
+                    put("Strips' width".into(), mm(p.w));
+                }
+                for (i, g) in p.gaps.iter().enumerate() {
+                    put(format!("Gap {}", i + 1), mm(*g));
+                }
+                for (i, l) in p.len.iter().enumerate() {
+                    put(format!("Length {}", i + 1), mm(*l));
+                }
+                if p.fold > 0.0 && p.spec.kind == Kind::Hairpin {
+                    put("Between a hairpin's arms".into(), mm(p.fold));
+                }
+                if p.tap > 0.0 {
+                    put("Tap from the root".into(), mm(p.tap));
+                }
+                for (i, f) in p.pf.iter().enumerate() {
+                    put(format!("Capacitor {}", i + 1), format!("{f:.3} pF"));
+                }
+                let b = p.board();
+                put(
+                    "Size".into(),
+                    format!("{:.1} × {:.1} mm", b[2] - b[0], b[3] - b[1]),
+                );
+            }
+            Made::Waveguide(p) => {
+                put("Guide".into(), format!("{} × {} mm", p.spec.a, p.spec.b));
+                put("Irises' thickness".into(), mm(p.spec.t));
+                for (i, w) in p.open.iter().enumerate() {
+                    put(format!("Opening {}", i + 1), mm(*w));
+                }
+                for (i, l) in p.len.iter().enumerate() {
+                    put(format!("Cavity {}", i + 1), mm(*l));
+                }
+                put("Length".into(), mm(p.total()));
+                put(
+                    "Unloaded Q of a cavity".into(),
+                    format!("{:.0}", p.spec.q()),
+                );
+            }
+            Made::Helical(h) => {
+                put(
+                    "Each can inside".into(),
+                    format!("{:.1} × {:.1} × {:.1} mm", h.side, h.side, h.high),
+                );
+                put(
+                    "Coil".into(),
+                    format!(
+                        "{:.2} turns, mean Ø {:.2} mm, {:.2} mm long",
+                        h.turns, h.dia, h.long
+                    ),
+                );
+                put("Wire".into(), format!("Ø {:.2} mm", h.wire));
+                put(
+                    "Tap".into(),
+                    format!("{:.3} turns over the grounded end", h.tap),
+                );
+                for (i, o) in h.open.iter().enumerate() {
+                    put(
+                        format!("Opening {} – {}", i + 1, i + 2),
+                        format!("{o:.2} mm high, level with the coils' open end"),
+                    );
+                }
+                put("Unloaded Q".into(), format!("{:.0}", h.q));
+                put("Coil's impedance".into(), format!("{:.0} Ω", h.zc));
+            }
+            Made::Crystal(p) => {
+                put(
+                    "Crystal".into(),
+                    format!(
+                        "{:.6} MHz, Cm {:.1} fF, Q {:.0}",
+                        p.crystal.fs / 1e6,
+                        p.crystal.cm() * 1e15,
+                        p.crystal.q()
+                    ),
+                );
+                put("Mid-band".into(), format!("{:.6} MHz", p.f0 / 1e6));
+                put("Ports".into(), format!("{:.0} Ω", p.ladder.r));
+                if let Some((c, l)) = l_match(p.ladder.r, 50.0, p.f0) {
+                    put(
+                        "Match to 50 Ω".into(),
+                        format!(
+                            "{}F across the {} side, {}H in line",
+                            si(c),
+                            if p.ladder.r > 50.0 {
+                                "filter's"
+                            } else {
+                                "50 Ω"
+                            },
+                            si(l)
+                        ),
+                    );
+                }
+                v.extend(p.ladder.list());
+            }
+            Made::Lc(_, _, l) => {
+                put("Ports".into(), format!("{} Ω", l.r));
+                v.extend(l.list());
+            }
+        }
+        v
+    }
+
+    /// What to beware of.
+    pub fn warnings(&self, min_mm: f64) -> Vec<String> {
+        match self {
+            Made::Printed(p) if p.spec.cavity.is_none() => p.warnings(min_mm),
+            Made::Printed(p) => {
+                let mut v = Vec::new();
+                if let Some(c) = &p.spec.cavity {
+                    let g = (p.pf.iter())
+                        .map(|f| c.end_gap(f * 1e-12))
+                        .fold(f64::MAX, f64::min);
+                    if g < 0.4 {
+                        v.push(format!("A rod ends {g:.2} mm from the lid: leave more and tune it with a screw."));
+                    }
+                }
+                if p.miss > 0.05 {
+                    v.push("The best dimensions still miss the ideal response.".into());
+                }
+                v
+            }
+            Made::Waveguide(p) if p.miss > 0.05 => {
+                vec!["The best dimensions still miss the ideal response.".into()]
+            }
+            Made::Helical(_) => vec![
+                "From handbook curves, good to some percent and not solved in 3D: give each can a tuning screw, and openings that can be filed."
+                    .into(),
+            ],
+            Made::Crystal(p) => {
+                let mut v = vec![
+                    "Sort the crystals: their frequencies should agree within a tenth of the bandwidth.".into(),
+                ];
+                if p.miss > 0.05 {
+                    v.push("The best values still miss the ideal response: a narrower band fits these crystals better.".into());
+                }
+                v
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn sketch(&self) -> Option<Sketch> {
+        match self {
+            Made::Printed(p) => {
+                if let Some((s, rods)) = p.rods() {
+                    let r = p.w / 2.0;
+                    let mut metal: Vec<Rect> = (rods.iter())
+                        .map(|q| [q.x - r, q.lo, q.x + r, q.hi])
+                        .collect();
+                    let a = p.wf / 2.0;
+                    let last = rods.len() - 1;
+                    for (i, x0, x1) in [(0, 0.0, rods[0].x), (last, rods[last].x, s[0])] {
+                        let y = if rods[i].floor { p.tap } else { s[2] - p.tap };
+                        metal.push([x0, y - a, x1, y + a]);
+                    }
+                    return Some(Sketch {
+                        frame: [0.0, 0.0, s[0], s[2]],
+                        metal,
+                        rounds: Vec::new(),
+                    });
+                }
+                let (metal, rounds) = p.copper();
+                Some(Sketch {
+                    frame: p.board(),
+                    metal,
+                    rounds,
+                })
+            }
+            Made::Waveguide(p) => {
+                let (a, t) = (p.spec.a, p.spec.t);
+                let mut x = a / 2.0;
+                let mut metal = Vec::new();
+                for (i, w) in p.open.iter().enumerate() {
+                    let fin = (a - w) / 2.0;
+                    metal.push([x, 0.0, x + t, fin]);
+                    metal.push([x, a - fin, x + t, a]);
+                    x += t + p.len.get(i).copied().unwrap_or(a / 2.0);
+                }
+                Some(Sketch {
+                    frame: [0.0, 0.0, x, a],
+                    metal,
+                    rounds: Vec::new(),
+                })
+            }
+            Made::Helical(h) => {
+                // The walls between the cans, and every coil's turns cut
+                // through.
+                let n = h.band.order as f64;
+                let wall = 0.03 * h.side;
+                let step = h.side + wall;
+                let foot = (h.high - h.long) / 2.0;
+                let mut metal = Vec::new();
+                let mut rounds = Vec::new();
+                for (i, o) in h.open.iter().enumerate() {
+                    let x = (i as f64 + 1.0) * step - wall;
+                    let top = foot + h.long;
+                    metal.push([x, 0.0, x + wall, (top - o).max(0.0)]);
+                }
+                for i in 0..h.band.order {
+                    let x = i as f64 * step + h.side / 2.0;
+                    let turns = h.turns.floor() as usize;
+                    for k in 0..=turns {
+                        let y = foot + h.long * k as f64 / h.turns;
+                        rounds.push([x - h.dia / 2.0, y, h.wire]);
+                        let y = y + 0.5 * h.long / h.turns;
+                        if y <= foot + h.long {
+                            rounds.push([x + h.dia / 2.0, y, h.wire]);
+                        }
+                    }
+                }
+                Some(Sketch {
+                    frame: [0.0, 0.0, n * step - wall, h.high],
+                    metal,
+                    rounds,
+                })
+            }
+            Made::Crystal(_) | Made::Lc(..) => None,
+        }
+    }
+
+    /// Is it copper on a board?
+    pub fn on_board(&self) -> Option<&Printed> {
+        match self {
+            Made::Printed(p) if p.spec.cavity.is_none() => Some(p),
+            _ => None,
+        }
+    }
+
+    pub fn ladder(&self) -> Option<&Ladder> {
+        match self {
+            Made::Crystal(p) => Some(&p.ladder),
+            Made::Lc(_, _, l) => Some(l),
+            _ => None,
+        }
+    }
+
+    /// For the 3D field solver.
+    pub fn model(&self) -> Result<crate::fem3d::Model, String> {
+        match self {
+            Made::Printed(p) => p.model(),
+            Made::Waveguide(p) => Ok(p.model()),
+            Made::Helical(_) => {
+                Err("A helical filter has no 3D model yet: it stands on handbook curves.".into())
+            }
+            _ => Err("A filter of parts has no 3D model.".into()),
+        }
+    }
+
+    /// How to solve that model: over the band and its skirts.
+    pub fn setup(&self, unknowns: usize) -> crate::fem3d::Setup {
+        let [lo, hi] = self.edges();
+        let z = match self {
+            Made::Printed(p) => Some(p.spec.z0),
+            _ => None,
+        };
+        let sweep = if lo <= 0.0 {
+            (1..=36).map(|i| hi * 0.05 * f64::from(i)).collect()
+        } else {
+            (-24..=24)
+                .map(|i| (lo + hi) / 2.0 + f64::from(i) * (hi - lo) / 16.0)
+                .collect()
+        };
+        crate::fem3d::Setup {
+            f_adapt: if lo <= 0.0 { hi } else { (lo * hi).sqrt() },
+            sweep,
+            max_unknowns: unknowns,
+            max_passes: 14,
+            z_ref: z,
+            order: 2,
+            ..Default::default()
+        }
+    }
+
+    /// The next copper to try, from the 3D solves so far (this one's the
+    /// last).
+    pub fn corrected(&self, runs: &[Run]) -> Option<Made> {
+        let Made::Printed(p) = self else {
+            return None;
+        };
+        let runs: Vec<Solve> = (runs.iter())
+            .filter_map(|(m, f, s)| match m {
+                Made::Printed(q) => Some(Solve {
+                    of: (**q).clone(),
+                    f: f.clone(),
+                    s: s.clone(),
+                }),
+                _ => None,
+            })
+            .collect();
+        Some(Made::Printed(Box::new(p.corrected(&runs))))
+    }
+
+    /// A Touchstone file (.s2p) of the design's own response.
+    pub fn touchstone(&self) -> Result<String, String> {
+        let (z, turned) = match self {
+            Made::Printed(p) => (p.spec.z0, false),
+            Made::Waveguide(_) => (50.0, true),
+            Made::Crystal(p) => (p.ladder.r, false),
+            Made::Lc(_, _, l) => (l.r, false),
+            Made::Helical(_) => {
+                return Err("Only the sizes of a helical filter's S are known.".into())
+            }
+        };
+        let mut o = String::from("! A filter designed in Trace; the same from either end\n");
+        if turned {
+            o += "! Referred to the waveguide's own impedance\n";
+        }
+        let _ = writeln!(o, "# GHz S RI R {z}");
+        for f in self.sweep(401) {
+            if let Some([a, b]) = self.s(f) {
+                let _ = writeln!(
+                    o,
+                    "{f:.9} {:.7} {:.7} {:.7} {:.7} {:.7} {:.7} {:.7} {:.7}",
+                    a.re, a.im, b.re, b.im, b.re, b.im, a.re, a.im
+                );
+            }
+        }
+        Ok(o)
+    }
+}
+
+fn hz(f: &[f64]) -> Vec<f64> {
+    f.iter().map(|f| f * 1e9).collect()
+}
+
+/// A 3D solve's S11 and S21 as sizes, by frequency.
+pub fn sizes_of(sol: &crate::fem3d::Solution) -> Vec<[f64; 2]> {
+    sol.s.iter().map(|s| [size(s[0]), size(s[2])]).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_family_designs_and_says_what_it_made() {
+        for (word, family) in Family::all() {
+            if matches!(family, Family::Printed(k) if !k.low_pass()) {
+                continue; // filter_copper's own tests (slow)
+            }
+            let m = design(&Ask::new(family)).unwrap_or_else(|e| panic!("{word}: {e}"));
+            let [lo, hi] = m.edges();
+            let mid = if lo <= 0.0 {
+                hi / 2.0
+            } else {
+                (lo * hi).sqrt()
+            };
+            let r = m.response(&[mid])[0];
+            if family == Family::Lc(Pass::Stop) {
+                assert!(r[1] < -15.0, "{word} {r:?}");
+            } else {
+                assert!(r[1] > -4.0 && r[0] < -12.0, "{word} {r:?}");
+            }
+            assert!(m.sizes().len() > 3, "{word}");
+            assert_eq!(m.touchstone().is_ok(), family != Family::Helical);
+            assert!(m.sketch().is_some() || m.ladder().is_some());
+        }
+    }
+}

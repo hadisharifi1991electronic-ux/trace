@@ -26,6 +26,7 @@ mod fabwin;
 mod fanwin;
 mod fieldview;
 mod fieldwin;
+mod filterwin;
 mod flexwin;
 mod fpview;
 mod fpwizwin;
@@ -277,6 +278,7 @@ pub struct App {
     antenna: antwin::AntennaWindow,
     padopt: padwin::PadWindow,
     launch: launchwin::LaunchWindow,
+    filter: filterwin::FilterWindow,
     /// View > 3D model of an area: the next drag on the board is the box.
     box3d: bool,
     /// The last box drawn on the board (mil) and where the board's context
@@ -483,6 +485,7 @@ impl App {
             antenna: Default::default(),
             padopt: Default::default(),
             launch: Default::default(),
+            filter: Default::default(),
             box3d: false,
             last_box: None,
             menu_at: None,
@@ -631,6 +634,10 @@ impl App {
             } else if let Some(q) = w.strip_prefix("search:") {
                 app.open_search();
                 app.finder.text = q.into();
+            } else if let Some(spec) = w.strip_prefix("filter:") {
+                // filter:KIND[:LO/HI[:ORDER[:UNKNOWNS]]]: the Filter
+                // window with that one designed.
+                app.filter.open_spec(spec);
             } else if let Some(spec) = w.strip_prefix("launch:") {
                 // launch:LO/HI[:BUDGET[:STEPS]]: the Edge launch window,
                 // running when a band is given.
@@ -5578,6 +5585,14 @@ impl eframe::App for App {
         if let Some((m, title, f)) = self.launch.take_3d() {
             self.model3d.set_model(m, &title, f);
             self.model3d.whole();
+        }
+        self.filter.show(ctx, self.scene.as_ref().map(|s| &s.board));
+        if let Some((m, title, f)) = self.filter.take_3d() {
+            self.model3d.set_model(m, &title, f);
+        }
+        if let Some(clip) = self.filter.take_clip() {
+            self.edit.clip = Some(clip);
+            self.paste_clip();
         }
         self.padopt.show(ctx, self.generation);
         if let Some((m, title, f)) = self.padopt.take_3d() {

@@ -518,7 +518,7 @@ impl Net {
 }
 
 /// Gauss with row pivots, in place.
-fn solve(n: usize, a: &mut [c64], b: &mut [c64]) {
+pub(crate) fn solve(n: usize, a: &mut [c64], b: &mut [c64]) {
     let size = |v: c64| v.re * v.re + v.im * v.im;
     for k in 0..n {
         let p = (k..n)

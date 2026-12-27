@@ -1112,6 +1112,9 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   sets the dials again. The tapers, not the windows, spoil S11.
 - hfss.rs `faces_on` picks faces of every solid meshed (`FILLED`), not only
   the air box: a missed laminate face is a PEC wall in HFSS.
+- HFSS facts, measured: 50 ohm line at 4 GHz, 2D 1.49 dB/m, HFSS solid copper
+  1.40, HFSS zero-thickness sheet 2.59 (one- or two-sided alike), fem3d sheet
+  1.24, fem3d solid 1.38. Waveguide S must be exported with DoRenorm False.
 - fem3d `missed_metal`: PEC solids with no tetrahedron inside; the mesh is
   refined about them, `Solution.missed` counts what stays lost.
 - fem3d takes the copper loss of a model with two or more ports off all the

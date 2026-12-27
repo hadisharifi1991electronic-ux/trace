@@ -39,6 +39,10 @@ is moved to the Recycle Bin.
   a metal wall in the laminate: half models of printed parts were shorted in
   HFSS. Filter scripts also start from a finer mesh and save how the passes
   went (`..._passes.txt`).
+- HFSS scripts of filters give printed copper its thickness (`COPPER`, 0.035
+  mm; 0 for sheets): without thickness HFSS shows nearly twice the loss. The S
+  of a waveguide filter is saved as its ports see it, no longer referred to
+  50 ohm, which made a good filter look like a bad one.
 - **SIW filters corrected from the 3D solve**, in the Filter window and with
   `rounds=`: the echo of the tapers to microstrip is worked out from the
   solve and the windows and cavities are set again with it.

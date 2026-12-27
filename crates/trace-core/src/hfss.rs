@@ -521,8 +521,20 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
     let _ = writeln!(w);
 
     // Sheets, grouped by net.
-    let _ = writeln!(w, "# Copper sheets (zero thickness)");
+    // A filter's loss counts: HFSS gives a strip without thickness nearly
+    // twice the loss of a real one.
+    let thick = !setup.also.is_empty() && model.copper.is_some() && !model.sheets.is_empty();
+    if thick {
+        let _ = writeln!(
+            w,
+            "# Copper: drawn as sheets, then given its thickness\n# (mm; 0 leaves sheets, which lose too much in HFSS)\nCOPPER = 0.035"
+        );
+    } else {
+        let _ = writeln!(w, "# Copper sheets (zero thickness)");
+    }
     let mut by_net: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+    // And by the plane they lie in.
+    let mut planes: BTreeMap<(u32, usize, i64), Vec<String>> = BTreeMap::new();
     for (i, s) in model.sheets.iter().enumerate() {
         let name = if s.net == 0 {
             format!("Ground{}", i + 1)
@@ -530,10 +542,60 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
             format!("Copper{}_net{}", i + 1, s.net)
         };
         write_sheet(w, &name, s);
+        planes
+            .entry((s.net, s.axis, (s.at * 1e9).round() as i64))
+            .or_default()
+            .push(name.clone());
         by_net.entry(s.net).or_default().push(name);
     }
     for (net, objs) in &by_net {
         match model.copper {
+            Some(c) if thick => {
+                for (k, ((_, axis, at), objs)) in
+                    planes.iter().filter(|(p, _)| p.0 == *net).enumerate()
+                {
+                    // Up, out of the laminate below. On the box's own face it
+                    // stays a sheet: thickness would eat the laminate.
+                    let on_wall = [blo[*axis], bhi[*axis]]
+                        .iter()
+                        .any(|w| (*at as f64 * 1e-9 - w).abs() < 1e-6);
+                    let sign = i32::from(!on_wall);
+                    // The solids it cuts into: those its slab overlaps.
+                    let (u, v) = plane_axes(*axis);
+                    let at = *at as f64 * 1e-9;
+                    let end = at + f64::from(sign) * 35e-6;
+                    let slabs: Vec<_> = model
+                        .sheets
+                        .iter()
+                        .filter(|s| s.net == *net && s.axis == *axis && (s.at - at).abs() < 1e-9)
+                        .map(|s| {
+                            let pts = match s.disc {
+                                Some((c, r)) => vec![[c[0] - r, c[1] - r], [c[0] + r, c[1] + r]],
+                                None => s.poly.clone(),
+                            };
+                            let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+                            (lo[*axis], hi[*axis]) = (at.min(end), at.max(end));
+                            for p in pts {
+                                for (k, x) in [(u, p[0]), (v, p[1])] {
+                                    lo[k] = lo[k].min(x);
+                                    hi[k] = hi[k].max(x);
+                                }
+                            }
+                            (lo, hi)
+                        })
+                        .collect();
+                    let cut: Vec<&str> = (0..model.solids.len())
+                        .filter(|&i| !skip[i] && slabs.iter().any(|b| overlap(&boxes[i], b)))
+                        .map(|i| names[i].as_str())
+                        .collect();
+                    let _ = writeln!(
+                        w,
+                        "step(\"copper {net}\", lambda: copper(\"Cu_net{net}{}\", {objs:?}, {axis}, {sign}, \"{}um\", {cut:?}))",
+                        if k == 0 { String::new() } else { format!("_{}", k + 1) },
+                        c.rough_um
+                    );
+                }
+            }
             Some(c) => {
                 let _ = writeln!(
                     w,
@@ -890,7 +952,9 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
     );
     let _ = writeln!(
         w,
-        "    oDesign.GetModule(\"Solutions\").ExportNetworkData(\"\", [\"Setup1:{sweep_name}\"], 3, out, [\"All\"], True, {}, \"S\", -1, 0, 15, True, True, False)",
+        "    oDesign.GetModule(\"Solutions\").ExportNetworkData(\"\", [\"Setup1:{sweep_name}\"], 3, out, [\"All\"], {}, {}, \"S\", -1, 0, 15, True, True, False)",
+        // A guide's S as its ports see it: there is no 50 ohm in it.
+        if zref.is_some() { "True" } else { "False" },
         zref.unwrap_or(50.0)
     );
     let _ = writeln!(
@@ -1081,6 +1145,26 @@ def subtract(blank, tools, keep=True):
         oEditor.Delete(["NAME:Selections", "Selections:=", blank])
         if blank in FILLED:
             FILLED.remove(blank)
+
+def copper(name, objs, axis, sign, rough, solids):
+    # Sheets of one net in one plane as metal COPPER mm thick.
+    if COPPER <= 0 or sign == 0:
+        oBnd.AssignFiniteCond(["NAME:" + name, "Objects:=", objs, "UseMaterial:=", True, "Material:=", "copper", "UseThickness:=", False, "Roughness:=", rough, "InfGroundPlane:=", False, "IsTwoSided:=", True, "IsInternal:=", True])
+        return
+    if len(objs) > 1:
+        oEditor.Unite(["NAME:Selections", "Selections:=", ",".join(objs)],
+                      ["NAME:UniteParameters", "KeepOriginals:=", False])
+    one = objs[0]
+    v = ["0mm", "0mm", "0mm"]
+    v[axis] = "%gmm" % (sign * COPPER)
+    oEditor.SweepAlongVector(["NAME:Selections", "Selections:=", one, "NewPartsModelFlag:=", "Model"],
+                             ["NAME:VectorSweepParameters", "DraftAngle:=", "0deg", "DraftType:=", "Round",
+                              "SweepVectorX:=", v[0], "SweepVectorY:=", v[1], "SweepVectorZ:=", v[2]])
+    oEditor.AssignMaterial(["NAME:Selections", "Selections:=", one],
+                           ["NAME:Attributes", "MaterialValue:=", "\"copper\"", "SolveInside:=", False])
+    for s in solids + ["Region"]:
+        subtract(s, [one])
+    oBnd.AssignFiniteCond(["NAME:" + name, "Objects:=", [one], "UseMaterial:=", True, "Material:=", "copper", "UseThickness:=", False, "Roughness:=", rough, "InfGroundPlane:=", False, "IsTwoSided:=", False, "IsInternal:=", False])
 
 def faces_on(axis, at):
     # Of all that is meshed: the air and every dielectric that reaches the

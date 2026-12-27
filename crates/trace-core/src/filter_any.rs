@@ -809,6 +809,22 @@ pub fn sizes_of(sol: &crate::fem3d::Solution) -> Vec<[f64; 2]> {
 mod tests {
     use super::*;
 
+    /// HFSS gets copper with its thickness in a printed filter, and a
+    /// guide's S without 50 ohm in it.
+    #[test]
+    fn hfss_scripts_of_filters_give_true_loss_and_ports() {
+        let script = |family: Family| {
+            let m = design(&Ask::new(family)).unwrap();
+            crate::hfss::script(&m.model_whole().unwrap(), &m.setup(100_000), "t").script
+        };
+        let printed = script(Family::Printed(Kind::Hairpin));
+        assert!(printed.contains("COPPER = 0.035") && printed.contains("step(\"copper 1\""));
+        assert!(printed.contains("[\"All\"], True, 50"));
+        let guide = script(Family::Waveguide);
+        assert!(guide.contains("[\"All\"], False, 50"));
+        assert!(!guide.contains("COPPER ="));
+    }
+
     #[test]
     fn every_family_designs_and_says_what_it_made() {
         for (word, family) in Family::all() {

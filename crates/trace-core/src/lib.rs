@@ -48,6 +48,8 @@ pub mod field;
 pub mod fieldmap;
 pub mod file;
 pub mod filter;
+pub mod filter_copper;
+pub mod filter_line;
 pub mod flex;
 pub mod font;
 pub mod footprint;

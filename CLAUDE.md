@@ -1085,6 +1085,16 @@ Compare a refill with the file's own fill after any change here:
 prints what lies at a spot). Known differences: pours the file left unfilled
 or stale, and KiCad's demo boards whose stored fill is older than the board.
 
+- Printed filters: filter.rs (prototypes, couplings), filter_line.rs (coupled
+  strips from the 2D field solver, line network), filter_copper.rs (design,
+  tuning on the network, copper, 3D model). `Printed::corrected` takes a 3D
+  solve and gives the next copper (space mapping). In a 3D model each island
+  of copper needs its own net number, and a hole is a square post: a thin rod
+  can miss the mesh and leave the strip ungrounded. Check a kind with
+  `TRACE_FILTER=Hairpin,150000 cargo test -p trace-core filter_against --
+  --ignored --nocapture`.
+- fem3d takes the copper loss of a model with two or more ports off all the
+  waves that go out, not off S21 alone (that zeroed a filter's stop band).
 - **Fields versus phase** (`fieldmap.rs`, `fem3d::plane_map`, app `fieldwin.rs`,
   `trace_export::fields`): maps are peak phasors (e^{jwt}) for 1 W into the
   whole antenna. HFSS's export at phase 90 is minus the imaginary part. The two

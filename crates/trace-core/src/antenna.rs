@@ -645,7 +645,7 @@ pub fn microstrip_width(z0: f64, er: f64, h: f64) -> f64 {
     wh * h
 }
 
-fn dbox(lo: [f64; 3], hi: [f64; 3], er: f64, tand: f64) -> Solid {
+pub(crate) fn dbox(lo: [f64; 3], hi: [f64; 3], er: f64, tand: f64) -> Solid {
     Solid {
         shape: Shape::Box {
             lo: lo.map(|v| v * MM),
@@ -655,7 +655,7 @@ fn dbox(lo: [f64; 3], hi: [f64; 3], er: f64, tand: f64) -> Solid {
     }
 }
 
-fn rod(r: f64, z0: f64, z1: f64, net: u32) -> Solid {
+pub(crate) fn rod(r: f64, z0: f64, z1: f64, net: u32) -> Solid {
     Solid {
         shape: Shape::Cyl {
             axis: 2,
@@ -668,7 +668,7 @@ fn rod(r: f64, z0: f64, z1: f64, net: u32) -> Solid {
     }
 }
 
-fn sheet(z: f64, poly: &[[f64; 2]], net: u32) -> Sheet {
+pub(crate) fn sheet(z: f64, poly: &[[f64; 2]], net: u32) -> Sheet {
     Sheet {
         axis: 2,
         at: z * MM,

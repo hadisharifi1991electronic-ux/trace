@@ -5631,20 +5631,20 @@ fn solve_at(
         power_report(model, mesh, &asm, &sols, &s, nt, k0, &|pe| a_in(pe));
     }
     let np = nt;
-    // Copper: each excitation's surface loss takes its share off the
-    // power that gets through (the reflection barely moves).
-    if model.copper.is_some() {
+    // Copper: each excitation's surface loss comes off the waves that go
+    // out of the ports, each by its share. (Off what gets through alone, a
+    // filter's S21 fell to nothing out of its band, where nearly all of the
+    // wave turns back and loses its share on the way.) A single port's
+    // reflection stays: an antenna's loss is off what it radiates.
+    if model.copper.is_some() && np > 1 {
         let loss = copper_loss(model, mesh, &asm, &sols, f_ghz);
         for (pe, l) in loss.iter().enumerate() {
             let p_in = 0.5 * a_in(pe) * a_in(pe);
             let eta = l / p_in.max(1e-300);
-            let t: f64 = (0..np)
-                .filter(|&q| q != pe)
-                .map(|q| s[q * np + pe].norm_sqr())
-                .sum();
-            if t > 1e-12 {
-                let k = ((t - eta).max(0.0) / t).sqrt();
-                for q in (0..np).filter(|&q| q != pe) {
+            let out: f64 = (0..np).map(|q| s[q * np + pe].norm_sqr()).sum();
+            if out > 1e-12 {
+                let k = ((out - eta).max(0.0) / out).sqrt();
+                for q in 0..np {
                     s[q * np + pe] *= k;
                 }
             }

@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use trace_core::filter::Shape;
-use trace_core::filter_any::{design, sizes_of, Ask, Family, Made};
+use trace_core::filter_any::{design, sizes_of, unsettled, Ask, Family, Made};
 use trace_core::{fem3d, hfss};
 
 pub const HELP: &str = "trace filter KIND [lo= hi= GHz] [order=N] [ripple=dB | butterworth=1] [z0=]
@@ -109,6 +109,9 @@ pub fn run(kind: &str, rest: &[&str]) -> Result<(), String> {
                     "  {f:<9.4} {:9.2} {:7.2} {:9.2} {:7.2}",
                     net[k][0], net[k][1], d[0], d[1]
                 );
+            }
+            if let Some(w) = unsettled(&sol) {
+                println!("  ! {w}");
             }
             runs.push((m.clone(), sol.f.clone(), s.clone()));
             last = Some((sol.f, s));

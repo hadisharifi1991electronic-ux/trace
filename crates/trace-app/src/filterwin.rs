@@ -7,7 +7,7 @@ use eframe::egui::{self, Color32, Stroke};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use trace_core::filter::{Band, Shape};
-use trace_core::filter_any::{design, sizes_of, Ask, Family, Made, Run};
+use trace_core::filter_any::{design, sizes_of, unsettled, Ask, Family, Made, Run};
 use trace_core::filter_ladder::{Branch, Ladder, Part};
 use trace_core::filter_rods::Cavity;
 use trace_core::select::Clip;
@@ -19,7 +19,8 @@ const METAL: Color32 = Color32::from_rgb(214, 150, 70);
 
 enum Said {
     Made(Box<Result<Made, String>>),
-    Solved(Box<Result<Run, String>>),
+    /// With a word of care when the mesh had not settled.
+    Solved(Box<Result<(Run, Option<String>), String>>),
 }
 
 struct Job {
@@ -38,6 +39,8 @@ pub struct FilterWindow {
     from: Option<Ask>,
     /// The 3D solves of it and of what it was corrected from.
     runs: Vec<Run>,
+    /// Beside each solve: what to beware of.
+    care: Vec<Option<String>>,
     job: Option<Job>,
     unknowns: usize,
     min_gap: f64,
@@ -59,6 +62,7 @@ impl Default for FilterWindow {
             made: None,
             from: None,
             runs: Vec::new(),
+            care: Vec::new(),
             job: None,
             unknowns: 250_000,
             min_gap: 0.1,
@@ -115,6 +119,7 @@ impl FilterWindow {
                         Ok(m) => {
                             self.made = Some(m);
                             self.runs.clear();
+                            self.care.clear();
                             if std::mem::take(&mut self.then_solve) {
                                 self.solve(ctx);
                             }
@@ -125,7 +130,10 @@ impl FilterWindow {
                         }
                     },
                     Said::Solved(r) => match *r {
-                        Ok(r) => self.runs.push(r),
+                        Ok((r, care)) => {
+                            self.runs.push(r);
+                            self.care.push(care);
+                        }
                         Err(e) => self.note = Some(e),
                     },
                 }
@@ -192,7 +200,8 @@ impl FilterWindow {
                 .and_then(|model| fem3d::solve(&model, &m.setup(n), progress))
                 .map(|sol| {
                     let s = sizes_of(&sol);
-                    (m, sol.f, s)
+                    let care = unsettled(&sol);
+                    ((m, sol.f, s), care)
                 });
             Said::Solved(Box::new(r))
         });
@@ -489,10 +498,11 @@ impl FilterWindow {
             ui.colored_label(ui.visuals().warn_fg_color, format!("⚠ {w}"));
         }
         // The 3D solve of this very design, or of the one before it.
-        let solved = self.runs.last();
-        let own = solved.is_some_and(|r| r.0.sizes() == m.sizes());
+        let sizes = m.sizes();
+        let solved = (self.runs.iter()).rfind(|r| r.0.sizes() == sizes);
+        let own = solved.is_some();
         card(ui, "Response", |ui| {
-            plot(ui, &m, solved.filter(|_| own));
+            plot(ui, &m, solved);
             let [lo, hi] = m.edges();
             let f = m.sweep(601);
             let r = m.response(&f);
@@ -549,6 +559,7 @@ impl FilterWindow {
             }
         });
         let busy = self.job.is_some();
+        let mut back = None;
         let model = m.model();
         if let Ok(model) = &model {
             card(ui, "3D check", |ui| {
@@ -589,16 +600,32 @@ impl FilterWindow {
                         .filter(|(f, _)| **f >= lo && **f <= hi)
                         .map(|(_, s)| 20.0 * s[0].max(1e-9).log10())
                         .fold(f64::MIN, f64::max);
-                    ui.label(format!(
-                        "Solve {}: S11 in the band up to {worst:.1} dB",
-                        i + 1
-                    ));
+                    ui.horizontal(|ui| {
+                        ui.label(format!(
+                            "Solve {}: S11 in the band up to {worst:.1} dB",
+                            i + 1
+                        ));
+                        if r.0.sizes() == sizes {
+                            ui.label(egui::RichText::new("shown").weak());
+                        } else if ui
+                            .add_enabled(!busy, egui::Button::new("Go back to it"))
+                            .clicked()
+                        {
+                            back = Some(r.0.clone());
+                        }
+                    });
+                    if let Some(c) = &self.care[i] {
+                        ui.colored_label(ui.visuals().warn_fg_color, format!("⚠ {c}"));
+                    }
                 }
             });
         } else if let Err(e) = &model {
             if m.ladder().is_none() {
                 ui.label(egui::RichText::new(e).weak());
             }
+        }
+        if back.is_some() {
+            self.made = back;
         }
         ui.horizontal_wrapped(|ui| {
             if let Some(p) = m.on_board() {

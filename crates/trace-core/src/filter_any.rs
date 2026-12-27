@@ -153,6 +153,25 @@ pub enum Made {
     Lc(Pass, Band, Ladder),
 }
 
+/// A word of care when a 3D solve's mesh was still changing the answer.
+pub fn unsettled(sol: &crate::fem3d::Solution) -> Option<String> {
+    // A last small refinement moves little and shows nothing: look at all
+    // that made the mesh a quarter larger.
+    let end = sol.passes.last()?.unknowns as f64;
+    let mut d: f64 = 0.0;
+    for (i, p) in sol.passes.iter().enumerate().rev() {
+        d = d.max(p.delta_s.unwrap_or(1.0));
+        if i == 0 || end > 1.25 * sol.passes[i - 1].unknowns as f64 {
+            break;
+        }
+    }
+    (d > 0.1).then(|| {
+        format!(
+            "The mesh had not settled: its last refinements still moved S by {d:.2}. Allow more unknowns before trusting or correcting by this solve."
+        )
+    })
+}
+
 /// A 3D solve of a design: it, the frequencies (GHz), S11 and S21 as sizes.
 pub type Run = (Made, Vec<f64>, Vec<[f64; 2]>);
 

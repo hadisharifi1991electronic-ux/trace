@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+## 0.124.20 (2026-12-27)
+
 - **EM solver**: small vias no longer stay out of the mesh when the board's
   fine copper has filled a third of the unknowns allowed (6 of a launch's 14
   ground vias were missing at any limit). Metal outside a half model is no

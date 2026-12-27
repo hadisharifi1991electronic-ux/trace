@@ -48,6 +48,10 @@ is moved to the Recycle Bin.
   solve and the windows and cavities are set again with it.
 - `trace filter ... rounds=` keeps the best round, and warns sooner that a
   mesh had not settled.
+- **A filter corrected from a file**: "Load S from a file…" in the Filter
+  window's 3D check (`measured=FILE.s2p` on the command line) takes the result
+  of HFSS or a network analyser for this same printed or SIW filter, shows it
+  beside the design and corrects the dimensions from it.
 - **3D field solver: small metal is no longer lost.** The mesh is made finer
   around posts too small for it, and a warning says how many are still left
   out. Before, a coarse mesh dropped them and still looked settled.

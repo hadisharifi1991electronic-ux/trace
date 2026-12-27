@@ -195,6 +195,29 @@ pub fn unsettled(sol: &crate::fem3d::Solution) -> Option<String> {
 /// A 3D solve of a design: it, the frequencies (GHz), S11 and S21 as sizes.
 pub type Run = (Made, Vec<f64>, Vec<[f64; 2]>);
 
+/// A solve or a measurement of `made` from a Touchstone file (HFSS, a
+/// network analyser), thinned to what a correction needs.
+pub fn run_from_file(made: &Made, text: &str) -> Result<Run, String> {
+    let n = crate::touchstone::parse(text, 2)?;
+    let [lo, hi] = made.edges();
+    if n.f.iter().filter(|f| **f >= lo && **f <= hi).count() < 5 {
+        return Err(format!(
+            "the file has too few points between {lo:.4} and {hi:.4} GHz, this filter's band"
+        ));
+    }
+    let step = n.f.len().div_ceil(150);
+    let pick = |i: &usize| i.is_multiple_of(step);
+    let size = |z: &crate::fdtd::Cx| z.re.hypot(z.im);
+    Ok((
+        made.clone(),
+        (0..n.f.len()).filter(pick).map(|i| n.f[i]).collect(),
+        (0..n.f.len())
+            .filter(pick)
+            .map(|i| [size(&n.s[i][0]), size(&n.s[i][2])])
+            .collect(),
+    ))
+}
+
 /// A drawing, mm: outline, metal, and round things (x, y, diameter).
 #[derive(Clone, Debug, Default)]
 pub struct Sketch {
@@ -808,6 +831,20 @@ pub fn sizes_of(sol: &crate::fem3d::Solution) -> Vec<[f64; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file of a solve corrects like a solve: here the design's own
+    /// response, which asks for no change.
+    #[test]
+    fn a_touchstone_file_corrects_a_filter() {
+        let m = design(&Ask::new(Family::Siw)).unwrap();
+        let run = run_from_file(&m, &m.touchstone().unwrap()).unwrap();
+        assert!(run.1.len() <= 150);
+        let k = run.1.len() / 2;
+        let own = 10f64.powf(m.response(&run.1)[k][1] / 20.0);
+        assert!((run.2[k][1] - own).abs() < 1e-3);
+        assert!(m.corrected(&[run]).is_some());
+        assert!(run_from_file(&m, "# GHz S MA R 50\n1 0 0 1 0 1 0 0 0\n").is_err());
+    }
 
     /// HFSS gets copper with its thickness in a printed filter, and a
     /// guide's S without 50 ohm in it.

@@ -618,6 +618,7 @@ impl FilterWindow {
         });
         let busy = self.job.is_some();
         let mut back = None;
+        let mut loaded = None;
         let model = m.model();
         if let Ok(model) = &model {
             card(ui, "3D check", |ui| {
@@ -644,6 +645,23 @@ impl FilterWindow {
                                 self.made = Some(next);
                                 self.solve(ctx);
                             }
+                        }
+                    }
+                    if matches!(m, Made::Printed(_) | Made::Siw(_))
+                        && ui
+                            .add_enabled(!busy, egui::Button::new("Load S from a file…"))
+                            .on_hover_text("A Touchstone file of this same filter, from HFSS or a network analyser: shown beside the design, and the dimensions can be corrected from it")
+                            .clicked()
+                    {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .add_filter("Touchstone", &["s2p"])
+                            .pick_file()
+                        {
+                            loaded = Some(
+                                std::fs::read_to_string(&p)
+                                    .map_err(|e| e.to_string())
+                                    .and_then(|t| trace_core::filter_any::run_from_file(&m, &t)),
+                            );
                         }
                     }
                     if ui.button("Show the model").clicked() {
@@ -682,6 +700,15 @@ impl FilterWindow {
             if m.ladder().is_none() {
                 ui.label(egui::RichText::new(e).weak());
             }
+        }
+        match loaded {
+            Some(Ok(r)) => {
+                self.runs.push(r);
+                self.care.push(None);
+                self.note = None;
+            }
+            Some(Err(e)) => self.note = Some(e),
+            None => {}
         }
         if back.is_some() {
             self.made = back;

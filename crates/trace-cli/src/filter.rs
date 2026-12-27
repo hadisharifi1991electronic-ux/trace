@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use trace_core::filter::Shape;
-use trace_core::filter_any::{design, sizes_of, unsettled, Ask, Family, Made};
+use trace_core::filter_any::{design, run_from_file, sizes_of, unsettled, Ask, Family, Made};
 use trace_core::{fem3d, hfss};
 
 pub const HELP: &str = "trace filter KIND [lo= hi= GHz] [order=N] [ripple=dB | butterworth=1] [z0=]
@@ -13,7 +13,9 @@ pub const HELP: &str = "trace filter KIND [lo= hi= GHz] [order=N] [ripple=dB | b
   crystal: fs= (Hz) lm= (H) rm= c0= (F) width= (Hz); LC: coil=1 starts with the inductor
   any of copper: rough=RMS roughness in um
   [csv=FILE] [s2p=FILE] [cir=FILE] [board=FILE.tracepcb|PcbDoc] [hfss=OUT.py]
-  [solve=UNKNOWNS] [rounds=N: solve, correct the dimensions, solve again...]";
+  [solve=UNKNOWNS] [rounds=N: solve, correct the dimensions, solve again...]
+  [measured=FILE.s2p: corrects the dimensions from a solve (HFSS) or a
+   measurement of this same filter first]";
 
 pub fn run(kind: &str, rest: &[&str]) -> Result<(), String> {
     let all = Family::all();
@@ -77,6 +79,7 @@ pub fn run(kind: &str, rest: &[&str]) -> Result<(), String> {
     let board = take("board");
     let script = take("hfss");
     let solve = take("solve");
+    let measured = take("measured");
     let rounds: usize = take("rounds").and_then(|v| v.parse().ok()).unwrap_or(1);
     if let Some(k) = kv.keys().next() {
         return Err(format!("{k}: not known\n{HELP}"));
@@ -84,6 +87,15 @@ pub fn run(kind: &str, rest: &[&str]) -> Result<(), String> {
     let mut m = design(&a)?;
     println!("{}", family.label());
     show(&m);
+    if let Some(p) = measured {
+        let text = std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?;
+        let run = run_from_file(&m, &text).map_err(|e| format!("{p}: {e}"))?;
+        m = m
+            .corrected(&[run])
+            .ok_or("measured=: only printed and siw filters are corrected")?;
+        println!("corrected from {p}:");
+        show(&m);
+    }
     let unknowns = match solve {
         Some(v) => v.parse::<usize>().map_err(|_| "solve=UNKNOWNS")?,
         None => 250_000,

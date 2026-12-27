@@ -34,6 +34,17 @@ is moved to the Recycle Bin.
 - HFSS scripts of filters settle the mesh at both band edges and the middle,
   after six passes at least. At one frequency HFSS can stop on a mesh that is
   far too coarse, and then shows a filter that is not there.
+- HFSS scripts: a symmetry plane, radiation wall or copper wall now also
+  covers the dielectric that reaches it. Only the air was covered, which left
+  a metal wall in the laminate: half models of printed parts were shorted in
+  HFSS. Filter scripts also start from a finer mesh and save how the passes
+  went (`..._passes.txt`).
+- **SIW filters corrected from the 3D solve**, in the Filter window and with
+  `rounds=`: the echo of the tapers to microstrip is worked out from the
+  solve and the windows and cavities are set again with it.
+- **3D field solver: small metal is no longer lost.** The mesh is made finer
+  around posts too small for it, and a warning says how many are still left
+  out. Before, a coarse mesh dropped them and still looked settled.
 - **3D field solver: S21 of a filter out of its band.** With copper loss on,
   all of the loss was taken off the wave that gets through, so a deep stop
   band read as nothing at all. The loss now comes off the reflected and the

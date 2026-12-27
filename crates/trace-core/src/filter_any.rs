@@ -8,7 +8,7 @@ use crate::filter_iris::{IrisFilter, IrisSpec};
 use crate::filter_ladder::{l_match, lc, si, Crystal, CrystalFilter, Ladder, Pass};
 use crate::filter_line::Sub;
 use crate::filter_rods::Cavity;
-use crate::filter_siw::{SiwFilter, SiwSpec};
+use crate::filter_siw::{SiwFilter, SiwSolve, SiwSpec};
 use faer::c64;
 use std::fmt::Write;
 
@@ -169,6 +169,12 @@ pub enum Made {
 
 /// A word of care when a 3D solve's mesh was still changing the answer.
 pub fn unsettled(sol: &crate::fem3d::Solution) -> Option<String> {
+    if sol.missed > 0 {
+        return Some(format!(
+            "{} posts were too small for the mesh and are missing from this solve: allow more unknowns.",
+            sol.missed
+        ));
+    }
     // A last small refinement moves little and shows nothing: look at all
     // that made the mesh a quarter larger.
     let end = sol.passes.last()?.unknowns as f64;
@@ -731,6 +737,19 @@ impl Made {
     /// The next copper to try, from the 3D solves so far (this one's the
     /// last).
     pub fn corrected(&self, runs: &[Run]) -> Option<Made> {
+        if let Made::Siw(p) = self {
+            let runs: Vec<SiwSolve> = (runs.iter())
+                .filter_map(|(m, f, s)| match m {
+                    Made::Siw(q) => Some(SiwSolve {
+                        of: (**q).clone(),
+                        f: f.clone(),
+                        s: s.clone(),
+                    }),
+                    _ => None,
+                })
+                .collect();
+            return Some(Made::Siw(Box::new(p.corrected(&runs))));
+        }
         let Made::Printed(p) = self else {
             return None;
         };

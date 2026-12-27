@@ -537,6 +537,37 @@ pub struct SiwFilter {
     /// At the nodes, losses in: the guide's own width, and the windows.
     wide: Vec<c64>,
     seen: Vec<Seen>,
+    /// What 3D solves taught.
+    pub known: Known,
+    /// Each window's openings that were worked out, and what it does there
+    /// without loss.
+    table: std::sync::Arc<Table>,
+}
+
+#[derive(Debug, Default)]
+struct Table {
+    widths: Vec<[f64; 3]>,
+    seen: Vec<[Seen; 3]>,
+    wide: Vec<c64>,
+}
+
+/// What the 3D solves showed beside the design's own network.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Known {
+    /// How far (as logarithms) the windows and cavities act from what they
+    /// measure: the dials' order.
+    off: Vec<f64>,
+    /// A taper's reflection as the guide sees it, where the guide begins,
+    /// and its loss in neper.
+    echo: [f64; 2],
+    fade: f64,
+}
+
+/// A 3D solve of a filter: frequencies (GHz), S11 and S21 as sizes.
+pub struct SiwSolve {
+    pub of: SiwFilter,
+    pub f: Vec<f64>,
+    pub s: Vec<[f64; 2]>,
 }
 
 impl SiwFilter {
@@ -665,9 +696,63 @@ impl SiwFilter {
             line,
             taper: taper(&spec, line),
             miss: 0.0,
-            wide,
+            wide: wide.clone(),
             seen: Vec::new(),
+            known: Known::default(),
+            table: std::sync::Arc::new(Table {
+                widths,
+                seen: table,
+                wide,
+            }),
         };
+        Ok(p.tuned())
+    }
+
+    /// The windows' reflections without loss, from the table.
+    fn see(&mut self) {
+        let n = self.open.len();
+        self.seen = (0..n)
+            .map(|i| {
+                let j = i.min(n - 1 - i);
+                std::array::from_fn(|q| {
+                    (0..NF)
+                        .map(|f| {
+                            let v = [0, 1, 2].map(|k| self.table.seen[j][k][q][f]);
+                            through(&self.table.widths[j], &v, self.open[i])
+                        })
+                        .collect()
+                })
+            })
+            .collect();
+        self.wide = self.table.wide.clone();
+    }
+
+    /// Kept to what the table spans.
+    fn kept(mut self) -> SiwFilter {
+        let n = self.open.len();
+        for (i, v) in self.open.iter_mut().enumerate() {
+            let w = self.table.widths[i.min(n - 1 - i)];
+            *v = v.clamp(w[0], w[2]);
+        }
+        self
+    }
+
+    /// The same, as if its parts measured `off` more.
+    fn moved(&self, off: &[f64]) -> SiwFilter {
+        let mut q = self.clone();
+        if !off.is_empty() {
+            let x: Vec<f64> = self.dials().iter().zip(off).map(|(a, b)| a + b).collect();
+            q.turn(&x);
+            q = q.kept();
+        }
+        q
+    }
+
+    /// Its windows and cavities set anew for the ideal response, with what
+    /// is known.
+    fn tuned(self) -> SiwFilter {
+        let (spec, b) = (self.spec, self.spec.band);
+        let f0 = b.f0();
         let w = b.hi - b.lo;
         let [fa, fb] = spec.span();
         let f: Vec<f64> = (-20..=20)
@@ -675,34 +760,15 @@ impl SiwFilter {
             .filter(|f| *f > fa && *f < fb)
             .collect();
         let want: Vec<[f64; 2]> = f.iter().map(|f| spec.ideal(*f)).collect();
-        let see = |p: &mut SiwFilter| {
-            p.seen = (0..=n)
-                .map(|i| {
-                    let j = mirror(i, n + 1);
-                    std::array::from_fn(|q| {
-                        (0..NF)
-                            .map(|f| {
-                                let v: Vec<c64> = (0..3).map(|k| table[j][k][q][f]).collect();
-                                through(&widths[j], &v, p.open[i])
-                            })
-                            .collect()
-                    })
-                })
-                .collect();
-        };
-        let start = p.dials();
+        let start = self.dials();
         let turned = |x: &[f64]| {
-            let mut q = p.clone();
+            let mut q = self.clone();
             q.turn(x);
-            for (i, v) in q.open.iter_mut().enumerate() {
-                let w = &widths[mirror(i, n + 1)];
-                *v = v.clamp(w[0], w[2]);
-            }
-            see(&mut q);
-            q
+            q.kept()
         };
         let off = |x: &[f64]| -> Vec<f64> {
-            let q = turned(x);
+            let mut q = turned(x).moved(&self.known.off);
+            q.see();
             (f.iter().zip(&want))
                 .flat_map(|(f, w)| {
                     let s = q.s_with(*f, false);
@@ -714,7 +780,81 @@ impl SiwFilter {
         let mut p = turned(&x);
         p.miss = (cost(&r) / r.len() as f64).sqrt();
         p.lossy();
-        Ok(p)
+        p
+    }
+
+    /// The next one to make, from the 3D solves so far: what they all show
+    /// beside the network (one offset for each window and cavity, the
+    /// tapers' echo and loss), and the dimensions set again with it.
+    pub fn corrected(&self, runs: &[SiwSolve]) -> SiwFilter {
+        if runs.is_empty() {
+            return self.clone();
+        }
+        let n = self.dials().len();
+        let know = |x: &[f64]| Known {
+            off: x[..n].to_vec(),
+            echo: [x[n], x[n + 1]],
+            fade: x[n + 2],
+        };
+        // The band and its near skirts, where a filter is made.
+        let b = self.spec.band;
+        let w = b.hi - b.lo;
+        let near = |f: f64| f > b.lo - 0.8 * w && f < b.hi + 0.8 * w;
+        let off = |x: &[f64]| -> Vec<f64> {
+            let k = know(x);
+            let mut v = Vec::new();
+            for r in runs {
+                let mut q = r.of.clone();
+                q.known = k.clone();
+                q.settle();
+                for (f, s) in r.f.iter().zip(&r.s).filter(|(f, _)| near(**f)) {
+                    let m = q.s_with(*f, true).map(size);
+                    v.extend([m[0] - s[0], m[1] - s[1]]);
+                }
+            }
+            // Each offset small unless the curves ask for it.
+            v.extend(x[..n].iter().map(|x| 3.0 * x));
+            v
+        };
+        // The echo may stand at any angle: start from several.
+        let best = (0..6)
+            .map(|k| {
+                let t = PI / 3.0 * f64::from(k);
+                let mut x = vec![0.0; n];
+                x.extend([0.1 * t.cos(), 0.1 * t.sin(), 0.03]);
+                let (x, r) = descend(x, off, |i| if i < n { 0.01 } else { 0.05 }, 30);
+                (cost(&r), x)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let mut p = self.clone();
+        if let Some((_, x)) = best {
+            p.known = know(&x);
+        }
+        p.tuned()
+    }
+
+    /// The network with losses for the dimensions as they stand and what is
+    /// known: the lossy windows, moved as the lossless ones move.
+    fn settle(&mut self) {
+        if self.known.off.is_empty() {
+            return;
+        }
+        let mut was = self.clone();
+        was.see();
+        let mut now = self.moved(&self.known.off);
+        now.see();
+        for (i, own) in self.seen.iter_mut().enumerate() {
+            for (own, (now, was)) in own
+                .iter_mut()
+                .zip(now.seen[i].iter().zip(&was.seen[i]))
+                .take(2)
+            {
+                for (v, (a, b)) in own.iter_mut().zip(now.iter().zip(was)) {
+                    *v += *a - *b;
+                }
+            }
+        }
+        self.len = now.len;
     }
 
     /// The guide and the windows with their losses.
@@ -766,7 +906,9 @@ impl SiwFilter {
     /// S11 and S21 at `f` GHz between the outer windows' middles, the
     /// guide's own wave at either side.
     pub fn s(&self, f: f64) -> [c64; 2] {
-        self.s_with(f, true)
+        let mut q = self.clone();
+        q.settle();
+        q.s_with(f, true)
     }
 
     fn s_with(&self, f: f64, loss: bool) -> [c64; 2] {
@@ -791,16 +933,32 @@ impl SiwFilter {
             a21 = was * tt * d;
             a22 = r + tt * tt * a22 * d;
         }
+        // A taper at either end: a small echo in the guide.
+        let k = &self.known;
+        let e = c(k.echo[0], k.echo[1]) * exp(b * c(0.0, -2.0 * self.lead()));
+        let echo = size(e);
+        if echo > 0.0 || k.fade != 0.0 {
+            // Without loss the far side's echo is -e* t / t*; t is real.
+            let keep = if loss { (-k.fade).exp() } else { 1.0 };
+            let t = c((1.0 - echo * echo).max(0.0).sqrt() * keep, 0.0);
+            let back = c(-e.re, e.im) * c(keep * keep, 0.0);
+            // The filter alike from both ends: its even and odd halves.
+            let [x, y] = [a11 + a21, a11 - a21].map(|g| back + t * t * g / (c(1.0, 0.0) - e * g));
+            return [(x + y) * c(0.5, 0.0), (x - y) * c(0.5, 0.0)];
+        }
         [a11, a21]
     }
 
     pub fn response(&self, f: &[f64]) -> Vec<[f64; 2]> {
+        let mut q = self.clone();
+        q.settle();
         (f.iter())
             .map(|f| {
                 if *f <= 1.02 * self.spec.cutoff() {
                     return [0.0, -200.0];
                 }
-                self.s(*f).map(|v| 20.0 * size(v).max(1e-10).log10())
+                q.s_with(*f, true)
+                    .map(|v| 20.0 * size(v).max(1e-10).log10())
             })
             .collect()
     }
@@ -1124,7 +1282,9 @@ impl SiwFilter {
                 s.p - s.d
             ));
         }
-        v.push("The response is the filter's in its guide; the tapers to microstrip add a little of their own: Solve in 3D shows all.".into());
+        if self.known == Known::default() {
+            v.push("The response is the filter's in its guide. The tapers to microstrip echo too (S11 to about -10 dB): solve it in 3D and correct the dimensions, which takes that in.".into());
+        }
         v
     }
 }
@@ -1234,6 +1394,239 @@ mod tests {
         // No posts: nothing reflects.
         let ([e, o], _) = s.window(&[], 10.0, None, false);
         assert!(size(e + o) < 0.02, "{e:?} {o:?}");
+    }
+
+    /// The windows alone, in their guide (no tapers), against the 3D field
+    /// solver: TRACE_N unknowns (a minute or two).
+    #[test]
+    #[ignore]
+    fn windows_against_the_field_solver() {
+        use crate::fem3d::*;
+        const MM: f64 = 1e-3;
+        let p = SiwFilter::design(spec()).unwrap();
+        let s = p.spec;
+        let (wide, h, lead) = (s.wide() / 2.0, s.sub.h, 0.6 * s.a);
+        let mut solids = Vec::new();
+        let mut x = lead;
+        for (i, w) in p.open.iter().enumerate() {
+            for y in s.posts(*w, p.more[i]) {
+                if y < s.a / 2.0 - 1e-6 {
+                    let r = 0.425 * s.d;
+                    for (lo, hi) in [(y - r, (y + r).min(wide)), ((-y - r).max(-wide), r - y)] {
+                        let mut b = crate::antenna::dbox(
+                            [x - r, lo + wide, 0.0],
+                            [x + r, hi + wide, h],
+                            1.0,
+                            0.0,
+                        );
+                        b.fill = Fill::Pec { net: 0 };
+                        solids.push(b);
+                    }
+                }
+            }
+            x += p.len.get(i).copied().unwrap_or(lead);
+        }
+        let port = |high| Port {
+            name: if high { "P2" } else { "P1" }.into(),
+            axis: 0,
+            high,
+            lo: [0.0; 2],
+            hi: [2.0 * wide * MM, h * MM],
+            mode: Mode::Te10,
+            deembed: lead * MM,
+            passive: false,
+        };
+        let m = Model {
+            spec_ghz: None,
+            lo: [0.0; 3],
+            hi: [x * MM, 2.0 * wide * MM, h * MM],
+            walls: [
+                Wall::Pec,
+                Wall::Pec,
+                Wall::Pec,
+                Wall::Pec,
+                Wall::Pec,
+                Wall::Pec,
+            ],
+            er: s.sub.er,
+            solids,
+            sheets: Vec::new(),
+            ports: vec![port(false), port(true)],
+            copper: None,
+            lumped: Vec::new(),
+        };
+        let n = std::env::var("TRACE_N").map_or(100_000, |v| v.parse().unwrap());
+        let setup = Setup {
+            f_adapt: 10.0,
+            sweep: (0..=24).map(|i| 9.4 + 0.05 * f64::from(i)).collect(),
+            max_unknowns: n,
+            max_passes: 14,
+            z_ref: None,
+            order: 2,
+            ..Default::default()
+        };
+        let r = solve(&m, &setup, |l| {
+            println!("{l}");
+            true
+        })
+        .unwrap();
+        for (i, f) in r.f.iter().enumerate() {
+            let q = p.response(&[*f])[0];
+            let d = |k: usize| 20.0 * size(r.s[i][k]).log10();
+            println!(
+                "{f:.2}  net {:6.1} {:6.2}  fem {:6.1} {:6.2}",
+                q[0],
+                q[1],
+                d(0),
+                d(2)
+            );
+        }
+    }
+
+    /// Two tapers with plain guide between them, for TRACE_TAPER=width,length
+    /// (mm): what a taper reflects.
+    #[test]
+    #[ignore]
+    fn tapers_in_the_field_solver() {
+        let s = spec();
+        let line = s.sub.width(50.0).unwrap();
+        let mut p = SiwFilter {
+            spec: s,
+            open: vec![],
+            more: vec![],
+            len: vec![],
+            line,
+            taper: taper(&s, line),
+            miss: 0.0,
+            wide: vec![],
+            seen: vec![],
+            known: Known::default(),
+            table: Default::default(),
+        };
+        if let Ok(v) = std::env::var("TRACE_TAPER") {
+            let v: Vec<f64> = v.split(',').map(|x| x.parse().unwrap()).collect();
+            p.taper = [v[0], v[1]];
+        }
+        let n = std::env::var("TRACE_N").map_or(100_000, |v| v.parse().unwrap());
+        let setup = crate::fem3d::Setup {
+            f_adapt: 10.0,
+            sweep: (0..=8).map(|i| 9.2 + 0.2 * f64::from(i)).collect(),
+            max_unknowns: n,
+            max_passes: 14,
+            z_ref: Some(100.0),
+            order: 2,
+            ..Default::default()
+        };
+        // A quarter wave more guide between them turns their two echoes
+        // from adding to cancelling: the two solves together give one's.
+        let two = [0.0, PI / 2.0 / s.beta(10.0)].map(|l| {
+            p.len = vec![l];
+            let mut m = p.model(false);
+            if std::env::var_os("TRACE_STRIP").is_some() {
+                // The microstrip alone, straight from port to port.
+                m.solids.truncate(1);
+                let (x, v) = (p.frame()[2], line / 2.0);
+                m.sheets[1] =
+                    crate::antenna::sheet(s.sub.h, &[[0.0, 0.0], [x, 0.0], [x, v], [0.0, v]], 0);
+            }
+            crate::fem3d::solve(&m, &setup, |_| true).unwrap()
+        });
+        let one: Vec<String> = (0..two[0].f.len())
+            .map(|i| {
+                let q = |r: &crate::fem3d::Solution| size(r.s[i][0]).powi(2);
+                let e = (q(&two[0]) + q(&two[1])).sqrt() / 2.0;
+                format!("{:.0}", 20.0 * e.log10())
+            })
+            .collect();
+        println!(
+            "{:.2?}: one taper's S11 at {:.1?} GHz: {} dB; both lose {:.2} dB; unknowns {} dS {:.3?}",
+            p.taper,
+            two[0].f,
+            one.join(" "),
+            -20.0 * size(two[0].s[4][2]).log10(),
+            two[0].passes.last().unwrap().unknowns,
+            two[0].passes.last().unwrap().delta_s
+        );
+    }
+
+    /// Tapers that echo and windows that act a little wider: one made-up
+    /// solve of such a filter is enough to set it right.
+    #[test]
+    fn a_solve_corrects_the_filter() {
+        let p = SiwFilter::design(spec()).unwrap();
+        let truth = Known {
+            off: vec![0.004, -0.003, 0.005, 0.004],
+            echo: [0.07, -0.08],
+            fade: 0.03,
+        };
+        let real = |p: &SiwFilter| {
+            let mut q = p.clone();
+            q.known = truth.clone();
+            q.settle();
+            q
+        };
+        let b = p.spec.band;
+        let worst = |p: &SiwFilter| {
+            let q = real(p);
+            (0..=60)
+                .map(|i| b.lo + (b.hi - b.lo) * f64::from(i) / 60.0)
+                .map(|f| 20.0 * size(q.s_with(f, true)[0]).log10())
+                .fold(f64::MIN, f64::max)
+        };
+        let f: Vec<f64> = (-24..=24).map(|i| 10.0 + 0.0375 * f64::from(i)).collect();
+        let mut runs = Vec::new();
+        let mut now = p.clone();
+        for _ in 0..2 {
+            let q = real(&now);
+            runs.push(SiwSolve {
+                of: now.clone(),
+                f: f.clone(),
+                s: f.iter().map(|f| q.s_with(*f, true).map(size)).collect(),
+            });
+            let next = now.corrected(&runs);
+            println!(
+                "{:.1} -> {:.1} dB, {:.4?}",
+                worst(&now),
+                worst(&next),
+                next.known
+            );
+            now = next;
+        }
+        assert!(worst(&p) > -13.0 && worst(&now) < -14.0);
+    }
+
+    /// The same from a 3D solve on file (TRACE_CSV, as `trace filter siw
+    /// solve= csv=` writes it).
+    #[test]
+    #[ignore]
+    fn a_solve_on_file_corrects_the_filter() {
+        let p = SiwFilter::design(spec()).unwrap();
+        let t = std::fs::read_to_string(std::env::var("TRACE_CSV").unwrap()).unwrap();
+        let rows: Vec<Vec<f64>> = (t.lines().skip(1))
+            .map(|l| l.split(',').map(|x| x.parse().unwrap()).collect())
+            .collect();
+        let run = SiwSolve {
+            of: p.clone(),
+            f: rows.iter().map(|r| r[0]).collect(),
+            s: (rows.iter())
+                .map(|r| [3, 4].map(|k| 10f64.powf(r[k] / 20.0)))
+                .collect(),
+        };
+        let q = p.corrected(&[run]);
+        println!(
+            "{:.4?} open {:.3?} len {:.3?} miss {:.4}",
+            q.known, q.open, q.len, q.miss
+        );
+        let mut m = p.clone();
+        m.known = q.known.clone();
+        m.settle();
+        for r in rows.iter().step_by(3) {
+            let v = m.s_with(r[0], true).map(|v| 20.0 * size(v).log10());
+            println!(
+                "{:.3}: fitted {:6.1} {:6.2}  solved {:6.1} {:6.2}",
+                r[0], v[0], v[1], r[3], r[4]
+            );
+        }
     }
 
     #[test]

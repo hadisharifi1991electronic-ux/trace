@@ -635,7 +635,7 @@ impl FilterWindow {
                     {
                         self.solve(ctx);
                     }
-                    if own && matches!(m, Made::Printed(_)) {
+                    if own && matches!(m, Made::Printed(_) | Made::Siw(_)) {
                         let b = ui
                             .add_enabled(!busy, egui::Button::new("Correct the dimensions"))
                             .on_hover_text("Moves the dimensions by what the 3D solve showed them to be off, then solves again");

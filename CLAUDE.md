@@ -1107,6 +1107,13 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   can miss the mesh and leave the strip ungrounded. Check a kind with
   `TRACE_FILTER=Hairpin,150000 cargo test -p trace-core filter_against --
   --ignored --nocapture`.
+- SIW correction: `SiwFilter::corrected(runs)` fits `Known` (offsets of the
+  dials, one taper echo at the guide's start, its loss) to 3D solves, then
+  sets the dials again. The tapers, not the windows, spoil S11.
+- hfss.rs `faces_on` picks faces of every solid meshed (`FILLED`), not only
+  the air box: a missed laminate face is a PEC wall in HFSS.
+- fem3d `missed_metal`: PEC solids with no tetrahedron inside; the mesh is
+  refined about them, `Solution.missed` counts what stays lost.
 - fem3d takes the copper loss of a model with two or more ports off all the
   waves that go out, not off S21 alone (that zeroed a filter's stop band).
 - **Fields versus phase** (`fieldmap.rs`, `fem3d::plane_map`, app `fieldwin.rs`,

@@ -1119,6 +1119,8 @@ pub struct Solution {
     pub ports: Vec<String>,
     pub passes: Vec<Pass>,
     pub converged: bool,
+    /// Pieces of metal too small for the first mesh, left out of it.
+    pub missed: usize,
     /// GHz.
     pub f: Vec<f64>,
     /// Per frequency, S row by row.
@@ -2529,6 +2531,63 @@ impl Model {
                 }
                 boxes.iter().any(|(bl, bh, d)| {
                     edge > 2.5 * d && (0..3).all(|a| lo[a] <= bh[a] && hi[a] >= bl[a])
+                })
+            })
+            .collect()
+    }
+
+    /// Which of the solids `of` that are metal the mesh passes over: no
+    /// tetrahedron has its middle in them, so they are not there at all.
+    fn missed_metal(&self, mesh: &Mesh, of: &[usize]) -> Vec<usize> {
+        let tol = self.tol();
+        let mid: Vec<[f64; 3]> = (mesh.tets.iter())
+            .map(|t| {
+                let p = tet_nodes(mesh, t);
+                std::array::from_fn(|a| p.iter().map(|q| q[a]).sum::<f64>() / 4.0)
+            })
+            .collect();
+        (of.iter().copied())
+            .filter(|&i| {
+                let s = &self.solids[i];
+                matches!(s.fill, Fill::Pec { .. }) && !mid.iter().any(|p| inside(&s.shape, *p, tol))
+            })
+            .collect()
+    }
+
+    /// The tetrahedra that lie over those solids and are too long for them.
+    fn over_metal(&self, mesh: &Mesh, of: &[usize]) -> Vec<bool> {
+        let boxes: Vec<([f64; 3], [f64; 3], f64)> = (of.iter())
+            .map(|&i| {
+                let (lo, hi) = match self.solids[i].shape {
+                    Shape::Box { lo, hi } => (lo, hi),
+                    Shape::Cyl { axis, c, r, lo, hi } => {
+                        let (u, v) = others(axis);
+                        let (mut a, mut b) = ([0.0; 3], [0.0; 3]);
+                        (a[axis], b[axis]) = (lo, hi);
+                        (a[u], b[u]) = (c[0] - r, c[0] + r);
+                        (a[v], b[v]) = (c[1] - r, c[1] + r);
+                        (a, b)
+                    }
+                };
+                let d = (0..3).map(|a| hi[a] - lo[a]).fold(f64::MAX, f64::min);
+                (lo, hi, d)
+            })
+            .collect();
+        (mesh.tets.iter())
+            .map(|t| {
+                let p = tet_nodes(mesh, t);
+                let lo: [f64; 3] =
+                    std::array::from_fn(|a| p.iter().map(|q| q[a]).fold(f64::MAX, f64::min));
+                let hi: [f64; 3] =
+                    std::array::from_fn(|a| p.iter().map(|q| q[a]).fold(f64::MIN, f64::max));
+                let mut edge = 0.0f64;
+                for i in 0..4 {
+                    for j in i + 1..4 {
+                        edge = edge.max(dot(sub(p[i], p[j]), sub(p[i], p[j])).sqrt());
+                    }
+                }
+                boxes.iter().any(|(bl, bh, d)| {
+                    edge > *d && (0..3).all(|a| lo[a] <= bh[a] && hi[a] >= bl[a])
                 })
             })
             .collect()
@@ -8161,6 +8220,30 @@ pub fn solve(
         };
         return solve(model, &first, progress);
     }
+    // Posts and vias thinner than the cells fall out of the mesh whole, and
+    // every pass then settles nicely on a model without them (a waveguide
+    // filter read as an empty guide, dS 0.001): refine about those.
+    let mut missed = model.missed_metal(&mesh, &(0..model.solids.len()).collect::<Vec<_>>());
+    for _ in 0..16 {
+        if missed.is_empty() || mesh.tets.len() > 3 * max_tets / 2 {
+            break;
+        }
+        let marked = model.over_metal(&mesh, &missed);
+        if !marked.contains(&true) {
+            break;
+        }
+        mesh.refine(&marked, &[]);
+        model.snap_round(&mut mesh);
+        missed = model.missed_metal(&mesh, &missed);
+    }
+    if !missed.is_empty()
+        && !progress(&format!(
+            "{} pieces of metal are too small for this mesh and left out: allow more unknowns",
+            missed.len()
+        ))
+    {
+        return Err("stopped".into());
+    }
     // The driven copper must be whole before any solve: when the start
     // ran short of room, refine the driven nets' own copper again with
     // the room the unknowns allow (most of it; the passes add little
@@ -8819,6 +8902,7 @@ pub fn solve(
             .collect(),
         passes,
         converged,
+        missed: missed.len(),
         f: sweep,
         s: out_s,
         info,
@@ -9312,6 +9396,7 @@ mod tests {
             s,
             solved: vec![2.0, 2.61, 3.2],
             converged: true,
+            missed: 0,
             passes: Vec::new(),
             info: Vec::new(),
             z_ref: None,
@@ -9340,6 +9425,7 @@ mod tests {
                 f,
                 solved: Vec::new(),
                 converged: true,
+                missed: 0,
                 passes: vec![Pass {
                     tets: 0,
                     unknowns: 0,

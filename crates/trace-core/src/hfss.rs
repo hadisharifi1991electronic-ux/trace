@@ -773,6 +773,19 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
         )
     };
     if sharp {
+        // Fine enough from the start to hold every resonance.
+        let top = setup.also.iter().copied().fold(setup.f_adapt, f64::max);
+        let er = (model.solids.iter())
+            .filter_map(|s| match s.fill {
+                Fill::Dielectric { er, .. } => Some(er),
+                _ => None,
+            })
+            .fold(model.er, f64::max);
+        let most = 299.792 / top / er.sqrt() / 8.0;
+        let _ = writeln!(
+            w,
+            "step(\"mesh length\", lambda: oDesign.GetModule(\"MeshSetup\").AssignLengthOp([\"NAME:Fine\", \"RefineInside:=\", True, \"Enabled:=\", True, \"Objects:=\", FILLED, \"RestrictElem:=\", False, \"NumMaxElem:=\", \"1000\", \"RestrictLength:=\", True, \"MaxLength:=\", \"{most:.3}mm\"]))"
+        );
         let mut at: Vec<f64> = setup.also.clone();
         at.push(setup.f_adapt);
         at.sort_by(f64::total_cmp);
@@ -883,6 +896,11 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
     let _ = writeln!(
         w,
         "    oDesktop.AddMessage(\"\", \"\", 0, \"Trace: wrote \" + out)"
+    );
+    // How the passes went, to judge the result by.
+    let _ = writeln!(
+        w,
+        "    step(\"convergence\", lambda: oDesign.ExportConvergence(\"Setup1\", \"\", out.rsplit(\".\", 1)[0] + \"_passes.txt\"))"
     );
     Export {
         script: guard_steps(&o),
@@ -1022,11 +1040,18 @@ def material(name, er, tand):
                            "BulkOrSurfaceType:=", 1, ["NAME:PhysicsTypes", "set:=", ["Electromagnetic"]],
                            "permittivity:=", str(er), "dielectric_loss_tangent:=", str(tand)])
 
+# Names of the solids with a field inside.
+FILLED = []
+
 def box(name, lo, size, mat, solve, color="(143 175 143)", transp=0.6):
+    if solve:
+        FILLED.append(name)
     oEditor.CreateBox(["NAME:BoxParameters", "XPosition:=", lo[0], "YPosition:=", lo[1], "ZPosition:=", lo[2],
                        "XSize:=", size[0], "YSize:=", size[1], "ZSize:=", size[2]], attrs(name, mat, solve, color, transp))
 
 def cyl(name, axis, base, r, h, mat, solve, color="(143 175 143)", transp=0.6):
+    if solve:
+        FILLED.append(name)
     oEditor.CreateCylinder(["NAME:CylinderParameters", "XCenter:=", base[0], "YCenter:=", base[1], "ZCenter:=", base[2],
                             "Radius:=", r, "Height:=", h, "WhichAxis:=", axis, "NumSides:=", "0"], attrs(name, mat, solve, color, transp))
 
@@ -1054,25 +1079,27 @@ def subtract(blank, tools, keep=True):
     except Exception:
         # Nothing of it left: the later solids hold it whole.
         oEditor.Delete(["NAME:Selections", "Selections:=", blank])
+        if blank in FILLED:
+            FILLED.remove(blank)
 
 def faces_on(axis, at):
-    # The air box's own faces first (its outer walls), else any solid's.
-    for objs in (["Region"], oEditor.GetObjectsInGroup("Solids")):
-        out = []
-        for o in objs:
+    # Of all that is meshed: the air and every dielectric that reaches the
+    # box's side. (The air's alone left the laminate's edge a metal wall.)
+    out = []
+    for o in FILLED:
+        try:
+            ids = oEditor.GetFaceIDs(o)
+        except Exception:
+            continue
+        for f in ids:
             try:
-                ids = oEditor.GetFaceIDs(o)
+                c = oEditor.GetFaceCenter(int(f))
             except Exception:
                 continue
-            for f in ids:
-                try:
-                    c = oEditor.GetFaceCenter(int(f))
-                except Exception:
-                    continue
-                if abs(float(c[axis]) - at) < 1e-4:
-                    out.append(int(f))
-        if out:
-            return out
+            if abs(float(c[axis]) - at) < 1e-4:
+                out.append(int(f))
+    if out:
+        return out
     raise Exception("no face at %s = %g mm" % ("xyz"[axis], at))
 
 def step(what, f):

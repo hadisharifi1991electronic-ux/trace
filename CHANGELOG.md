@@ -67,6 +67,19 @@ is moved to the Recycle Bin.
   all of the loss was taken off the wave that gets through, so a deep stop
   band read as nothing at all. The loss now comes off the reflected and the
   transmitted waves alike.
+- **Cavity filter in a box** (`trace filter cavity-box lo= hi= order=`): two
+  rows of posts in milled cavities, windows between them, a tuning screw over
+  each post and a wire to each connector. Dimensioned in 3D by port tuning:
+  a port at every post tells what each screw lacks, every coupling and the
+  connectors' external Q, and windows, wires, posts and screws are moved by
+  that. Gives a STEP file, a 3D view, an HFSS script, and an HFSS script with
+  a port at every post, whose result (`measured=`) sets the screws again. For
+  bands up to a few percent; wider ones are told to use `cavity-combline`.
+- **SMA standing on a four-layer board** (`trace optimize sma samtec` or
+  `amphenol`): the openings round the pin's pad in every layer and the line's
+  first stretch are searched with the connector (Samtec SMA-J-P-x-RA-SM1,
+  Amphenol 132225) in the 3D model. Writes a board, an Altium file and an
+  HFSS script.
 
 ## 0.124.19 (2026-12-26)
 

@@ -819,9 +819,33 @@ pub struct Vary {
     pub step: f64,
 }
 
+/// A way onto the board that the search can move and solve.
+pub trait Launch: Clone {
+    fn read(&self, k: &str) -> Option<f64>;
+    fn put(&mut self, k: &str, v: f64) -> bool;
+    fn sound(&self) -> Result<(), String>;
+    /// (GHz, S11 dB, S21 dB).
+    fn curve(&self, setup: &Setup, go: &dyn Fn(&str) -> bool) -> Result<Vec<[f64; 3]>, String>;
+}
+
+impl Launch for EdgeLaunch {
+    fn read(&self, k: &str) -> Option<f64> {
+        self.get(k)
+    }
+    fn put(&mut self, k: &str, v: f64) -> bool {
+        self.set(k, v)
+    }
+    fn sound(&self) -> Result<(), String> {
+        self.check()
+    }
+    fn curve(&self, setup: &Setup, go: &dyn Fn(&str) -> bool) -> Result<Vec<[f64; 3]>, String> {
+        self.solve(false, setup, |m| go(m))
+    }
+}
+
 #[derive(Clone, Debug)]
-pub struct Trial {
-    pub launch: EdgeLaunch,
+pub struct Trial<L = EdgeLaunch> {
+    pub launch: L,
     pub fit: Option<GoalFit>,
     /// GHz, S11 and S21 in dB.
     pub curve: Vec<[f64; 3]>,
@@ -885,9 +909,9 @@ impl Plan {
     }
 }
 
-pub fn trial(e: &EdgeLaunch, plan: &Plan, go: &dyn Fn(&str) -> bool) -> Trial {
+pub fn trial<L: Launch>(e: &L, plan: &Plan, go: &dyn Fn(&str) -> bool) -> Trial<L> {
     let t0 = std::time::Instant::now();
-    let (curve, error) = match e.solve(false, &plan.setup(), |m| go(m)) {
+    let (curve, error) = match e.curve(&plan.setup(), go) {
         Ok(c) => (c, None),
         Err(e) => (Vec::new(), Some(e)),
     };
@@ -903,19 +927,19 @@ pub fn trial(e: &EdgeLaunch, plan: &Plan, go: &dyn Fn(&str) -> bool) -> Trial {
 
 /// The launch as given and the best found, both on the finer mesh.
 #[derive(Clone, Debug)]
-pub struct Best {
-    pub given: Trial,
-    pub best: Trial,
+pub struct Best<L = EdgeLaunch> {
+    pub given: Trial<L>,
+    pub best: Trial<L>,
 }
 
 /// The launch as given is solved first, then up to the budget of others.
 /// Gives the best (None: nothing beat the first).
-pub fn run(
-    e: &EdgeLaunch,
+pub fn run<L: Launch>(
+    e: &L,
     plan: &Plan,
     go: &dyn Fn(&str) -> bool,
-    on: &mut dyn FnMut(&Trial),
-) -> Result<Option<Best>, String> {
+    on: &mut dyn FnMut(&Trial<L>),
+) -> Result<Option<Best<L>>, String> {
     let vary: Vec<&Vary> = plan.vary.iter().filter(|v| v.on && v.hi > v.lo).collect();
     if vary.is_empty() {
         return Err("nothing to vary: tick a dimension with room between its limits".into());
@@ -936,19 +960,19 @@ pub fn run(
         step: vary.iter().map(|v| v.step).collect(),
     };
     let start: Vec<f64> = (vary.iter())
-        .map(|v| e.get(&v.key).unwrap_or(v.lo).clamp(v.lo, v.hi))
+        .map(|v| e.read(&v.key).unwrap_or(v.lo).clamp(v.lo, v.hi))
         .collect();
     let mut worst = base.min(-1.0);
-    let mut found: Vec<Trial> = Vec::new();
+    let mut found: Vec<Trial<L>> = Vec::new();
     let mut objective = |p: &[f64]| -> Option<f64> {
         if !go("") {
             return None;
         }
         let mut d = e.clone();
         for (k, v) in space.names.iter().zip(p) {
-            d.set(k, *v);
+            d.put(k, *v);
         }
-        if d.check().is_err() {
+        if d.sound().is_err() {
             return Some(1.2 * worst);
         }
         let t = trial(&d, plan, go);
@@ -975,7 +999,7 @@ pub fn run(
     );
     // The best few again, and the launch as given, on a finer mesh:
     // on the search's own a design can look a dB or two better than it is.
-    let value = |t: &Trial| t.fit.as_ref().map_or(f64::MIN, |f| f.value());
+    let value = |t: &Trial<L>| t.fit.as_ref().map_or(f64::MIN, |f| f.value());
     found.sort_by(|a, b| value(b).total_cmp(&value(a)));
     found.retain(|t| value(t) > base);
     found.truncate(3);
@@ -987,7 +1011,7 @@ pub fn run(
         fine: true,
         ..plan.clone()
     };
-    let mut best: Option<Trial> = None;
+    let mut best: Option<Trial<L>> = None;
     let mut given = first.clone();
     for (i, t) in std::iter::once(&first).chain(&found).enumerate() {
         go(&format!(

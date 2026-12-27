@@ -1,7 +1,9 @@
 //! `trace`: the command-line front end (also run by `trace-app.exe`
 //! when it is given a command).
 
+mod cavity;
 mod filter;
+mod sma;
 mod view;
 
 use std::path::{Path, PathBuf};
@@ -30,6 +32,10 @@ USAGE:
                                                 and gap under and past its pin (w1 g1 l1 from the board's edge, w2 ...),
                                                 the connector's flange, PTFE, pin and legs in the 3D FEM. Same board
                                                 without the search: trace fem edge_launch f=GHZ [KEY=mm ...]
+    trace optimize sma samtec|amphenol [band=LO:HI] [goal=DB] [KEY=mm ...] [hfss=] [board=]
+                                                Match a right-angle SMA standing on a four-layer board (Samtec
+                                                SMA-J-P-x-RA-SM1 or Amphenol 132225): the openings round its pad
+                                                in every layer and the line's first stretch, connector included
     trace optimize pad <board> REF.PAD band=LO:HI [goal=DB] [vary=KEY[:LO:HI[:STEP]],...]
                     [try=KEY:V,...] [method=...] [budget=N] [maxdof=N] [order=1|2] [out=board]
                                                 Optimise a connector's signal pad on the board with the 3D FEM, to
@@ -898,8 +904,10 @@ pub fn main() -> ExitCode {
         ["pairs", file] => pairs(file, "5mil"),
         ["pairs", file, skew] => pairs(file, skew),
         ["fem", kind, rest @ ..] => fem(kind, rest),
+        ["filter", "cavity-box", rest @ ..] => cavity::run(rest),
         ["filter", kind, rest @ ..] => filter::run(kind, rest).map_err(|e| e.into()),
         ["optimize" | "optimise", "pad", file, pad, rest @ ..] => optimize_pad(file, pad, rest),
+        ["optimize" | "optimise", "sma", which, rest @ ..] => sma::run(which, rest),
         ["optimize" | "optimise", "launch", rest @ ..] => optimize_launch(rest),
         ["optimize" | "optimise", "antenna", kind, rest @ ..] => {
             optimize_antenna(kind, rest).map_err(|e| e.into())
@@ -1828,11 +1836,52 @@ fn edge_launch(kv: &[(&str, &str)]) -> Result<trace_core::edgelaunch::EdgeLaunch
     Ok(e)
 }
 
+/// One `key=value` of a launch's search.
+fn plan_option(plan: &mut trace_core::edgelaunch::Plan, k: &str, v: &str) -> Res {
+    use trace_core::optimize::Method;
+    let num = |k: &str, v: &str| -> Result<f64, String> {
+        v.parse().map_err(|_| format!("{k}: {v} is not a number"))
+    };
+    match k {
+        "band" => {
+            let (x, y) = v.split_once(':').ok_or("band=LO:HI (GHz)")?;
+            (plan.goals[0].lo, plan.goals[0].hi) = (num(k, x)?, num(k, y)?);
+        }
+        "goal" => plan.goals[0].db = -num(k, v)?.abs(),
+        "budget" => plan.budget = num(k, v)? as usize,
+        "maxdof" => plan.unknowns = num(k, v)? as usize,
+        "order" => match v {
+            "1" | "2" => plan.order = num(k, v)? as usize,
+            _ => return Err("order: 1 or 2".into()),
+        },
+        "seed" => plan.seed = num(k, v)? as u64,
+        "method" => {
+            plan.method = Method::parse(v).ok_or("method: bo, nm, cmaes, ga, pso or pattern")?
+        }
+        _ => {
+            plan.vary.iter_mut().for_each(|x| x.on = false);
+            for item in v.split(',') {
+                let p: Vec<&str> = item.split(':').collect();
+                let x = (plan.vary.iter_mut())
+                    .find(|x| x.key == p[0])
+                    .ok_or_else(|| format!("vary: no {}", p[0]))?;
+                x.on = true;
+                if p.len() >= 3 {
+                    (x.lo, x.hi) = (num(k, p[1])?, num(k, p[2])?);
+                }
+                if p.len() > 3 {
+                    x.step = num(k, p[3])?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// trace optimize launch band=LO:HI [goal=] [vary=...] [KEY=mm ...]: an
 /// edge SMA's matching section, solved with its connector.
 fn optimize_launch(rest: &[&str]) -> Res {
     use trace_core::edgelaunch::{self, Plan, Trial};
-    use trace_core::optimize::Method;
     let mut own = Vec::new();
     let mut opts = Vec::new();
     for a in rest {
@@ -1850,44 +1899,9 @@ fn optimize_launch(rest: &[&str]) -> Res {
         }
     }
     let e = edge_launch(&own)?;
-    let num = |k: &str, v: &str| -> Result<f64, String> {
-        v.parse().map_err(|_| format!("{k}: {v} is not a number"))
-    };
     let mut plan = Plan::new(&e, 0.5, 10.0);
     for (k, v) in opts {
-        match k {
-            "band" => {
-                let (x, y) = v.split_once(':').ok_or("band=LO:HI (GHz)")?;
-                (plan.goals[0].lo, plan.goals[0].hi) = (num(k, x)?, num(k, y)?);
-            }
-            "goal" => plan.goals[0].db = -num(k, v)?.abs(),
-            "budget" => plan.budget = num(k, v)? as usize,
-            "maxdof" => plan.unknowns = num(k, v)? as usize,
-            "order" => match v {
-                "1" | "2" => plan.order = num(k, v)? as usize,
-                _ => return Err("order: 1 or 2".into()),
-            },
-            "seed" => plan.seed = num(k, v)? as u64,
-            "method" => {
-                plan.method = Method::parse(v).ok_or("method: bo, nm, cmaes, ga, pso or pattern")?
-            }
-            _ => {
-                plan.vary.iter_mut().for_each(|x| x.on = false);
-                for item in v.split(',') {
-                    let p: Vec<&str> = item.split(':').collect();
-                    let x = (plan.vary.iter_mut())
-                        .find(|x| x.key == p[0])
-                        .ok_or_else(|| format!("vary: no {}", p[0]))?;
-                    x.on = true;
-                    if p.len() >= 3 {
-                        (x.lo, x.hi) = (num(k, p[1])?, num(k, p[2])?);
-                    }
-                    if p.len() > 3 {
-                        x.step = num(k, p[3])?;
-                    }
-                }
-            }
-        }
+        plan_option(&mut plan, k, v)?;
     }
     let text = |t: &edgelaunch::EdgeLaunch| {
         (t.steps.iter().enumerate())

@@ -1,0 +1,208 @@
+//! `trace filter cavity-box ...`: a comb-line filter in a milled box, two
+//! rows of posts with a tuning screw each.
+
+use trace_core::fem3d::{c64, Setup};
+use trace_core::filter::{Band, Shape};
+use trace_core::filter_box::{BoxFilter, BoxSpec, View};
+use trace_core::{hfss, touchstone, view3d};
+
+pub const HELP: &str = "trace filter cavity-box lo= hi= (GHz) [order=N] [ripple=dB]
+    [side= high= wall= post= bore= screw= wire= (mm)] [sigma=] [rough=]
+    [solve=UNKNOWNS a post] [csv=] [step=file.step] [html=] [hfss=file.py]
+    [ports=file.py: a script with a port at every post] [measured=its .sNp]";
+
+pub fn run(rest: &[&str]) -> crate::Res {
+    let mut kv = std::collections::BTreeMap::new();
+    for a in rest {
+        let (k, v) = a
+            .split_once('=')
+            .ok_or_else(|| format!("{a}: key=value\n{HELP}"))?;
+        kv.insert(k, v);
+    }
+    let mut band = Band {
+        shape: Shape::Chebyshev(0.0436),
+        order: 5,
+        lo: 0.0,
+        hi: 0.0,
+    };
+    let num = |k: &str, v: &str| v.parse::<f64>().map_err(|_| format!("{k}={v}: a number"));
+    let (lo, hi) = (kv.remove("lo"), kv.remove("hi"));
+    let (Some(lo), Some(hi)) = (lo, hi) else {
+        return Err(HELP.into());
+    };
+    (band.lo, band.hi) = (num("lo", lo)?, num("hi", hi)?);
+    if band.lo <= 0.0 || band.hi <= band.lo {
+        return Err("the band must run upwards from above 0".into());
+    }
+    if let Some(v) = kv.remove("order") {
+        band.order = num("order", v)? as usize;
+    }
+    if let Some(v) = kv.remove("ripple") {
+        band.shape = Shape::Chebyshev(num("ripple", v)?);
+    }
+    let mut s = BoxSpec::new(band);
+    for (k, to) in [
+        ("side", &mut s.side),
+        ("high", &mut s.high),
+        ("wall", &mut s.wall),
+        ("post", &mut s.post),
+        ("bore", &mut s.bore),
+        ("screw", &mut s.screw),
+        ("wire", &mut s.wire),
+        ("sigma", &mut s.sigma),
+        ("rough", &mut s.rough),
+    ] {
+        if let Some(v) = kv.remove(k) {
+            *to = num(k, v)?;
+        }
+    }
+    let unknowns = kv
+        .remove("solve")
+        .map_or(Ok(40_000.0), |v| num("solve", v))? as usize;
+    let mut take = |k: &str| kv.remove(k);
+    let (csv, step, html) = (take("csv"), take("step"), take("html"));
+    let (script, ports, measured) = (take("hfss"), take("ports"), take("measured"));
+    if let Some(k) = kv.keys().next() {
+        return Err(format!("{k}: not known\n{HELP}").into());
+    }
+    let mut say = |l: &str| {
+        if l.starts_with("round") {
+            println!("  {l}");
+        }
+        true
+    };
+    let mut p = BoxFilter::design(s, unknowns, &mut say)?;
+    p.tune(unknowns, &mut say)?;
+    if let Some(m) = measured {
+        let text = std::fs::read_to_string(m).map_err(|e| format!("{m}: {e}"))?;
+        let n = touchstone::parse(&text, band.order + 2)?;
+        let s: Vec<Vec<c64>> = (n.s.iter())
+            .map(|s| s.iter().map(|v| c64::new(v.re, v.im)).collect())
+            .collect();
+        p.see(n.f.clone(), &s)?;
+        p.loaded();
+        show(&p);
+        let t = p.turn();
+        println!("screws turned by up to {t:.3} mm for {m}");
+    }
+    show(&p);
+    if let Some(f) = csv {
+        let mut t = String::from("GHz,S11 dB,S21 dB\n");
+        let (f0, w) = (band.f0(), band.hi - band.lo);
+        for i in -200..=200 {
+            let x = f0 + w * f64::from(i) / 80.0;
+            let [a, b] = p.response(x);
+            t += &format!("{x:.6},{a:.4},{b:.4}\n");
+        }
+        put(f, t.as_bytes())?;
+    }
+    let title = "Trace: cavity filter";
+    if let Some(f) = step {
+        put(f, &p.step_file("Cavity filter"))?;
+    }
+    if let Some(f) = html {
+        put(f, view3d::html(&p.model(View::Made), title).as_bytes())?;
+    }
+    let each = p.setup(unknowns * band.order);
+    if let Some(f) = ports {
+        let mut setup = each.clone();
+        let (a, b) = (setup.sweep[0], setup.sweep[2]);
+        setup.sweep = (0..=8).map(|i| a + (b - a) * f64::from(i) / 8.0).collect();
+        setup.delta_s = 0.002;
+        // Settled at the band's edges too, and not before a few passes: the
+        // couplings are small beside what the ports send back.
+        setup.also = vec![band.lo, band.hi];
+        put(
+            f,
+            hfss::script_with(&p.model(View::Ports), &setup, title, &named(f))
+                .script
+                .as_bytes(),
+        )?;
+    }
+    if let Some(f) = script {
+        let (f0, w) = (band.f0(), band.hi - band.lo);
+        let setup = Setup {
+            sweep: (-100..=100).map(|i| f0 + w * f64::from(i) / 50.0).collect(),
+            also: vec![band.lo, band.hi],
+            delta_s: 0.01,
+            ..each
+        };
+        put(
+            f,
+            hfss::script_with(&p.model(View::Made), &setup, title, &named(f))
+                .script
+                .as_bytes(),
+        )?;
+    }
+    Ok(())
+}
+
+/// A script that solves at once, its Touchstone file named after it.
+pub fn named(path: &str) -> hfss::Options {
+    let name = std::path::Path::new(path).file_stem();
+    hfss::Options {
+        run: true,
+        name: format!("HFSS_{}", name.unwrap_or_default().to_string_lossy()),
+    }
+}
+
+fn put(p: &str, t: &[u8]) -> crate::Res {
+    std::fs::write(p, t).map_err(|e| format!("{p}: {e}"))?;
+    println!("wrote {p}");
+    Ok(())
+}
+
+fn show(p: &BoxFilter) {
+    let s = &p.spec;
+    let list = |v: &[f64]| {
+        let v: Vec<String> = v.iter().map(|v| format!("{v:.2}")).collect();
+        v.join(", ")
+    };
+    let [x, y, z] = p.size();
+    println!("Cavity filter in a box, {} posts", p.order());
+    println!("  Box inside        {x:.2} x {y:.2} x {z:.2} mm");
+    println!(
+        "  Cavities          {:.2} mm square, walls {:.2} mm",
+        s.side, s.wall
+    );
+    println!(
+        "  Posts             dia {:.2}, {:.2} mm long",
+        s.post, p.post
+    );
+    println!(
+        "  Bores in them     dia {:.2}, {:.2} mm deep",
+        s.bore,
+        p.post - p.floor()
+    );
+    println!("  Windows           {} mm", list(&p.window));
+    println!(
+        "  Screws below lid  {} mm (dia {:.2}; tuned on the bench)",
+        list(&p.screw),
+        s.screw
+    );
+    println!(
+        "  Wires over floor  {} mm (dia {:.2})",
+        list(&p.tap),
+        s.wire
+    );
+    println!("  Unloaded Q        about {:.0}", p.q());
+    let b = &s.band;
+    let (mut most, mut loss) = (f64::MIN, f64::MAX);
+    for i in 0..=100 {
+        let [a, t] = p.response(b.lo + (b.hi - b.lo) * f64::from(i) / 100.0);
+        (most, loss) = (most.max(a), loss.min(-t));
+    }
+    if let Some(q) = &p.seen {
+        println!(
+            "  Couplings         {:.4?}, wanted {:.4?}",
+            q.k,
+            b.couplings()
+        );
+        println!(
+            "  External Q        {:.1?}, wanted {:.1?}",
+            q.qe,
+            b.external_q()
+        );
+    }
+    println!("  Tuned: worst S11 in the band {most:.1} dB, least loss {loss:.2} dB");
+}

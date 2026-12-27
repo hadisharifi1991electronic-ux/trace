@@ -1096,6 +1096,16 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   helical (handbook formulas only, never checked in 3D). filter_any.rs is
   the one door to all of them (`Ask` -> `Made`) for the CLI (filter.rs) and
   the window (filterwin.rs; `TRACE_OPEN=filter:hairpin:3.8/4.2:3`).
+  filter_box.rs (2026-12-27): posts in a milled box, port tuning (Y of the
+  box with a port over every post, three frequencies). Learned: S between
+  posts is ~1 %, so delta_s 0.0002; a capacitor (dielectric slab) near
+  resonance so every cavity fills; an air twin of every metal box, or its
+  faces are merged (k off 2x); dimensions on 10 um, or two mesh lines 1 um
+  apart cut a port off its wire. CLI cavity.rs.
+  standsma.rs: right-angle SMAs on a 4-layer board, half model, searched by
+  edgelaunch::run (generic over `Launch`). Needs mesh lines beside the
+  line's edges: without, the port's own mesh holds the line 6-16 % off and
+  S11 has a floor of -21..-30 dB at DC (edgelaunch.rs still has ~-29). CLI sma.rs.
   filter_siw.rs: SIW, a 2D multiple-scattering solve over the vias (no z
   variation), one window at a time, then a line of guide; its 3D model has the
   via rows as a solid wall (`model(false)`), HFSS gets every via

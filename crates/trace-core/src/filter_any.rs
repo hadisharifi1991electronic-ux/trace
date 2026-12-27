@@ -8,12 +8,15 @@ use crate::filter_iris::{IrisFilter, IrisSpec};
 use crate::filter_ladder::{l_match, lc, si, Crystal, CrystalFilter, Ladder, Pass};
 use crate::filter_line::Sub;
 use crate::filter_rods::Cavity;
+use crate::filter_siw::{SiwFilter, SiwSpec};
 use faer::c64;
 use std::fmt::Write;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
     Printed(Kind),
+    /// Cavities in the board itself, between vias.
+    Siw,
     /// Rods in a metal box: interdigital or combline.
     Cavity(Kind),
     /// Cavities in rectangular waveguide between irises.
@@ -33,6 +36,7 @@ impl Family {
             ("combline", Family::Printed(Kind::Combline)),
             ("stepped", Family::Printed(Kind::Stepped)),
             ("stubs", Family::Printed(Kind::OpenStub)),
+            ("siw", Family::Siw),
             ("cavity-combline", Family::Cavity(Kind::Combline)),
             ("cavity-interdigital", Family::Cavity(Kind::Interdigital)),
             ("waveguide", Family::Waveguide),
@@ -49,6 +53,7 @@ impl Family {
         match self {
             Family::Printed(k) => k.label().into(),
             Family::Cavity(k) => format!("{} cavity", k.label()),
+            Family::Siw => "SIW (guide of vias)".into(),
             Family::Waveguide => "Waveguide, irises".into(),
             Family::Helical => "Helical resonators".into(),
             Family::Crystal => "Crystal ladder".into(),
@@ -78,6 +83,10 @@ pub struct Ask {
     pub z_hi: f64,
     pub z_lo: f64,
     pub via: f64,
+    /// The conductors' roughness, RMS, µm (0 smooth), whatever the kind.
+    pub rough: f64,
+    /// SIW: between the rows of vias, and from via to via, mm; 0 chooses.
+    pub siw: [f64; 2],
     /// The box of a cavity filter; None sizes it for the band.
     pub cavity: Option<Cavity>,
     /// Waveguide width, height and iris thickness, mm; None the standard
@@ -99,6 +108,7 @@ impl Ask {
             Family::Printed(k) if k.low_pass() => (0.0, 4.0),
             Family::Printed(_) => (3.8, 4.2),
             Family::Cavity(_) => (1.71, 1.79),
+            Family::Siw => (9.7, 10.3),
             Family::Waveguide => (9.85, 10.15),
             Family::Helical => (0.144, 0.148),
             Family::Crystal => (0.0, 0.0),
@@ -119,7 +129,9 @@ impl Ask {
                 tand: 0.0037,
                 h: 0.508,
                 t: 0.035,
+                rough: 0.0,
             },
+            rough: 0.0,
             zr: if family == Family::Printed(Kind::Hairpin) {
                 60.0
             } else {
@@ -127,7 +139,8 @@ impl Ask {
             },
             z_hi: 100.0,
             z_lo: 22.0,
-            via: 0.4,
+            via: if family == Family::Siw { 0.5 } else { 0.4 },
+            siw: [0.0; 2],
             cavity: None,
             guide: None,
             side: 0.0,
@@ -147,6 +160,7 @@ impl Ask {
 #[derive(Clone, Debug)]
 pub enum Made {
     Printed(Box<Printed>),
+    Siw(Box<SiwFilter>),
     Waveguide(IrisFilter),
     Helical(Helix),
     Crystal(CrystalFilter),
@@ -180,6 +194,8 @@ pub type Run = (Made, Vec<f64>, Vec<[f64; 2]>);
 pub struct Sketch {
     pub frame: Rect,
     pub metal: Vec<Rect>,
+    /// Metal of other (convex) shapes.
+    pub shapes: Vec<Vec<[f64; 2]>>,
     pub rounds: Vec<[f64; 3]>,
 }
 
@@ -192,6 +208,13 @@ pub fn design(a: &Ask) -> Result<Made, String> {
             return Err("The ripple must be from 0.001 to 3 dB.".into());
         }
     }
+    if !(0.0..=20.0).contains(&a.rough) {
+        return Err("The roughness must be from 0 to 20 µm.".into());
+    }
+    let sub = Sub {
+        rough: a.rough,
+        ..a.sub
+    };
     Ok(match a.family {
         Family::Printed(kind) => Made::Printed(Box::new(Printed::design(Spec {
             z0: a.z0,
@@ -199,7 +222,7 @@ pub fn design(a: &Ask) -> Result<Made, String> {
             z_hi: a.z_hi,
             z_lo: a.z_lo,
             via: a.via,
-            ..Spec::new(kind, a.sub, a.band)
+            ..Spec::new(kind, sub, a.band)
         })?)),
         Family::Cavity(kind) => {
             if !(a.band.lo > 0.0 && a.band.hi > a.band.lo) {
@@ -210,16 +233,38 @@ pub fn design(a: &Ask) -> Result<Made, String> {
             if let Some(c) = a.cavity {
                 s.cavity = Some(c);
             }
+            if let Some(c) = &mut s.cavity {
+                c.rough = a.rough;
+            }
             Made::Printed(Box::new(Printed::design(s)?))
+        }
+        Family::Siw => {
+            let mut s = SiwSpec::new(
+                a.band,
+                Sub {
+                    strip: false,
+                    ..sub
+                },
+                a.via,
+            );
+            s.z0 = a.z0;
+            if a.siw[1] > 0.0 {
+                s = s.every(a.siw[1]);
+            }
+            if a.siw[0] > 0.0 {
+                s.a = a.siw[0];
+            }
+            Made::Siw(Box::new(SiwFilter::design(s)?))
         }
         Family::Waveguide => {
             let mut s = IrisSpec::new(a.band);
             if let Some([w, h, t]) = a.guide {
                 (s.a, s.b, s.t) = (w, h, t);
             }
+            s.rough = a.rough;
             Made::Waveguide(IrisFilter::design(s)?)
         }
-        Family::Helical => Made::Helical(Helix::design(a.band, a.z0, a.side)?),
+        Family::Helical => Made::Helical(Helix::design(a.band, a.z0, a.side, a.rough)?),
         Family::Crystal => Made::Crystal(CrystalFilter::design(
             a.crystal,
             a.band.shape,
@@ -236,6 +281,7 @@ impl Made {
     pub fn s(&self, f: f64) -> Option<[c64; 2]> {
         match self {
             Made::Printed(p) => Some(p.net_known()?.s(f, p.spec.z0, true)),
+            Made::Siw(p) => (f > 1.02 * p.spec.cutoff()).then(|| p.s(f)),
             Made::Waveguide(p) => (f > 1.001 * p.spec.cutoff()).then(|| p.s(f, true)),
             Made::Helical(_) => None,
             Made::Crystal(p) => Some(p.ladder.s(f * 1e9, true)),
@@ -247,6 +293,7 @@ impl Made {
     pub fn response(&self, f: &[f64]) -> Vec<[f64; 2]> {
         match self {
             Made::Printed(p) => p.response(f),
+            Made::Siw(p) => p.response(f),
             Made::Waveguide(p) => p.response(f),
             Made::Helical(p) => p.response(f),
             Made::Crystal(p) => p.ladder.response(&hz(f)),
@@ -259,6 +306,7 @@ impl Made {
         match self {
             Made::Printed(p) if p.spec.kind.low_pass() => [0.0, p.spec.band.hi],
             Made::Printed(p) => [p.spec.band.lo, p.spec.band.hi],
+            Made::Siw(p) => [p.spec.band.lo, p.spec.band.hi],
             Made::Waveguide(p) => [p.spec.band.lo, p.spec.band.hi],
             Made::Helical(p) => [p.band.lo, p.band.hi],
             Made::Crystal(p) => [-0.5, 0.5].map(|k| (p.f0 + k * p.width) / 1e9),
@@ -354,6 +402,35 @@ impl Made {
                     "Size".into(),
                     format!("{:.1} × {:.1} mm", b[2] - b[0], b[3] - b[1]),
                 );
+            }
+            Made::Siw(p) => {
+                let s = &p.spec;
+                put("Rows of vias".into(), format!("{:.3} mm apart", s.a));
+                put("Vias".into(), format!("Ø {} mm, every {:.3} mm", s.d, s.p));
+                put(
+                    "Acts as a guide".into(),
+                    format!("{:.3} mm wide, from {:.2} GHz", s.wide(), s.cutoff()),
+                );
+                for (i, (w, m)) in p.open.iter().zip(&p.more).enumerate() {
+                    put(
+                        format!("Window {}", i + 1),
+                        format!("{w:.3} mm open, {} posts a side", m + 1),
+                    );
+                }
+                for (i, l) in p.len.iter().enumerate() {
+                    put(format!("Cavity {}", i + 1), mm(*l));
+                }
+                put("Microstrip".into(), mm(p.line));
+                put(
+                    "Taper".into(),
+                    format!("{:.2} mm wide, {:.2} mm long", p.taper[0], p.taper[1]),
+                );
+                let b = p.frame();
+                put(
+                    "Size".into(),
+                    format!("{:.1} × {:.1} mm", b[2] - b[0], b[3] - b[1]),
+                );
+                put("Unloaded Q of a cavity".into(), format!("{:.0}", s.q()));
             }
             Made::Waveguide(p) => {
                 put("Guide".into(), format!("{} × {} mm", p.spec.a, p.spec.b));
@@ -452,6 +529,7 @@ impl Made {
                 }
                 v
             }
+            Made::Siw(p) => p.warnings(),
             Made::Waveguide(p) if p.miss > 0.05 => {
                 vec!["The best dimensions still miss the ideal response.".into()]
             }
@@ -488,6 +566,7 @@ impl Made {
                     }
                     return Some(Sketch {
                         frame: [0.0, 0.0, s[0], s[2]],
+                        shapes: Vec::new(),
                         metal,
                         rounds: Vec::new(),
                     });
@@ -495,10 +574,17 @@ impl Made {
                 let (metal, rounds) = p.copper();
                 Some(Sketch {
                     frame: p.board(),
+                    shapes: Vec::new(),
                     metal,
                     rounds,
                 })
             }
+            Made::Siw(p) => Some(Sketch {
+                frame: p.frame(),
+                metal: p.flats().0,
+                shapes: p.flats().1,
+                rounds: p.holes(),
+            }),
             Made::Waveguide(p) => {
                 let (a, t) = (p.spec.a, p.spec.t);
                 let mut x = a / 2.0;
@@ -511,6 +597,7 @@ impl Made {
                 }
                 Some(Sketch {
                     frame: [0.0, 0.0, x, a],
+                    shapes: Vec::new(),
                     metal,
                     rounds: Vec::new(),
                 })
@@ -543,6 +630,7 @@ impl Made {
                 }
                 Some(Sketch {
                     frame: [0.0, 0.0, n * step - wall, h.high],
+                    shapes: Vec::new(),
                     metal,
                     rounds,
                 })
@@ -551,11 +639,31 @@ impl Made {
         }
     }
 
-    /// Is it copper on a board?
-    pub fn on_board(&self) -> Option<&Printed> {
+    /// Its copper for a board's layer `layer` over `ground` (two stripline
+    /// grounds: the first and the last), if it is any.
+    pub fn clip(&self, layer: u8, ground: [u8; 2]) -> Option<crate::select::Clip> {
         match self {
-            Made::Printed(p) if p.spec.cavity.is_none() => Some(p),
+            Made::Printed(p) if p.spec.cavity.is_none() => Some(p.clip(layer, ground)),
+            Made::Siw(p) => Some(p.clip(layer, ground)),
             _ => None,
+        }
+    }
+
+    /// The laminate it was made for, when it is copper on a board.
+    pub fn laminate(&self) -> Option<Sub> {
+        match self {
+            Made::Printed(p) if p.spec.cavity.is_none() => Some(p.spec.sub),
+            Made::Siw(p) => Some(p.spec.sub),
+            _ => None,
+        }
+    }
+
+    /// A board of its own.
+    pub fn to_board(&self) -> Result<crate::Board, String> {
+        match self {
+            Made::Printed(p) => p.to_board(),
+            Made::Siw(p) => Ok(p.to_board()),
+            _ => Err("Only a printed or an SIW filter is a board.".into()),
         }
     }
 
@@ -571,6 +679,7 @@ impl Made {
     pub fn model(&self) -> Result<crate::fem3d::Model, String> {
         match self {
             Made::Printed(p) => p.model(),
+            Made::Siw(p) => Ok(p.model(false)),
             Made::Waveguide(p) => Ok(p.model()),
             Made::Helical(_) => {
                 Err("A helical filter has no 3D model yet: it stands on handbook curves.".into())
@@ -579,11 +688,21 @@ impl Made {
         }
     }
 
+    /// The same for HFSS, nothing made simpler.
+    pub fn model_whole(&self) -> Result<crate::fem3d::Model, String> {
+        match self {
+            Made::Siw(p) => Ok(p.model(true)),
+            _ => self.model(),
+        }
+    }
+
     /// How to solve that model: over the band and its skirts.
     pub fn setup(&self, unknowns: usize) -> crate::fem3d::Setup {
         let [lo, hi] = self.edges();
         let z = match self {
             Made::Printed(p) => Some(p.spec.z0),
+            // Half the filter, half the line.
+            Made::Siw(p) => Some(2.0 * p.spec.z0),
             _ => None,
         };
         let sweep = if lo <= 0.0 {
@@ -600,6 +719,11 @@ impl Made {
             max_passes: 14,
             z_ref: z,
             order: 2,
+            also: if lo <= 0.0 {
+                vec![hi / 2.0]
+            } else {
+                vec![lo, hi]
+            },
             ..Default::default()
         }
     }
@@ -627,6 +751,7 @@ impl Made {
     pub fn touchstone(&self) -> Result<String, String> {
         let (z, turned) = match self {
             Made::Printed(p) => (p.spec.z0, false),
+            Made::Siw(p) => (p.spec.z0, true),
             Made::Waveguide(_) => (50.0, true),
             Made::Crystal(p) => (p.ladder.r, false),
             Made::Lc(_, _, l) => (l.r, false),
@@ -688,5 +813,45 @@ mod tests {
             assert_eq!(m.touchstone().is_ok(), family != Family::Helical);
             assert!(m.sketch().is_some() || m.ladder().is_some());
         }
+    }
+
+    #[test]
+    fn rough_metal_loses_more_in_every_kind() {
+        for (word, family) in Family::all() {
+            if matches!(family, Family::Crystal | Family::Lc(_))
+                || matches!(family, Family::Printed(k) if !k.low_pass())
+            {
+                continue; // parts, and the slow ones that share the lines
+            }
+            let mut a = Ask::new(family);
+            let mid = |a: &Ask| {
+                let m = design(a).unwrap();
+                let [lo, hi] = m.edges();
+                let f = if lo <= 0.0 {
+                    hi / 2.0
+                } else {
+                    (lo * hi).sqrt()
+                };
+                -m.response(&[f])[0][1]
+            };
+            let smooth = mid(&a);
+            a.rough = 3.0;
+            let rough = mid(&a);
+            println!("{word}: {smooth:.4} dB, rough {rough:.4}");
+            assert!(rough > 1.05 * smooth && rough < 2.2 * smooth, "{word}");
+        }
+    }
+
+    #[test]
+    fn an_siw_board_is_whole() {
+        let m = design(&Ask::new(Family::Siw)).unwrap();
+        let b = m.to_board().unwrap();
+        let v = crate::drc::check(&b, 100);
+        let bad: Vec<_> = (v.iter())
+            .filter(|v| !format!("{:?}", v.kind).contains("Edge"))
+            .collect();
+        assert!(bad.is_empty(), "{:?}", bad.first());
+        let c = m.clip(0, [0, 1]).unwrap();
+        assert_eq!(c.vias.len(), b.geometry.vias.len());
     }
 }

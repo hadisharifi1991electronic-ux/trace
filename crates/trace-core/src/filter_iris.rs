@@ -60,6 +60,8 @@ pub struct IrisSpec {
     pub t: f64,
     /// Conductivity of the walls, S/m.
     pub sigma: f64,
+    /// Their roughness, RMS, µm.
+    pub rough: f64,
 }
 
 /// The standard guides: name, width, height (mm), lowest and highest
@@ -95,7 +97,14 @@ impl IrisSpec {
             b: g.2,
             t: ((0.09 * g.1).max(0.5) * 10.0).round() / 10.0,
             sigma: 5.8e7,
+            rough: 0.0,
         }
+    }
+
+    /// The walls' surface resistance, ohm.
+    fn skin(&self, f: f64) -> f64 {
+        (PI * f * 1e9 * 4e-7 * PI / self.sigma).sqrt()
+            * crate::sim::loss::rough(f * 1e9, self.rough)
     }
 
     pub fn cutoff(&self) -> f64 {
@@ -129,7 +138,7 @@ impl IrisSpec {
         let k = 2e9 * PI * f / C0;
         let (a, b) = (self.a * 1e-3, self.b * 1e-3);
         let d = PI / (self.beta(f) * 1e3);
-        let rs = (PI * f * 1e9 * 4e-7 * PI / self.sigma).sqrt();
+        let rs = self.skin(f);
         (k * a * d).powi(3) * b * 376.73
             / (2.0 * PI * PI * rs)
             / (2.0 * a.powi(3) * b + 2.0 * b * d.powi(3) + a.powi(3) * d + a * d.powi(3))
@@ -426,7 +435,7 @@ impl IrisFilter {
             sheets: Vec::new(),
             ports: vec![port(false), port(true)],
             copper: Some(Copper {
-                rough_um: 0.0,
+                rough_um: s.rough,
                 walls: [true, true, true, true, false, false],
             }),
             lumped: Vec::new(),
@@ -442,7 +451,7 @@ impl IrisFilter {
 impl IrisSpec {
     /// The first mode's loss in the guide's walls, neper a mm.
     fn alpha(&self, f: f64) -> f64 {
-        let rs = (PI * f * 1e9 * 4e-7 * PI / self.sigma).sqrt();
+        let rs = self.skin(f);
         let x = (self.cutoff() / f).powi(2);
         rs / (self.b * 1e-3 * 376.73 * (1.0 - x).max(1e-6).sqrt())
             * (1.0 + 2.0 * self.b / self.a * x)

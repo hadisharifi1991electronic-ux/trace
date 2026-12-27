@@ -22,6 +22,18 @@ is moved to the Recycle Bin.
   order; Trace gives the dimensions, the response with losses, a drawing, a
   board, a Touchstone file, an HFSS script or a SPICE deck. Printed and
   cavity filters can be solved in 3D and corrected from the result.
+- **SIW filters** (`trace filter siw`, "SIW (guide of vias)" in the Filter
+  window): cavities in the board itself between two rows of vias, windows of
+  posts between them, a taper to microstrip at either end. Worked out via by
+  via, with the leak between them. Board, Altium file, HFSS script with every
+  via, and a 3D check.
+- **Copper roughness in every filter**: a field in the Filter window (taken
+  from the open board's stack-up too) and `rough=` on the command line. It
+  goes into the response, the Q, the 3D solve, the saved board and the HFSS
+  script.
+- HFSS scripts of filters settle the mesh at both band edges and the middle,
+  after six passes at least. At one frequency HFSS can stop on a mesh that is
+  far too coarse, and then shows a filter that is not there.
 - **3D field solver: S21 of a filter out of its band.** With copper loss on,
   all of the loss was taken off the wave that gets through, so a deep stop
   band read as nothing at all. The loss now comes off the reflected and the

@@ -99,6 +99,7 @@ impl Spec {
             tand: 0.0,
             h: 1.0,
             t: 0.0,
+            rough: 0.0,
         };
         let c = Cavity::new(band.f0());
         Spec {
@@ -799,7 +800,7 @@ impl Printed {
             sheets,
             ports: Vec::new(),
             copper: Some(Copper {
-                rough_um: 0.0,
+                rough_um: self.spec.sub.rough,
                 walls: [false, false, false, false, true, s.strip],
             }),
             lumped: vec![port("P1", b[0]), port("P2", b[2])],
@@ -886,7 +887,7 @@ impl Printed {
             sheets: Vec::new(),
             ports: Vec::new(),
             copper: Some(Copper {
-                rough_um: 0.0,
+                rough_um: c.rough,
                 walls: [true; 6],
             }),
             lumped,
@@ -986,7 +987,7 @@ impl Printed {
             thickness: mm(t),
             dielectric_constant: (kind == LayerKind::Dielectric).then_some(s.er),
             loss_tangent: (kind == LayerKind::Dielectric).then_some(s.tand),
-            roughness_um: None,
+            roughness_um: (kind == LayerKind::Copper && s.rough > 0.0).then_some(s.rough),
             material: None,
             spec_ghz: None,
             etch_factor: None,

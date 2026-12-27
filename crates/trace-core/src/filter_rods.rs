@@ -25,6 +25,8 @@ pub struct Cavity {
     pub wire: f64,
     /// Conductivity of the metal's skin, S/m (silver 6.1e7).
     pub sigma: f64,
+    /// Its roughness, RMS, µm.
+    pub rough: f64,
 }
 
 impl Cavity {
@@ -40,6 +42,7 @@ impl Cavity {
             gap: r1(0.1 * b).max(0.5),
             wire: r1(0.08 * b).max(0.5),
             sigma: 5.8e7,
+            rough: 0.0,
         }
     }
 
@@ -141,21 +144,28 @@ impl Cavity {
     /// Unloaded Q at `f` GHz of a rod with its box (the ends left out).
     pub fn q(&self, f: f64) -> f64 {
         let (z, r) = self.line(self.rod);
-        2.0 * PI * f * 1e9 * z / C0 / (r * f.sqrt())
+        2.0 * PI * f * 1e9 * z / C0 / (r * f.sqrt() * crate::sim::loss::rough(f * 1e9, self.rough))
     }
 
     /// The rods' lines.
     pub fn modes(&self, gaps: &[f64]) -> Arc<Modes> {
         let (z, r) = self.line(self.rod);
         let c = self.caps(self.rod, gaps, 0.0);
-        Arc::new(Modes::new(gaps.len() + 1, &c, &c, 0.0, r / (2.0 * z)))
+        Arc::new(Modes::new(
+            gaps.len() + 1,
+            &c,
+            &c,
+            0.0,
+            r / (2.0 * z),
+            self.rough,
+        ))
     }
 
     /// The connector's wire.
     pub fn feed(&self) -> Arc<Modes> {
         let (z, r) = self.line(self.wire);
         let c = self.caps(self.wire, &[], 0.0);
-        Arc::new(Modes::new(1, &c, &c, 0.0, r / (2.0 * z)))
+        Arc::new(Modes::new(1, &c, &c, 0.0, r / (2.0 * z), self.rough))
     }
 
     /// Farad from a rod's flat end to the wall `g` mm away: a plate and its
@@ -229,6 +239,7 @@ mod tests {
             gap: 1.0,
             wire: 1.0,
             sigma: 5.8e7,
+            rough: 0.0,
         };
         let z = c.impedance();
         let want = 59.96 * (4.0 * 10.0 / (PI * 2.0)).ln();
@@ -255,6 +266,7 @@ mod tests {
             gap: 1.0,
             wire: 1.0,
             sigma: 5.8e7,
+            rough: 0.0,
         };
         for gap in [0.3, 1.0, 3.0] {
             let m = c.caps(2.0, &[gap], 0.0);

@@ -29,8 +29,8 @@ pub struct Helix {
 
 impl Helix {
     /// `side` mm: the can's inside, or 0 for one that keeps the loss near
-    /// 1 dB.
-    pub fn design(band: Band, z0: f64, side: f64) -> Result<Helix, String> {
+    /// 1 dB. `rough`: the copper's roughness, RMS, µm.
+    pub fn design(band: Band, z0: f64, side: f64, rough: f64) -> Result<Helix, String> {
         let mhz = band.f0() * 1e3;
         if !(band.lo > 0.0 && band.hi > band.lo && z0 > 0.0) || band.order < 2 {
             return Err("The band's edges must be positive, the order two or more.".into());
@@ -49,7 +49,7 @@ impl Helix {
         if turns < 2.5 {
             return Err("The coil would have under three turns: choose a smaller can, or a coaxial cavity at this frequency.".into());
         }
-        let q = 60.0 * s * mhz.sqrt();
+        let q = 60.0 * s * mhz.sqrt() / crate::sim::loss::rough(mhz * 1e6, rough);
         let zc = 81_500.0 / (mhz * s);
         let (dia, long) = (0.66 * s, s);
         let pitch = long / turns;
@@ -106,7 +106,7 @@ mod tests {
             lo: 0.144,
             hi: 0.148,
         };
-        let h = Helix::design(band, 50.0, 40.0).unwrap();
+        let h = Helix::design(band, 50.0, 40.0, 0.0).unwrap();
         println!("{h:.3?}");
         // A 1.57 in can at 146 MHz: 7 turns, 350 ohm, Q 1140.
         assert!((h.turns - 6.96).abs() < 0.05 && (h.q - 1142.0).abs() < 5.0);
@@ -115,6 +115,6 @@ mod tests {
         // Its loss is Cohn's.
         let mid = -h.response(&[band.f0()])[0][1];
         assert!((mid / band.mid_loss_db(h.q) - 1.0).abs() < 0.15, "{mid}");
-        assert!(Helix::design(band, 50.0, 0.0).unwrap().q > 500.0);
+        assert!(Helix::design(band, 50.0, 0.0, 0.0).unwrap().q > 500.0);
     }
 }

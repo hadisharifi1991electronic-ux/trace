@@ -8,8 +8,10 @@ use trace_core::{fem3d, hfss};
 
 pub const HELP: &str = "trace filter KIND [lo= hi= GHz] [order=N] [ripple=dB | butterworth=1] [z0=]
   printed: er= tand= h= t= (mm) [strip=1: h between its two grounds] zr= zhi= zlo= via=
+  siw: er= tand= h= t= via= [wide= between the rows of vias] [pitch=]
   waveguide: guide=W,H,IRIS (mm); helical: side=MM
   crystal: fs= (Hz) lm= (H) rm= c0= (F) width= (Hz); LC: coil=1 starts with the inductor
+  any of copper: rough=RMS roughness in um
   [csv=FILE] [s2p=FILE] [cir=FILE] [board=FILE.tracepcb|PcbDoc] [hfss=OUT.py]
   [solve=UNKNOWNS] [rounds=N: solve, correct the dimensions, solve again...]";
 
@@ -45,6 +47,9 @@ pub fn run(kind: &str, rest: &[&str]) -> Result<(), String> {
         num("h", &mut a.sub.h)?;
         num("t", &mut a.sub.t)?;
         num("side", &mut a.side)?;
+        num("rough", &mut a.rough)?;
+        num("wide", &mut a.siw[0])?;
+        num("pitch", &mut a.siw[1])?;
         num("fs", &mut a.crystal.fs)?;
         num("lm", &mut a.crystal.lm)?;
         num("rm", &mut a.crystal.rm)?;
@@ -147,17 +152,14 @@ pub fn run(kind: &str, rest: &[&str]) -> Result<(), String> {
     }
     if let Some(p) = script {
         let title = format!("Trace: {} filter", family.label());
-        let e = hfss::script(&m.model()?, &m.setup(unknowns), &title);
+        let e = hfss::script(&m.model_whole()?, &m.setup(unknowns), &title);
         write(p, e.script)?;
         for n in e.notes {
             println!("  note: {n}");
         }
     }
     if let Some(p) = board {
-        let Made::Printed(f) = &m else {
-            return Err("board=: only a printed filter is a board".into());
-        };
-        let b = f.to_board()?;
+        let b = m.to_board()?;
         let path = std::path::Path::new(p);
         if p.to_lowercase().ends_with(".pcbdoc") {
             let d = trace_export::to_altium(&b, p).map_err(|e| e.to_string())?;

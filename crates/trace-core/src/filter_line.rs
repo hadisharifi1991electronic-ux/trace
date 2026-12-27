@@ -25,6 +25,8 @@ pub struct Sub {
     pub h: f64,
     /// Copper thickness.
     pub t: f64,
+    /// The copper's roughness, RMS, µm.
+    pub rough: f64,
 }
 
 impl Sub {
@@ -72,7 +74,7 @@ impl Sub {
     pub fn single(&self, w: f64) -> Option<(field::Line, Arc<Modes>)> {
         let l = self.line(w)?;
         let [c, a] = caps(l.z0, l.eeff);
-        let m = Modes::new(1, &[c], &[a], l.tan_eff, l.r_ghz / (2.0 * l.z0));
+        let m = Modes::new(1, &[c], &[a], l.tan_eff, l.r_ghz / (2.0 * l.z0), self.rough);
         Some((l, Arc::new(m)))
     }
 
@@ -264,6 +266,7 @@ impl Strips {
             &fill(1),
             self.line.tan_eff,
             self.line.r_ghz / (2.0 * self.line.z0),
+            self.sub.rough,
         ))
     }
 }
@@ -279,6 +282,9 @@ pub struct Modes {
     tan: f64,
     /// Conductor loss at 1 GHz, neper a metre.
     ac: f64,
+    /// Roughness, RMS, µm: that loss grows with it, more at higher
+    /// frequency.
+    rough: f64,
 }
 
 impl Modes {
@@ -290,12 +296,14 @@ impl Modes {
             eps: Vec::new(),
             tan: 0.0,
             ac: 0.0,
+            rough: 0.0,
         }
     }
 
     /// From the capacitance matrices (F/m) with and without dielectric, the
-    /// lines' loss tangent and their conductor loss at 1 GHz, neper a metre.
-    pub fn new(n: usize, c: &[f64], air: &[f64], tan: f64, ac: f64) -> Modes {
+    /// lines' loss tangent, their conductor loss at 1 GHz (neper a metre)
+    /// and the conductor's roughness (µm).
+    pub fn new(n: usize, c: &[f64], air: &[f64], tan: f64, ac: f64, rough: f64) -> Modes {
         // Air = G Gt; the modes are those of G^-1 C G^-t.
         let mut g = vec![0.0; n * n];
         for i in 0..n {
@@ -329,7 +337,14 @@ impl Modes {
                 p[i * n + j] = (0..=i).map(|k| g[i * n + k] * u[k * n + j]).sum();
             }
         }
-        Modes { n, p, eps, tan, ac }
+        Modes {
+            n,
+            p,
+            eps,
+            tan,
+            ac,
+            rough,
+        }
     }
 
     /// The admittance seen at one end (diagonal block) and through to the
@@ -340,11 +355,12 @@ impl Modes {
             vec![c64::new(0.0, 0.0); n * n],
             vec![c64::new(0.0, 0.0); n * n],
         );
+        let ac = self.ac * f.sqrt() * crate::sim::loss::rough(f * 1e9, self.rough);
         for q in 0..n {
             let e = self.eps[q].sqrt();
             let beta = 2.0 * PI * f * 1e9 * e / C0;
             let a = if loss {
-                beta * self.tan / 2.0 + self.ac * f.sqrt()
+                beta * self.tan / 2.0 + ac
             } else {
                 0.0
             };
@@ -563,6 +579,7 @@ pub(crate) mod tests {
         tand: 0.0037,
         h: 0.508,
         t: 0.017,
+        rough: 0.0,
     };
 
     /// Ratio K(k')/K(k) by the arithmetic-geometric mean.
@@ -585,6 +602,7 @@ pub(crate) mod tests {
             tand: 0.0009,
             h: 3.18,
             t: 0.001,
+            rough: 0.0,
         };
         let w = 2.0;
         let st = Strips::new(sub, w).unwrap();

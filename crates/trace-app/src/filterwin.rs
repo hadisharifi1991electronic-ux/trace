@@ -247,7 +247,9 @@ impl FilterWindow {
                 let mut now = was;
                 type Own = fn(Family) -> bool;
                 let rows: [(&str, Own); 4] = [
-                    ("On the board", |f| matches!(f, Family::Printed(_))),
+                    ("On the board", |f| {
+                        matches!(f, Family::Printed(_) | Family::Siw)
+                    }),
                     ("Cavities", |f| {
                         matches!(f, Family::Cavity(_) | Family::Waveguide | Family::Helical)
                     }),
@@ -266,6 +268,7 @@ impl FilterWindow {
                     // The band stays when it suits both.
                     let old = self.ask;
                     self.ask = Ask::new(now);
+                    self.ask.rough = old.rough;
                     self.ask.sub = old.sub;
                     self.ask.z0 = old.z0;
                     let printed = |f: Family| matches!(f, Family::Printed(_));
@@ -391,6 +394,39 @@ impl FilterWindow {
                     }
                 }
             }),
+            Family::Siw => card(ui, "Board (mm)", |ui| {
+                egui::Grid::new("filter-siw").num_columns(2).show(ui, |ui| {
+                    field(ui, "Dielectric constant", &mut a.sub.er, 0.01, 1.0..=30.0);
+                    field(ui, "Loss tangent", &mut a.sub.tand, 0.0001, 0.0..=0.2);
+                    field(ui, "Height", &mut a.sub.h, 0.005, 0.02..=20.0);
+                    field(ui, "Copper", &mut a.sub.t, 0.001, 0.0..=0.5);
+                    field(ui, "Via holes", &mut a.via, 0.01, 0.1..=3.0);
+                    field(
+                        ui,
+                        "Via to via (0: choose)",
+                        &mut a.siw[1],
+                        0.01,
+                        0.0..=10.0,
+                    );
+                    field(
+                        ui,
+                        "Row to row (0: choose)",
+                        &mut a.siw[0],
+                        0.05,
+                        0.0..=200.0,
+                    );
+                });
+                if let Some(b) = board {
+                    if ui
+                        .button("Take from the open board")
+                        .on_hover_text("Its top copper and the dielectric under it")
+                        .clicked()
+                    {
+                        a.sub.strip = false;
+                        from_board(b, a);
+                    }
+                }
+            }),
             Family::Cavity(_) => card(ui, "Box (mm)", |ui| {
                 let mut own = a.cavity.is_some();
                 if ui.checkbox(&mut own, "My own box and rods").changed() {
@@ -475,6 +511,28 @@ impl FilterWindow {
                 ui.radio_value(&mut a.coil, true, "Starts with a branch in line");
             }),
         }
+        if !matches!(a.family, Family::Crystal | Family::Lc(_)) {
+            card(ui, "Metal", |ui| {
+                egui::Grid::new("filter-metal")
+                    .num_columns(2)
+                    .show(ui, |ui| {
+                        field(ui, "Roughness (µm RMS)", &mut a.rough, 0.02, 0.0..=20.0);
+                    });
+                let [lo, hi] = [a.band.lo, a.band.hi];
+                let f = if a.family.low_pass() {
+                    hi
+                } else {
+                    (lo * hi).sqrt()
+                };
+                let k = trace_core::sim::loss::rough(f * 1e9, a.rough);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Loses {k:.2} times what smooth metal does at {f:.3} GHz. Rolled copper is about 0.3 µm, standard foil 1 to 2.5."
+                    ))
+                    .weak(),
+                );
+            });
+        }
     }
 
     fn answer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, board: Option<&Board>) {
@@ -535,7 +593,7 @@ impl FilterWindow {
         } else if let Some(s) = m.sketch() {
             let title = match &m {
                 Made::Printed(p) if p.spec.cavity.is_some() => "Box, seen from its broad side",
-                Made::Printed(_) => "Copper",
+                Made::Printed(_) | Made::Siw(_) => "Copper",
                 Made::Waveguide(_) => "Guide, seen from its broad side",
                 _ => "Cans, cut through the coils",
             };
@@ -591,7 +649,8 @@ impl FilterWindow {
                     if ui.button("Show the model").clicked() {
                         let [lo, hi] = m.edges();
                         let f = if lo <= 0.0 { hi } else { (lo * hi).sqrt() };
-                        self.to_3d = Some((model.clone(), "Filter".into(), f));
+                        let whole = m.model_whole().unwrap_or_else(|_| model.clone());
+                        self.to_3d = Some((whole, "Filter".into(), f));
                     }
                 });
                 for (i, r) in self.runs.iter().enumerate() {
@@ -628,7 +687,7 @@ impl FilterWindow {
             self.made = back;
         }
         ui.horizontal_wrapped(|ui| {
-            if let Some(p) = m.on_board() {
+            if let Some(sub) = m.laminate() {
                 if ui
                     .add_enabled(board.is_some(), egui::Button::new("Place on the board"))
                     .on_hover_text("Its copper and holes hang from the pointer, on the top layer (a stripline's on the second)")
@@ -638,20 +697,21 @@ impl FilterWindow {
                         let cu = |l: &&trace_core::StackLayer| l.kind == LayerKind::Copper;
                         b.stackup.layers.iter().filter(cu).count()
                     });
-                    self.place = Some(if p.spec.sub.strip {
-                        p.clip(1, [0, 2.min(n.max(1) as u8 - 1)])
+                    self.place = if sub.strip {
+                        m.clip(1, [0, 2.min(n.max(1) as u8 - 1)])
                     } else {
-                        p.clip(0, [0, 1.min(n.max(1) as u8 - 1)])
-                    });
+                        m.clip(0, [0, 1.min(n.max(1) as u8 - 1)])
+                    };
                 }
                 if ui.button("Save as a board…").clicked() {
-                    self.note = save_board(p).or(self.note.take());
+                    self.note = save_board(&m).or(self.note.take());
                 }
             }
             if let Ok(model) = &model {
                 if ui.button("HFSS script…").clicked() {
                     if let Some(p) = file("HFSS script", "py", "filter_hfss.py") {
-                        let t = hfss::script(model, &m.setup(self.unknowns), "Trace filter").script;
+                        let model = m.model_whole().unwrap_or_else(|_| model.clone());
+                        let t = hfss::script(&model, &m.setup(self.unknowns), "Trace filter").script;
                         self.note = Some(put(&p, &t));
                     }
                 }
@@ -745,6 +805,9 @@ fn from_board(b: &Board, a: &mut Ask) {
         / sum;
     a.sub.h = h;
     a.sub.t = l[on].thickness.mm();
+    if let Some(r) = l[on].roughness_um {
+        a.rough = r;
+    }
 }
 
 fn plot(ui: &mut egui::Ui, m: &Made, solved: Option<&Run>) {
@@ -879,6 +942,10 @@ fn drawing(ui: &mut egui::Ui, s: &trace_core::filter_any::Sketch) {
             0.0,
             METAL,
         );
+    }
+    for v in &s.shapes {
+        let v = v.iter().map(|q| at(q[0], q[1])).collect();
+        p.add(egui::Shape::convex_polygon(v, METAL, Stroke::NONE));
     }
     // Holes stand out on the copper; a coil's wire is copper itself.
     for q in &s.rounds {
@@ -1086,7 +1153,7 @@ fn put(p: &std::path::Path, text: &str) -> String {
     }
 }
 
-fn save_board(f: &trace_core::filter_copper::Printed) -> Option<String> {
+fn save_board(f: &Made) -> Option<String> {
     let p = rfd::FileDialog::new()
         .add_filter("Trace board", &["tracepcb"])
         .add_filter("Altium board", &["PcbDoc"])

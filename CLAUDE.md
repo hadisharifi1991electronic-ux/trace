@@ -1095,7 +1095,14 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   solver); filter_ladder.rs: LC and crystal ladders; filter_helix.rs:
   helical (handbook formulas only, never checked in 3D). filter_any.rs is
   the one door to all of them (`Ask` -> `Made`) for the CLI (filter.rs) and
-  the window (filterwin.rs; `TRACE_OPEN=filter:hairpin:3.8/4.2:3`). In a 3D model each island
+  the window (filterwin.rs; `TRACE_OPEN=filter:hairpin:3.8/4.2:3`).
+  filter_siw.rs: SIW, a 2D multiple-scattering solve over the vias (no z
+  variation), one window at a time, then a line of guide; its 3D model has the
+  via rows as a solid wall (`model(false)`), HFSS gets every via
+  (`model_whole`). Copper roughness is `Ask.rough` for every kind.
+  `line_loss` (ignored test): fem3d's zero-thickness copper loses about 17%
+  less than the 2D solver (edge currents), 35 um copper 7% less.
+  In a 3D model each island
   of copper needs its own net number, and a hole is a square post: a thin rod
   can miss the mesh and leave the strip ungrounded. Check a kind with
   `TRACE_FILTER=Hairpin,150000 cargo test -p trace-core filter_against --

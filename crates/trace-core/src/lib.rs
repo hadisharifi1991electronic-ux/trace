@@ -55,6 +55,7 @@ pub mod filter_iris;
 pub mod filter_ladder;
 pub mod filter_line;
 pub mod filter_rods;
+pub mod filter_siw;
 pub mod flex;
 pub mod font;
 pub mod footprint;

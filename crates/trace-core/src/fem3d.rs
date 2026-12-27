@@ -558,6 +558,11 @@ pub struct Setup {
     /// place, as it is read, not on each part port's own S (a 0-ohm
     /// jumper's port can move while the pair's S has settled).
     pub loads: Vec<(usize, c64)>,
+    /// More frequencies (GHz) an exported HFSS setup must settle at, for a
+    /// filter: at one frequency a coarse mesh that puts the resonances
+    /// elsewhere sends all of the wave back pass after pass, and looks
+    /// converged.
+    pub also: Vec<f64>,
 }
 
 /// Which fields to keep after the solve.
@@ -1083,6 +1088,7 @@ impl Default for Setup {
             iterative: None,
             fields: None,
             loads: Vec::new(),
+            also: Vec::new(),
         }
     }
 }

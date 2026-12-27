@@ -756,15 +756,44 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
     // Setup and sweep.
     let basis = if setup.order >= 2 { 1 } else { 0 };
     let _ = writeln!(w, "# Adaptive setup and sweep");
-    let _ = writeln!(
-        w,
-        "oAna.InsertSetup(\"HfssDriven\", [\"NAME:Setup1\", \"SolveType:=\", \"Single\", \"Frequency:=\", \"{}GHz\", \"MaxDeltaS:=\", {}, \"UseMatrixConv:=\", False, \"MaximumPasses:=\", {}, \"MinimumPasses:=\", {}, \"MinimumConvergedPasses:=\", 1, \"PercentRefinement:=\", {}, \"IsEnabled:=\", True, \"BasisOrder:=\", {basis}, \"DoLambdaRefine:=\", True, \"DoMaterialLambda:=\", True, \"SetLambdaTarget:=\", False, \"Target:=\", 0.3333, \"UseMaxTetIncrease:=\", False, \"PortAccuracy:=\", 2, \"UseABCOnPort:=\", False, \"SetPortMinMaxTri:=\", False, \"EnableSolverDomains:=\", False, \"SaveRadFieldsOnly:=\", False, \"SaveAnyFields:=\", True, \"NoAdditionalRefinementOnImport:=\", False])",
-        setup.f_adapt,
-        setup.delta_s,
-        setup.max_passes,
-        setup.min_passes.max(1),
-        (setup.refine * 100.0).round().max(1.0)
+    // A filter: settled at several frequencies, twice over, and not before
+    // a few passes; else at the one.
+    let single = format!(
+        "\"SolveType:=\", \"Single\", \"Frequency:=\", \"{}GHz\", \"MaxDeltaS:=\", {}",
+        setup.f_adapt, setup.delta_s
     );
+    let sharp = !setup.also.is_empty();
+    let insert = |how: &str| {
+        format!(
+            "oAna.InsertSetup(\"HfssDriven\", [\"NAME:Setup1\", {how}, \"UseMatrixConv:=\", False, \"MaximumPasses:=\", {}, \"MinimumPasses:=\", {}, \"MinimumConvergedPasses:=\", {}, \"PercentRefinement:=\", {}, \"IsEnabled:=\", True, \"BasisOrder:=\", {basis}, \"DoLambdaRefine:=\", True, \"DoMaterialLambda:=\", True, \"SetLambdaTarget:=\", False, \"Target:=\", 0.3333, \"UseMaxTetIncrease:=\", False, \"PortAccuracy:=\", 2, \"UseABCOnPort:=\", False, \"SetPortMinMaxTri:=\", False, \"EnableSolverDomains:=\", False, \"SaveRadFieldsOnly:=\", False, \"SaveAnyFields:=\", True, \"NoAdditionalRefinementOnImport:=\", False])",
+            if sharp { setup.max_passes.max(20) } else { setup.max_passes },
+            if sharp { setup.min_passes.max(6) } else { setup.min_passes.max(1) },
+            if sharp { 2 } else { 1 },
+            (setup.refine * 100.0).round().max(1.0)
+        )
+    };
+    if sharp {
+        let mut at: Vec<f64> = setup.also.clone();
+        at.push(setup.f_adapt);
+        at.sort_by(f64::total_cmp);
+        at.dedup();
+        let list: String = at
+            .iter()
+            .map(|f| format!(", \"{f:.6}GHz:=\", [{}]", setup.delta_s))
+            .collect();
+        let multi = format!(
+            "\"SolveType:=\", \"MultiFrequency\", [\"NAME:MultipleAdaptiveFreqsSetup\"{list}]"
+        );
+        // Older versions know only the single one.
+        let _ = writeln!(w, "try:\n    {}", insert(&multi));
+        let _ = writeln!(
+            w,
+            "except Exception:\n    step(\"analysis setup Setup1\", lambda: {})",
+            insert(&single)
+        );
+    } else {
+        let _ = writeln!(w, "{}", insert(&single));
+    }
     let mut sweep: Vec<f64> = setup.sweep.iter().cloned().filter(|f| *f > 0.0).collect();
     sweep.sort_by(|a, b| a.total_cmp(b));
     sweep.dedup();

@@ -73,13 +73,19 @@ is moved to the Recycle Bin.
   a port at every post tells what each screw lacks, every coupling and the
   connectors' external Q, and windows, wires, posts and screws are moved by
   that. Gives a STEP file, a 3D view, an HFSS script, and an HFSS script with
-  a port at every post, whose result (`measured=`) sets the screws again. For
+  a port at every post, whose result (`measured=`) corrects screws and windows (`save=`
+  and `sizes=` keep a design between runs). For
   bands up to a few percent; wider ones are told to use `cavity-combline`.
 - **SMA standing on a four-layer board** (`trace optimize sma samtec` or
   `amphenol`): the openings round the pin's pad in every layer and the line's
   first stretch are searched with the connector (Samtec SMA-J-P-x-RA-SM1,
   Amphenol 132225) in the 3D model. Writes a board, an Altium file and an
   HFSS script.
+- **HFSS scripts**: a solid wholly inside a later cylinder is left out (HFSS
+  kept it as a null body and stopped), the air box of a closed model is no
+  longer cut (HFSS leaves out what lies inside it by itself; one big cut could
+  fail), a failed cut is reported and the air box put back, and a port's
+  integration line stays on the port and out of the metal.
 
 ## 0.124.19 (2026-12-26)
 

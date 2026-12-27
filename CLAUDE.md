@@ -1102,6 +1102,10 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   resonance so every cavity fills; an air twin of every metal box, or its
   faces are merged (k off 2x); dimensions on 10 um, or two mesh lines 1 um
   apart cut a port off its wire. CLI cavity.rs.
+  hfss.rs (2026-12-27, from two failed HFSS runs): a cut that leaves nothing
+  is a null body and stops the solver; a Region cut by dozens of abutting
+  solids can fail whole. A mock that only accepts calls shows neither: check
+  a script's solids in a CAD kernel (OCC) for null, overlap, lost volume.
   standsma.rs: right-angle SMAs on a 4-layer board, half model, searched by
   edgelaunch::run (generic over `Launch`). Needs mesh lines beside the
   line's edges: without, the port's own mesh holds the line 6-16 % off and

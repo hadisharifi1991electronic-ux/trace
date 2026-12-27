@@ -9,7 +9,8 @@ use trace_core::{hfss, touchstone, view3d};
 pub const HELP: &str = "trace filter cavity-box lo= hi= (GHz) [order=N] [ripple=dB]
     [side= high= wall= post= bore= screw= wire= (mm)] [sigma=] [rough=]
     [solve=UNKNOWNS a post] [csv=] [step=file.step] [html=] [hfss=file.py]
-    [ports=file.py: a script with a port at every post] [measured=its .sNp]";
+    [ports=file.py: a script with a port at every post] [measured=its .sNp]
+    [save=sizes.txt] [sizes=that file: this box, not a new search]";
 
 pub fn run(rest: &[&str]) -> crate::Res {
     let mut kv = std::collections::BTreeMap::new();
@@ -61,6 +62,7 @@ pub fn run(rest: &[&str]) -> crate::Res {
         .map_or(Ok(40_000.0), |v| num("solve", v))? as usize;
     let mut take = |k: &str| kv.remove(k);
     let (csv, step, html) = (take("csv"), take("step"), take("html"));
+    let (sizes, save) = (take("sizes"), take("save"));
     let (script, ports, measured) = (take("hfss"), take("ports"), take("measured"));
     if let Some(k) = kv.keys().next() {
         return Err(format!("{k}: not known\n{HELP}").into());
@@ -71,8 +73,15 @@ pub fn run(rest: &[&str]) -> crate::Res {
         }
         true
     };
-    let mut p = BoxFilter::design(s, unknowns, &mut say)?;
-    p.tune(unknowns, &mut say)?;
+    let mut p = if let Some(f) = sizes {
+        let text = std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?;
+        BoxFilter::of_sizes(s, &text)?
+    } else {
+        let mut p = BoxFilter::design(s, unknowns, &mut say)?;
+        p.tune(unknowns, &mut say)?;
+        p
+    };
+    let mut curve = p.clone();
     if let Some(m) = measured {
         let text = std::fs::read_to_string(m).map_err(|e| format!("{m}: {e}"))?;
         let n = touchstone::parse(&text, band.order + 2)?;
@@ -82,8 +91,16 @@ pub fn run(rest: &[&str]) -> crate::Res {
         p.see(n.f.clone(), &s)?;
         p.loaded();
         show(&p);
-        let t = p.turn();
-        println!("screws turned by up to {t:.3} mm for {m}");
+        println!("  As the screws stand:");
+        for i in -6..=6 {
+            let x = band.f0() + (band.hi - band.lo) * f64::from(i) / 8.0;
+            let [a, b] = p.as_set(x);
+            println!("    {x:.4} GHz  S11 {a:7.2} dB  S21 {b:7.2} dB");
+        }
+        // The curve asked for is of what was measured, its screws tuned.
+        curve = p.clone();
+        let t = p.correct();
+        println!("Corrected by {m}: screws turned by up to {t:.3} mm");
     }
     show(&p);
     if let Some(f) = csv {
@@ -91,10 +108,13 @@ pub fn run(rest: &[&str]) -> crate::Res {
         let (f0, w) = (band.f0(), band.hi - band.lo);
         for i in -200..=200 {
             let x = f0 + w * f64::from(i) / 80.0;
-            let [a, b] = p.response(x);
+            let [a, b] = curve.response(x);
             t += &format!("{x:.6},{a:.4},{b:.4}\n");
         }
         put(f, t.as_bytes())?;
+    }
+    if let Some(f) = save {
+        put(f, p.sizes().as_bytes())?;
     }
     let title = "Trace: cavity filter";
     if let Some(f) = step {

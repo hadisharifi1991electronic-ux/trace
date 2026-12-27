@@ -6,7 +6,7 @@
 //!   overlap the later one wins, as in Trace: each solid has the later
 //!   solids it touches subtracted (originals kept), and a solid a later box
 //!   holds whole is left out. The background (the model's `er`) is a
-//!   "Region" box with every solid subtracted.
+//!   "Region" box, with every solid subtracted where its sides are open.
 //! - Perfect-conductor solids are `pec` (or `copper` with copper loss);
 //!   zero-thickness sheets get a Perfect E boundary (or a two-sided finite
 //!   conductivity, copper with the model's roughness), grouped by net.
@@ -105,6 +105,31 @@ fn overlap(a: &([f64; 3], [f64; 3]), b: &([f64; 3], [f64; 3])) -> bool {
 
 fn contains(outer: &([f64; 3], [f64; 3]), inner: &([f64; 3], [f64; 3])) -> bool {
     (0..3).all(|k| outer.0[k] <= inner.0[k] + 1e-12 && outer.1[k] >= inner.1[k] - 1e-12)
+}
+
+/// Whether solid `a` holds the whole of `b`: cutting `a` out of `b` would
+/// leave nothing, and HFSS keeps that as a null body it cannot solve.
+fn swallows(a: &Shape, b: &Shape) -> bool {
+    match (a, b) {
+        (Shape::Box { .. }, _) => contains(&bbox(a), &bbox(b)),
+        (
+            Shape::Cyl { axis, c, r, .. },
+            Shape::Cyl {
+                axis: ax,
+                c: cb,
+                r: rb,
+                ..
+            },
+        ) => {
+            let (la, lb) = (bbox(a), bbox(b));
+            let off = (c[0] - cb[0]).hypot(c[1] - cb[1]);
+            axis == ax
+                && off + rb <= r + 1e-9
+                && la.0[*axis] <= lb.0[*axis] + 1e-9
+                && la.1[*axis] >= lb.1[*axis] - 1e-9
+        }
+        _ => false,
+    }
 }
 
 /// A polygon approximating a capsule hole (both ends, radius).
@@ -277,6 +302,71 @@ fn seg_dist(q: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     (q[0] - a[0] - t * dx).hypot(q[1] - a[1] - t * dy)
 }
 
+/// The part of an integration line HFSS takes: on the port's face and out of
+/// the metal. A coax pin's centre is inside the pin, and the nearest ground
+/// may be behind the shell or off the face; the stretch kept is the one that
+/// ends nearest the signal.
+fn in_the_field(model: &Model, port: &Port, g: [f64; 3], p: [f64; 3]) -> ([f64; 3], [f64; 3]) {
+    const N: usize = 2000;
+    let at = |t: f64| [0, 1, 2].map(|k| g[k] + (p[k] - g[k]) * t);
+    let (u, v) = plane_axes(port.axis);
+    // A hair inside the model, off the face itself.
+    let inward = if port.high { -1e-7 } else { 1e-7 };
+    let open = |t: f64| {
+        let mut x = at(t);
+        if [u, v]
+            .iter()
+            .enumerate()
+            .any(|(i, &k)| x[k] < port.lo[i] - 1e-12 || x[k] > port.hi[i] + 1e-12)
+        {
+            return false;
+        }
+        x[port.axis] += inward;
+        let held = |s: &Solid| match s.shape {
+            Shape::Box { lo, hi } => (0..3).all(|k| x[k] >= lo[k] && x[k] <= hi[k]),
+            Shape::Cyl { axis, c, r, lo, hi } => {
+                let (a, b) = plane_axes(axis);
+                (x[a] - c[0]).hypot(x[b] - c[1]) <= r
+                    && x[axis] >= lo.min(hi)
+                    && x[axis] <= lo.max(hi)
+            }
+        };
+        !matches!(
+            model.solids.iter().rev().find(|s| held(s)).map(|s| s.fill),
+            Some(Fill::Pec { .. })
+        )
+    };
+    let free: Vec<bool> = (0..N).map(|i| open((i as f64 + 0.5) / N as f64)).collect();
+    let Some(end) = free.iter().rposition(|&o| o) else {
+        return (g, p);
+    };
+    let start = free[..end].iter().rposition(|&o| !o).map_or(0, |i| i + 1);
+    // Each end exactly where the field stops.
+    let edge = |mut inside: f64, mut out: f64| {
+        for _ in 0..40 {
+            let m = (inside + out) / 2.0;
+            if open(m) {
+                inside = m;
+            } else {
+                out = m;
+            }
+        }
+        inside
+    };
+    let mid = |i: usize| (i as f64 + 0.5) / N as f64;
+    let from = if start == 0 {
+        g
+    } else {
+        at(edge(mid(start), mid(start - 1)))
+    };
+    let to = if end + 1 == N {
+        p
+    } else {
+        at(edge(mid(end), mid(end + 1)))
+    };
+    (from, to)
+}
+
 /// The integration line of a quasi-TEM port: from the nearest ground to the
 /// signal, across the port face (along the sheet's normal; failing that
 /// the other in-face axis).
@@ -301,7 +391,7 @@ fn int_line(
     };
     for k in order {
         if let Some(g) = ground_point(model, p, k, grounds) {
-            return Some((g, p));
+            return Some(in_the_field(model, port, g, p));
         }
     }
     None
@@ -413,9 +503,8 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
     let boxes: Vec<_> = model.solids.iter().map(|s| bbox(&s.shape)).collect();
     let skip: Vec<bool> = (0..model.solids.len())
         .map(|i| {
-            (i + 1..model.solids.len()).any(|j| {
-                matches!(model.solids[j].shape, Shape::Box { .. }) && contains(&boxes[j], &boxes[i])
-            })
+            (i + 1..model.solids.len())
+                .any(|j| swallows(&model.solids[j].shape, &model.solids[i].shape))
         })
         .collect();
     let (blo, bhi) = (model.lo, model.hi);
@@ -515,8 +604,19 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
         pt(blo),
         pt([bhi[0] - blo[0], bhi[1] - blo[1], bhi[2] - blo[2]])
     );
-    if !kept.is_empty() {
+    // HFSS leaves out of a body whatever lies wholly inside it, so a closed
+    // box needs no cut: cutting dozens of abutting solids out at once can
+    // fail in its modeler. Open sides are cut, for their faces' sake; if
+    // that fails, the box is put back whole.
+    let closed = model.walls.iter().all(|x| *x == Wall::Pec);
+    if !kept.is_empty() && (!closed || outside > 0) {
         let _ = writeln!(w, "subtract(\"Region\", {kept:?})");
+        let _ = writeln!(
+            w,
+            "if not there(\"Region\"):\n    box(\"Region\", {}, {}, \"{bg}\", True, \"{AIR}\", 0.95)",
+            pt(blo),
+            pt([bhi[0] - blo[0], bhi[1] - blo[1], bhi[2] - blo[2]])
+        );
     }
     let _ = writeln!(w);
 
@@ -1136,12 +1236,27 @@ def circle(name, axis, c, r, color="(255 128 0)", transp=0):
                           "ZCenter:=", c[2], "Radius:=", r, "WhichAxis:=", axis, "NumSegments:=", "0"],
                          attrs(name, "vacuum", True, color, transp))
 
+def there(name):
+    # A body that exists and is not empty.
+    try:
+        return bool(oEditor.GetFaceIDs(name))
+    except Exception:
+        return False
+
 def subtract(blank, tools, keep=True):
+    tools = [t for t in tools if there(t)]
+    if not tools or not there(blank):
+        return
     try:
         oEditor.Subtract(["NAME:Selections", "Blank Parts:=", blank, "Tool Parts:=", ",".join(tools)],
                          ["NAME:SubtractParameters", "KeepOriginals:=", keep])
-    except Exception:
-        # Nothing of it left: the later solids hold it whole.
+    except Exception as e:
+        oDesktop.AddMessage("", "", 2, "Trace: cutting " + blank + " failed: " + str(e))
+        if there(blank):
+            return
+    if not there(blank):
+        # Nothing of it left: the later solids hold it whole. A null body
+        # stops the solver.
         oEditor.Delete(["NAME:Selections", "Selections:=", blank])
         if blank in FILLED:
             FILLED.remove(blank)
@@ -1615,7 +1730,60 @@ mod tests {
         let e = script(&m, &fem3d::Setup::default(), "t");
         assert!(!e.script.contains("box(\"Substrate1\""));
         assert!(e.script.contains("box(\"Substrate2\""));
+        // Shut all round: nothing to cut; with a side open, cut.
+        assert!(!e.script.contains("subtract(\"Region\""));
+        m.walls[5] = fem3d::Wall::Radiation;
+        let e = script(&m, &fem3d::Setup::default(), "t");
         assert!(e.script.contains("subtract(\"Region\", [\"Substrate2\"])"));
+    }
+
+    #[test]
+    fn a_standing_coax_scripts_clean() {
+        let sma = crate::standsma::StandSma::new(crate::standsma::SAMTEC);
+        let m = sma.model(true).unwrap();
+        let e = script(&m, &fem3d::Setup::default(), "t");
+        // The port's line runs from the shell to the pin, on its face.
+        let port = e.script.lines().find(|l| l.contains("NAME:1_SMA")).unwrap();
+        let at = |key: &str| -> f64 {
+            let t = &port[port.find(key).unwrap() + key.len()..];
+            let y = t.split(',').nth(1).unwrap();
+            y.trim()
+                .trim_matches('"')
+                .trim_end_matches("mm")
+                .parse()
+                .unwrap()
+        };
+        let (a, b) = (at("\"Start:=\", ["), at("\"End:=\", ["));
+        assert!(
+            a.abs() > b.abs() && b.abs() > 0.3 && a.abs() < 2.2,
+            "{a} {b}"
+        );
+        // A box closed all round is not cut: HFSS leaves out what is inside.
+        let mut shut = m.clone();
+        shut.walls = [fem3d::Wall::Pec; 6];
+        let e = script(&shut, &fem3d::Setup::default(), "t");
+        assert!(!e.script.contains("subtract(\"Region\""));
+    }
+
+    #[test]
+    fn a_solid_in_a_later_cylinder_is_left_out() {
+        let cyl = |r, lo, hi| Shape::Cyl {
+            axis: 2,
+            c: [1e-3, 1e-3],
+            r,
+            lo,
+            hi,
+        };
+        let post = cyl(2e-3, 0.0, 9e-3);
+        assert!(swallows(&post, &post));
+        assert!(swallows(&post, &cyl(1e-3, 1e-3, 9e-3)));
+        assert!(!swallows(&post, &cyl(1e-3, 1e-3, 10e-3)));
+        assert!(!swallows(&cyl(1e-3, 0.0, 9e-3), &post));
+        let b = Shape::Box {
+            lo: [0.0; 3],
+            hi: [1e-4; 3],
+        };
+        assert!(swallows(&b, &b) && !swallows(&post, &b));
     }
 
     #[test]

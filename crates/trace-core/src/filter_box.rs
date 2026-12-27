@@ -195,6 +195,56 @@ impl BoxFilter {
         )
     }
 
+    /// A box of known sizes, as `sizes` writes them: nothing solved.
+    pub fn of_sizes(spec: BoxSpec, text: &str) -> Result<BoxFilter, String> {
+        let n = spec.band.order;
+        let read = |key: &str, many: usize| -> Result<Vec<f64>, String> {
+            let line = (text.lines())
+                .find_map(|l| l.split_once('=').filter(|(k, _)| k.trim() == key))
+                .ok_or(format!("no line `{key}=`"))?;
+            let v: Result<Vec<f64>, _> = line.1.split(',').map(|v| v.trim().parse()).collect();
+            let v = v.map_err(|e| format!("{key}: {e}"))?;
+            if v.len() != many || v.iter().any(|v: &f64| !v.is_finite() || *v <= 0.0) {
+                return Err(format!("{key}: {many} sizes are wanted"));
+            }
+            Ok(v)
+        };
+        let tap = read("wires", 2)?;
+        Ok(BoxFilter {
+            spec,
+            post: read("posts", 1)?[0],
+            screw: read("screws", n)?,
+            window: read("windows", n - 1)?,
+            tap: [tap[0], tap[1]],
+            load: 0.0,
+            seen: None,
+        })
+    }
+
+    /// What the search found, mm, for `of_sizes`.
+    pub fn sizes(&self) -> String {
+        let row = |v: &[f64]| {
+            let v: Vec<String> = v.iter().map(|v| format!("{v:.4}")).collect();
+            v.join(", ")
+        };
+        format!(
+            "posts={}\nwindows={}\nscrews={}\nwires={}\n",
+            row(&[self.post]),
+            row(&self.window),
+            row(&self.screw),
+            row(&self.tap)
+        )
+    }
+
+    /// (S11, S21) in dB at `f` GHz with the screws as they stand.
+    pub fn as_set(&self, f: f64) -> [f64; 2] {
+        let Some(q) = &self.seen else {
+            return [0.0, -200.0];
+        };
+        q.response(f, &vec![0.0; q.lacks.len()], self.spec.z0, self.q())
+            .map(|v| 20.0 * v.max(1e-10).log10())
+    }
+
     pub fn order(&self) -> usize {
         self.spec.band.order
     }
@@ -735,6 +785,19 @@ impl BoxFilter {
         most
     }
 
+    /// Corrects the box by a look at it as made: turns the screws, and moves
+    /// windows and wires where they are off by over 2 %. The furthest turn,
+    /// mm. What was seen is of the box before, so it is dropped.
+    pub fn correct(&mut self) -> f64 {
+        let turned = self.turn();
+        if self.off().is_some_and(|o| o.is_finite() && o > 0.02) {
+            self.step(None, false);
+        }
+        self.load = 0.0;
+        self.seen = None;
+        turned
+    }
+
     /// The box, posts, screws, lid and connectors' wires as a STEP file.
     pub fn step_file(&self, name: &str) -> Vec<u8> {
         use crate::connmodel::{Frame, Step};
@@ -965,6 +1028,53 @@ mod tests {
             lo,
             hi,
         })
+    }
+
+    #[test]
+    fn a_look_corrects_the_box() {
+        let band = Band {
+            lo: 3.96,
+            hi: 4.04,
+            order: 3,
+            shape: crate::filter::Shape::Chebyshev(0.1),
+        };
+        let text = "posts=9.79\nwindows=5.98, 5.98\nscrews=1.9, 1.8, 1.9\nwires=1.45, 1.45";
+        let mut p = BoxFilter::of_sizes(BoxSpec::new(band), text).unwrap();
+        let (want, qe) = (band.couplings(), band.external_q());
+        p.seen = Some(Seen {
+            f: Vec::new(),
+            y: Vec::new(),
+            n: 5,
+            lacks: vec![0.05, 0.0, 0.05],
+            k: want.iter().map(|k| k * 1.15).collect(),
+            qe,
+            unknowns: 0,
+            delta_s: 0.0,
+        });
+        let before = p.clone();
+        assert!(p.correct() > 0.0);
+        assert!(p.screw[0] > before.screw[0] && p.screw[1] == before.screw[1]);
+        assert!(p.window.iter().all(|w| *w < 5.9 && *w > 5.5));
+        assert_eq!(p.tap, before.tap);
+        assert!(p.seen.is_none());
+    }
+
+    #[test]
+    fn sizes_come_back() {
+        let band = Band {
+            lo: 3.96,
+            hi: 4.04,
+            order: 3,
+            shape: crate::filter::Shape::Chebyshev(0.1),
+        };
+        let text = "posts=9.79\nwindows=5.98, 5.26\nscrews=1.9, 1.8, 1.9\nwires=1.45, 1.44";
+        let p = BoxFilter::of_sizes(BoxSpec::new(band), text).unwrap();
+        let q = BoxFilter::of_sizes(p.spec, &p.sizes()).unwrap();
+        assert_eq!(
+            (p.post, &p.screw, &p.window, p.tap),
+            (q.post, &q.screw, &q.window, q.tap)
+        );
+        assert!(BoxFilter::of_sizes(p.spec, "posts=9").is_err());
     }
 
     #[test]

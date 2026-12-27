@@ -224,5 +224,8 @@ fn show(p: &BoxFilter) {
             b.external_q()
         );
     }
-    println!("  Tuned: worst S11 in the band {most:.1} dB, least loss {loss:.2} dB");
+    // Sizes just corrected have not been solved: no response to tell.
+    if loss < 100.0 {
+        println!("  Tuned: worst S11 in the band {most:.1} dB, least loss {loss:.2} dB");
+    }
 }

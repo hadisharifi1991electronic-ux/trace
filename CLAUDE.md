@@ -1116,7 +1116,7 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   staircases, so the mesh must be fine. The CLI uses order 1, 150k (a
   minute a try). Openings about 1.65-1.8 mm beat tight ones there; "open
   planes are worse" came from the order-2 mesh. Samtec sent (w1=.56 l1=2.7
-  mouth=1.7 cut=1.45): order 2 -28..-31, order 1 -17; HFSS to decide.
+  mouth=1.7 cut=1.45): order 2 -28..-31, order 1 -17.3, HFSS -16.5.
   `solve` lets missed metal take 80 % of the unknowns (missed_metal loop).
   filter_siw.rs: SIW, a 2D multiple-scattering solve over the vias (no z
   variation), one window at a time, then a line of guide; its 3D model has the

@@ -50,6 +50,7 @@ pub mod file;
 pub mod filter;
 pub mod filter_copper;
 pub mod filter_line;
+pub mod filter_rods;
 pub mod flex;
 pub mod font;
 pub mod footprint;

@@ -1087,8 +1087,10 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
 
 - Printed filters: filter.rs (prototypes, couplings), filter_line.rs (coupled
   strips from the 2D field solver, line network), filter_copper.rs (design,
-  tuning on the network, copper, 3D model). `Printed::corrected` takes a 3D
-  solve and gives the next copper (space mapping). In a 3D model each island
+  tuning on the network, copper, 3D model). `Printed::corrected` takes
+  the 3D solves so far and gives the next copper: one offset for all of them
+  (space mapping; one solve alone is ambiguous). filter_rods.rs: round rods in
+  a metal box (`Spec::in_a_box`, interdigital and combline cavities). In a 3D model each island
   of copper needs its own net number, and a hole is a square post: a thin rod
   can miss the mesh and leave the strip ungrounded. Check a kind with
   `TRACE_FILTER=Hairpin,150000 cargo test -p trace-core filter_against --

@@ -3,6 +3,7 @@
 
 use crate::filter::{Band, Shape};
 use crate::filter_line::{Modes, Net, Node, Strips, Sub};
+use crate::filter_rods::Cavity;
 use faer::c64;
 use std::f64::consts::PI;
 use std::sync::Arc;
@@ -68,6 +69,9 @@ pub struct Spec {
     pub degrees: f64,
     /// Hole to ground, mm.
     pub via: f64,
+    /// Round rods in a metal box in place of strips (interdigital and
+    /// combline).
+    pub cavity: Option<Cavity>,
 }
 
 impl Spec {
@@ -82,6 +86,26 @@ impl Spec {
             z_lo: 22.0,
             degrees: 50.0,
             via: 0.4,
+            cavity: None,
+        }
+    }
+
+    /// The same filter of rods in a metal box, sized for its band.
+    pub fn in_a_box(kind: Kind, band: Band) -> Spec {
+        let air = Sub {
+            strip: true,
+            er: 1.0,
+            tand: 0.0,
+            h: 1.0,
+            t: 0.0,
+        };
+        let c = Cavity::new(band.f0());
+        Spec {
+            sub: Sub { h: c.b, ..air },
+            cavity: Some(c),
+            // (Shorter ones need an end gap too fine to hold.)
+            degrees: 70.0,
+            ..Spec::new(kind, air, band)
         }
     }
 
@@ -106,6 +130,16 @@ impl Spec {
         let t = 10f64.powf(-self.band.shape.loss_db(self.order(), w) / 10.0);
         [(1.0 - t).max(0.0).sqrt(), t.sqrt()]
     }
+}
+
+/// A rod in its box, mm: its axis along the row, and from where to where it
+/// stands. It is grounded at the box's floor (`floor`) or lid.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rod {
+    pub x: f64,
+    pub lo: f64,
+    pub hi: f64,
+    pub floor: bool,
 }
 
 /// A rectangle of copper, mm: low corner, high corner.
@@ -144,8 +178,62 @@ pub struct Printed {
 #[derive(Clone, Debug)]
 enum Lines {
     Coupled(Arc<Strips>),
+    /// Rods, one's impedance, and the wire from a connector to its rod.
+    Rods(Cavity, f64, Arc<Modes>),
     /// Narrow and wide, and the wide one's open end.
     Pieces(Arc<Modes>, Arc<Modes>, f64),
+}
+
+/// What a 3D solve of some copper gave: S11 and S21 as sizes, at `f` GHz.
+#[derive(Clone, Debug)]
+pub struct Solve {
+    pub of: Printed,
+    pub f: Vec<f64>,
+    pub s: Vec<[f64; 2]>,
+}
+
+/// How a fit judges the network.
+#[derive(Clone, Copy)]
+struct Fit {
+    /// The lines' own loss in.
+    loss: bool,
+    /// A miss outside the band counts this many times.
+    skirt: f64,
+}
+
+impl Fit {
+    const EVEN: Fit = Fit {
+        loss: false,
+        skirt: 1.0,
+    };
+}
+
+impl Lines {
+    fn modes(&self, gaps: &[f64]) -> Arc<Modes> {
+        match self {
+            Lines::Coupled(st) => st.modes(gaps),
+            Lines::Rods(c, ..) => c.modes(gaps),
+            Lines::Pieces(narrow, ..) => narrow.clone(),
+        }
+    }
+
+    /// An open end's extra length, mm.
+    fn open_end(&self) -> f64 {
+        match self {
+            Lines::Coupled(st) => st.open_end(),
+            Lines::Rods(c, z, _) => c.end_cap(c.gap) * z * C0 * 1e3,
+            Lines::Pieces(_, _, end) => *end,
+        }
+    }
+
+    /// A lone resonator's impedance and effective permittivity.
+    fn alone(&self) -> (f64, f64) {
+        match self {
+            Lines::Coupled(st) => (st.line.z0, st.line.eeff),
+            Lines::Rods(_, z, _) => (*z, 1.0),
+            Lines::Pieces(..) => (50.0, 1.0),
+        }
+    }
 }
 
 fn db(v: c64) -> f64 {
@@ -167,8 +255,17 @@ impl Printed {
         if !spec.kind.low_pass() && !(b.lo > 0.0 && b.hi > b.lo) {
             return Err("The band's upper edge must lie over its lower one.".into());
         }
+        if let Some(c) = &spec.cavity {
+            c.check()?;
+            if !matches!(spec.kind, Kind::Interdigital | Kind::Combline) {
+                return Err("Rods in a box make interdigital and combline filters.".into());
+            }
+        }
         let wide = "No strip on this board has that impedance.";
-        let wf = spec.sub.width(spec.z0).ok_or(wide)?;
+        let wf = match &spec.cavity {
+            Some(c) => c.wire,
+            None => spec.sub.width(spec.z0).ok_or(wide)?,
+        };
         let mut p = Printed {
             spec,
             wf,
@@ -189,9 +286,15 @@ impl Printed {
             if b.fbw() > 0.5 {
                 return Err("Coupled strips cannot give over half an octave: a wider band needs another kind.".into());
             }
-            p.w = spec.sub.width(spec.zr).ok_or(wide)?;
-            let st = Strips::new(spec.sub, p.w).ok_or("The field solver gave no answer.")?;
-            p.model = Lines::Coupled(Arc::new(st));
+            if let Some(c) = spec.cavity {
+                p.spec.sub.h = c.b;
+                p.w = c.rod;
+                p.model = Lines::Rods(c, c.impedance(), c.feed());
+            } else {
+                p.w = spec.sub.width(spec.zr).ok_or(wide)?;
+                let st = Strips::new(spec.sub, p.w).ok_or("The field solver gave no answer.")?;
+                p.model = Lines::Coupled(Arc::new(st));
+            }
             p.band_pass()?;
         }
         p.tune(40);
@@ -202,18 +305,16 @@ impl Printed {
     }
 
     /// A quarter wave of the strips at mid-band.
-    fn quarter(&self, st: &Strips) -> f64 {
-        C0 / (4e9 * self.spec.band.f0() * st.line.eeff.sqrt()) * 1e3
+    fn quarter(&self, st: &Lines) -> f64 {
+        C0 / (4e9 * self.spec.band.f0() * st.alone().1.sqrt()) * 1e3
     }
 
     fn band_pass(&mut self) -> Result<(), String> {
-        let Lines::Coupled(st) = self.model.clone() else {
-            return Err("no strips".into());
-        };
+        let st = self.model.clone();
         let (b, n) = (self.spec.band, self.spec.order());
         let q = self.quarter(&st);
         let end = st.open_end();
-        if self.spec.kind == Kind::EdgeCoupled {
+        if let (Kind::EdgeCoupled, Lines::Coupled(st)) = (self.spec.kind, &st) {
             // Matthaei's inverters; a pair of strips stands for each.
             let g = b.shape.g(n);
             let d = b.fbw();
@@ -250,7 +351,7 @@ impl Printed {
         if self.spec.kind == Kind::Combline {
             // Resonance: w C = cot / Z.
             let w0 = 2.0 * PI * b.f0() * 1e9;
-            let c = 1.0 / (w0 * st.line.z0 * self.spec.degrees.to_radians().tan());
+            let c = 1.0 / (w0 * st.alone().0 * self.spec.degrees.to_radians().tan());
             two.pf = vec![c * 1e12; 2];
         }
         let h = self.spec.sub.h;
@@ -412,7 +513,7 @@ impl Printed {
                 }
                 return Some(n);
             }
-            Lines::Coupled(st) => st,
+            other => other,
         };
         let one = st.modes(&[]);
         let end = st.open_end();
@@ -446,6 +547,7 @@ impl Printed {
         let modes = st.modes(&gaps);
         let count = res * arms;
         let high = self.len.iter().sum::<f64>() / res as f64;
+        let longest = self.len.iter().copied().fold(0.0, f64::max);
         let place = |r: usize| if up(r) { self.tap } else { high - self.tap };
         let mut cuts = vec![0.0, place(0), place(res - 1), high];
         cuts.sort_by(f64::total_cmp);
@@ -461,15 +563,33 @@ impl Printed {
                 .position(|c| (c - y).abs() < 1e-5)
                 .unwrap_or(0)
         };
-        let via = self.spec.sub.via(self.spec.via);
+        let via = match self.spec.cavity {
+            Some(_) => 1e-13,
+            None => self.spec.sub.via(self.spec.via),
+        };
         let top = cuts.len() - 1;
+        let cap_q = if self.spec.cavity.is_some() {
+            3000.0
+        } else {
+            300.0
+        };
         for r in 0..res {
             let (root, tip) = if up(r) { (0, top) } else { (top, 0) };
             for a in 0..arms {
                 let i = r * arms + a;
                 match self.pf.get(r) {
-                    Some(c) => n.cap(grid[tip][i], c * 1e-12, 300.0),
-                    None => n.stub(&one, end + self.len[r] - high, grid[tip][i]),
+                    Some(c) => n.cap(grid[tip][i], c * 1e-12, cap_q),
+                    None => {
+                        // A rod shorter than the longest stands further off
+                        // the wall it faces.
+                        let end = match &self.model {
+                            Lines::Rods(c, z, _) => {
+                                c.end_cap(c.gap + longest - self.len[r]) * z * C0 * 1e3
+                            }
+                            _ => end,
+                        };
+                        n.stub(&one, end + self.len[r] - high, grid[tip][i]);
+                    }
                 }
                 if !hair {
                     n.ind(grid[root][i], via);
@@ -480,10 +600,17 @@ impl Printed {
                 n.lines(&one, self.bend(), vec![a], vec![b]);
             }
         }
+        let taps = [grid[row(place(0))][0], grid[row(place(res - 1))][count - 1]];
+        if let Lines::Rods(c, _, wire) = &self.model {
+            let l = c.wall - c.rod / 2.0;
+            n.lines(wire, l, vec![p], vec![taps[0]]);
+            n.lines(wire, l, vec![q], vec![taps[1]]);
+            return Some(n);
+        }
         // The ports' own two nodes give way to the taps.
         n.cap(p, 1e-15, 1e9);
         n.cap(q, 1e-15, 1e9);
-        n.ports = [grid[row(place(0))][0], grid[row(place(res - 1))][count - 1]];
+        n.ports = taps;
         Some(n)
     }
 
@@ -586,6 +713,9 @@ impl Printed {
 
     /// The copper in the 3D field solver, a lumped port at either edge.
     pub fn model(&self) -> Result<crate::fem3d::Model, String> {
+        if let Some(c) = &self.spec.cavity {
+            return Ok(self.rods_model(c));
+        }
         use crate::fem3d::{Copper, Fill, Lumped, Model, Sheet, Solid, Wall};
         const MM: f64 = 1e-3;
         if !self.pf.is_empty() {
@@ -685,6 +815,93 @@ impl Printed {
         })
     }
 
+    /// The box's inside, mm (along the row, between the broad walls, along
+    /// the rods), and the rods.
+    pub fn rods(&self) -> Option<([f64; 3], Vec<Rod>)> {
+        let c = self.spec.cavity?;
+        let long = self.len.iter().copied().fold(0.0, f64::max);
+        let gap = |i: usize| match self.pf.get(i) {
+            Some(p) => c.end_gap(p * 1e-12),
+            None => c.gap + long - self.len[i],
+        };
+        let comb = !self.pf.is_empty();
+        let most = (0..self.len.len()).map(gap).fold(0.0, f64::max);
+        let high = if comb { long + most } else { long + c.gap };
+        let mut x = c.wall;
+        let mut v = Vec::new();
+        for i in 0..self.len.len() {
+            let l = high - gap(i);
+            let floor = comb || i % 2 == 0;
+            let (lo, hi) = if floor { (0.0, l) } else { (high - l, high) };
+            v.push(Rod { x, lo, hi, floor });
+            x += c.rod + self.gaps.get(i).copied().unwrap_or(0.0);
+        }
+        let wide = v[v.len() - 1].x + c.wall;
+        Some(([wide, c.b, high], v))
+    }
+
+    fn rods_model(&self, c: &Cavity) -> crate::fem3d::Model {
+        use crate::fem3d::{Copper, Fill, Lumped, Model, Shape as Body, Solid, Wall};
+        const MM: f64 = 1e-3;
+        let (size, rods) = self.rods().unwrap_or_default();
+        let mut solids: Vec<Solid> = (rods.iter().zip(1..))
+            .map(|(&Rod { x, lo, hi, .. }, net)| Solid {
+                shape: Body::Cyl {
+                    axis: 2,
+                    c: [x * MM, c.b / 2.0 * MM],
+                    r: c.rod / 2.0 * MM,
+                    lo: lo * MM,
+                    hi: hi * MM,
+                },
+                fill: Fill::Pec { net },
+            })
+            .collect();
+        // Each connector: a square wire from its rod to just short of the
+        // side wall, the port across what is left.
+        let last = rods.len() - 1;
+        let a = 0.425 * c.wire;
+        let short = (0.2 * (c.wall - c.rod / 2.0)).min(c.wire);
+        let mut lumped = Vec::new();
+        for (name, i) in [("P1", 0), ("P2", last)] {
+            let Rod { x, floor, .. } = rods[i];
+            let z = if floor { self.tap } else { size[2] - self.tap };
+            let (wire, gap) = if i == 0 {
+                ([short, x], [0.0, short])
+            } else {
+                ([x, size[0] - short], [size[0] - short, size[0]])
+            };
+            let y = c.b / 2.0;
+            let mut w =
+                crate::antenna::dbox([wire[0], y - a, z - a], [wire[1], y + a, z + a], 1.0, 0.0);
+            w.fill = Fill::Pec { net: i as u32 + 1 };
+            solids.push(w);
+            lumped.push(Lumped {
+                name: name.into(),
+                axis: 1,
+                z: y * MM,
+                lo: [gap[0] * MM, (z - a) * MM],
+                hi: [gap[1] * MM, (z + a) * MM],
+                dir: 0,
+                r: self.spec.z0,
+            });
+        }
+        Model {
+            spec_ghz: None,
+            lo: [0.0; 3],
+            hi: size.map(|v| v * MM),
+            walls: [Wall::Pec; 6],
+            er: 1.0,
+            solids,
+            sheets: Vec::new(),
+            ports: Vec::new(),
+            copper: Some(Copper {
+                rough_um: 0.0,
+                walls: [true; 6],
+            }),
+            lumped,
+        }
+    }
+
     /// S11 and S21 in dB at each frequency (GHz), losses in.
     pub fn response(&self, f: &[f64]) -> Vec<[f64; 2]> {
         let Some(net) = self.net() else {
@@ -782,22 +999,51 @@ impl Printed {
             .collect()
     }
 
+    /// Places to start a fit from, the best first. The couplings are nearly
+    /// right, but each resonator may be off tune by what stands beside it:
+    /// too far for a tuner that follows slopes. So look round, the end ones
+    /// and the inner ones each by itself.
+    fn around(&self, f: &[f64], want: &[[f64; 2]], how: Fit) -> Vec<(f64, Vec<f64>)> {
+        let b = self.spec.band;
+        let here = self.dials();
+        let own = self.tuning();
+        let mut starts = Vec::new();
+        for (p, q) in (-6..=6).flat_map(|p| (-6..=6).map(move |q| (p, q))) {
+            let mut x = here.clone();
+            for k in own.clone() {
+                let steps = if k == own.start { p } else { q };
+                x[k] += 0.5 * f64::from(steps) * b.fbw();
+            }
+            let c = cost(&self.turned(&x).off(f, want, how));
+            starts.push((c, x));
+            if own.is_empty() {
+                break;
+            }
+        }
+        starts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        starts
+    }
+
     fn tune(&mut self, rounds: usize) {
         let f = self.grid();
         let want: Vec<[f64; 2]> = f.iter().map(|&f| self.spec.ideal(f)).collect();
-        // Even over all, then the passband first: straight to the second
-        // stops at a match with one dip too few. A few starts, as the
-        // couplings read off two resonators are only near the right ones.
+        let starts = self.around(&f, &want, Fit::EVEN);
         let mut best: Option<Printed> = None;
-        for start in [0.0, 0.1, -0.1, 0.25] {
-            let x: Vec<f64> = (self.dials().iter().enumerate())
-                .map(|(k, v)| if k == 0 { v + start } else { *v })
-                .collect();
-            let mut p = self.turned(&x);
-            p.fit(&f, &want, false, 1.0, rounds);
-            // A zero of its own beside the band (a hairpin's) must not be
-            // paid for in the band.
-            p.fit(&f, &want, false, 0.2, rounds);
+        for (_, x) in starts.iter().take(6) {
+            // Even over all, then the passband first: a zero of a hairpin's
+            // own beside the band must not be paid for in the band, but
+            // straight to that stops at a match with one dip too few.
+            let mut p = self.turned(x);
+            p.fit(&f, &want, Fit::EVEN, rounds);
+            p.fit(
+                &f,
+                &want,
+                Fit {
+                    skirt: 0.2,
+                    ..Fit::EVEN
+                },
+                rounds,
+            );
             if best.as_ref().is_none_or(|b| p.miss < b.miss) {
                 best = Some(p);
             }
@@ -809,89 +1055,166 @@ impl Printed {
         self.aim = self.dials();
     }
 
-    /// The next copper to try after a 3D solve of this one gave `s` (S11 and
-    /// S21 as sizes) at `f` GHz. The line network is fitted to the solve;
-    /// how far its dimensions had to move for that is what the copper is off
-    /// by (space mapping).
-    pub fn corrected(&self, f: &[f64], s: &[[f64; 2]]) -> Printed {
-        let mut seen = self.clone();
-        seen.fit(f, s, true, 1.0, 40);
-        let x: Vec<f64> = (self.dials().iter().zip(&self.aim).zip(seen.dials()))
-            .map(|((now, aim), seen)| now + (aim - seen).clamp(-0.4, 0.4))
-            .collect();
-        let mut p = self.turned(&x);
-        p.miss = seen.miss;
-        p
-    }
-
-    /// Turns the dials until the network's S11 and S21 are `want` at `f`;
-    /// outside the band a miss counts `skirt` times.
-    fn fit(&mut self, f: &[f64], want: &[[f64; 2]], loss: bool, skirt: f64, rounds: usize) {
-        let b = self.spec.band;
-        let low = self.spec.kind.low_pass();
-        let inside = |f: f64| f <= b.hi && (low || f >= b.lo);
-        let z0 = self.spec.z0;
-        let off = |p: &Printed| -> Vec<f64> {
-            let Some(net) = p.net() else {
-                return vec![1e3; 2 * f.len()];
-            };
-            (f.iter().zip(want))
-                .flat_map(|(&f, w)| {
-                    let s = net.s(f, z0, loss);
-                    let k = if inside(f) { 1.0 } else { skirt };
-                    [k * (size(s[0]) - w[0]), k * (size(s[1]) - w[1])]
+    /// The next copper to try after 3D solves of earlier ones (this one's
+    /// own the last). The line network is fitted to the solves; how far its
+    /// dimensions had to move for that is what the copper is off by (space
+    /// mapping). One solve is often explained as well by one resonator
+    /// being high as by the others being low, so all of them must agree on
+    /// one offset, and the smallest that does is taken.
+    pub fn corrected(&self, runs: &[Solve]) -> Printed {
+        let how = Fit {
+            loss: true,
+            ..Fit::EVEN
+        };
+        let all = |d: &[f64]| -> Vec<f64> {
+            (runs.iter())
+                .flat_map(|r| {
+                    let x: Vec<f64> = r.of.dials().iter().zip(d).map(|(a, b)| a + b).collect();
+                    r.of.turned(&x).off(&r.f, &r.s, how)
                 })
                 .collect()
         };
-        let cost = |r: &[f64]| r.iter().map(|v| v * v).sum::<f64>();
-        // Levenberg and Marquardt.
-        let mut x = self.dials();
-        let mut r = off(self);
-        let mut lam = 1e-2;
-        for _ in 0..rounds {
-            let here = self.turned(&x);
-            let cols: Vec<Vec<f64>> = (0..x.len())
-                .map(|k| {
-                    let mut y = x.clone();
-                    y[k] += 1e-5;
-                    (off(&here.turned(&y)).iter().zip(&r))
-                        .map(|(a, b)| (a - b) / 1e-5)
-                        .collect()
-                })
-                .collect();
-            let m = x.len();
-            let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
-            let before = cost(&r);
-            let mut moved = false;
-            for _ in 0..12 {
-                let mut a: Vec<f64> = (0..m * m)
-                    .map(|q| dot(&cols[q / m], &cols[q % m]))
-                    .collect();
-                for k in 0..m {
-                    a[k * m + k] *= 1.0 + lam;
-                    a[k * m + k] += 1e-12;
-                }
-                let mut d: Vec<f64> = cols.iter().map(|c| -dot(c, &r)).collect();
-                small_solve(m, &mut a, &mut d);
-                let y: Vec<f64> = (x.iter().zip(&d))
-                    .map(|(x, d)| x + d.clamp(-0.3, 0.3))
-                    .collect();
-                let new = off(&here.turned(&y));
-                if cost(&new) < before {
-                    (x, r) = (y, new);
-                    lam = (lam / 5.0).max(1e-9);
-                    moved = true;
-                    break;
-                }
-                lam *= 4.0;
+        let m = self.dials().len();
+        let own = self.tuning();
+        let w = self.spec.band.fbw();
+        let mut starts = Vec::new();
+        for (p, q) in (-6..=6).flat_map(|p| (-6..=6).map(move |q| (p, q))) {
+            let mut d = vec![0.0; m];
+            for k in own.clone() {
+                let steps = if k == own.start { p } else { q };
+                d[k] = 0.25 * f64::from(steps) * w;
             }
-            if !moved || before - cost(&r) < 1e-9 * before {
+            starts.push((cost(&all(&d)), d));
+            if own.is_empty() {
                 break;
             }
         }
+        starts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        starts.truncate(8);
+        starts.push((0.0, vec![0.0; m]));
+        let ends: Vec<(f64, Vec<f64>)> = (starts.iter())
+            .map(|(_, d)| {
+                let (d, r) = descend(d.clone(), all, |k| self.stride(k), 40);
+                ((cost(&r) / r.len() as f64).sqrt(), d)
+            })
+            .collect();
+        let low = ends.iter().map(|e| e.0).fold(f64::MAX, f64::min);
+        let far = |d: &[f64]| own.clone().map(|k| d[k] * d[k]).sum::<f64>();
+        let Some((miss, d)) = (ends.iter())
+            .filter(|e| e.0 < 1.5 * low + 0.002)
+            .min_by(|a, b| far(&a.1).total_cmp(&far(&b.1)))
+        else {
+            return self.clone();
+        };
+        let x: Vec<f64> = (self.aim.iter().zip(d))
+            .map(|(aim, d)| aim - d.clamp(-0.4, 0.4))
+            .collect();
+        let mut p = self.turned(&x);
+        p.miss = *miss;
+        p
+    }
+
+    /// The most a dial turns in one step. What tunes a resonator moves by
+    /// no more than a bandwidth at once: one that leaves the band is lost,
+    /// and the rest settle as a filter of a lower order.
+    fn stride(&self, k: usize) -> f64 {
+        if self.tuning().contains(&k) {
+            self.spec.band.fbw().min(0.3)
+        } else {
+            0.3
+        }
+    }
+
+    /// Which dials tune resonators.
+    fn tuning(&self) -> std::ops::Range<usize> {
+        if self.spec.kind.low_pass() {
+            return 0..0;
+        }
+        let g = self.gaps.len().div_ceil(2);
+        g..g + self.len.len().div_ceil(2)
+    }
+
+    /// How far the network's S11 and S21 are from `want` at each `f`.
+    fn off(&self, f: &[f64], want: &[[f64; 2]], how: Fit) -> Vec<f64> {
+        let Some(net) = self.net() else {
+            return vec![1e3; 2 * f.len()];
+        };
+        let b = self.spec.band;
+        let low = self.spec.kind.low_pass();
+        (f.iter().zip(want))
+            .flat_map(|(&f, w)| {
+                let s = net.s(f, self.spec.z0, how.loss);
+                let inside = f <= b.hi && (low || f >= b.lo);
+                let k = if inside { 1.0 } else { how.skirt };
+                [k * (size(s[0]) - w[0]), k * (size(s[1]) - w[1])]
+            })
+            .collect()
+    }
+
+    /// Turns the dials until the network's S11 and S21 are `want` at `f`.
+    fn fit(&mut self, f: &[f64], want: &[[f64; 2]], how: Fit, rounds: usize) {
+        let off = |x: &[f64]| self.turned(x).off(f, want, how);
+        let (x, r) = descend(self.dials(), off, |k| self.stride(k), rounds);
         *self = self.turned(&x);
         self.miss = (cost(&r) / r.len() as f64).sqrt();
     }
+}
+
+/// Levenberg and Marquardt: from `x`, towards the least square sum of what
+/// `off` gives, no dial moving more than its `stride` at once.
+fn descend(
+    mut x: Vec<f64>,
+    off: impl Fn(&[f64]) -> Vec<f64>,
+    stride: impl Fn(usize) -> f64,
+    rounds: usize,
+) -> (Vec<f64>, Vec<f64>) {
+    let m = x.len();
+    let mut r = off(&x);
+    let mut lam = 1e-2;
+    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f64>();
+    for _ in 0..rounds {
+        let cols: Vec<Vec<f64>> = (0..m)
+            .map(|k| {
+                let mut y = x.clone();
+                y[k] += 1e-5;
+                (off(&y).iter().zip(&r))
+                    .map(|(a, b)| (a - b) / 1e-5)
+                    .collect()
+            })
+            .collect();
+        let before = cost(&r);
+        let mut moved = false;
+        for _ in 0..12 {
+            let mut a: Vec<f64> = (0..m * m)
+                .map(|q| dot(&cols[q / m], &cols[q % m]))
+                .collect();
+            for k in 0..m {
+                a[k * m + k] *= 1.0 + lam;
+                a[k * m + k] += 1e-12;
+            }
+            let mut d: Vec<f64> = cols.iter().map(|c| -dot(c, &r)).collect();
+            small_solve(m, &mut a, &mut d);
+            let y: Vec<f64> = (x.iter().zip(&d).enumerate())
+                .map(|(k, (x, d))| x + d.clamp(-stride(k), stride(k)))
+                .collect();
+            let new = off(&y);
+            if cost(&new) < before {
+                (x, r) = (y, new);
+                lam = (lam / 5.0).max(1e-9);
+                moved = true;
+                break;
+            }
+            lam *= 4.0;
+        }
+        if !moved || before - cost(&r) < 1e-9 * before {
+            break;
+        }
+    }
+    (x, r)
+}
+
+fn cost(r: &[f64]) -> f64 {
+    r.iter().map(|v| v * v).sum()
 }
 
 fn small_solve(n: usize, a: &mut [f64], b: &mut [f64]) {
@@ -940,6 +1263,30 @@ mod tests {
         });
     }
 
+    #[test]
+    fn rods_in_a_box_reach_the_ideal_response() {
+        let band = Band {
+            shape: Shape::Chebyshev(0.05),
+            order: 5,
+            lo: 1.71,
+            hi: 1.79,
+        };
+        std::thread::scope(|sc| {
+            for kind in [Kind::Interdigital, Kind::Combline] {
+                sc.spawn(move || {
+                    let t = std::time::Instant::now();
+                    let p = Printed::design(Spec::in_a_box(kind, band)).unwrap();
+                    println!(
+                        "{kind:?} miss {:.4} {:?} gaps {:.3?} len {:.3?} tap {:.3} pf {:.3?} {:.1?}",
+                        p.miss, p.spec.cavity, p.gaps, p.len, p.tap, p.pf, t.elapsed()
+                    );
+                    println!("   {:.1?} {:.2?}", p.response(&[1.6, 1.71, 1.75, 1.79, 1.9]), p.rods());
+                    assert!(p.miss < 0.03, "{kind:?} {}", p.miss);
+                });
+            }
+        });
+    }
+
     /// The line network against the 3D field solver (minutes):
     /// `TRACE_FILTER=Hairpin,200000 cargo test ... filter_against -- --ignored`.
     #[test]
@@ -947,27 +1294,42 @@ mod tests {
     fn filter_against_the_field_solver() {
         let v = std::env::var("TRACE_FILTER").unwrap_or("Hairpin,150000".into());
         let (k, n) = v.split_once(',').unwrap();
-        let kind = Kind::ALL
-            .into_iter()
+        let (boxed, k) = k.strip_prefix("Box").map_or((false, k), |k| (true, k));
+        let kind = (Kind::ALL.into_iter())
             .find(|x| format!("{x:?}") == k)
             .unwrap();
         let band = Band {
             shape: Shape::Chebyshev(0.1),
             order: 3,
-            lo: 3.7,
-            hi: 4.3,
+            lo: if boxed { 1.65 } else { 3.7 },
+            hi: if boxed { 1.85 } else { 4.3 },
         };
-        let p = Printed::design(Spec::new(kind, RO, band)).unwrap();
-        println!("{:?} {:?} tap {} miss {}", p.gaps, p.len, p.tap, p.miss);
-        let mut p = p;
-        let f: Vec<f64> = if kind.low_pass() {
-            (1..=30).map(|i| 0.25 * f64::from(i)).collect()
+        let mut p = Printed::design(if boxed {
+            Spec::in_a_box(kind, band)
         } else {
-            (0..=40).map(|i| 3.0 + 0.05 * f64::from(i)).collect()
+            Spec::new(kind, RO, band)
+        })
+        .unwrap();
+        let (f0, wide) = (band.f0(), band.hi - band.lo);
+        let f: Vec<f64> = if kind.low_pass() {
+            (1..=30).map(|i| band.hi * 0.06 * f64::from(i)).collect()
+        } else {
+            (-24..=24)
+                .map(|i| f0 + f64::from(i) * wide / 16.0)
+                .collect()
         };
-        for round in 0..3 {
+        let mut runs = Vec::new();
+        for round in 0..std::env::var("TRACE_ROUNDS").map_or(3, |v| v.parse().unwrap()) {
+            println!(
+                "{:.3?} {:.3?} tap {:.3} pf {:.3?} {:.2?}",
+                p.gaps,
+                p.len,
+                p.tap,
+                p.pf,
+                p.rods().map(|r| r.0)
+            );
             let setup = crate::fem3d::Setup {
-                f_adapt: if kind.low_pass() { 4.3 } else { 4.0 },
+                f_adapt: if kind.low_pass() { band.hi } else { f0 },
                 sweep: f.clone(),
                 max_unknowns: n.parse().unwrap(),
                 max_passes: 12,
@@ -975,25 +1337,37 @@ mod tests {
                 order: 2,
                 ..Default::default()
             };
-            let r = crate::fem3d::solve(&p.model().unwrap(), &setup, |_| true).unwrap();
+            let r = crate::fem3d::solve(&p.model().unwrap(), &setup, |l| {
+                if l.starts_with("pass") {
+                    println!("{l}");
+                }
+                true
+            })
+            .unwrap();
             let s: Vec<[f64; 2]> = r.s.iter().map(|s| [size(s[0]), size(s[2])]).collect();
             let inband = (r.f.iter().zip(&s))
-                .filter(|(f, _)| (3.75..=4.25).contains(*f))
+                .filter(|(f, _)| **f >= band.lo && **f <= band.hi)
                 .fold(-99.0, |m: f64, (_, s)| m.max(20.0 * s[0].log10()));
-            println!("round {round}: worst S11 3.75-4.25 {inband:.1} dB");
-            for (i, f) in r.f.iter().enumerate().step_by(2) {
+            println!("round {round}: worst S11 in the band {inband:.1} dB");
+            for (i, f) in r.f.iter().enumerate().step_by(3) {
                 let net = p.response(&[*f])[0];
                 println!(
-                    "{f:.2}  net {:6.1} {:6.1}  fem {:6.1} {:6.1}",
+                    "{f:.3}  net {:6.1} {:6.1}  fem {:6.1} {:6.1} {:6.1}",
                     net[0],
                     net[1],
                     20.0 * s[i][0].log10(),
-                    20.0 * s[i][1].log10()
+                    20.0 * s[i][1].log10(),
+                    db(r.s[i][3])
                 );
             }
-            p = p.corrected(&r.f, &s);
+            runs.push(Solve {
+                of: p.clone(),
+                f: r.f.clone(),
+                s,
+            });
+            p = p.corrected(&runs);
             println!(
-                "fit {:.3}: {:.3?} {:.3?} tap {:.3}",
+                "fit {:.3} -> {:.3?} {:.3?} {:.3}",
                 p.miss, p.gaps, p.len, p.tap
             );
         }

@@ -72,7 +72,7 @@ impl Sub {
     pub fn single(&self, w: f64) -> Option<(field::Line, Arc<Modes>)> {
         let l = self.line(w)?;
         let [c, a] = caps(l.z0, l.eeff);
-        let m = Modes::new(1, &[c], &[a], &l);
+        let m = Modes::new(1, &[c], &[a], l.tan_eff, l.r_ghz / (2.0 * l.z0));
         Some((l, Arc::new(m)))
     }
 
@@ -258,7 +258,13 @@ impl Strips {
             }
             c
         };
-        Arc::new(Modes::new(n, &fill(0), &fill(1), &self.line))
+        Arc::new(Modes::new(
+            n,
+            &fill(0),
+            &fill(1),
+            self.line.tan_eff,
+            self.line.r_ghz / (2.0 * self.line.z0),
+        ))
     }
 }
 
@@ -287,7 +293,9 @@ impl Modes {
         }
     }
 
-    fn new(n: usize, c: &[f64], air: &[f64], line: &field::Line) -> Modes {
+    /// From the capacitance matrices (F/m) with and without dielectric, the
+    /// lines' loss tangent and their conductor loss at 1 GHz, neper a metre.
+    pub fn new(n: usize, c: &[f64], air: &[f64], tan: f64, ac: f64) -> Modes {
         // Air = G Gt; the modes are those of G^-1 C G^-t.
         let mut g = vec![0.0; n * n];
         for i in 0..n {
@@ -321,13 +329,7 @@ impl Modes {
                 p[i * n + j] = (0..=i).map(|k| g[i * n + k] * u[k * n + j]).sum();
             }
         }
-        Modes {
-            n,
-            p,
-            eps,
-            tan: line.tan_eff,
-            ac: line.r_ghz / (2.0 * line.z0),
-        }
+        Modes { n, p, eps, tan, ac }
     }
 
     /// The admittance seen at one end (diagonal block) and through to the

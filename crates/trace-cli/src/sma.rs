@@ -12,7 +12,8 @@ pub const HELP: &str = "trace optimize sma samtec|amphenol [band=LO:HI] [goal=DB
   samtec: SMA-J-P-x-RA-SM1, soldered on top, line on top; amphenol: 132225,
   through the board, line on the bottom. budget=0 only solves it as given.
   measured=file.s2p: S of the launch as given, SMA first, from HFSS or a
-  bench: what Trace is off by there corrects every try.
+  bench: what Trace is off by there corrects every try, on the same mesh.
+  measured=file.s2p@w1=0.56,l1=2.3: it was measured with these sizes instead.
   Keys: h1 h2 h3 er1.. tand1.. (from the line's side), w g len pad mouth cut deep far w1 l1 via_r pitch";
 
 fn text(s: &StandSma) -> String {
@@ -81,13 +82,25 @@ pub fn run(which: &str, rest: &[&str]) -> crate::Res {
         true
     };
     if let Some(m) = measured {
+        // The launch it was measured on, where that is not the one given.
+        let (m, was) = m.split_once('@').unwrap_or((m, ""));
+        let mut that = s.clone();
+        for a in was.split(',').filter(|a| !a.is_empty()) {
+            let (k, v) = a.split_once('=').ok_or(format!("{a}: key=mm"))?;
+            let v = v.parse().map_err(|_| format!("{a}: not a number"))?;
+            if !that.set(k, v) {
+                return Err(format!("{k}: not known\n{HELP}").into());
+            }
+        }
+        that.check()?;
         let text = std::fs::read_to_string(m).map_err(|e| format!("{m}: {e}"))?;
         let n = trace_core::touchstone::parse(&text, 2)?;
         let s11: Vec<_> = (n.f.iter().zip(&n.s))
             .map(|(f, s)| (*f, trace_core::fem3d::c64::new(s[0].re, s[0].im)))
             .collect();
-        let own = s.follow(&s11, &plan.setup(), &go);
+        let own = that.follow(&s11, &plan.setup(), &go);
         own.map_err(|e| format!("{m}: {e}"))?;
+        s.more = that.more;
         println!("  corrected by {m}");
     }
     let worst = |t: &Trial<StandSma>| t.fit.as_ref().map_or(0.0, |f| f.worst[0]);
@@ -121,7 +134,12 @@ pub fn run(which: &str, rest: &[&str]) -> crate::Res {
             Some(b) => {
                 println!("best: {}", text(&b.best.launch));
                 println!(
-                    "on a finer mesh: worst S11 {:.2} dB, {:.2} as given",
+                    "{}: worst S11 {:.2} dB, {:.2} as given",
+                    if s.more.is_empty() {
+                        "on a finer mesh"
+                    } else {
+                        "corrected"
+                    },
                     worst(&b.best),
                     worst(&b.given)
                 );

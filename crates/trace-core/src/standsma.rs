@@ -829,6 +829,9 @@ impl Launch for StandSma {
     fn sound(&self) -> Result<(), String> {
         self.check()
     }
+    fn corrected(&self) -> bool {
+        !self.more.is_empty()
+    }
     fn curve(&self, setup: &Setup, go: &dyn Fn(&str) -> bool) -> Result<Vec<[f64; 3]>, String> {
         let db = |z: &faer::c64| 20.0 * z.re.hypot(z.im).max(1e-9).log10();
         Ok((self.solved(setup, go)?.iter())

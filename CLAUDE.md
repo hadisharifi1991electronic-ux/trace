@@ -1123,6 +1123,10 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
 - HFSS (order 1, 0.1-8 GHz) of the launches: Samtec -22.1 (Trace -24.0: fine),
   Amphenol short pins -17.0 (Trace -20.2, 5 dB off at 6 GHz). Hence
   `StandSma::follow` / `measured=`: S11 of HFSS less Trace's own, added.
+  The correction holds on one mesh only, so no finer-mesh check then
+  (`Launch::corrected`). Amphenol: 23 tries round -17 got -18.2 at best.
+  Hadi 2026-12-28: "forget the SMA": no more work on the launches; Samtec
+  is the finished one.
 - filter_box.rs as milled: `corner` = square notches of 0.38 r in Trace's
   models (`NOTCH`, equal field energy), true fillets in HFSS (`hfss::Fillet`)
   and STEP; `hole` = wire in an air hole, then an SMA jack's coax with wave

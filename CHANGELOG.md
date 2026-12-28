@@ -17,6 +17,7 @@ is moved to the Recycle Bin.
 - `trace optimize sma ... measured=file.s2p`: learns from HFSS or a bench. S11
   of the launch as given corrects every try after it, so the search goes for
   what HFSS will show.
+  `file.s2p@w1=0.56,l1=2.3` where it was measured with other sizes.
 - `trace optimize sma amphenol`: `down=` cuts the connector's pins short. The
   pin's tail under the board is an open stub beside the line: at full length
   it held S11 at -14 dB at 8 GHz whatever the openings.

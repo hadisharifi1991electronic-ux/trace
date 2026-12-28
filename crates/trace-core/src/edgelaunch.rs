@@ -826,6 +826,11 @@ pub trait Launch: Clone {
     fn sound(&self) -> Result<(), String>;
     /// (GHz, S11 dB, S21 dB).
     fn curve(&self, setup: &Setup, go: &dyn Fn(&str) -> bool) -> Result<Vec<[f64; 3]>, String>;
+    /// Whether a correction for one mesh is in it: another mesh would then
+    /// check nothing.
+    fn corrected(&self) -> bool {
+        false
+    }
 }
 
 impl Launch for EdgeLaunch {
@@ -1015,6 +1020,10 @@ pub fn run<L: Launch>(
     found.truncate(3);
     if found.is_empty() {
         return Ok(None);
+    }
+    if e.corrected() {
+        let best = found.remove(0);
+        return Ok(Some(Best { given: first, best }));
     }
     let mut fine = Plan {
         unknowns: plan.unknowns * 2,

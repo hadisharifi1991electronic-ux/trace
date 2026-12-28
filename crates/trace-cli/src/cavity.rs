@@ -10,7 +10,12 @@ pub const HELP: &str = "trace filter cavity-box lo= hi= (GHz) [order=N] [ripple=
     [side= high= wall= post= bore= screw= wire= (mm)] [sigma=] [rough=]
     [solve=UNKNOWNS a post] [csv=] [step=file.step] [html=] [hfss=file.py]
     [ports=file.py: a script with a port at every post] [measured=its .sNp]
-    [save=sizes.txt] [sizes=that file: this box, not a new search]";
+    [save=sizes.txt] [sizes=that file: this box, not a new search]
+    [corner=mm: the cutter's radius in the cavities' corners]
+    [hole=mm: round the wire through the outer wall, to an SMA jack; 50: 50 ohm]
+    [skin=mm: the outer wall]
+    [like=1: sizes= is right with square corners and ideal ports; find what
+     this box needs to work the same]";
 
 pub fn run(rest: &[&str]) -> crate::Res {
     let mut kv = std::collections::BTreeMap::new();
@@ -52,11 +57,18 @@ pub fn run(rest: &[&str]) -> crate::Res {
         ("wire", &mut s.wire),
         ("sigma", &mut s.sigma),
         ("rough", &mut s.rough),
+        ("corner", &mut s.corner),
+        ("hole", &mut s.hole),
+        ("skin", &mut s.skin),
     ] {
         if let Some(v) = kv.remove(k) {
             *to = num(k, v)?;
         }
     }
+    if s.hole == 50.0 {
+        s.hole = s.hole_50();
+    }
+    let like = kv.remove("like").is_some_and(|v| v != "0");
     let unknowns = kv
         .remove("solve")
         .map_or(Ok(40_000.0), |v| num("solve", v))? as usize;
@@ -75,10 +87,18 @@ pub fn run(rest: &[&str]) -> crate::Res {
     };
     let mut p = if let Some(f) = sizes {
         let text = std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?;
-        BoxFilter::of_sizes(s, &text)?
+        let mut p = BoxFilter::of_sizes(s, &text)?;
+        p.check()?;
+        if like {
+            let mut right = p.clone();
+            (right.spec.corner, right.spec.hole) = (0.0, 0.0);
+            p.follow(&right, unknowns, &mut say)?;
+        }
+        p
     } else {
         let mut p = BoxFilter::design(s, unknowns, &mut say)?;
         p.tune(unknowns, &mut say)?;
+        p.check()?;
         p
     };
     let mut curve = p.clone();
@@ -134,7 +154,7 @@ pub fn run(rest: &[&str]) -> crate::Res {
         setup.also = vec![band.lo, band.hi];
         put(
             f,
-            hfss::script_with(&p.model(View::Ports), &setup, title, &named(f))
+            p.script(View::Ports, &setup, title, &named(f))
                 .script
                 .as_bytes(),
         )?;
@@ -149,7 +169,7 @@ pub fn run(rest: &[&str]) -> crate::Res {
         };
         put(
             f,
-            hfss::script_with(&p.model(View::Made), &setup, title, &named(f))
+            p.script(View::Made, &setup, title, &named(f))
                 .script
                 .as_bytes(),
         )?;
@@ -163,6 +183,7 @@ pub fn named(path: &str) -> hfss::Options {
     hfss::Options {
         run: true,
         name: format!("HFSS_{}", name.unwrap_or_default().to_string_lossy()),
+        ..Default::default()
     }
 }
 
@@ -189,6 +210,15 @@ fn show(p: &BoxFilter) {
         "  Posts             dia {:.2}, {:.2} mm long",
         s.post, p.post
     );
+    if s.corner > 0.0 {
+        println!("  Corners           round, {:.2} mm radius", s.corner);
+    }
+    if s.hole > 0.0 {
+        println!(
+            "  Wires' holes      dia {:.2}, through walls of {:.2} mm to an SMA jack",
+            s.hole, s.skin
+        );
+    }
     println!(
         "  Bores in them     dia {:.2}, {:.2} mm deep",
         s.bore,

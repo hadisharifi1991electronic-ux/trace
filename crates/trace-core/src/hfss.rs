@@ -405,6 +405,17 @@ pub struct Options {
     /// The Touchstone file's name, without extension (`.sNp` is added),
     /// written beside the script.
     pub name: String,
+    /// Upright inner corners of the model's metal to be rounded.
+    pub fillets: Vec<Fillet>,
+}
+
+/// Metal left by a round cutter in an inner corner `at` (x, y; metres): what
+/// lies between the corner and the circle about `mid`, from `z` to `z`.
+#[derive(Clone, Copy, Debug)]
+pub struct Fillet {
+    pub at: [f64; 2],
+    pub mid: [f64; 2],
+    pub z: [f64; 2],
 }
 
 impl Default for Options {
@@ -412,6 +423,7 @@ impl Default for Options {
         Options {
             run: false,
             name: "trace_hfss".into(),
+            fillets: Vec::new(),
         }
     }
 }
@@ -593,6 +605,22 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
         if !tools.is_empty() {
             let _ = writeln!(w, "subtract(\"{}\", {:?})", names[i], tools);
         }
+    }
+    if !opt.fillets.is_empty() {
+        let _ = writeln!(w, "# Corners as a round cutter leaves them");
+    }
+    for (i, f) in opt.fillets.iter().enumerate() {
+        let (n, r, h) = (i + 1, (f.at[0] - f.mid[0]).abs(), f.z[1] - f.z[0]);
+        let lo = [f.at[0].min(f.mid[0]), f.at[1].min(f.mid[1]), f.z[0]];
+        let _ = writeln!(
+            w,
+            "box(\"Corner{n}\", {}, {}, \"{pec_mat}\", False, \"(255 128 0)\", 0)\ncyl(\"Cut{n}\", \"Z\", {}, {}, {}, \"{pec_mat}\", False)\nsubtract(\"Corner{n}\", [\"Cut{n}\"], False)",
+            pt(lo),
+            pt([r, r, h]),
+            pt([f.mid[0], f.mid[1], f.z[0]]),
+            mm(r),
+            mm(h)
+        );
     }
     let kept: Vec<&str> = (0..model.solids.len())
         .filter(|&i| !skip[i])
@@ -916,7 +944,9 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
     let _ = writeln!(w);
 
     // Setup and sweep.
-    let basis = if setup.order >= 2 { 1 } else { 0 };
+    // HFSS's own default whatever Trace solves with: its zero-order elements
+    // stop on a mesh far too coarse for a match of 20 dB.
+    let basis = 1;
     let _ = writeln!(w, "# Adaptive setup and sweep");
     // A filter: settled at several frequencies, twice over, and not before
     // a few passes; else at the one.

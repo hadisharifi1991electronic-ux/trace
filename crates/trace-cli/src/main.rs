@@ -3460,6 +3460,7 @@ fn bench(dir: &str, rest: &[&str]) -> Result<(), String> {
             &hfss::Options {
                 run: true,
                 name: format!("{}_hfss", c.name),
+                ..Default::default()
             },
         );
         let py = dir.join(format!("{}_hfss.py", c.name));

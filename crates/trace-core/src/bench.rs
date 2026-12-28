@@ -910,6 +910,7 @@ mod tests {
                 &crate::hfss::Options {
                     run: true,
                     name: format!("{}_hfss", c.name),
+                    ..Default::default()
                 },
             );
             assert!(e.script.contains("RUN = True"), "{}", c.name);

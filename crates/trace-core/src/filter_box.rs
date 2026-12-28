@@ -10,8 +10,9 @@
 //! coupling and how hard the connectors pull. Windows, taps and screws are
 //! moved by that and the box is solved again.
 
-use crate::fem3d::{c64, Copper, Fill, Lumped, Model, Setup, Shape, Solid, Wall};
+use crate::fem3d::{c64, Copper, Fill, Lumped, Mode, Model, Port, Setup, Shape, Solid, Wall};
 use crate::filter::Band;
+use crate::hfss::{script_with, Export, Fillet, Options};
 use std::f64::consts::PI;
 
 const C0: f64 = 299_792_458.0;
@@ -39,7 +40,25 @@ pub struct BoxSpec {
     /// The skin's conductivity, S/m, and roughness, um.
     pub sigma: f64,
     pub rough: f64,
+    /// The radius a milling cutter leaves in each cavity's corners (0:
+    /// square).
+    pub corner: f64,
+    /// The hole through the outer wall round each connector's wire: air, to
+    /// an SMA jack whose PTFE and pin end flush with its flange (0: ideal
+    /// ports at the wall's inside).
+    pub hole: f64,
+    /// The outer wall's thickness.
+    pub skin: f64,
 }
+
+/// An SMA jack's pin and PTFE, mm, and how much of them a model has.
+const PIN: f64 = 1.27;
+const PTFE: f64 = 4.1;
+const JACK: f64 = 2.0;
+const PTFE_ER: f64 = 2.1;
+/// The side of the square notch that does to the field in a corner what a
+/// rounding of radius 1 does (the energy of a 2D field, both ways).
+const NOTCH: f64 = 0.38;
 
 impl BoxSpec {
     /// A box for a band: smaller parts of a wave where the wave is long,
@@ -67,7 +86,15 @@ impl BoxSpec {
             wire: r((0.12 * post).max(0.6)),
             sigma: 6.1e7,
             rough: 0.0,
+            corner: 0.0,
+            hole: 0.0,
+            skin: 3.0,
         }
+    }
+
+    /// The hole that keeps the wire's line at 50 ohm, to a tenth of a mm.
+    pub fn hole_50(&self) -> f64 {
+        (self.wire * (50.0_f64 / 59.96).exp() * 10.0).round() / 10.0
     }
 }
 
@@ -104,6 +131,17 @@ pub struct BoxFilter {
     load: f64,
     /// What the last solve showed.
     pub seen: Option<Seen>,
+    /// What a box known to be right reads as, in place of the band's own
+    /// couplings and of screws that lack nothing: what the reading is off
+    /// by goes out of the comparison.
+    aim: Option<Aim>,
+}
+
+#[derive(Clone, Debug)]
+struct Aim {
+    lacks: Vec<f64>,
+    k: Vec<f64>,
+    qe: [f64; 2],
 }
 
 /// The box as its ports see it.
@@ -218,6 +256,7 @@ impl BoxFilter {
             tap: [tap[0], tap[1]],
             load: 0.0,
             seen: None,
+            aim: None,
         })
     }
 
@@ -279,6 +318,7 @@ impl BoxFilter {
                 2],
             load: 0.2,
             seen: None,
+            aim: None,
         }
     }
 
@@ -381,6 +421,17 @@ impl BoxFilter {
                 }
             }
         }
+        // A cutter's roundings, as notches that do the same.
+        let q = mill(NOTCH * s.corner);
+        if q > 0.0 {
+            for (c, _) in self.corners() {
+                let mid = |k: usize| c[k] + if c[k] < self.middle(c)[k] { q } else { -q };
+                let far = [mid(0), mid(1)];
+                let lo = [c[0].min(far[0]), c[1].min(far[1]), 0.0];
+                let hi = [c[0].max(far[0]), c[1].max(far[1]), s.high];
+                solids.push(metal(lo, hi, 0));
+            }
+        }
         let air = Fill::Dielectric { er: 1.0, tand: 0.0 };
         let mut lumped = Vec::new();
         for i in 0..n {
@@ -438,8 +489,75 @@ impl BoxFilter {
         let a = mill(0.425 * s.wire);
         let short = mill((0.2 * (s.side - s.post) / 2.0).min(s.wire));
         let mut ends = Vec::new();
+        let mut ports = Vec::new();
+        let (mut lo, mut hi) = ([0.0; 3], size);
+        if s.hole > 0.0 {
+            // The outer walls the wires go through, and the floor: the
+            // jack's PTFE reaches below the box's inside.
+            let t = s.skin + JACK;
+            let low = self.tap[0].min(self.tap[1]) - PTFE / 2.0 - 0.3;
+            (lo[0], hi[0], lo[2]) = (-t, size[0] + t, mill(low.min(-0.3)));
+            let ends = [
+                ([lo[0], 0.0, lo[2]], [0.0, size[1], size[2]]),
+                ([size[0], 0.0, lo[2]], [hi[0], size[1], size[2]]),
+                ([0.0, 0.0, lo[2]], [size[0], size[1], 0.0]),
+            ];
+            for (k, (a, b)) in ends.into_iter().enumerate() {
+                solids.insert(k, metal(a, b, 0));
+            }
+        }
         for (e, i) in [(0, 0), (1, n - 1)] {
             let (c, z) = (self.centre(i), self.tap[e]);
+            if s.hole > 0.0 {
+                let ptfe = Fill::Dielectric {
+                    er: PTFE_ER,
+                    tand: 0.0004,
+                };
+                let net = Fill::Pec { net: i as u32 + 1 };
+                // Along the wire: the post, the wall's outside, the face.
+                let (post, out, face) = if e == 0 {
+                    (c[0], -s.skin, lo[0])
+                } else {
+                    (c[0], size[0] + s.skin, hi[0])
+                };
+                let inside = if e == 0 { 0.0 } else { size[0] };
+                let mut lie = |half: f64, d: f64, a: f64, b: f64, fill: Fill| {
+                    let (a, b) = (a.min(b), a.max(b));
+                    let shape = if square {
+                        Shape::Box {
+                            lo: [a, c[1] - half, z - half].map(|v| v * MM),
+                            hi: [b, c[1] + half, z + half].map(|v| v * MM),
+                        }
+                    } else {
+                        Shape::Cyl {
+                            axis: 0,
+                            c: [c[1] * MM, z * MM],
+                            r: d / 2.0 * MM,
+                            lo: a * MM,
+                            hi: b * MM,
+                        }
+                    };
+                    solids.push(Solid { shape, fill });
+                };
+                lie(bore_q(PTFE), PTFE, out, face, ptfe);
+                lie(bore_q(s.hole), s.hole, inside, out, air);
+                lie(rod_q(PIN), PIN, out, face, net);
+                lie(rod_q(s.wire), s.wire, post, out, net);
+                let w = PTFE / 2.0 + 0.1;
+                ports.push(Port {
+                    name: format!("P{}", e + 1),
+                    axis: 0,
+                    high: e == 1,
+                    lo: [(c[1] - w) * MM, (z - w) * MM],
+                    hi: [(c[1] + w) * MM, (z + w) * MM],
+                    mode: Mode::Tem {
+                        signal: i as u32 + 1,
+                    },
+                    deembed: 0.0,
+                    passive: false,
+                });
+                continue;
+            }
             // In at the low end of x; out at the high one, or where a lone
             // cavity leaves it.
             let (wire, gap) = if e == 0 {
@@ -477,19 +595,66 @@ impl BoxFilter {
         }
         Model {
             spec_ghz: None,
-            lo: [0.0; 3],
-            hi: size.map(|v| v * MM),
+            lo: lo.map(|v| v * MM),
+            hi: hi.map(|v| v * MM),
             walls: [Wall::Pec; 6],
             er: 1.0,
             solids,
             sheets: Vec::new(),
-            ports: Vec::new(),
+            ports,
             copper: (view == View::Made).then_some(Copper {
                 rough_um: s.rough,
-                walls: [true; 6],
+                walls: if s.hole > 0.0 {
+                    // The others are metal blocks' far sides.
+                    [false, false, true, true, false, true]
+                } else {
+                    [true; 6]
+                },
             }),
             lumped: ends,
         }
+    }
+
+    /// Every cavity's corners, and the middle of a cutter's rounding there.
+    fn corners(&self) -> Vec<([f64; 2], [f64; 2])> {
+        let (h, r) = (self.spec.side / 2.0, self.spec.corner);
+        (0..self.order())
+            .map(|i| self.centre(i))
+            .flat_map(|c| {
+                [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(a, b)| {
+                    (
+                        [c[0] + a * h, c[1] + b * h],
+                        [c[0] + a * (h - r), c[1] + b * (h - r)],
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// The middle of the cavity that a corner belongs to.
+    fn middle(&self, corner: [f64; 2]) -> [f64; 2] {
+        let d = |c: [f64; 2]| (c[0] - corner[0]).hypot(c[1] - corner[1]);
+        (0..self.order())
+            .map(|i| self.centre(i))
+            .min_by(|a, b| d(*a).total_cmp(&d(*b)))
+            .unwrap_or(corner)
+    }
+
+    /// The HFSS script of the box, its corners truly round.
+    pub fn script(&self, view: View, setup: &Setup, title: &str, opt: &Options) -> Export {
+        let mut p = self.clone();
+        let mut opt = opt.clone();
+        if self.spec.corner > 0.0 {
+            opt.fillets = (self.corners().into_iter())
+                .map(|(at, mid)| Fillet {
+                    at: at.map(|v| v * MM),
+                    mid: mid.map(|v| v * MM),
+                    z: [0.0, self.spec.high * MM],
+                })
+                .collect();
+            p.spec.corner = 0.0;
+        }
+        script_with(&p.model(view), setup, title, &opt)
     }
 
     /// The bore's bottom over the floor.
@@ -512,14 +677,34 @@ impl BoxFilter {
         E0 * 1e9 * PI / 4.0 * self.spec.bore.powi(2) / (self.spec.high - self.post)
     }
 
+    /// The couplings and external Q wanted.
+    fn wants(&self) -> (Vec<f64>, [f64; 2]) {
+        let b = &self.spec.band;
+        match &self.aim {
+            Some(a) => (a.k.clone(), a.qe),
+            None => (b.couplings(), b.external_q()),
+        }
+    }
+
+    /// What each screw's post lacks, beside what it should, pF.
+    fn short(&self) -> Vec<f64> {
+        let Some(q) = &self.seen else {
+            return Vec::new();
+        };
+        let aim = |i: usize| self.aim.as_ref().map_or(0.0, |a| a.lacks[i]);
+        (q.lacks.iter().enumerate())
+            .map(|(i, l)| l - aim(i))
+            .collect()
+    }
+
     /// How far off the last solve showed it: the worst coupling or
     /// external Q, as a ratio less one.
     pub fn off(&self) -> Option<f64> {
         let q = self.seen.as_ref()?;
-        let b = &self.spec.band;
+        let (k, qe) = self.wants();
         Some(
-            (q.k.iter().zip(b.couplings()))
-                .chain(q.qe.iter().zip(b.external_q()))
+            (q.k.iter().zip(k))
+                .chain(q.qe.iter().zip(qe))
                 .map(|(a, b)| (a / b - 1.0).abs())
                 .fold(0.0, f64::max),
         )
@@ -542,7 +727,8 @@ impl BoxFilter {
     fn step(&mut self, was: Option<&BoxFilter>, posts: bool) {
         let Some(q) = self.seen.take() else { return };
         let s = self.spec;
-        for (i, want) in s.band.couplings().iter().enumerate() {
+        let (ks, qes) = self.wants();
+        for (i, want) in ks.iter().enumerate() {
             let own = (q.k[i] / want).ln();
             let mut power = 3.0;
             if let Some((o, p)) = was.and_then(|p| Some((p.seen.as_ref()?, p))) {
@@ -554,7 +740,7 @@ impl BoxFilter {
             let w = self.window[i] * (-own / power).clamp(-0.4, 0.4).exp();
             self.window[i] = w.clamp(0.05 * s.side, FULL * s.side);
         }
-        for (e, want) in s.band.external_q().iter().enumerate() {
+        for (e, want) in qes.iter().enumerate() {
             let t = self.tap[e] * (q.qe[e] / want).sqrt().clamp(0.5, 2.0);
             self.tap[e] = t.clamp(0.6 * s.wire, 0.9 * self.post);
         }
@@ -670,6 +856,84 @@ impl BoxFilter {
         Ok(())
     }
 
+    /// Moves this box until it reads as `right` does, a box known to be
+    /// right that differs from it in a few details (square corners, ideal
+    /// ports): both solved alike, so what the mesh and the square posts are
+    /// off by is in both.
+    pub fn follow(
+        &mut self,
+        right: &BoxFilter,
+        unknowns: usize,
+        progress: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<(), String> {
+        let each = unknowns * self.order();
+        let mut r = right.clone();
+        r.look(View::Screws, each, progress)?;
+        let q = r.seen.ok_or("The box to follow was not read.")?;
+        self.aim = Some(Aim {
+            lacks: q.lacks,
+            k: q.k,
+            qe: q.qe,
+        });
+        let mut was: Option<BoxFilter> = None;
+        let mut best: Option<(f64, BoxFilter)> = None;
+        for round in 1..=7 {
+            self.look(View::Screws, each, progress)?;
+            let off = self.off().unwrap_or(f64::MAX);
+            let before = self.clone();
+            let turned = self.turn();
+            let go = progress(&format!(
+                "round {round}: couplings within {:.1} %, screws within {turned:.3} mm",
+                100.0 * off
+            ));
+            if !go {
+                return Err("Stopped.".into());
+            }
+            // A screw's depth counts about as a coupling: a hundredth of a
+            // millimetre as one percent.
+            let score = off.max(turned);
+            if best.as_ref().is_none_or(|b| score < b.0) {
+                best = Some((score, before.clone()));
+            }
+            if score < 0.01 {
+                break;
+            }
+            self.step(was.as_ref(), false);
+            self.load = 0.0;
+            was = Some(before);
+        }
+        *self = best.ok_or("No box found.")?.1;
+        // What is left to turn, turned.
+        self.turn();
+        Ok(())
+    }
+
+    /// Whether the box's details fit it.
+    pub fn check(&self) -> Result<(), String> {
+        let s = &self.spec;
+        let widest = self.window.iter().copied().fold(0.0, f64::max);
+        let free = (s.side - widest) / 2.0;
+        if s.corner < 0.0 || s.corner > free {
+            return Err(format!(
+                "corner={}: 0 to {free:.2} mm, what the widest window leaves",
+                s.corner
+            ));
+        }
+        if s.hole != 0.0 && !(1.3 * s.wire..=PTFE - 0.5).contains(&s.hole) {
+            return Err(format!(
+                "hole={}: {:.1} to {:.1} mm round this wire (50 ohm: {:.1})",
+                s.hole,
+                1.3 * s.wire,
+                PTFE - 0.5,
+                s.hole_50()
+            ));
+        }
+        if s.skin < 0.5 {
+            return Err("skin=: 0.5 mm or more".into());
+        }
+        Ok(())
+    }
+
     /// Unloaded Q of a post, about: the metal's loss on it and its walls.
     pub fn q(&self) -> f64 {
         let s = &self.spec;
@@ -683,7 +947,7 @@ impl BoxFilter {
         let Some(q) = &self.seen else {
             return [0.0, -200.0];
         };
-        let c: Vec<f64> = q.lacks.iter().map(|l| l - self.load).collect();
+        let c: Vec<f64> = self.short().iter().map(|l| l - self.load).collect();
         q.response(f, &c, self.spec.z0, self.q())
             .map(|v| 20.0 * v.max(1e-10).log10())
     }
@@ -776,9 +1040,9 @@ impl BoxFilter {
     pub fn turn(&mut self) -> f64 {
         let per = self.screw_pf();
         let deep = self.spec.high - self.floor() - 0.5;
-        let Some(q) = &self.seen else { return 0.0 };
+        let short = self.short();
         let mut most: f64 = 0.0;
-        for (v, l) in self.screw.iter_mut().zip(&q.lacks) {
+        for (v, l) in self.screw.iter_mut().zip(&short) {
             most = most.max((l / per).abs());
             *v = mill((*v + l / per).clamp(0.2, deep));
         }
@@ -812,22 +1076,48 @@ impl BoxFilter {
             w: [0.0, 0.0, 1.0],
         };
         let base = up([0.0; 3]);
-        let t = 3.0;
+        let t = s.skin;
         let rect = |a: [f64; 2], b: [f64; 2]| vec![a, [b[0], a[1]], b, [a[0], b[1]]];
         let mut out = Step::default();
         let (lo, hi) = ([-t, -t], [size[0] + t, size[1] + t]);
         out.plate(&base, "Floor", SILVER, &rect(lo, hi), &[], [-t, 0.0]);
         let z = [0.0, s.high];
-        for (a, b) in [
-            (lo, [hi[0], 0.0]),
-            ([lo[0], size[1]], hi),
-            ([lo[0], 0.0], [0.0, size[1]]),
-            ([size[0], 0.0], [hi[0], size[1]]),
-        ] {
+        for (a, b) in [(lo, [hi[0], 0.0]), ([lo[0], size[1]], hi)] {
             out.plate(&base, "Wall", SILVER, &rect(a, b), &[], z);
         }
+        for (e, i, x) in [(0, 0, -t), (1, self.order() - 1, size[0])] {
+            let f = Frame {
+                o: [x, 0.0, 0.0],
+                u: [0.0, 1.0, 0.0],
+                v: [0.0, 0.0, 1.0],
+                w: [1.0, 0.0, 0.0],
+            };
+            let hole = ([self.centre(i)[1], self.tap[e]], s.hole / 2.0);
+            let holes = if s.hole > 0.0 { vec![hole] } else { Vec::new() };
+            let side = rect([0.0, 0.0], [size[1], s.high]);
+            out.plate(&f, "Wall", SILVER, &side, &holes, [0.0, t]);
+        }
+        // What a cutter leaves in the corners.
+        if s.corner > 0.0 {
+            for (at, mid) in self.corners() {
+                let a0 = (at[1] - mid[1]).signum().atan2(0.0);
+                let a1 = if at[0] > mid[0] {
+                    0.0
+                } else {
+                    a0.signum() * PI
+                };
+                let mut round = vec![at];
+                round.extend((0..=12).map(|k| {
+                    let a = a0 + (a1 - a0) * f64::from(k) / 12.0;
+                    [mid[0] + s.corner * a.cos(), mid[1] + s.corner * a.sin()]
+                }));
+                out.plate(&base, "Corner", SILVER, &round, &[], z);
+            }
+        }
         // The walls between cavities, as the model has them.
-        for b in self.model(View::Made).solids {
+        let mut plain = self.clone();
+        (plain.spec.corner, plain.spec.hole) = (0.0, 0.0);
+        for b in plain.model(View::Made).solids {
             if let (Shape::Box { lo, hi }, Fill::Pec { net: 0 }) = (&b.shape, &b.fill) {
                 let p = |v: &[f64; 3]| [v[0] / MM, v[1] / MM];
                 out.plate(&base, "Wall", SILVER, &rect(p(lo), p(hi)), &[], z);
@@ -901,7 +1191,23 @@ impl BoxFilter {
             // The flange stands clear of the ground the box lies on.
             let q = 4.0;
             let flange = [[-q, -q], [q, -q], [q, q], [-q, q]];
-            out.plate(&f, "SMA flange", BRASS, &flange, &[], [0.0, 1.6]);
+            // With a hole for its PTFE, that ends flush with the flange.
+            let through = s.hole > 0.0;
+            let bore = [([0.0, 0.0], PTFE / 2.0)];
+            let bore = if through { &bore[..] } else { &[] };
+            out.plate(&f, "SMA flange", BRASS, &flange, bore, [0.0, 1.6]);
+            if through {
+                let ring = [
+                    [PIN / 2.0, 0.0],
+                    [PTFE / 2.0, 0.0],
+                    [PTFE / 2.0, 1.6],
+                    [PIN / 2.0, 1.6],
+                ];
+                out.turned(&f, "PTFE", [240, 240, 234], &ring);
+                let r = PIN / 2.0;
+                let stub = [[0.0, 0.0], [r, 0.0], [r, 1.6], [0.0, 1.6]];
+                out.turned(&f, "Pin", BRASS, &stub);
+            }
             let shell = [[2.3, 1.6], [3.1, 1.6], [3.1, 9.5], [2.3, 9.5]];
             out.turned(&f, "SMA", BRASS, &shell);
             let ptfe = [[0.64, 1.6], [2.3, 1.6], [2.3, 7.6], [0.64, 7.6]];
@@ -1093,6 +1399,33 @@ mod tests {
         let step = String::from_utf8(p.step_file("box")).unwrap();
         assert_eq!(step.matches("'Post'").count(), 5);
         assert!(BoxFilter::design(spec(3.9, 4.1, 1), 1000, &mut |_| true).is_err());
+    }
+
+    #[test]
+    fn a_box_as_it_is_milled() {
+        let mut p = BoxFilter::first(spec(3.97, 4.03, 3));
+        let plain = p.model(View::Made);
+        assert!(plain.ports.is_empty() && plain.lo == [0.0; 3]);
+        (p.spec.corner, p.spec.hole) = (1.5, p.spec.hole_50());
+        assert!((p.spec.hole - 1.4).abs() < 1e-9);
+        p.check().unwrap();
+        for v in [View::Screws, View::Ports, View::Made] {
+            let m = p.model(v);
+            // Jacks at either end, the posts' own ports after them.
+            assert_eq!(m.ports.len(), 2);
+            assert!(!m.ports[0].high && m.ports[1].high);
+            assert_eq!(m.lumped.len(), if v == View::Made { 0 } else { 3 });
+            assert!((m.lo[0] + 5e-3).abs() < 1e-9 && m.lo[2] < -0.5e-3);
+        }
+        let s = p.script(View::Made, &p.setup(1000), "t", &Options::default());
+        assert_eq!(s.script.matches("box(\"Corner").count(), 12);
+        assert_eq!(s.script.matches("AssignWavePort").count(), 2);
+        let step = String::from_utf8(p.step_file("box")).unwrap();
+        assert_eq!(step.matches("'Corner'").count(), 12);
+        p.spec.corner = 5.0;
+        assert!(p.check().is_err());
+        (p.spec.corner, p.spec.hole) = (0.0, 0.6);
+        assert!(p.check().is_err());
     }
 
     /// A box made of ideal parts reads back as what it was made of.

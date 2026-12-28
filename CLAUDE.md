@@ -1118,6 +1118,13 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   planes are worse" came from the order-2 mesh. Samtec sent (w1=.56 l1=2.7
   mouth=1.7 cut=1.45): order 2 -28..-31, order 1 -17.3, HFSS -16.5.
   Amphenol with full pins: best -14.5 (300k); `down=2.0` (0.5 mm tail) -22 at once.
+  A script for HFSS must be written with the full `band=`: the sweep comes
+  from it (one sent with 7.9:8 told nothing). HFSS scripts use BasisOrder 1.
+- filter_box.rs as milled: `corner` = square notches of 0.38 r in Trace's
+  models (`NOTCH`, equal field energy), true fillets in HFSS (`hfss::Fillet`)
+  and STEP; `hole` = wire in an air hole, then an SMA jack's coax with wave
+  ports. `follow` (CLI like=1) aims at what a box HFSS confirmed reads in
+  Trace, so the mesh's own offset (screws 2.7 % high) drops out.
   `solve` lets missed metal take 80 % of the unknowns (missed_metal loop).
   filter_siw.rs: SIW, a 2D multiple-scattering solve over the vias (no z
   variation), one window at a time, then a line of guide; its 3D model has the

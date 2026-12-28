@@ -2,6 +2,7 @@
 //! when it is given a command).
 
 mod cavity;
+mod divider;
 mod filter;
 mod sma;
 mod view;
@@ -45,6 +46,7 @@ USAGE:
                                                 the nearest ground vias). try= solves one design beside the board as
                                                 drawn; out= saves the board with the best one. The connector is a
                                                 50 ohm port from the pad to the ground beside it, not its real shape
+    trace divider <splitter|balun> [key=value ...]
     trace filter <edge|hairpin|interdigital|combline|stepped|stubs|cavity-combline|cavity-interdigital|
                     waveguide|helical|crystal|lc-low|lc-high|lc-band|lc-stop> [lo= hi=] [order=] [key=value ...]
                                                 Designs a filter: dimensions and response; csv=, s2p=, cir=, board=,
@@ -904,6 +906,7 @@ pub fn main() -> ExitCode {
         ["pairs", file] => pairs(file, "5mil"),
         ["pairs", file, skew] => pairs(file, skew),
         ["fem", kind, rest @ ..] => fem(kind, rest),
+        ["divider", kind, rest @ ..] => divider::run(kind, rest).map_err(|e| e.into()),
         ["filter", "cavity-box", rest @ ..] => cavity::run(rest),
         ["filter", kind, rest @ ..] => filter::run(kind, rest).map_err(|e| e.into()),
         ["optimize" | "optimise", "pad", file, pad, rest @ ..] => optimize_pad(file, pad, rest),

@@ -5,6 +5,16 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **Wideband splitter, combiner and balun** (Tools: "Splitter and balun…", or
+  `trace divider splitter|balun`): a Wilkinson of 1 to 6 sections with chip
+  resistors from 0402 to 2512 and the power each one takes when an input is
+  off or the inputs are opposite, and a Marchand balun with its strips in a
+  window in the ground. Response, copper, 3D solve, sizes corrected from it or
+  from HFSS's .s3p, board, and an HFSS script with the resistors as parts.
+- EM solver: a lumped port's copper is whole in the mesh. A line that narrows
+  could be left in pieces on a coarse mesh and a narrow gap bridged, so that a
+  part passed nothing whatever its sizes; outlines of lines whose port stands
+  on them from the ground are followed too.
 - **Cavity filter as it is milled** (`trace filter cavity-box`): `corner=` the
   cutter's radius in the cavities' corners, `hole=` the wire's hole through
   the outer wall to an SMA jack (`hole=50`: 50 ohm), `skin=` that wall. In

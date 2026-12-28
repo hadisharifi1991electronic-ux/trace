@@ -30,6 +30,7 @@ pub mod crossover;
 pub mod cutout;
 pub mod dielectric;
 pub mod directive;
+pub mod divider;
 pub mod drc;
 pub mod dxf;
 pub mod eco;

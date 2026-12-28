@@ -2153,6 +2153,22 @@ impl Model {
         m
     }
 
+    /// Does a lumped port stand up on the sheet (a line's, from its ground)?
+    fn under_port(&self, s: &Sheet) -> bool {
+        let tol = self.tol();
+        self.lumped.iter().any(|l| {
+            let (a, b) = others(l.axis);
+            let k = usize::from(b == s.axis);
+            let mut p = [0.0; 3];
+            p[l.axis] = l.z;
+            p[[a, b][1 - k]] = 0.5 * (l.lo[1 - k] + l.hi[1 - k]);
+            p[s.axis] = s.at;
+            l.axis != s.axis
+                && (l.lo[k] - tol..=l.hi[k] + tol).contains(&s.at)
+                && on_sheet(s, p, tol)
+        })
+    }
+
     /// Is a sheet under a lumped port (a pin's pads)? It counts as driven.
     fn at_lumped(&self, s: &Sheet) -> bool {
         let tol = self.tol();
@@ -2181,7 +2197,11 @@ impl Model {
     /// pour under a pin, of hundreds of corners and narrow clearances all
     /// round: following those would take the whole start mesh.
     fn long_outline(&self, s: &Sheet) -> bool {
-        (9..=64).contains(&s.poly.len()) && self.at_lumped(s)
+        let n = s.poly.len();
+        // (A line whose port stands on it from its ground: any that is no
+        // plain strip.)
+        (9..=64).contains(&n) && self.at_lumped(s)
+            || (5..=64).contains(&n) && s.net != 0 && self.under_port(s)
     }
 
     /// `features` of long driven outlines, which the plain grid needs too:
@@ -2397,7 +2417,7 @@ impl Model {
                     && self.sheets.iter().any(|t| {
                         t.axis == s.axis
                             && (t.at - s.at).abs() > tol
-                            && (driven(t.net) || self.at_lumped(t))
+                            && (driven(t.net) || self.at_lumped(t) || self.under_port(t))
                             && !t.poly.is_empty()
                             && (0..2).all(|k| {
                                 let lo = t.poly.iter().map(|q| q[k]).fold(f64::MAX, f64::min);
@@ -2558,6 +2578,157 @@ impl Model {
                     && !mid.iter().any(|p| inside(&s.shape, *p, tol))
             })
             .collect()
+    }
+
+    /// The tetrahedra to split where a sheet that a lumped port drives,
+    /// one piece of copper, is in several in the mesh or ends short of
+    /// where it should reach: those over its edge. Or better, the mesh's
+    /// edges that pass right over the copper: split, each puts a node on it.
+    fn torn_copper(&self, mesh: &Mesh) -> (Vec<bool>, Vec<(u32, u32)>) {
+        let tol = self.tol();
+        let mut marked = vec![false; mesh.tets.len()];
+        let mut split = Vec::new();
+        for s in self
+            .sheets
+            .iter()
+            .filter(|s| s.net != 0 && s.disc.is_none())
+        {
+            // (Or stands between such, as a via made a ribbon does.)
+            let fed = |s: &Sheet| self.at_lumped(s) || self.under_port(s);
+            let joins = |s: &Sheet| {
+                self.sheets.iter().any(|o| {
+                    let on = |p: &[f64; 2]| {
+                        let (u, v) = others(s.axis);
+                        let mut q = [0.0; 3];
+                        (q[s.axis], q[u], q[v]) = (s.at, p[0], p[1]);
+                        on_sheet(o, q, tol)
+                    };
+                    o.net != 0 && o.axis != s.axis && fed(o) && s.poly.iter().any(on)
+                })
+            };
+            if !fed(s) && !joins(s) {
+                continue;
+            }
+            let (u, v) = others(s.axis);
+            let on: Vec<bool> = mesh.nodes.iter().map(|p| on_sheet(s, *p, tol)).collect();
+            let flat = |n: u32| (mesh.nodes[n as usize][s.axis] - s.at).abs() < tol;
+            let mid = |ns: &[u32]| {
+                let mut m = [0.0; 3];
+                for n in ns {
+                    m = add(m, scale(mesh.nodes[*n as usize], 1.0 / ns.len() as f64));
+                }
+                on_sheet(s, m, tol)
+            };
+            // The pieces: nodes joined by edges on the sheet.
+            let mut up: HashMap<u32, u32> = HashMap::new();
+            let top = |up: &HashMap<u32, u32>, mut a: u32| {
+                while let Some(&b) = up.get(&a).filter(|&&b| b != a) {
+                    a = b;
+                }
+                a
+            };
+            // Its net's copper in this plane, for what bridges a gap in it:
+            // an edge from metal to metal over a gap too narrow for its
+            // middle to be in.
+            let near: Vec<&Sheet> = (self.sheets.iter())
+                .filter(|o| o.net == s.net && o.axis == s.axis && (o.at - s.at).abs() < tol)
+                .collect();
+            let metal = |p: [f64; 3]| near.iter().any(|o| on_sheet(o, p, tol));
+            let mut over = Vec::new();
+            let mut across = Vec::new();
+            for (ti, t) in mesh.tets.iter().enumerate() {
+                let f: Vec<u32> = t.iter().copied().filter(|&n| flat(n)).collect();
+                for (i, &a) in f.iter().enumerate() {
+                    for &b in &f[..i] {
+                        let two = [a, b].map(|n| mesh.nodes[n as usize]);
+                        let at = |k: i32| {
+                            let t = f64::from(k) / 32.0;
+                            add(scale(two[0], 1.0 - t), scale(two[1], t))
+                        };
+                        if on[a as usize]
+                            && metal(two[1])
+                            && metal(at(16))
+                            && (1..32).any(|k| !metal(at(k)))
+                        {
+                            split.push(ekey(a, b));
+                        }
+                        if !on[a as usize] && !on[b as usize] {
+                            let (p, q) = (mesh.nodes[a as usize], mesh.nodes[b as usize]);
+                            let at = |k: i32| {
+                                let t = f64::from(k) / 16.0;
+                                add(scale(p, 1.0 - t), scale(q, t))
+                            };
+                            if (1..16).any(|k| on_sheet(s, at(k), tol)) {
+                                across.push(ekey(a, b));
+                            }
+                        }
+                        if on[a as usize] && on[b as usize] && mid(&[a, b]) {
+                            let (x, y) = (top(&up, a), top(&up, b));
+                            up.entry(x).or_insert(x);
+                            up.insert(x, y);
+                            up.entry(y).or_insert(y);
+                        }
+                    }
+                }
+                let part = f.iter().any(|&n| !on[n as usize]);
+                if f.len() == 3 && part && (mid(&f) || (0..3).any(|k| mid(&[f[k], f[(k + 1) % 3]])))
+                {
+                    over.push(ti);
+                }
+            }
+            let mut pieces: Vec<u32> = up.keys().map(|&n| top(&up, n)).collect();
+            pieces.sort_unstable();
+            pieces.dedup();
+            // Its corners, as far as its nodes go.
+            let span = |k: usize| {
+                let x = s.poly.iter().map(|p| p[k]);
+                x.clone().fold(f64::MIN, f64::max) - x.fold(f64::MAX, f64::min)
+            };
+            let slack = 0.1 * span(0).max(span(1)) + tol;
+            let short = [u, v].iter().enumerate().any(|(k, &a)| {
+                let ends = |it: &mut dyn Iterator<Item = f64>| {
+                    it.fold([f64::MAX, f64::MIN], |e, x| [e[0].min(x), e[1].max(x)])
+                };
+                let want = ends(&mut s.poly.iter().map(|p| p[k]));
+                let got = ends(&mut up.keys().map(|&n| mesh.nodes[n as usize][a]));
+                got[0] > want[0] + slack || got[1] < want[1] - slack
+            });
+            if pieces.len() != 1 || short {
+                if std::env::var_os("TRACE_FEM_MESH").is_some() {
+                    eprintln!(
+                        "  net {}'s copper: {} pieces{}, {} tetrahedra over its edge of {}",
+                        s.net,
+                        pieces.len(),
+                        if short { ", short" } else { "" },
+                        over.len(),
+                        mesh.tets.len()
+                    );
+                    for q in &pieces {
+                        let own = up.keys().filter(|n| top(&up, **n) == *q);
+                        let v: Vec<[f64; 3]> = own.map(|n| mesh.nodes[*n as usize]).collect();
+                        let e = |k: usize, up: bool| {
+                            let f = if up { f64::max } else { f64::min };
+                            v.iter().map(|p| p[k]).reduce(f).unwrap_or(0.0) * 1e3
+                        };
+                        eprintln!(
+                            "    {} nodes, {:.3}..{:.3}, {:.3}..{:.3} mm",
+                            v.len(),
+                            e(u, false),
+                            e(u, true),
+                            e(others(s.axis).1, false),
+                            e(others(s.axis).1, true)
+                        );
+                    }
+                }
+                if across.is_empty() {
+                    over.iter().for_each(|&ti| marked[ti] = true);
+                }
+                split.append(&mut across);
+            }
+        }
+        split.sort_unstable();
+        split.dedup();
+        (marked, split)
     }
 
     /// The tetrahedra that lie over those solids and are too long for them.
@@ -4516,6 +4687,61 @@ fn conn_report(model: &Model, mesh: &Mesh, pec: &HashMap<Key, bool>, tol: f64) {
                     hi[2] / 25.4e-6
                 );
             }
+        }
+    }
+    // Each plane's copper in the mesh against the model's own area.
+    for s in &model.sheets {
+        let (u, v) = others(s.axis);
+        let area = |p: &[[f64; 2]]| {
+            let n = p.len();
+            let k = (0..n).map(|i| {
+                let (a, b) = (p[i], p[(i + 1) % n]);
+                a[0] * b[1] - a[1] * b[0]
+            });
+            k.sum::<f64>().abs() / 2.0
+        };
+        let mut done: std::collections::HashSet<[u32; 3]> = Default::default();
+        let (mut got, mut far) = (0.0, 0.0);
+        for t in &mesh.tets {
+            for k in 0..4 {
+                let mut f = [t[(k + 1) % 4], t[(k + 2) % 4], t[(k + 3) % 4]];
+                f.sort_unstable();
+                let q = f.map(|n| mesh.nodes[n as usize]);
+                let m = scale(add(add(q[0], q[1]), q[2]), 1.0 / 3.0);
+                let flat = q.iter().all(|q| (q[s.axis] - s.at).abs() < tol);
+                if !flat || !on_sheet(s, m, tol) || !done.insert(f) {
+                    continue;
+                }
+                let on = |a: u32, b: u32| {
+                    let e = ekey(a, b);
+                    pec.iter()
+                        .any(|(k, v)| *v && k.0 == 0 && ekey(k.1[0], k.1[1]) == e)
+                };
+                let a = area(&q.map(|q| [q[u], q[v]]));
+                if on(f[0], f[1]) && on(f[1], f[2]) && on(f[0], f[2]) {
+                    got += a;
+                } else {
+                    far += a;
+                }
+            }
+        }
+        eprintln!(
+            "  conn: net {}: copper {:.2} mm2 of {:.2}, {:.2} on it but not copper",
+            s.net,
+            got * 1e6,
+            area(&s.poly) * 1e6,
+            far * 1e6
+        );
+    }
+    for s in &model.solids {
+        if let Fill::Pec { net } = s.fill {
+            let n = (mesh.tets.iter())
+                .filter(|t| {
+                    t.iter()
+                        .all(|n| inside(&s.shape, mesh.nodes[*n as usize], tol))
+                })
+                .count();
+            eprintln!("  conn: solid of net {net}: {n} tetrahedra");
         }
     }
     // Each lumped port's two ends: the conductor component of the nearest
@@ -8257,6 +8483,28 @@ pub fn solve(
             "{} pieces of metal are too small for this mesh and left out: allow more unknowns",
             missed.len()
         ))
+    {
+        return Err("stopped".into());
+    }
+    // One sheet from a lumped port on is one piece of copper: in the mesh
+    // too. (A line that narrows by 0.05 mm: the coarse mesh's nodes stood
+    // on the wider part's edges only, the rest was no copper at all, and
+    // the passes settled on the stub that was left, S11 -0.1 dB.)
+    let mut torn = model.torn_copper(&mesh);
+    let any = |t: &(Vec<bool>, Vec<(u32, u32)>)| t.0.contains(&true) || !t.1.is_empty();
+    for _ in 0..24 {
+        if !any(&torn) || mesh.tets.len() > most {
+            break;
+        }
+        mesh.refine_with(&torn.0, &torn.1, true);
+        model.snap_round(&mut mesh);
+        torn = model.torn_copper(&mesh);
+    }
+    if any(&torn)
+        && !progress(
+            "the mesh leaves a lumped port's copper in pieces: the result is wrong; \
+             allow more unknowns",
+        )
     {
         return Err("stopped".into());
     }

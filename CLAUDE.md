@@ -1102,6 +1102,18 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   resonance so every cavity fills; an air twin of every metal box, or its
   faces are merged (k off 2x); dimensions on 10 um, or two mesh lines 1 um
   apart cut a port off its wire. CLI cavity.rs.
+- divider.rs: Wilkinson (even/odd halves from field solver tables, so S and
+  resistor power are exact in the model) and Marchand balun (strips in a
+  ground window; both outputs on ONE side: on opposite sides the return
+  currents must cross the window and S21 falls to -15 dB; a slot balun was
+  tried and radiates a third, in a box the box resonates in band).
+  `corrected()` keeps 3D minus circuit as an offset (complex, feeds taken off)
+  and tunes again within a step; fitting sizes to the 3D S did not converge.
+  `model()` has ribbons for vias (solver), `real()` round ones (HFSS, view).
+  fem3d `torn_copper`: pieces, short ends and bridged gaps of copper a lumped
+  port drives are split before the first pass; `TRACE_FEM_CONN=1` prints each
+  sheet's copper area in the mesh against the model's. CLI/window divider.rs,
+  dividerwin.rs.
   hfss.rs (2026-12-27, from two failed HFSS runs): a cut that leaves nothing
   is a null body and stops the solver; a Region cut by dozens of abutting
   solids can fail whole. A mock that only accepts calls shows neither: check

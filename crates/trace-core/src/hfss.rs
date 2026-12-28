@@ -407,6 +407,9 @@ pub struct Options {
     pub name: String,
     /// Upright inner corners of the model's metal to be rounded.
     pub fillets: Vec<Fillet>,
+    /// The last so many lumped ports are resistors of their impedance, not
+    /// ports.
+    pub parts: usize,
 }
 
 /// Metal left by a round cutter in an inner corner `at` (x, y; metres): what
@@ -424,6 +427,7 @@ impl Default for Options {
             run: false,
             name: "trace_hfss".into(),
             fillets: Vec::new(),
+            parts: 0,
         }
     }
 }
@@ -901,7 +905,8 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
             ));
         }
     }
-    for l in &model.lumped {
+    let ports = model.lumped.len() - opt.parts.min(model.lumped.len());
+    for (li, l) in model.lumped.iter().enumerate() {
         idx += 1;
         let face = format!("Port{idx}_{}", py_name(&l.name));
         let rect = vec![l.lo, [l.hi[0], l.lo[1]], l.hi, [l.lo[0], l.hi[1]]];
@@ -921,6 +926,17 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
         b[ga] = l.hi[d];
         a[go] = (l.lo[1 - d] + l.hi[1 - d]) / 2.0;
         b[go] = a[go];
+        if li >= ports {
+            let _ = writeln!(
+                w,
+                "oBnd.AssignLumpedRLC([\"NAME:{}\", \"Objects:=\", [\"{face}\"], [\"NAME:CurrentLine\", \"Start:=\", {}, \"End:=\", {}], \"RLC Type:=\", \"Parallel\", \"UseResist:=\", True, \"Resistance:=\", \"{}ohm\", \"UseInduct:=\", False, \"UseCap:=\", False])",
+                py_name(&l.name),
+                pt(a),
+                pt(b),
+                l.r
+            );
+            continue;
+        }
         let _ = write!(
             w,
             "oBnd.AssignLumpedPort([\"NAME:{idx}_{}\", \"Objects:=\", [\"{face}\"], \"RenormalizeAllTerminals:=\", {renorm_all}, \"DoDeembed:=\", False, [\"NAME:Modes\", [\"NAME:Mode1\", \"ModeNum:=\", 1, \"UseIntLine:=\", True, [\"NAME:IntLine\", \"Start:=\", {}, \"End:=\", {}], \"AlignmentGroup:=\", 0, ",

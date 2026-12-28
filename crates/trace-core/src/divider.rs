@@ -1,0 +1,1509 @@
+//! Wideband splitters (combiners) and baluns in microstrip on two layers.
+//!
+//! A Wilkinson of several quarter-wave sections: two arms side by side, a
+//! resistor across them at every section's end. By symmetry it is two
+//! halves, one with both arms alike and one with them opposite, so S and
+//! the power in each resistor come straight from two chains of lines.
+//!
+//! A Marchand balun: a window in the ground with two strips across it, end
+//! to end, each a quarter wave long and joined to the ground at the
+//! window's edge. The input line runs over the first, across the gap
+//! between them and on over the second, where it ends open. The two strips'
+//! ends at the gap are the outputs, brought up through vias; the shape is
+//! the same for both, so they are opposite at any frequency. The field in
+//! the window points away from the strip on both of its sides, so it
+//! radiates little, unlike a slot's.
+
+use crate::field;
+use crate::filter_copper::Rect;
+use crate::filter_line::Sub;
+use faer::c64;
+use std::f64::consts::PI;
+
+const C0: f64 = 299_792_458.0;
+const MIL: f64 = 39.370_078_74;
+const MM: f64 = 1e-3;
+/// The balun's vias, their pads and the gap between its strips, mm.
+const HOLE: f64 = 0.3;
+const PAD: f64 = 0.7;
+const GAP: f64 = 0.3;
+/// Its outputs, middle to middle.
+const OUT: f64 = 3.0;
+/// The number of a ground with a window in it.
+const GROUND: u32 = 100;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Wilkinson,
+    Marchand,
+}
+
+impl Kind {
+    pub const ALL: [(&'static str, Kind); 2] =
+        [("splitter", Kind::Wilkinson), ("balun", Kind::Marchand)];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Wilkinson => "Wilkinson splitter / combiner",
+            Kind::Marchand => "Marchand balun",
+        }
+    }
+}
+
+/// A chip resistor's land, mm: how wide it is along the arm, the gap
+/// between its two pads, and each pad's depth.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Chip {
+    pub name: &'static str,
+    pub wide: f64,
+    pub gap: f64,
+    pub pad: f64,
+}
+
+pub const CHIPS: [Chip; 6] = [
+    chip("0402", 0.55, 0.45, 0.50),
+    chip("0603", 0.90, 0.70, 0.80),
+    chip("0805", 1.35, 0.95, 1.00),
+    chip("1206", 1.70, 1.80, 1.10),
+    chip("2010", 2.65, 3.30, 1.25),
+    chip("2512", 3.30, 4.30, 1.40),
+];
+
+const fn chip(name: &'static str, wide: f64, gap: f64, pad: f64) -> Chip {
+    Chip {
+        name,
+        wide,
+        gap,
+        pad,
+    }
+}
+
+/// What is wanted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ask {
+    pub kind: Kind,
+    /// GHz.
+    pub lo: f64,
+    pub hi: f64,
+    pub z0: f64,
+    pub sub: Sub,
+    /// Quarter-wave sections of the splitter, or of the balun's input line.
+    pub sections: usize,
+    /// Which of `CHIPS`.
+    pub chip: usize,
+    /// Power into each of the two arms when combining, W.
+    pub watts: f64,
+    /// Narrowest line, mm.
+    pub least: f64,
+    /// Line from the ports to the splitter, mm.
+    pub feed: f64,
+}
+
+impl Ask {
+    pub fn new(kind: Kind) -> Ask {
+        Ask {
+            kind,
+            lo: 2.0,
+            hi: 6.0,
+            z0: 50.0,
+            sub: Sub {
+                strip: false,
+                er: 3.66,
+                tand: 0.0037,
+                h: 0.508,
+                t: 0.035,
+                rough: 0.0,
+            },
+            sections: if kind == Kind::Wilkinson { 3 } else { 2 },
+            chip: 1,
+            watts: 1.0,
+            least: 0.15,
+            feed: 6.0,
+        }
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if !(self.lo > 0.0 && self.hi > self.lo && self.hi < 60.0) {
+            return Err("The band must run upwards from above 0 GHz.".into());
+        }
+        if self.sub.strip || !(self.sub.er >= 1.0 && self.sub.h > 0.0) {
+            return Err("These stand on microstrip: a laminate over a ground.".into());
+        }
+        if !(1..=6).contains(&self.sections) {
+            return Err("1 to 6 sections.".into());
+        }
+        if self.chip >= CHIPS.len() || !(self.z0 > 5.0 && self.least > 0.02) {
+            return Err("Check the resistor's size, the impedance and the narrowest line.".into());
+        }
+        Ok(())
+    }
+}
+
+fn c(re: f64, im: f64) -> c64 {
+    c64::new(re, im)
+}
+
+fn size(v: c64) -> f64 {
+    v.re.hypot(v.im)
+}
+
+/// One way for a wave to go along a line of some width.
+#[derive(Clone, Copy, Debug, Default)]
+struct Way {
+    z: f64,
+    e: f64,
+    tan: f64,
+    /// Series resistance at 1 GHz, ohm a metre.
+    r: f64,
+}
+
+/// ABCD.
+type M = [c64; 4];
+
+fn mul(a: M, b: M) -> M {
+    [
+        a[0] * b[0] + a[1] * b[2],
+        a[0] * b[1] + a[1] * b[3],
+        a[2] * b[0] + a[3] * b[2],
+        a[2] * b[1] + a[3] * b[3],
+    ]
+}
+
+impl Way {
+    /// `len` mm of it at `f` GHz.
+    fn line(&self, len: f64, f: f64, rough: f64) -> M {
+        let beta = 2.0 * PI * f * 1e9 * self.e.sqrt() / C0;
+        let rs = self.r * f.sqrt() * crate::sim::loss::rough(f * 1e9, rough);
+        let a = beta * self.tan / 2.0 + rs / (2.0 * self.z);
+        let (a, b) = (a * len * MM, beta * len * MM);
+        let ch = c(a.cosh() * b.cos(), a.sinh() * b.sin());
+        let sh = c(a.sinh() * b.cos(), a.cosh() * b.sin());
+        [ch, sh * c(self.z, 0.0), sh / c(self.z, 0.0), ch]
+    }
+}
+
+/// A line on its own and two of them side by side, by width: the field
+/// solver's answers at some widths, joined.
+#[derive(Clone, Debug)]
+struct Widths {
+    w: Vec<f64>,
+    single: Vec<Way>,
+    /// Two of them alike and opposite, their middles `apart` mm apart.
+    even: Vec<Way>,
+    odd: Vec<Way>,
+}
+
+impl Widths {
+    fn new(sub: &Sub, least: f64, most: f64, apart: Option<f64>) -> Option<Widths> {
+        let g = sub.geometry();
+        let n = 12;
+        let w: Vec<f64> = (0..n)
+            .map(|i| least * (most / least).powf(i as f64 / (n - 1) as f64))
+            .collect();
+        let (mut single, mut even, mut odd) = (Vec::new(), Vec::new(), Vec::new());
+        for w in &w {
+            let l = field::single(&g, w * MIL)?;
+            let one = Way {
+                z: l.z0,
+                e: l.eeff,
+                tan: l.tan_eff,
+                r: l.r_ghz,
+            };
+            single.push(one);
+            if let Some(d) = apart {
+                let p = field::pair(&g, w * MIL, (d - w) * MIL)?;
+                odd.push(Way {
+                    z: p.z_odd,
+                    e: p.e_odd,
+                    tan: p.tan_odd,
+                    r: p.r_odd_ghz,
+                });
+                even.push(Way {
+                    z: p.z_even,
+                    e: p.e_even,
+                    ..one
+                });
+            }
+        }
+        Some(Widths {
+            w,
+            single,
+            even,
+            odd,
+        })
+    }
+
+    fn at(&self, of: &[Way], w: f64) -> Way {
+        let n = self.w.len();
+        let k = self.w.partition_point(|x| *x < w).clamp(1, n - 1) - 1;
+        let t = (w / self.w[k]).ln() / (self.w[k + 1] / self.w[k]).ln();
+        let (a, b) = (of[k], of[k + 1]);
+        let mix = |a: f64, b: f64| a + (b - a) * t;
+        Way {
+            z: mix(a.z.ln(), b.z.ln()).exp(),
+            e: mix(a.e, b.e),
+            tan: mix(a.tan, b.tan),
+            r: mix(a.r.ln(), b.r.ln()).exp(),
+        }
+    }
+
+    fn width(&self, z: f64) -> f64 {
+        let (mut a, mut b) = (self.w[0], self.w[self.w.len() - 1]);
+        for _ in 0..50 {
+            let m = (a * b).sqrt();
+            if self.at(&self.single, m).z > z {
+                a = m;
+            } else {
+                b = m;
+            }
+        }
+        (a * b).sqrt()
+    }
+}
+
+/// K(k) / K(k').
+fn ratio(k: f64) -> f64 {
+    let agm = |mut a: f64, mut b: f64| {
+        for _ in 0..20 {
+            (a, b) = ((a + b) / 2.0, (a * b).sqrt());
+        }
+        a
+    };
+    agm(1.0, k) / agm(1.0, (1.0 - k * k).sqrt())
+}
+
+/// A strip `w` mm wide with a gap `s` mm to the ground on both sides, under
+/// a laminate `h` mm thick and with air on the other side: impedance and
+/// effective permittivity (by conformal mapping).
+pub fn coplanar(er: f64, h: f64, w: f64, s: f64) -> [f64; 2] {
+    let (a, b) = (w / 2.0, w / 2.0 + s);
+    let k = ratio(a / b);
+    let q = PI / (2.0 * h);
+    let k1 = ratio((q * a).sinh() / (q * b).sinh());
+    let e = 1.0 + (er - 1.0) / 2.0 * k1 / k;
+    [30.0 * PI / e.sqrt() / k, e]
+}
+
+#[derive(Clone, Debug)]
+pub struct Section {
+    /// mm.
+    pub w: f64,
+    pub len: f64,
+    /// Ohm, across the arms at its end (a splitter's).
+    pub r: f64,
+}
+
+/// S at one frequency: port 1 is the common one.
+#[derive(Clone, Copy, Debug)]
+pub struct S {
+    pub s11: c64,
+    pub s21: c64,
+    pub s31: c64,
+    pub s22: c64,
+    pub s32: c64,
+}
+
+/// A designed splitter or balun.
+#[derive(Clone, Debug)]
+pub struct Made {
+    pub ask: Ask,
+    pub sections: Vec<Section>,
+    /// Width of the ports' lines, mm.
+    pub w0: f64,
+    /// The balun's open end past the gap: width and length.
+    pub open: [f64; 2],
+    /// Its strips in the window: width, and the clearance beside them. Each
+    /// is as long as the last section, which runs over the first.
+    pub strip: [f64; 2],
+    lines: Widths,
+}
+
+/// What a splitter's resistors take, as a share of the power into one arm,
+/// the worst of the band.
+#[derive(Clone, Debug, Default)]
+pub struct Heat {
+    /// Only one input working.
+    pub one: Vec<f64>,
+    /// Both, at opposite phase.
+    pub opposite: Vec<f64>,
+}
+
+/// The copper: top strips, the window in the ground, vias, resistors (their gap
+/// between pads, and ohm), the ports' places on the edge.
+#[derive(Clone, Debug, Default)]
+pub struct Plan {
+    pub frame: Rect,
+    pub top: Vec<Rect>,
+    /// Cleared in the ground, and the ground's strips across that.
+    pub window: Option<Rect>,
+    pub under: Vec<Rect>,
+    /// Where, and the hole, mm.
+    pub vias: Vec<([f64; 2], f64)>,
+    pub resistors: Vec<(Rect, f64)>,
+    /// Where the line meets the edge, and whether that edge is a side
+    /// (left) or an end (bottom, top).
+    pub ports: Vec<(&'static str, [f64; 2], bool)>,
+}
+
+const E24: [f64; 24] = [
+    1.0, 1.1, 1.2, 1.3, 1.5, 1.6, 1.8, 2.0, 2.2, 2.4, 2.7, 3.0, 3.3, 3.6, 3.9, 4.3, 4.7, 5.1, 5.6,
+    6.2, 6.8, 7.5, 8.2, 9.1,
+];
+
+/// The nearest resistor there is.
+pub fn e24(r: f64) -> f64 {
+    let d = 10f64.powf(r.log10().floor());
+    let near = |a: f64| (a / r).ln().abs();
+    (E24.iter().map(|v| v * d).chain([10.0 * d]))
+        .min_by(|a, b| near(*a).total_cmp(&near(*b)))
+        .map_or(r, |v| (v * 1e6).round() / 1e6)
+}
+
+pub fn design(ask: &Ask) -> Result<Made, String> {
+    ask.check()?;
+    let sub = &ask.sub;
+    let f0 = (ask.lo + ask.hi) / 2.0;
+    let ch = &CHIPS[ask.chip];
+    let apart = (ask.kind == Kind::Wilkinson).then_some(ch.gap + ch.pad);
+    let most = apart.map_or(8.0 * sub.h, |d| (0.9 * d).min(8.0 * sub.h));
+    let bad = "The field solver has no answer for lines this narrow on this laminate.";
+    let lines = Widths::new(sub, ask.least, most.max(1.5 * ask.least), apart).ok_or(bad)?;
+    let w0 = sub.width(ask.z0).ok_or("No width makes the ports' line.")?;
+    let n = ask.sections;
+    let quarter = |e: f64| C0 / (4.0 * f0 * 1e6 * e.sqrt());
+    let mut m = Made {
+        ask: *ask,
+        sections: Vec::new(),
+        w0,
+        open: [0.0; 2],
+        strip: [5.0 * sub.h, 4.0 * sub.h],
+        lines,
+    };
+    // Impedances in even steps from one end's to the other's.
+    let step = |i: usize, from: f64, to: f64| from * (to / from).powf((i as f64 + 0.5) / n as f64);
+    for i in 0..n {
+        let to = if ask.kind == Kind::Wilkinson {
+            step(i, 2.0 * ask.z0, ask.z0)
+        } else {
+            step(i, ask.z0, 2.0 * ask.z0)
+        };
+        let w = m.lines.width(to);
+        let e = m.lines.at(&m.lines.single, w).e;
+        let r = 2.0 * ask.z0 * 2f64.powf(i as f64);
+        m.sections.push(Section {
+            w,
+            len: quarter(e),
+            r,
+        });
+    }
+    if ask.kind == Kind::Marchand {
+        let w = m.lines.width(0.7 * ask.z0);
+        m.open = [w, 0.9 * quarter(m.lines.at(&m.lines.single, w).e)];
+    }
+    m.tune(false);
+    if ask.kind == Kind::Wilkinson {
+        for s in &mut m.sections {
+            s.r = e24(s.r);
+        }
+        m.tune(true);
+    }
+    m.round();
+    Ok(m)
+}
+
+impl Made {
+    fn free(&self, fixed: bool) -> Vec<f64> {
+        let mut x: Vec<f64> = Vec::new();
+        for s in &self.sections {
+            x.extend([s.w.ln(), s.len.ln()]);
+            if self.ask.kind == Kind::Wilkinson && !fixed {
+                x.push(s.r.ln());
+            }
+        }
+        if self.ask.kind == Kind::Marchand {
+            x.extend([self.open[0], self.open[1]].map(f64::ln));
+        }
+        x
+    }
+
+    fn put(&mut self, x: &[f64], fixed: bool) {
+        let mut v = x.iter().map(|v| v.exp());
+        let mut next = || v.next().unwrap_or(1.0);
+        let (lo, hi) = (self.lines.w[0], self.lines.w[self.lines.w.len() - 1]);
+        let wilkinson = self.ask.kind == Kind::Wilkinson;
+        for s in &mut self.sections {
+            s.w = next().clamp(lo, hi);
+            s.len = next();
+            if wilkinson && !fixed {
+                s.r = next();
+            }
+        }
+        if !wilkinson {
+            // Not wider than the strip under it keeps the field, nor past
+            // that strip's end.
+            let most = self.strip[0] / 2.0;
+            let last = self.sections.last_mut();
+            let over = last.map_or(0.0, |s| {
+                s.w = s.w.min(most);
+                s.len
+            });
+            self.open = [next().clamp(lo, hi.min(most)), next().min(over - 0.3)];
+        }
+    }
+
+    /// How far it is from good, dB: the worst of what should be small.
+    fn miss(&self, f: &[f64]) -> f64 {
+        let db = |v: c64| 20.0 * size(v).max(1e-6).log10();
+        let mut worst = f64::MIN;
+        let mut sum = 0.0;
+        for f in f {
+            let s = self.s(*f);
+            let v = match self.ask.kind {
+                Kind::Wilkinson => db(s.s11).max(db(s.s22)).max(db(s.s32)),
+                Kind::Marchand => db(s.s11),
+            };
+            worst = worst.max(v);
+            sum += v / 400.0;
+        }
+        // A light price on length.
+        let long: f64 = self.sections.iter().map(|s| s.len).sum();
+        worst + sum + 0.02 * long
+    }
+
+    /// Sizes put right by a 3D solve of them (or a measurement): what the
+    /// sizes act as (a line's end or corner makes it longer) is found first;
+    /// what the design's own lines still miss then is added to their answer,
+    /// and the sizes are tuned again with both, each by `most` (a share) at
+    /// most.
+    pub fn corrected(&self, found: &[(f64, S)], most: f64) -> Made {
+        let from = self.free(true);
+        let a = &self.ask;
+        let feed = self.lines.at(&self.lines.single, self.w0);
+        let seen: Vec<(f64, [c64; 3])> = (found.iter())
+            .filter(|(f, _)| (0.98 * a.lo..=1.02 * a.hi).contains(f))
+            .map(|(f, s)| {
+                // Without the lines from the ports.
+                let q = 4.0 * PI * f * 1e9 * feed.e.sqrt() / C0 * a.feed * MM;
+                let back = c(q.cos(), q.sin());
+                (*f, [s.s11 * back, s.s22 * back, s.s32 * back])
+            })
+            .collect();
+        let at = |x: &[f64]| {
+            let mut m = self.clone();
+            m.put(x, true);
+            m
+        };
+        let miss = |m: &Made, f: f64, v: &[c64; 3]| {
+            let s = m.s(f);
+            [v[0] - s.s11, v[1] - s.s22, v[2] - s.s32]
+        };
+        let fit = |x: &[f64]| {
+            let m = at(x);
+            let all = seen.iter().map(|(f, v)| {
+                let d = miss(&m, *f, v).map(|d| size(d).powi(2));
+                d[0] + 0.3 * (d[1] + d[2])
+            });
+            let far = x.iter().zip(&from).map(|(a, b)| (a - b).powi(2));
+            all.sum::<f64>() / seen.len().max(1) as f64 + 0.02 * far.sum::<f64>()
+        };
+        let mut acts = from.clone();
+        for step in [0.1, -0.06, 0.03] {
+            acts = simplex(&fit, acts, step, 1200);
+        }
+        let off: Vec<f64> = acts.iter().zip(&from).map(|(a, b)| a - b).collect();
+        let m = at(&acts);
+        let more: Vec<(f64, [c64; 3])> =
+            (seen.iter()).map(|(f, v)| (*f, miss(&m, *f, v))).collect();
+        let db = |v: c64| 20.0 * size(v).max(0.01).log10();
+        let cost = |x: &[f64]| {
+            let m = at(&x.iter().zip(&off).map(|(x, o)| x + o).collect::<Vec<_>>());
+            let (mut worst, mut sum) = (f64::MIN, 0.0);
+            for (f, d) in &more {
+                let s = m.s(*f);
+                let mut v = db(s.s11 + d[0]);
+                if a.kind == Kind::Wilkinson {
+                    v = v.max(db(s.s22 + d[1])).max(db(s.s32 + d[2]));
+                }
+                worst = worst.max(v);
+                sum += v / 10.0 / more.len() as f64;
+            }
+            let far = (x.iter().zip(&from)).map(|(a, b)| ((a - b).abs() - most).max(0.0));
+            worst + sum + 300.0 * far.sum::<f64>()
+        };
+        let mut best = (cost(&from), from.clone());
+        for start in 0..6 {
+            let mut x = from.clone();
+            for (i, v) in x.iter_mut().enumerate() {
+                let u = (f64::from(start) * 0.618_034 * (i as f64 + 1.0)).fract();
+                *v += if start == 0 { 0.0 } else { most * (u - 0.5) };
+            }
+            for step in [0.6, -0.4, 0.2, -0.1] {
+                x = simplex(&cost, x, step * most, 1200);
+            }
+            let k = cost(&x);
+            if k < best.0 {
+                best = (k, x);
+            }
+        }
+        let mut m = self.clone();
+        m.put(&best.1, true);
+        m.round();
+        m
+    }
+
+    /// The worst reflection in the band of S found elsewhere, dB (a
+    /// splitter's isolation too).
+    pub fn poorest(&self, of: &[(f64, S)]) -> f64 {
+        let a = &self.ask;
+        (of.iter().filter(|(f, _)| (a.lo..=a.hi).contains(f)))
+            .map(|(_, s)| {
+                let v = size(s.s11);
+                let both = size(s.s22).max(size(s.s32));
+                let v = if a.kind == Kind::Wilkinson {
+                    v.max(both)
+                } else {
+                    v
+                };
+                20.0 * v.max(1e-6).log10()
+            })
+            .fold(f64::MIN, f64::max)
+    }
+
+    /// To a hundredth, as it will be made.
+    fn round(&mut self) {
+        let to = |v: &mut f64| *v = (*v * 100.0).round() / 100.0;
+        for s in &mut self.sections {
+            to(&mut s.w);
+            to(&mut s.len);
+        }
+        (self.open.iter_mut().chain(&mut self.strip)).for_each(to);
+        to(&mut self.w0);
+    }
+
+    fn tune(&mut self, fixed: bool) {
+        let a = self.ask;
+        let f: Vec<f64> = (0..=24)
+            .map(|i| a.lo + (a.hi - a.lo) * f64::from(i) / 24.0)
+            .collect();
+        let cost = |x: &[f64]| {
+            let mut m = self.clone();
+            m.put(x, fixed);
+            m.miss(&f)
+        };
+        // From several starts: one alone can end in a dip of its own.
+        let from = self.free(fixed);
+        let ends: Vec<Vec<f64>> = std::thread::scope(|t| {
+            let jobs: Vec<_> = (0..8u32)
+                .map(|k| {
+                    let (from, cost) = (&from, &cost);
+                    t.spawn(move || {
+                        let mut x = from.clone();
+                        for (i, v) in x.iter_mut().enumerate() {
+                            // Spread evenly, the same every time.
+                            let u = (f64::from(k) * 0.618_034 * (i as f64 + 1.0)).fract();
+                            *v += if k == 0 { 0.0 } else { 0.6 * (u - 0.5) };
+                        }
+                        for step in [0.15, -0.1, 0.05, -0.02] {
+                            x = simplex(cost, x, step, 900);
+                        }
+                        x
+                    })
+                })
+                .collect();
+            jobs.into_iter().filter_map(|j| j.join().ok()).collect()
+        });
+        let best = (ends.into_iter()).min_by(|a, b| cost(a).total_cmp(&cost(b)));
+        self.put(&best.unwrap_or(from), fixed);
+    }
+
+    /// The splitter's two halves at `f` GHz: with both arms alike, from the
+    /// common port to an arm's.
+    fn alike(&self, f: f64) -> M {
+        let (l, r) = (&self.lines, self.ask.sub.rough);
+        let ch = &CHIPS[self.ask.chip];
+        let bar = l.at(&l.single, self.sections[0].w);
+        let mut m = bar.line((ch.gap + ch.pad) / 2.0, f, r);
+        for s in &self.sections {
+            m = mul(m, l.at(&l.even, s.w).line(s.len, f, r));
+            m = mul(m, l.at(&l.even, ch.pad).line(ch.wide, f, r));
+        }
+        m
+    }
+
+    /// Half a resistor of `r` ohm with the inductance of its own length.
+    fn half(&self, r: f64, f: f64) -> c64 {
+        let ch = &CHIPS[self.ask.chip];
+        let w = self.lines.at(&self.lines.single, ch.wide);
+        let l = w.z * w.e.sqrt() / C0 * ch.gap / 2.0 * MM;
+        c(1.0, 0.0) / c(r / 2.0, 2.0 * PI * f * 1e9 * l)
+    }
+
+    /// With the arms opposite, seen from an arm's port: V and I there, and
+    /// the power in each half resistor for that.
+    fn opposite(&self, f: f64) -> (c64, c64, Vec<f64>) {
+        let (l, rough) = (&self.lines, self.ask.sub.rough);
+        let ch = &CHIPS[self.ask.chip];
+        let (mut v, mut i) = (c(0.0, 0.0), c(1.0, 0.0));
+        let go = |m: M, v: &mut c64, i: &mut c64| {
+            (*v, *i) = (m[0] * *v + m[1] * *i, m[2] * *v + m[3] * *i);
+        };
+        let bar = l.at(&l.single, self.sections[0].w);
+        go(bar.line((ch.gap + ch.pad) / 2.0, f, rough), &mut v, &mut i);
+        let mut heat = Vec::new();
+        for s in &self.sections {
+            go(l.at(&l.odd, s.w).line(s.len, f, rough), &mut v, &mut i);
+            let pad = l.at(&l.odd, ch.pad).line(ch.wide / 2.0, f, rough);
+            go(pad, &mut v, &mut i);
+            let y = self.half(s.r, f);
+            let through = v * y;
+            i += through;
+            heat.push(size(through).powi(2) * s.r / 2.0 / 2.0);
+            go(pad, &mut v, &mut i);
+        }
+        (v, i, heat)
+    }
+
+    /// S at `f` GHz from the design's own lines.
+    pub fn s(&self, f: f64) -> S {
+        let one = c(1.0, 0.0);
+        // Reflection at either end and what goes through, between `a` and
+        // `b` ohm.
+        let through = |m: M, a: f64, b: f64| {
+            let d = m[0] * b + m[1] + m[2] * (a * b) + m[3] * a;
+            [
+                (m[0] * b + m[1] - m[2] * (a * b) - m[3] * a) / d,
+                (m[3] * a + m[1] - m[2] * (a * b) - m[0] * b) / d,
+                c(2.0 * (a * b).sqrt(), 0.0) / d,
+            ]
+        };
+        let z0 = self.ask.z0;
+        let half = c(0.5f64.sqrt(), 0.0);
+        if self.ask.kind == Kind::Wilkinson {
+            let [s11, e, t] = through(self.alike(f), 2.0 * z0, z0);
+            let (v, i, _) = self.opposite(f);
+            let z = v / i;
+            let o = (z - c(z0, 0.0)) / (z + c(z0, 0.0));
+            let h = c(0.5, 0.0);
+            return S {
+                s11,
+                s21: t * half,
+                s31: t * half,
+                s22: (e + o) * h,
+                s32: (e - o) * h,
+            };
+        }
+        let (l, rough) = (&self.lines, self.ask.sub.rough);
+        let zero = c(0.0, 0.0);
+        let mut m = [one, zero, zero, one];
+        for s in &self.sections {
+            m = mul(m, l.at(&l.single, s.w).line(s.len, f, rough));
+        }
+        // The open end past the gap is in series with it.
+        let q = l.at(&l.single, self.open[0]).line(self.open[1], f, rough);
+        m = mul(m, [one, q[0] / q[2], zero, one]);
+        // Each output has its strip to the window's edge beside it, a short
+        // at its end, and leaves over the window, without a ground there.
+        let sub = &self.ask.sub;
+        let [z, e] = coplanar(sub.er, sub.h, self.strip[0], self.strip[1]);
+        let strip = Way {
+            z,
+            e,
+            tan: sub.tand / 2.0,
+            r: 0.0,
+        };
+        let q = strip.line(self.sections[self.sections.len() - 1].len, f, rough);
+        let y = q[3] / q[1];
+        let bare = Way {
+            z: 60.0 / (0.5 + sub.er / 2.0).sqrt() * (8.0 * self.strip[1] / self.w0).max(3.0).ln(),
+            e: 0.5 + sub.er / 2.0,
+            tan: sub.tand / 2.0,
+            r: 0.0,
+        };
+        let out = bare.line(self.crossing(), f, rough);
+        // Both in series: twice the impedance.
+        let two = c(2.0, 0.0);
+        m = mul(m, [one, zero, y / two, one]);
+        m = mul(m, [out[0], out[1] * two, out[2] / two, out[3]]);
+        // The two outputs, in series across the gap.
+        let [s11, d, t] = through(m, z0, 2.0 * z0);
+        // Both alike, an output sees only its own strip.
+        let zi = (out[3] + out[1] * y) / (out[2] + out[0] * y);
+        let k = (zi - c(z0, 0.0)) / (zi + c(z0, 0.0));
+        let h = c(0.5, 0.0);
+        S {
+            s11,
+            s21: t * half,
+            s31: t * c(-half.re, 0.0),
+            s22: (k + d) * h,
+            s32: (k - d) * h,
+        }
+    }
+
+    /// From the balun's via to the window's edge, mm.
+    fn crossing(&self) -> f64 {
+        self.strip[0] / 2.0 + self.strip[1] - self.via()
+    }
+
+    /// How far from the axis its vias are, mm: clear of the line on top.
+    fn via(&self) -> f64 {
+        let w = self.sections.last().map_or(0.0, |s| s.w).max(self.open[0]);
+        (w / 2.0 + 0.3 + self.w0.max(0.7) / 2.0).max(self.strip[0] / 2.0 - PAD / 2.0)
+    }
+
+    /// The worst power in each resistor.
+    pub fn heat(&self) -> Heat {
+        if self.ask.kind != Kind::Wilkinson {
+            return Heat::default();
+        }
+        let (a, n) = (self.ask, self.sections.len());
+        let mut opposite = vec![0f64; n];
+        for k in 0..=40 {
+            let f = a.lo + (a.hi - a.lo) * f64::from(k) / 40.0;
+            let (v, i, heat) = self.opposite(f);
+            let wave = size((v + i * a.z0) * c(0.5, 0.0)).powi(2) / (2.0 * a.z0);
+            for (o, h) in opposite.iter_mut().zip(heat) {
+                *o = o.max(2.0 * h / wave);
+            }
+        }
+        // One arm alone is half alike, half opposite: a quarter of the
+        // power in each half.
+        let one = opposite.iter().map(|v| v / 4.0).collect();
+        Heat { one, opposite }
+    }
+
+    /// Worst return loss, isolation and most loss over the band, dB
+    /// (the balun: return loss and loss).
+    pub fn worst(&self) -> [f64; 4] {
+        let a = self.ask;
+        let db = |v: c64| 20.0 * size(v).max(1e-6).log10();
+        let mut w = [f64::MIN, f64::MIN, f64::MIN, f64::MIN];
+        for k in 0..=100 {
+            let s = self.s(a.lo + (a.hi - a.lo) * f64::from(k) / 100.0);
+            for (w, v) in w.iter_mut().zip([
+                db(s.s11),
+                db(s.s22),
+                db(s.s32),
+                -(db(s.s21) + 10.0 * 2f64.log10()),
+            ]) {
+                *w = w.max(v);
+            }
+        }
+        w
+    }
+
+    pub fn sizes(&self) -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = Vec::new();
+        let mut put = |k: &str, t: String| v.push((k.into(), t));
+        let f = self.plan().frame;
+        put(
+            "Board",
+            format!("{:.1} x {:.1} mm", f[2] - f[0], f[3] - f[1]),
+        );
+        put("Ports' lines", format!("{:.2} mm wide", self.w0));
+        let ch = &CHIPS[self.ask.chip];
+        for (i, s) in self.sections.iter().enumerate() {
+            put(
+                &format!("Section {}", i + 1),
+                format!("{:.2} mm wide, {:.2} mm long", s.w, s.len),
+            );
+        }
+        if self.ask.kind == Kind::Marchand {
+            put(
+                "Open end past the gap",
+                format!("{:.2} x {:.2} mm", self.open[0], self.open[1]),
+            );
+            let [w, s] = self.strip;
+            let l = self.sections.last().map_or(0.0, |s| s.len);
+            put(
+                "Window in the ground",
+                format!("{:.2} x {:.2} mm", 2.0 * l, w + 2.0 * s),
+            );
+            put(
+                "Two strips in it",
+                format!("{w:.2} mm wide, {GAP:.2} mm between their ends"),
+            );
+            return v;
+        }
+        put(
+            "Arms, middle to middle",
+            format!("{:.2} mm", ch.gap + ch.pad),
+        );
+        let (h, p) = (self.heat(), self.ask.watts);
+        for (i, s) in self.sections.iter().enumerate() {
+            put(
+                &format!("R{} ({})", i + 1, ch.name),
+                format!(
+                    "{} ohm; {:.2} W with one input off, {:.2} W at opposite phase",
+                    s.r,
+                    h.one[i] * p,
+                    h.opposite[i] * p
+                ),
+            );
+        }
+        v
+    }
+
+    /// The sizes as the command line takes them.
+    pub fn keys(&self) -> String {
+        let mut o = String::new();
+        for (i, s) in self.sections.iter().enumerate() {
+            let i = i + 1;
+            o += &format!("w{i}={:.2} l{i}={:.2} ", s.w, s.len);
+            if self.ask.kind == Kind::Wilkinson {
+                o += &format!("r{i}={} ", s.r);
+            }
+        }
+        if self.ask.kind == Kind::Marchand {
+            o += &format!("open={:.2},{:.2} ", self.open[0], self.open[1]);
+            o += &format!("strip={:.2},{:.2} ", self.strip[0], self.strip[1]);
+        }
+        o.trim_end().into()
+    }
+
+    pub fn warnings(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        let a = &self.ask;
+        let w = self.worst();
+        if w[0] > -15.0 {
+            v.push(format!(
+                "S11 reaches only {:.1} dB in the band: more sections, or a narrower band.",
+                w[0]
+            ));
+        }
+        if a.kind == Kind::Marchand {
+            v.push(
+                "Nothing metal close under the window: no plane, no box floor within 8 mm.".into(),
+            );
+        } else {
+            let most = self.heat().one.iter().fold(0f64, |m, v| m.max(*v)) * a.watts;
+            if most > 0.1 {
+                v.push(format!(
+                    "One input off puts {most:.2} W in one {} resistor: check its rating with the heat it can get rid of on this board.",
+                    CHIPS[a.chip].name
+                ));
+            }
+        }
+        v
+    }
+
+    pub fn plan(&self) -> Plan {
+        let a = &self.ask;
+        let mut p = Plan::default();
+        let n = self.sections.len();
+        if a.kind == Kind::Wilkinson {
+            let ch = &CHIPS[a.chip];
+            let d = (ch.gap + ch.pad) / 2.0;
+            let first = self.sections[0].w;
+            let h = self.w0 / 2.0;
+            p.top.push([-first - a.feed, -h, -first, h]);
+            p.top.push([-first, -d - first / 2.0, 0.0, d + first / 2.0]);
+            let mut x = 0.0;
+            for s in &self.sections {
+                let e = x + s.len;
+                for y in [d, -d] {
+                    p.top.push([x, y - s.w / 2.0, e, y + s.w / 2.0]);
+                    p.top
+                        .push([e, y - ch.pad / 2.0, e + ch.wide, y + ch.pad / 2.0]);
+                }
+                let g = ch.gap / 2.0;
+                p.resistors.push(([e, -g, e + ch.wide, g], s.r));
+                x = e + ch.wide;
+            }
+            let (mid, out) = (x - ch.wide / 2.0, d + ch.pad / 2.0 + a.feed);
+            p.top.push([mid - h, d + ch.pad / 2.0, mid + h, out]);
+            p.top.push([mid - h, -out, mid + h, -d - ch.pad / 2.0]);
+            p.frame = [-first - a.feed, -out, x.max(mid + h) + 4.0, out];
+            p.ports = vec![
+                ("P1", [p.frame[0], 0.0], true),
+                ("P2", [mid, out], false),
+                ("P3", [mid, -out], false),
+            ];
+            return p;
+        }
+        // Along x: the window in the middle, the input from the left.
+        let (h, l) = (self.w0 / 2.0, self.sections[n - 1].len);
+        let mut x = 0.0;
+        for s in self.sections.iter().rev() {
+            p.top.push([x - s.len, -s.w / 2.0, x, s.w / 2.0]);
+            x -= s.len;
+        }
+        let left = x - a.feed;
+        p.top.push([left, -h, x, h]);
+        let [ow, ol] = self.open;
+        p.top.push([0.0, -ow / 2.0, ol, ow / 2.0]);
+        let (g, via) = (GAP / 2.0, self.via());
+        let (a1, b1) = (self.strip[0] / 2.0, self.strip[0] / 2.0 + self.strip[1]);
+        let edge = b1 + a.feed;
+        // The strips reach out under the vias. Both outputs leave on the one
+        // side: on opposite sides their return currents would have to cross
+        // the window, which is a quarter wave deep.
+        let (tab, wide) = (via + PAD / 2.0, h.max(PAD / 2.0));
+        let mid = (g + wide).max(OUT / 2.0);
+        for x in [-mid, mid] {
+            p.top
+                .push([x - wide, via - PAD / 2.0, x + wide, via + PAD / 2.0]);
+            p.top.push([x - h, via, x + h, edge]);
+            p.vias.push(([x, via], HOLE));
+        }
+        p.window = Some([-l, -b1, l, b1]);
+        p.under = vec![
+            [-l, -a1, -g, a1],
+            [g, -a1, l, a1],
+            [-mid - wide, 0.0, -mid + wide, tab],
+            [mid - wide, 0.0, mid + wide, tab],
+        ];
+        p.frame = [left, -b1 - 4.0, l + 4.0, edge];
+        p.ports = vec![
+            ("P1", [left, 0.0], true),
+            ("P2", [-mid, edge], false),
+            ("P3", [mid, edge], false),
+        ];
+        p
+    }
+
+    /// For the 3D solver: ports 1 to 3, then a port for every resistor. Its
+    /// vias are ribbons twice as wide, which carry a field as they do and
+    /// take far fewer cells.
+    pub fn model(&self) -> crate::fem3d::Model {
+        use crate::fem3d::{Fill, Shape};
+        let mut m = self.real();
+        for s in std::mem::take(&mut m.solids) {
+            match (&s.shape, &s.fill) {
+                (Shape::Cyl { c, r, lo, hi, .. }, Fill::Pec { net }) => {
+                    let (a, b) = (c[0] - 2.0 * r, c[0] + 2.0 * r);
+                    let mut q = crate::antenna::sheet(0.0, &[], *net);
+                    (q.axis, q.at) = (1, c[1]);
+                    q.poly = vec![[a, *lo], [b, *lo], [b, *hi], [a, *hi]];
+                    m.sheets.push(q);
+                }
+                _ => m.solids.push(s),
+            }
+        }
+        m
+    }
+
+    /// `model` as it is made, its vias round.
+    pub fn real(&self) -> crate::fem3d::Model {
+        use crate::antenna::{dbox, sheet};
+        use crate::fem3d::{Copper, Fill, Lumped, Model, Shape, Solid, Wall};
+        let p = self.plan();
+        let s = &self.ask.sub;
+        let quad = |r: &Rect| [[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]];
+        // A ground with a window is a conductor like any other to the mesh,
+        // which looks closely at the edges of those that have a number. In
+        // two halves, so neither has a hole.
+        let air = 4.0 * s.h.max(1.0);
+        let f = p.frame;
+        let mut sheets = Vec::new();
+        match p.window {
+            None => sheets.push(sheet(0.0, &quad(&f), 0)),
+            Some(_) => {
+                for half in [[f[0], f[1], f[2], 0.0], [f[0], 0.0, f[2], f[3]]] {
+                    let rings = p
+                        .ground(half)
+                        .into_iter()
+                        .filter_map(|s| s.into_iter().next());
+                    sheets.extend(rings.map(|q| sheet(0.0, &q, GROUND)));
+                }
+            }
+        }
+        // One outline for all that hangs together: a coarse mesh can leave
+        // a seam between two rectangles open.
+        let nets = islands(&p.top);
+        for k in 0..=nets.iter().copied().max().unwrap_or(0) {
+            for ring in outlines(&p.top, &nets, k) {
+                sheets.push(sheet(s.h, &ring, k + 1));
+            }
+        }
+        let v = self.w0 / 2.0;
+        let mut lumped: Vec<Lumped> = (p.ports.iter())
+            .map(|(name, at, side)| {
+                let (across, along) = if *side {
+                    (at[1], at[0])
+                } else {
+                    (at[0], at[1])
+                };
+                Lumped {
+                    name: (*name).into(),
+                    axis: usize::from(!side),
+                    z: along * MM,
+                    lo: [(across - v) * MM, 0.0],
+                    hi: [(across + v) * MM, s.h * MM],
+                    dir: 1,
+                    r: self.ask.z0,
+                }
+            })
+            .collect();
+        lumped.extend(
+            (p.resistors.iter().enumerate()).map(|(i, (r, ohm))| Lumped {
+                name: format!("R{}", i + 1),
+                axis: 2,
+                z: s.h * MM,
+                lo: [r[0] * MM, r[1] * MM],
+                hi: [r[2] * MM, r[3] * MM],
+                dir: 1,
+                r: *ohm,
+            }),
+        );
+        let high = (10.0 * s.h).max(8.0);
+        let open = p.window.is_some();
+        let below = if open { -high } else { 0.0 };
+        let side = Wall::Radiation;
+        let floor = if open { side } else { Wall::Pec };
+        let mut solids = vec![dbox([f[0], f[1], 0.0], [f[2], f[3], s.h], s.er, s.tand)];
+        solids.extend((p.vias.iter()).map(|(at, d)| Solid {
+            shape: Shape::Cyl {
+                axis: 2,
+                c: at.map(|v| v * MM),
+                r: d / 2.0 * MM,
+                lo: 0.0,
+                hi: s.h * MM,
+            },
+            fill: Fill::Pec { net: GROUND },
+        }));
+        Model {
+            spec_ghz: None,
+            lo: [(f[0] - air) * MM, (f[1] - air) * MM, below * MM],
+            hi: [(f[2] + air) * MM, (f[3] + air) * MM, (s.h + high) * MM],
+            walls: [side, side, side, side, floor, side],
+            er: 1.0,
+            solids,
+            sheets,
+            ports: Vec::new(),
+            copper: Some(Copper {
+                rough_um: s.rough,
+                walls: [false, false, false, false, !open, false],
+            }),
+            lumped,
+        }
+    }
+
+    pub fn setup(&self, unknowns: usize) -> crate::fem3d::Setup {
+        let a = &self.ask;
+        let (d, z0) = (a.hi - a.lo, a.z0);
+        let from = (a.lo - 0.25 * d).max(0.1 * a.lo);
+        let to = a.hi + 0.25 * d;
+        crate::fem3d::Setup {
+            f_adapt: a.lo + 0.8 * d,
+            sweep: (0..=48)
+                .map(|i| from + (to - from) * f64::from(i) / 48.0)
+                .collect(),
+            max_unknowns: unknowns,
+            max_passes: 12,
+            z_ref: Some(z0),
+            order: 2,
+            delta_s: 0.01,
+            loads: (self.plan().resistors.iter().enumerate())
+                .map(|(i, (_, r))| (3 + i, c((r - z0) / (r + z0), 0.0)))
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    /// The 3x3 S of a 3D solve, its resistors in place.
+    pub fn solved(&self, sol: &crate::fem3d::Solution) -> Vec<(f64, S)> {
+        let loads = self.setup(0).loads;
+        let n = 3 + loads.len();
+        (sol.f.iter().zip(&sol.s))
+            .map(|(f, s)| {
+                let s = crate::fem3d::terminate(s, n, &loads);
+                (
+                    *f,
+                    S {
+                        s11: s[0],
+                        s21: s[3],
+                        s31: s[6],
+                        s22: s[4],
+                        s32: s[7],
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// The HFSS script: the resistors are in it as parts, three ports.
+    pub fn script(&self, name: &str, unknowns: usize) -> crate::hfss::Export {
+        let n = self.sections.len();
+        let mut setup = self.setup(unknowns);
+        setup.loads.clear();
+        let parts = if self.ask.kind == Kind::Wilkinson {
+            n
+        } else {
+            0
+        };
+        let opt = crate::hfss::Options {
+            name: name.into(),
+            parts,
+            ..Default::default()
+        };
+        let title = format!("Trace: {}", self.ask.kind.label());
+        crate::hfss::script_with(&self.real(), &setup, &title, &opt)
+    }
+
+    /// The design's own S as a .s3p file.
+    pub fn touchstone(&self) -> String {
+        use std::fmt::Write;
+        let mut o = format!(
+            "! {} designed in Trace; port 1 is the common one\n# GHz S RI R {}\n",
+            self.ask.kind.label(),
+            self.ask.z0
+        );
+        for f in self.setup(0).sweep {
+            let s = self.s(f);
+            let g = |v: c64| format!(" {:.7} {:.7}", v.re, v.im);
+            let _ = writeln!(o, "{f:.6}{}{}{}", g(s.s11), g(s.s21), g(s.s31));
+            let _ = writeln!(o, " {}{}{}", g(s.s21), g(s.s22), g(s.s32));
+            let _ = writeln!(o, " {}{}{}", g(s.s31), g(s.s32), g(s.s22));
+        }
+        o
+    }
+
+    /// A board of its own.
+    pub fn to_board(&self) -> crate::Board {
+        use crate::{Board, LayerKind, LayerRef, Length, Net, Pad, Point, Polygon, StackLayer};
+        let mm = Length::from_mm;
+        let pt = |x: f64, y: f64| Point { x: mm(x), y: mm(y) };
+        let s = &self.ask.sub;
+        let p = self.plan();
+        let layer = |name: &str, kind, t: f64| StackLayer {
+            name: name.into(),
+            altium_id: None,
+            kind,
+            thickness: mm(t),
+            dielectric_constant: (kind == LayerKind::Dielectric).then_some(s.er),
+            loss_tangent: (kind == LayerKind::Dielectric).then_some(s.tand),
+            roughness_um: (kind == LayerKind::Copper && s.rough > 0.0).then_some(s.rough),
+            material: None,
+            spec_ghz: None,
+            etch_factor: None,
+        };
+        let mut b = Board::default();
+        b.stackup.layers = vec![
+            layer("Top", LayerKind::Copper, s.t.max(0.009)),
+            layer("Core", LayerKind::Dielectric, s.h),
+            layer("Ground", LayerKind::Copper, s.t.max(0.009)),
+        ];
+        b.geometry.outline = corners(&p.frame).iter().map(|q| pt(q[0], q[1])).collect();
+        let net = |name: String| Net {
+            name,
+            ..Default::default()
+        };
+        b.nets.push(net("GND".into()));
+        let mut pour = |on: u8, net: u32, shapes: Vec<Vec<Vec<[f64; 2]>>>| {
+            for shape in shapes {
+                let mut rings =
+                    (shape.iter()).map(|r| r.iter().map(|q| pt(q[0], q[1])).collect::<Vec<_>>());
+                let outline = rings.next().unwrap_or_default();
+                b.geometry.polygons.push(Polygon {
+                    layer: LayerRef::Copper(on),
+                    net: Some(net),
+                    outline,
+                    holes: rings.collect(),
+                    pour: None,
+                    component: None,
+                    teardrop: false,
+                });
+            }
+        };
+        // (The balun's outputs hang on the ground, through its strips.)
+        let nets = islands(&p.top);
+        let balun = self.ask.kind == Kind::Marchand;
+        for k in 0..=nets.iter().copied().max().unwrap_or(0) {
+            let own = (outlines(&p.top, &nets, k).into_iter()).map(|r| vec![r]);
+            pour(0, if balun && k > 0 { 0 } else { 1 }, own.collect());
+        }
+        pour(1, 0, p.ground(p.frame));
+        for (at, d) in &p.vias {
+            b.geometry.vias.push(crate::Via {
+                net: Some(0),
+                from_layer: 0,
+                to_layer: 1,
+                at: pt(at[0], at[1]),
+                diameter: mm(PAD),
+                hole: mm(*d),
+                rings: Vec::new(),
+                fab: Default::default(),
+            });
+        }
+        b.nets.push(net(if balun { "IN" } else { "RF" }.into()));
+        let ch = &CHIPS[self.ask.chip];
+        for (i, (r, ohm)) in p.resistors.iter().enumerate() {
+            let x = (r[0] + r[2]) / 2.0;
+            b.components.push(crate::Component {
+                designator: format!("R{}", i + 1),
+                footprint: format!("R_{}", ch.name),
+                library_ref: None,
+                x: mm(x),
+                y: mm(0.0),
+                rotation_deg: 90.0,
+                side: crate::Side::Top,
+                sheet: None,
+                params: [("Value".to_string(), format!("{ohm}"))].into(),
+                locked: false,
+            });
+            for (k, y) in [(1, -1.0), (2, 1.0)] {
+                b.geometry.pads.push(Pad {
+                    layer: LayerRef::Copper(0),
+                    net: Some(1),
+                    component: Some(b.components.len() as u32 - 1),
+                    name: format!("{k}"),
+                    at: pt(x, y * (ch.gap + ch.pad) / 2.0),
+                    size_x: mm(ch.wide),
+                    size_y: mm(ch.pad),
+                    hole: Length(0),
+                    shape: crate::PadShape::Rect,
+                    rotation_deg: 0.0,
+                    outline: vec![],
+                    stack: vec![],
+                    fab: Default::default(),
+                });
+            }
+        }
+        crate::connectivity::analyse(&mut b);
+        b.rules = crate::rules::filled(&b);
+        b
+    }
+}
+
+fn corners(r: &Rect) -> Vec<[f64; 2]> {
+    vec![[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]]
+}
+
+impl Plan {
+    /// The ground within `part`: outlines, each with its holes after it.
+    fn ground(&self, part: Rect) -> Vec<Vec<Vec<[f64; 2]>>> {
+        use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
+        use i_overlay::float::single::SingleFloatOverlay;
+        let less: Vec<_> = self.window.iter().map(corners).collect();
+        let add: Vec<_> = self.under.iter().map(corners).collect();
+        let part = vec![corners(&part)];
+        let all = [corners(&self.frame)].to_vec();
+        let holed = all.overlay(&less, OverlayRule::Difference, FillRule::NonZero);
+        let whole = holed.overlay(&add, OverlayRule::Union, FillRule::NonZero);
+        let snap = |v: f64| (v * 1e6).round() / 1e6;
+        (whole
+            .overlay(&part, OverlayRule::Intersect, FillRule::NonZero)
+            .into_iter())
+        .map(|s| {
+            (s.into_iter())
+                .map(|r| r.into_iter().map(|p| p.map(snap)).collect())
+                .collect()
+        })
+        .collect()
+    }
+}
+
+/// The outline round the strips of island `k`.
+fn outlines(top: &[Rect], nets: &[u32], k: u32) -> Vec<Vec<[f64; 2]>> {
+    use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
+    use i_overlay::float::single::SingleFloatOverlay;
+    let own: Vec<Vec<[f64; 2]>> = (top.iter().zip(nets))
+        .filter(|(_, n)| **n == k)
+        .map(|(r, _)| corners(r))
+        .collect();
+    let none: Vec<Vec<[f64; 2]>> = Vec::new();
+    // (The overlay works on its own fine grid.)
+    let snap = |v: f64| (v * 1e6).round() / 1e6;
+    (own.overlay(&none, OverlayRule::Union, FillRule::NonZero)
+        .into_iter())
+    .filter_map(|shape| shape.into_iter().next())
+    .map(|r| r.into_iter().map(|p| p.map(snap)).collect())
+    .collect()
+}
+
+/// Which strips hang together, numbered from 0.
+fn islands(r: &[Rect]) -> Vec<u32> {
+    let e = 1e-7;
+    let touch = |a: &Rect, b: &Rect| {
+        a[0] <= b[2] + e && b[0] <= a[2] + e && a[1] <= b[3] + e && b[1] <= a[3] + e
+    };
+    let mut of = vec![u32::MAX; r.len()];
+    let mut n = 0;
+    for i in 0..r.len() {
+        if of[i] != u32::MAX {
+            continue;
+        }
+        of[i] = n;
+        let mut todo = vec![i];
+        while let Some(k) = todo.pop() {
+            for j in 0..r.len() {
+                if of[j] == u32::MAX && touch(&r[k], &r[j]) {
+                    of[j] = n;
+                    todo.push(j);
+                }
+            }
+        }
+        n += 1;
+    }
+    of
+}
+
+/// A three-port's S from a Touchstone file, port 1 the common one.
+pub fn from_network(n: &crate::touchstone::Network) -> Result<Vec<(f64, S)>, String> {
+    if n.ports != 3 {
+        return Err("a file with three ports (.s3p) is needed".into());
+    }
+    Ok((n.f.iter().zip(&n.s))
+        .map(|(f, s)| {
+            let s = |a: usize, b: usize| c(s[(a - 1) * 3 + b - 1].re, s[(a - 1) * 3 + b - 1].im);
+            (
+                *f,
+                S {
+                    s11: s(1, 1),
+                    s21: s(2, 1),
+                    s31: s(3, 1),
+                    s22: s(2, 2),
+                    s32: s(3, 2),
+                },
+            )
+        })
+        .collect())
+}
+
+/// Nelder and Mead's downhill simplex.
+fn simplex(f: &dyn Fn(&[f64]) -> f64, x: Vec<f64>, step: f64, tries: usize) -> Vec<f64> {
+    let n = x.len();
+    let mut s: Vec<(f64, Vec<f64>)> = vec![(f(&x), x.clone())];
+    for i in 0..n {
+        let mut p = x.clone();
+        p[i] += step;
+        s.push((f(&p), p));
+    }
+    let mut used = n + 1;
+    while used < tries {
+        s.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if s[n].0 - s[0].0 < 1e-4 {
+            break;
+        }
+        let mid: Vec<f64> = (0..n)
+            .map(|k| s[..n].iter().map(|p| p.1[k]).sum::<f64>() / n as f64)
+            .collect();
+        let at = |t: f64| -> Vec<f64> {
+            (mid.iter().zip(&s[n].1))
+                .map(|(m, w)| m + t * (m - w))
+                .collect()
+        };
+        let mut try_at = |t: f64| {
+            let p = at(t);
+            used += 1;
+            (f(&p), p)
+        };
+        let r = try_at(1.0);
+        let new = if r.0 < s[0].0 {
+            let e = try_at(2.0);
+            if e.0 < r.0 {
+                e
+            } else {
+                r
+            }
+        } else if r.0 < s[n - 1].0 {
+            r
+        } else {
+            try_at(if r.0 < s[n].0 { 0.5 } else { -0.5 })
+        };
+        if new.0 < s[n].0 {
+            s[n] = new;
+        } else {
+            let best = s[0].1.clone();
+            for p in &mut s[1..] {
+                for (v, b) in p.1.iter_mut().zip(&best) {
+                    *v = (*v + b) / 2.0;
+                }
+                p.0 = f(&p.1);
+            }
+            used += n;
+        }
+    }
+    s.sort_by(|a, b| a.0.total_cmp(&b.0));
+    s.swap_remove(0).1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_strip_in_a_window() {
+        // Without a laminate, and with one so thick that half is in it.
+        let [z, e] = coplanar(1.0, 0.5, 1.0, 1.0);
+        // (K(1/3) = 1.6174, K' = 2.5286.)
+        assert!(
+            (e - 1.0).abs() < 1e-9 && (z - 94.25 * 2.5286 / 1.6174).abs() < 0.5,
+            "{z}"
+        );
+        let e = coplanar(4.0, 50.0, 1.0, 1.0)[1];
+        assert!((e - 2.5).abs() < 0.01, "{e}");
+    }
+
+    #[test]
+    fn a_wideband_splitter() {
+        let m = design(&Ask::new(Kind::Wilkinson)).unwrap();
+        let w = m.worst();
+        assert!(w[0] < -20.0 && w[1] < -20.0 && w[2] < -20.0, "{w:?}");
+        // Lossless but for a little, and no more out than in.
+        assert!((0.05..0.6).contains(&w[3]), "{w:?}");
+        // All that comes in opposite ends in the resistors but for what is
+        // sent back or lost on the way.
+        let h = m.heat();
+        let (v, i, heat) = m.opposite(4.0);
+        let wave = size((v + i * 50.0) * c(0.5, 0.0)).powi(2) / 100.0;
+        let all: f64 = heat.iter().sum::<f64>() / wave;
+        assert!((0.9..1.0).contains(&all), "{all}");
+        assert!(h.one.iter().sum::<f64>() < 0.8);
+    }
+
+    #[test]
+    fn a_wideband_balun() {
+        let m = design(&Ask::new(Kind::Marchand)).unwrap();
+        assert!(m.worst()[0] < -15.0, "{:?} {m:?}", m.worst());
+        let s = m.s(3.1);
+        assert!(size(s.s21 + s.s31) < 1e-12);
+    }
+
+    #[test]
+    fn as_boards() {
+        for (k, nets) in [(Kind::Wilkinson, 2), (Kind::Marchand, 2)] {
+            let m = design(&Ask::new(k)).unwrap();
+            let b = m.to_board();
+            assert_eq!(b.nets.len(), nets);
+            assert_eq!(m.model().lumped.len(), 3 + b.components.len());
+        }
+    }
+
+    #[test]
+    fn resistors_there_are() {
+        assert_eq!(e24(97.6), 100.0);
+        assert_eq!(e24(243.0), 240.0);
+        assert_eq!(e24(9.7), 10.0);
+    }
+
+    #[test]
+    fn corrected_by_a_solve() {
+        // A "solve" whose sections all act 8 % longer than they are.
+        for k in [Kind::Wilkinson, Kind::Marchand] {
+            let m = design(&Ask::new(k)).unwrap();
+            let long = |m: &Made| -> Vec<(f64, S)> {
+                let mut q = m.clone();
+                q.sections.iter_mut().for_each(|s| s.len *= 1.08);
+                q.open[1] *= 1.08;
+                let feed = m.lines.at(&m.lines.single, m.w0);
+                (0..=40)
+                    .map(|i| 1.8 + 0.11 * f64::from(i))
+                    .map(|f| {
+                        // Seen from the ports.
+                        let t = 4.0 * PI * f * 1e9 * feed.e.sqrt() / C0 * m.ask.feed * MM;
+                        let mut s = q.s(f);
+                        for v in [&mut s.s11, &mut s.s22, &mut s.s32] {
+                            *v *= c(t.cos(), -t.sin());
+                        }
+                        (f, s)
+                    })
+                    .collect()
+            };
+            let was = m.poorest(&long(&m));
+            let next = m.corrected(&long(&m), 0.15);
+            let is = next.poorest(&long(&next));
+            assert!(is < was - 1.0, "{k:?}: {was} {is}");
+        }
+    }
+}

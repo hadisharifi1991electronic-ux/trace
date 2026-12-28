@@ -17,6 +17,7 @@ mod cm;
 mod comparewin;
 mod cutview;
 mod datasheet;
+mod dividerwin;
 mod drc;
 mod dropping;
 mod dxfwin;
@@ -279,6 +280,7 @@ pub struct App {
     padopt: padwin::PadWindow,
     launch: launchwin::LaunchWindow,
     filter: filterwin::FilterWindow,
+    divider: dividerwin::DividerWindow,
     /// View > 3D model of an area: the next drag on the board is the box.
     box3d: bool,
     /// The last box drawn on the board (mil) and where the board's context
@@ -486,6 +488,7 @@ impl App {
             padopt: Default::default(),
             launch: Default::default(),
             filter: Default::default(),
+            divider: Default::default(),
             box3d: false,
             last_box: None,
             menu_at: None,
@@ -634,6 +637,9 @@ impl App {
             } else if let Some(q) = w.strip_prefix("search:") {
                 app.open_search();
                 app.finder.text = q.into();
+            } else if let Some(spec) = w.strip_prefix("divider:") {
+                // divider:splitter|balun[:LO/HI[:UNKNOWNS]]
+                app.divider.open_spec(spec);
             } else if let Some(spec) = w.strip_prefix("filter:") {
                 // filter:KIND[:LO/HI[:ORDER[:UNKNOWNS]]]: the Filter
                 // window with that one designed.
@@ -5588,6 +5594,10 @@ impl eframe::App for App {
         }
         self.filter.show(ctx, self.scene.as_ref().map(|s| &s.board));
         if let Some((m, title, f)) = self.filter.take_3d() {
+            self.model3d.set_model(m, &title, f);
+        }
+        self.divider.show(ctx);
+        if let Some((m, title, f)) = self.divider.take_3d() {
             self.model3d.set_model(m, &title, f);
         }
         if let Some(clip) = self.filter.take_clip() {

@@ -1067,6 +1067,9 @@ impl App {
         if item(ui, true, "Filter…", "", "Band-pass and low-pass filters from the band you give: microstrip and stripline, cavities, waveguide, helical, crystal and LC; response, dimensions, a 3D check that corrects them, HFSS script") {
             self.filter.open = true;
         }
+        if item(ui, true, "Splitter and balun…", "", "A wideband Wilkinson splitter or combiner, with the power in each resistor, or a wideband balun through a slot in the ground; response, 3D check, HFSS script, board") {
+            self.divider.open = true;
+        }
         ui.separator();
         ui.add_enabled_ui(has, |ui| {
             sub(ui, "Signal and power integrity", |ui| {

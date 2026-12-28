@@ -604,6 +604,7 @@ impl Made {
                     (at[1], at[0])
                 };
                 Lumped {
+                    film: false,
                     name: format!("P{}", i + 1),
                     axis: usize::from(!side),
                     z: z * MM,

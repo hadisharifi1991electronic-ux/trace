@@ -351,6 +351,9 @@ pub struct Lumped {
     pub hi: [f64; 2],
     pub dir: usize,
     pub r: f64,
+    /// A chip resistor: its film conducts wherever the field is along it,
+    /// and takes power from a wave that passes between its ends.
+    pub film: bool,
 }
 
 impl Model {
@@ -488,6 +491,17 @@ impl Model {
 }
 
 impl Lumped {
+    /// The share of its resistor kept as a local sheet. Of a film nearly
+    /// all: the field of two lines alike points opposite ways at its two
+    /// ends, nothing on average, and heats it all the same.
+    fn sheet(&self) -> f64 {
+        if self.film {
+            0.99
+        } else {
+            LUMPED_SHEET
+        }
+    }
+
     /// The global axis the current runs along.
     pub fn current_axis(&self) -> usize {
         let (u, w) = others(self.axis);
@@ -1590,6 +1604,7 @@ impl Model {
             for l in &self.lumped {
                 n += 1;
                 m.lumped.push(Lumped {
+                    film: l.film,
                     name: format!("P{n}"),
                     z: l.z + d[l.axis],
                     lo: shift2(l.axis, l.lo, d),
@@ -5653,12 +5668,20 @@ fn build_at(
         let o = 1 - lp.dir;
         let wid = lp.hi[o] - lp.lo[o];
         let len = lp.hi[lp.dir] - lp.lo[lp.dir];
-        lcoef[li] = c64::new(0.0, (1.0 - LUMPED_SHEET) * k0 * ETA0 / (lp.r * wid * wid));
+        lcoef[li] = c64::new(0.0, (1.0 - lp.sheet()) * k0 * ETA0 / (lp.r * wid * wid));
         // The local share, as a resistive sheet of R / LUMPED_SHEET.
-        let sheet = c64::new(0.0, LUMPED_SHEET * k0 * ETA0 * len / (lp.r * wid));
+        let sheet = c64::new(0.0, lp.sheet() * k0 * ETA0 * len / (lp.r * wid));
         // A0⁻¹ u from A0⁻¹ lsrc.
         lscale[li] = c64::new(0.0, wid / (k0 * ETA0));
+        // The film's own sheet, across the current: R wid / len.
+        let film = if lp.film {
+            k0 * ETA0 * len / (lp.r * wid)
+        } else {
+            0.0
+        };
+        let film = c64::new(0.0, film);
         let ca = lp.current_axis();
+        let cross = 3 - lp.axis - ca;
         if std::env::var_os("TRACE_FEM_PORTDBG").is_some() {
             let free: std::collections::HashSet<u32> = faces
                 .iter()
@@ -5683,6 +5706,7 @@ fn build_at(
                     for (ic, vc) in &tr[q] {
                         let Some(dc) = d[*ic] else { continue };
                         trip.add(da, dc, sheet * (wa * vc[ca]));
+                        trip.add(da, dc, film * (va[cross] * wq * area * vc[cross]));
                     }
                 }
             }
@@ -6139,8 +6163,8 @@ fn power_report(
                     sh += wq * area * e.norm_sqr();
                 }
             }
-            let p = ((1.0 - LUMPED_SHEET) * ue.norm_sqr() / (wid * wid)
-                + LUMPED_SHEET * sh * len / wid)
+            let p = ((1.0 - lp.sheet()) * ue.norm_sqr() / (wid * wid)
+                + lp.sheet() * sh * len / wid)
                 * k0
                 * ETA0
                 / lp.r
@@ -10542,6 +10566,7 @@ mod tests {
         m.sheets[0].poly = vec![[x0, 0.0], [x1, 0.0], [x1, stop * MIL], [x0, stop * MIL]];
         m.ports.pop();
         m.lumped.push(Lumped {
+            film: false,
             name: "R".into(),
             axis: 1,
             z: stop * MIL,
@@ -10588,6 +10613,7 @@ mod tests {
         m.sheets = vec![half(0.0, y0), half(y1, 200.0 * MIL)];
         let (x0, x1) = (sh.poly[0][0], sh.poly[1][0]);
         m.lumped.push(Lumped {
+            film: false,
             name: "L1".into(),
             axis: 2,
             z: sh.at,

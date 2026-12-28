@@ -1109,6 +1109,7 @@ impl SiwFilter {
             .chain([[x1, 0.0], [0.0, 0.0]])
             .collect();
         let port = |name: &str, x: f64| Lumped {
+            film: false,
             name: name.into(),
             axis: 0,
             z: x * MM,

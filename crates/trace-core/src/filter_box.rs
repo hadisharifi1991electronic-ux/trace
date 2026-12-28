@@ -448,6 +448,7 @@ impl BoxFilter {
                 solids.push(rod(c, s.post, self.post, s.high, slab));
                 let a = 0.25 * s.post;
                 lumped.push(Lumped {
+                    film: false,
                     name: format!("T{}", i + 1),
                     axis: 1,
                     z: c[1] * MM,
@@ -476,6 +477,7 @@ impl BoxFilter {
             solids.push(rod(c, s.screw, tip, s.high, Fill::Pec { net: 0 }));
             if view != View::Made {
                 lumped.push(Lumped {
+                    film: false,
                     name: format!("T{}", i + 1),
                     axis: 1,
                     z: c[1] * MM,
@@ -583,6 +585,7 @@ impl BoxFilter {
                 i as u32 + 1,
             ));
             ends.push(Lumped {
+                film: false,
                 name: format!("P{}", e + 1),
                 axis: 1,
                 z: c[1] * MM,

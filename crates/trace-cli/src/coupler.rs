@@ -15,7 +15,7 @@ pub const HELP: &str = "trace coupler [lo= hi= GHz] [couple=dB down] [z0=] [len=
   [measured=FILE.s4p: corrects the gaps given by a solve or measurement]";
 
 pub const HELP_R: &str =
-    "trace reflectionless [f0= band= GHz] [sections=N] [z0=] [chip=0402|0603|...]
+    "trace reflectionless [f0= band= GHz] [top=flat|round] [sections=N] [z0=] [chip=0402|0603|...]
   [ql= qc= quality of the inductors, capacitors]
   [esl= nH a capacitor has, cp= pF an inductor has] er= tand= h= t= (mm)
   rough= (um) [feed=mm] [parts=V,V,...: these values instead (ohm, nH, pF)]
@@ -269,6 +269,13 @@ pub fn reflectionless(rest: &[&str]) -> Result<(), String> {
     if let Some(n) = whole(&mut kv, "sections")? {
         a.sections = n;
     }
+    if let Some(v) = kv.remove("top") {
+        a.flat = match v {
+            "flat" => true,
+            "round" => false,
+            _ => return Err(HELP_R.into()),
+        };
+    }
     if let Some(v) = kv.remove("chip") {
         a.chip = (CHIPS.iter())
             .position(|c| c.name == v)
@@ -296,6 +303,8 @@ pub fn reflectionless(rest: &[&str]) -> Result<(), String> {
             w[2],
             w[3]
         );
+        let [ripple, far] = m.flatness(s);
+        println!("    flat within {ripple:.2} dB over six tenths of the band; {far:.1} dB at most well beyond it");
     };
     println!("Reflectionless band-pass at {} GHz", a.f0);
     line("the parts alone", &m, &m.alone());

@@ -170,12 +170,13 @@ impl Made {
                 )
             }
             Made::Filter(m) => {
-                let w = match solved {
-                    Some(Solved::Filter(r, _)) => m.worst(&m.filled(r)),
-                    _ => m.worst(&m.alone()),
+                let s = match solved {
+                    Some(Solved::Filter(r, _)) => m.filled(r),
+                    _ => m.alone(),
                 };
+                let (w, [ripple, far]) = (m.worst(&s), m.flatness(&s));
                 format!(
-                    "It sends back {:.1} dB at most from {:.3} to {:.3} GHz, passes {:.3} to {:.3} GHz, {:.2} dB down.",
+                    "It sends back {:.1} dB at most from {:.3} to {:.3} GHz, passes {:.3} to {:.3} GHz, {:.2} dB down. Flat within {ripple:.2} dB over six tenths of that; {far:.1} dB at most well beyond.",
                     w[0],
                     0.1 * m.ask.f0,
                     3.0 * m.ask.f0,
@@ -413,6 +414,14 @@ impl CouplerWindow {
                         field(ui, "Middle (GHz)", &mut a.f0, 0.01, [0.01, 20.0]);
                         field(ui, "3 dB width (GHz)", &mut a.band, 0.01, [0.001, 20.0]);
                         field(ui, "Ports (Ω)", &mut a.z0, 0.5, [10.0, 150.0]);
+                        ui.label("Top");
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(&mut a.flat, true, "Flat")
+                                .on_hover_text("14 parts a section, 14.5 dB beyond the band each");
+                            ui.selectable_value(&mut a.flat, false, "Round")
+                                .on_hover_text("6 parts a section");
+                        });
+                        ui.end_row();
                         ui.label("Sections");
                         ui.add(egui::DragValue::new(&mut a.sections).range(1..=6).speed(0.05));
                         ui.end_row();

@@ -767,6 +767,7 @@ pub fn model(
                     (n, m)
                 };
                 pins.push(Lumped {
+                    film: false,
                     name: format!("pin {}/{}", name(Some(hi_net)), name(Some(lo_net))),
                     axis: 2,
                     z: zs,
@@ -791,7 +792,7 @@ pub fn model(
             });
         match g {
             Some((_, (lo, hi, dir))) => {
-                pins.push(Lumped {
+                pins.push(Lumped { film: false,
                     name: format!("pin {}", name(Some(n))),
                     axis: 2,
                     z: zs,
@@ -902,6 +903,7 @@ pub fn model(
             port: 0,
         });
         lumped.push(Lumped {
+            film: false,
             name: format!("WB{}", bi + 1),
             axis: 2,
             z: z(0),

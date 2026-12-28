@@ -1192,6 +1192,7 @@ impl Made {
                     (at[0], at[1])
                 };
                 Lumped {
+                    film: false,
                     name: (*name).into(),
                     axis: usize::from(!side),
                     z: along * MM,
@@ -1204,6 +1205,7 @@ impl Made {
             .collect();
         lumped.extend(
             (p.resistors.iter().enumerate()).map(|(i, (r, ohm))| Lumped {
+                film: true,
                 name: format!("R{}", i + 1),
                 axis: 2,
                 z: s.h * MM,

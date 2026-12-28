@@ -1192,6 +1192,7 @@ impl PadJob {
             let st = crate::fdtd::stack(&board.stackup);
             let xy = |p: P| [(p[0] - self.win[0]) * MIL, (p[1] - self.win[1]) * MIL];
             m.lumped.push(Lumped {
+                film: false,
                 name: "connector".into(),
                 axis: 2,
                 z: -st.sheet[self.layer as usize] * MIL,

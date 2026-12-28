@@ -405,6 +405,7 @@ pub(crate) fn part_ports(
             port: lumped.len(),
         });
         lumped.push(Lumped {
+            film: false,
             name: comp.designator.clone(),
             axis: 2,
             z,

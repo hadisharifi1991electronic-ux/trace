@@ -501,6 +501,7 @@ impl ProxArray {
             sheets.push(sheet(s.h1, r, n));
         }
         let port = |name: String, y: f64, x0: f64, x1: f64, r: f64| Lumped {
+            film: false,
             name,
             axis: 1,
             z: m(y),

@@ -18,6 +18,13 @@ is moved to the Recycle Bin.
   keeps what it rejects in its resistors instead of sending it back. Real
   0402 to 1206 parts with their own losses and strays; the copper is solved
   in 3D once and the parts' values are fitted to it in seconds.
+  With a flat top (Morgan's cell, 14 parts, 14.5 dB beyond the band each) or
+  a round one (bridged T, 6 parts).
+- EM solver: a chip resistor's film conducts wherever the field is, as in
+  HFSS. Between the arms of a combiner it takes power from the wave that runs
+  along them.
+- The splitter, balun, filter and hybrid tools start from a mesh with every
+  edge of their copper in it, and `s3p=` writes what the 3D solve found.
 - **Balun with isolated outputs** (`trace divider isolated-balun`, and in its
   window): a bridge between the outputs with one resistor to the ground at its
   middle takes what they have alike, so both are matched and hear little of

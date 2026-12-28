@@ -536,6 +536,7 @@ impl StackedPatch {
                     fill: Fill::Pec { net: 1 },
                 });
                 fem3d::Lumped {
+                    film: false,
                     name: "SMA".into(),
                     axis: 1,
                     z: m(y_end),
@@ -548,6 +549,7 @@ impl StackedPatch {
                 }
             } else {
                 fem3d::Lumped {
+                    film: false,
                     name: "Edge".into(),
                     axis: 1,
                     z: m(-g),
@@ -559,6 +561,7 @@ impl StackedPatch {
             }
         } else {
             fem3d::Lumped {
+                film: false,
                 name: "SMA".into(),
                 axis: 2,
                 z: m(-c.coax),
@@ -812,6 +815,7 @@ impl InsetPatch {
             ports: Vec::new(),
             copper: None,
             lumped: vec![fem3d::Lumped {
+                film: false,
                 name: "P1".into(),
                 axis: 1,
                 z: by0 * MM,
@@ -889,6 +893,7 @@ impl Dipole {
             ports: Vec::new(),
             copper: None,
             lumped: vec![fem3d::Lumped {
+                film: false,
                 name: "P1".into(),
                 axis: 0,
                 z: 0.0,
@@ -964,6 +969,7 @@ impl Monopole {
             ports: Vec::new(),
             copper: None,
             lumped: vec![fem3d::Lumped {
+                film: false,
                 name: "P1".into(),
                 axis: 0,
                 z: 0.0,
@@ -1114,6 +1120,7 @@ impl Pifa {
             ports: Vec::new(),
             copper: None,
             lumped: vec![fem3d::Lumped {
+                film: false,
                 name: "P1".into(),
                 axis: 0,
                 z: xf * MM,
@@ -1227,6 +1234,7 @@ impl Slot {
             ports: Vec::new(),
             copper: None,
             lumped: vec![fem3d::Lumped {
+                film: false,
                 name: "P1".into(),
                 axis: 1,
                 z: -gy * MM,
@@ -1350,6 +1358,7 @@ impl Vivaldi {
             ports: Vec::new(),
             copper: None,
             lumped: vec![fem3d::Lumped {
+                film: false,
                 name: "P1".into(),
                 axis: 2,
                 z: c.h * MM,
@@ -1582,6 +1591,7 @@ impl ProximityPatch {
             ports: Vec::new(),
             copper: None,
             lumped: vec![fem3d::Lumped {
+                film: false,
                 name: "P1".into(),
                 axis: 1,
                 z: by0 * MM,

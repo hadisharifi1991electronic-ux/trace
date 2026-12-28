@@ -5,7 +5,15 @@
 //! impedance in a row, a series L-C bridging both, and from their middle a
 //! parallel L-C to ground that is its dual (Z1 Z2 = Z0²). Such a section
 //! is matched whatever the frequency and passes 1 / (1 + Z1 / Z0), so any
-//! number of them follow each other without seeing one another.
+//! number of them follow each other without seeing one another. Its top is
+//! round.
+//!
+//! The flat one is Morgan's cell of third order: from each port a parallel
+//! L-C down to a post, from the post a series L-C to ground and a resistor
+//! to the middle, there a parallel L-C to ground, and a series L-C from
+//! port to port. Its two halves, driven alike and opposite, are duals.
+//! Its top is as flat as an inverse Chebyshev's, and beyond the band it
+//! comes back to -14.5 dB: 14.5 more with each cell.
 
 use crate::coupler::db;
 use crate::divider::{c, corners, islands, outlines, simplex, CHIPS};
@@ -34,6 +42,8 @@ pub struct Ask {
     pub z0: f64,
     /// Sections in a row.
     pub sections: usize,
+    /// Cells with a flat top, 14 parts each, in place of the bridged T's 6.
+    pub flat: bool,
     /// Which of `divider::CHIPS`.
     pub chip: usize,
     /// Quality of the inductors and capacitors at `f0`.
@@ -54,7 +64,8 @@ impl Default for Ask {
             f0: 1.0,
             band: 0.5,
             z0: 50.0,
-            sections: 3,
+            sections: 2,
+            flat: true,
             chip: 0,
             ql: 50.0,
             qc: 300.0,
@@ -108,10 +119,103 @@ pub type S = [c64; 3];
 #[derive(Clone, Debug)]
 pub struct Made {
     pub ask: Ask,
-    /// By section: two resistors, the bridge's L and C, the shunt's.
+    /// By section: two resistors, the bridge's L and C, the shunt's; of a
+    /// flat cell, as `CELL` has them.
     pub parts: Vec<Part>,
     /// Width of the ports' lines, mm.
     pub w0: f64,
+}
+
+/// A flat cell's parts: the kind, how many times the unit's slope, and
+/// which part has the same value (its mirror image). In order: port to
+/// post on the left, on the right; post to ground, left, right; the two
+/// resistors; port to port; middle to ground.
+const CELL: [(What, f64, usize); 14] = [
+    (What::L, -1.0, 0),
+    (What::C, -1.0, 1),
+    (What::L, -1.0, 0),
+    (What::C, -1.0, 1),
+    (What::L, 1.0, 4),
+    (What::C, 1.0, 5),
+    (What::L, 1.0, 4),
+    (What::C, 1.0, 5),
+    (What::R, 1.0, 8),
+    (What::R, 1.0, 8),
+    (What::L, 2.0, 10),
+    (What::C, 2.0, 11),
+    (What::L, -2.0, 12),
+    (What::C, -2.0, 13),
+];
+
+/// Heights and columns of a flat cell, from its middle, mm.
+struct Cell {
+    /// Half a pad's length, half a part's width.
+    p: f64,
+    w: f64,
+    /// Half a bar two upright parts hang from; its parts to each side.
+    bar: f64,
+    out: f64,
+    /// The ports' and posts' middle; the column of the parts to ground.
+    x: f64,
+    col: f64,
+    /// Lower edges: of the ports' bar, the posts' bar; the resistors' row's
+    /// middle; lower edge of the middle's bar.
+    low: f64,
+    post: f64,
+    row: f64,
+    mid: f64,
+    /// From one cell to the next.
+    pitch: f64,
+}
+
+impl Cell {
+    fn new(ch: &crate::divider::Chip) -> Cell {
+        let (p, w, out) = (ch.pad / 2.0, ch.wide / 2.0, aside(ch));
+        let bar = out + w;
+        let x = p + ch.gap + bar;
+        let low = -w - 0.425 - ch.pad;
+        let post = low - ch.gap - ch.pad;
+        let row = post - 0.3 - w;
+        Cell {
+            p,
+            w,
+            bar,
+            out,
+            x,
+            col: x + bar - w,
+            low,
+            post,
+            row,
+            mid: row - w - 0.3 - ch.pad,
+            pitch: 2.0 * (x + bar) + 0.3,
+        }
+    }
+
+    /// Where a part's gap is, in the cell at `at`, and whether it is upright.
+    fn gap(&self, k: usize, at: f64, gap: f64) -> (Rect, bool) {
+        let s = if matches!(k, 0 | 1 | 4 | 5 | 8 | 10) {
+            -1.0
+        } else {
+            1.0
+        };
+        let up = |x: f64, top: f64| ([x - self.w, top - gap, x + self.w, top], true);
+        let across = |y: f64| {
+            let m = at + s * (self.p + gap / 2.0);
+            (
+                [m - gap / 2.0, y - self.w, m + gap / 2.0, y + self.w],
+                false,
+            )
+        };
+        let side = if k.is_multiple_of(2) { -1.0 } else { 1.0 };
+        match k {
+            0..=3 => up(at + s * self.x + side * self.out, self.low),
+            4 | 6 => up(at + s * self.col, self.row - self.w),
+            5 | 7 => up(at + s * self.col, self.row - self.w - gap - 2.0 * self.p),
+            8 | 9 => across(self.row),
+            10 | 11 => across(0.0),
+            _ => up(at + side * self.out, self.mid),
+        }
+    }
 }
 
 /// The copper, as `divider::Plan`.
@@ -150,6 +254,44 @@ pub fn design(ask: &Ask) -> Result<Made, String> {
     let ch = &CHIPS[a.chip];
     let (pitch, row) = (ch.gap + ch.pad, ch.wide + 0.4);
     let mut parts = Vec::new();
+    if a.flat {
+        // Of the unit's slope and the band together, by cells.
+        let q = [0.66, 0.595, 0.565, 0.55, 0.54, 0.53][a.sections - 1] * a.f0 / a.band;
+        let cell = Cell::new(ch);
+        for i in 0..a.sections {
+            for (k, (what, slope, _)) in CELL.into_iter().enumerate() {
+                // In series the slope is of X / Z0, in parallel of B Z0.
+                let v = q * slope.abs();
+                let v = match (what, slope > 0.0) {
+                    (What::R, _) => a.z0,
+                    (What::L, true) => a.z0 * v / w * 1e9,
+                    (What::L, false) => a.z0 / (v * w) * 1e9,
+                    (What::C, true) => 1e12 / (w * a.z0 * v),
+                    (What::C, false) => v / (w * a.z0) * 1e12,
+                };
+                let (gap, upright) = cell.gap(k, i as f64 * cell.pitch, ch.gap);
+                parts.push(Part {
+                    name: format!("{what:?}{}", parts.len() + 1),
+                    what,
+                    value: near(v),
+                    gap,
+                    upright,
+                });
+            }
+        }
+        let m = Made {
+            ask: *a,
+            parts,
+            w0: (w0 * 100.0).round() / 100.0,
+        };
+        // For the parts' own losses and strays.
+        let at: Vec<f64> = (2..=60)
+            .map(|i| 0.05 * f64::from(i) * a.f0)
+            .chain((0..=40).map(|i| a.f0 + a.band * 0.035 * f64::from(i - 20)))
+            .filter(|f| *f > 0.09 * a.f0)
+            .collect();
+        return Ok(m.tuned(&|m| at.iter().map(|f| (*f, m.s(*f))).collect()));
+    }
     for i in 0..a.sections {
         let x = 2.0 * pitch * i as f64;
         let mut put = |k: &str, what, value, gap, upright| {
@@ -241,20 +383,69 @@ impl Part {
 }
 
 impl Made {
+    /// Parts to a section.
+    fn per(&self) -> usize {
+        if self.ask.flat {
+            CELL.len()
+        } else {
+            6
+        }
+    }
+
+    /// How far the band's inner six tenths are from flat, dB, and the most
+    /// that passes well beyond the band.
+    pub fn flatness(&self, of: &[(f64, S)]) -> [f64; 2] {
+        let a = &self.ask;
+        let h = 0.3 * a.band / a.f0;
+        let h = (1.0 + h * h).sqrt() + h;
+        let (mut lo, mut hi, mut far) = (f64::MAX, f64::MIN, f64::MIN);
+        for (f, s) in of {
+            let (x, v) = (f / a.f0, db(s[1]));
+            if (1.0 / h..=h).contains(&x) {
+                (lo, hi) = (lo.min(v), hi.max(v));
+            }
+            if (x - 1.0 / x).abs() >= 3.0 * a.band / a.f0 - 1e-9 {
+                far = far.max(v);
+            }
+        }
+        [hi - lo, far]
+    }
+
     /// S from the parts alone, no copper between them.
     pub fn s(&self, f: f64) -> S {
         let a = &self.ask;
         let one = c(1.0, 0.0);
         let mut m = [one, c(0.0, 0.0), c(0.0, 0.0), one];
-        for p in self.parts.chunks(6) {
+        for p in self.parts.chunks(self.per()) {
             let z: Vec<c64> = p.iter().map(|p| p.z(f, a)).collect();
-            // Bridge across a T: admittances add.
-            let bridge = one / (z[2] + z[3]);
-            let shunt = z[4] * z[5] / (z[4] + z[5]);
-            let d = z[0] * z[1] + (z[0] + z[1]) * shunt;
-            let y11 = (z[1] + shunt) / d + bridge;
-            let y22 = (z[0] + shunt) / d + bridge;
-            let y21 = -(shunt / d) - bridge;
+            let y = |k: usize| one / z[k];
+            let (y11, y21, y22) = if a.flat {
+                let top = one / (z[10] + z[11]);
+                let down = [y(0) + y(1), y(2) + y(3)];
+                // The middle taken out, then the two posts.
+                let t = y(8) + y(9) + y(12) + y(13);
+                let own = |k: usize| {
+                    let g = one / (z[4 + 2 * k] + z[5 + 2 * k]);
+                    down[k] + g + y(8 + k) - y(8 + k) * y(8 + k) / t
+                };
+                let (p, q, n) = (own(0), own(1), -(y(8) * y(9) / t));
+                let d = p * q - n * n;
+                (
+                    top + down[0] - down[0] * down[0] * q / d,
+                    -top + down[0] * down[1] * n / d,
+                    top + down[1] - down[1] * down[1] * p / d,
+                )
+            } else {
+                // Bridge across a T: admittances add.
+                let bridge = one / (z[2] + z[3]);
+                let shunt = z[4] * z[5] / (z[4] + z[5]);
+                let d = z[0] * z[1] + (z[0] + z[1]) * shunt;
+                (
+                    (z[1] + shunt) / d + bridge,
+                    -(shunt / d) - bridge,
+                    (z[0] + shunt) / d + bridge,
+                )
+            };
             let n = [
                 -(y22 / y21),
                 -(one / y21),
@@ -323,6 +514,15 @@ impl Made {
                 at.map_or(0.0, |s| (db(s.1[1]) - pass + 3.0).abs())
             })
             .sum();
+        if a.flat {
+            let [ripple, far] = self.flatness(of);
+            let n = a.sections as f64;
+            return 12.0 * ripple
+                + 4.0 * edges
+                + 2.0 * (worst + 22.0).max(0.0)
+                + 1.5 * (far + 14.5 * n).max(0.0)
+                + 3.0 * (-pass - 0.6 * n).max(0.0);
+        }
         worst - 4.0 * pass + 3.0 * edges
     }
 
@@ -334,9 +534,17 @@ impl Made {
             .filter(|(f, _)| (0.09 * a.f0..=3.01 * a.f0).contains(f))
             .cloned()
             .collect();
+        self.tuned(&|m| m.filled(&raw))
+    }
+
+    fn tuned(&self, solve: &dyn Fn(&Made) -> Vec<(f64, S)>) -> Made {
+        let a = &self.ask;
         // Sections mirror each other: one value for a part and its image.
         let n = a.sections;
         let kinds = |k: usize| -> (usize, usize) {
+            if a.flat {
+                return (k / CELL.len(), CELL[k % CELL.len()].2);
+            }
             let (s, p) = (k / 6, k % 6);
             let t = n - 1 - s;
             match p {
@@ -358,10 +566,10 @@ impl Made {
         };
         let cost = |v: &[f64]| {
             let m = put(v);
-            m.miss(&m.filled(&raw))
+            m.miss(&solve(&m))
         };
         let from: Vec<f64> = (groups.iter())
-            .map(|g| self.parts[g.0 * 6 + g.1].value)
+            .map(|g| self.parts[g.0 * self.per() + g.1].value)
             .collect();
         let exp = |x: &[f64]| x.iter().map(|v| v.exp()).collect::<Vec<f64>>();
         let mut x: Vec<f64> = from.iter().map(|v| v.ln()).collect();
@@ -451,13 +659,67 @@ impl Made {
         let least = |w: What| {
             (self.parts.iter().filter(|p| p.what == w)).fold(f64::MAX, |m, p| m.min(p.value))
         };
+        if self.ask.flat {
+            v.push("The flat cell is patented (US 8,392,495 and others): look into that before selling one.".into());
+        }
         if least(What::L) < 0.8 || least(What::C) < 0.4 {
             v.push("Its smallest parts are of the order of the pads' own inductance and capacitance: check it in 3D and tune the parts there, or lower the frequency.".into());
         }
         v
     }
 
+    fn flat_plan(&self) -> Plan {
+        let a = &self.ask;
+        let ch = &CHIPS[a.chip];
+        let c = Cell::new(ch);
+        let (p, w, x) = (c.p, c.w, c.x);
+        let end = c.pitch * (a.sections - 1) as f64;
+        let mut o = Plan::default();
+        let foot = c.row - w - 2.0 * ch.gap - ch.pad;
+        for i in 0..a.sections {
+            let at = i as f64 * c.pitch;
+            for s in [-1.0, 1.0] {
+                let mut put = |a: f64, b: f64, lo: f64, hi: f64| {
+                    let (a, b) = (at + s * a, at + s * b);
+                    o.top.push([a.min(b), lo, a.max(b), hi]);
+                };
+                // The port's side, its post, the way to ground.
+                put(x + p, x - c.bar, -w, w);
+                put(x + p, x - p, c.low, w);
+                put(x + c.bar, x - c.bar, c.low, c.low + ch.pad);
+                put(x + c.bar, x - c.bar, c.post, c.post + ch.pad);
+                put(x + p, x - p, c.row - w, c.post + ch.pad);
+                put(x + c.bar, x - c.bar, c.row - w, c.row + w);
+                let t = c.row - w - ch.gap;
+                put(c.col + w, c.col - w, t - ch.pad, t);
+                put(c.col + w, c.col - w, foot - ch.pad - 0.6, foot);
+                // From the middle to ground.
+                let (m, y) = (c.out, c.mid - ch.gap);
+                put(m + w, m - w, y - ch.pad - 0.6, y);
+                o.vias.push([at + s * c.col, foot - ch.pad - 0.25]);
+                o.vias.push([at + s * m, y - ch.pad - 0.25]);
+            }
+            o.top.push([at - p, -w, at + p, w]);
+            o.top.push([at - p, c.mid, at + p, c.row + w]);
+            o.top.push([at - c.bar, c.mid, at + c.bar, c.mid + ch.pad]);
+        }
+        let h = self.w0 / 2.0;
+        for i in 1..a.sections {
+            let at = i as f64 * c.pitch;
+            o.top.push([at - c.pitch + x + p, -h, at - x - p, h]);
+        }
+        let (l, r) = (-x - p, end + x + p);
+        o.top.push([l - a.feed, -h, l, h]);
+        o.top.push([r, -h, r + a.feed, h]);
+        o.frame = [l - a.feed, foot - ch.pad - 3.0, r + a.feed, 4.0 + w];
+        o.ports = [[l - a.feed, 0.0], [r + a.feed, 0.0]];
+        o
+    }
+
     pub fn plan(&self) -> Plan {
+        if self.ask.flat {
+            return self.flat_plan();
+        }
         let a = &self.ask;
         let ch = &CHIPS[a.chip];
         let (pitch, row) = (ch.gap + ch.pad, ch.wide + 0.4);
@@ -547,6 +809,7 @@ impl Made {
         let h = self.w0 / 2.0;
         let mut lumped: Vec<Lumped> = (p.ports.iter().enumerate())
             .map(|(i, at)| Lumped {
+                film: false,
                 name: format!("P{}", i + 1),
                 axis: 0,
                 z: at[0] * MM,
@@ -557,6 +820,7 @@ impl Made {
             })
             .collect();
         lumped.extend(self.parts.iter().map(|q| Lumped {
+            film: false,
             name: q.name.clone(),
             axis: 2,
             z: s.h * MM,
@@ -777,6 +1041,37 @@ mod tests {
     use super::*;
     use crate::divider::size;
 
+    fn round_one() -> Ask {
+        Ask {
+            flat: false,
+            sections: 3,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_flat_top() {
+        for n in [1, 2] {
+            let a = Ask {
+                sections: n,
+                ..Default::default()
+            };
+            let m = design(&a).unwrap();
+            let s = m.alone();
+            let [back, loss, lo, hi] = m.worst(&s);
+            let [ripple, far] = m.flatness(&s);
+            assert!(back < -20.0 && loss < 0.6 * n as f64, "{back} {loss}");
+            assert!(ripple < 0.6 && far < -13.5 * n as f64, "{ripple} {far}");
+            assert!((hi - lo - a.band).abs() < 0.08, "{lo} {hi}");
+            let b = m.to_board();
+            assert_eq!(b.components.len(), 14 * n);
+            assert!(b.geometry.pads.iter().all(|p| p.net.is_some()));
+            // Ground, the ports and what is between cells, and by cell the
+            // two posts, the middle, and three between an L and its C.
+            assert_eq!(b.nets.len(), 1 + (n + 1) + 6 * n);
+        }
+    }
+
     #[test]
     fn nothing_comes_back() {
         // Perfect parts of exactly the right value: matched everywhere.
@@ -785,7 +1080,7 @@ mod tests {
             qc: 1e9,
             esl: 0.0,
             cp: 0.0,
-            ..Default::default()
+            ..round_one()
         };
         a.sections = 2;
         let mut m = design(&a).unwrap();
@@ -813,7 +1108,7 @@ mod tests {
 
     #[test]
     fn with_parts_there_are() {
-        let m = design(&Ask::default()).unwrap();
+        let m = design(&round_one()).unwrap();
         let [back, loss, lo, hi] = m.worst(&m.alone());
         assert!(back < -18.0 && loss < 1.6, "{back} {loss}");
         assert!(
@@ -824,7 +1119,7 @@ mod tests {
 
     #[test]
     fn its_board() {
-        let m = design(&Ask::default()).unwrap();
+        let m = design(&round_one()).unwrap();
         let b = m.to_board();
         assert_eq!(b.components.len(), 18);
         assert!(b.geometry.pads.iter().all(|p| p.net.is_some()));

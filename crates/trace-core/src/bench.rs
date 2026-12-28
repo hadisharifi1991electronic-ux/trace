@@ -240,6 +240,7 @@ pub fn yagi() -> Model {
         ports: Vec::new(),
         copper: None,
         lumped: vec![fem3d::Lumped {
+            film: false,
             name: "Feed".into(),
             axis: 2,
             z: z_drv,
@@ -273,6 +274,7 @@ pub fn patch28() -> Model {
         ports: Vec::new(),
         copper: None,
         lumped: vec![fem3d::Lumped {
+            film: false,
             name: "P1".into(),
             axis: 0,
             z: 10.0 * MM,
@@ -312,6 +314,7 @@ pub fn patch28_built(kind: &str) -> Option<Model> {
         solids.push(via(x, y, 0.13, 0.0, z_top, 1));
         sheets[0].holes.push(([m(x), m(y)], [m(x), m(y)], m(0.45)));
         lumped.push(fem3d::Lumped {
+            film: false,
             name: "Probe".into(),
             axis: 2,
             z: 0.0,
@@ -365,6 +368,7 @@ pub fn patch28_built(kind: &str) -> Option<Model> {
                     x += 0.5;
                 }
                 lumped.push(fem3d::Lumped {
+                    film: false,
                     name: "Edge".into(),
                     axis: 0,
                     z: m(c1 - 0.05),
@@ -510,6 +514,7 @@ pub fn patch_rhcp() -> Model {
         ports: Vec::new(),
         copper: None,
         lumped: vec![fem3d::Lumped {
+            film: false,
             name: "Coax".into(),
             axis: 2,
             z: zc * MM,
@@ -576,6 +581,7 @@ pub fn patch5() -> Model {
         ports: Vec::new(),
         copper: None,
         lumped: vec![fem3d::Lumped {
+            film: false,
             name: "P1".into(),
             axis: 1,
             z: 0.0,
@@ -737,6 +743,7 @@ pub fn patch_fr4() -> Model {
         ports: Vec::new(),
         copper: None,
         lumped: vec![fem3d::Lumped {
+            film: false,
             name: "P1".into(),
             axis: 1,
             z: -ls / 2.0 * MM,
@@ -773,6 +780,7 @@ pub fn dipole(len_mm: f64) -> Model {
         ports: Vec::new(),
         copper: None,
         lumped: vec![fem3d::Lumped {
+            film: false,
             name: "P1".into(),
             axis: 0,
             z: 0.0,

@@ -854,6 +854,7 @@ impl Printed {
                 .map_or(0.0, |r| (r[1] + r[3]) / 2.0)
         };
         let port = |name: &str, x: f64| Lumped {
+            film: false,
             name: name.into(),
             axis: 0,
             z: x * MM,
@@ -947,6 +948,7 @@ impl Printed {
             w.fill = Fill::Pec { net: i as u32 + 1 };
             solids.push(w);
             lumped.push(Lumped {
+                film: false,
                 name: name.into(),
                 axis: 1,
                 z: y * MM,

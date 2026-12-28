@@ -55,6 +55,8 @@ pub struct BoxSpec {
 const PIN: f64 = 1.27;
 const PTFE: f64 = 4.1;
 const JACK: f64 = 2.0;
+/// The hole's length in the search's models.
+const LINE: f64 = 1.5;
 const PTFE_ER: f64 = 2.1;
 /// The side of the square notch that does to the field in a corner what a
 /// rounding of radius 1 does (the energy of a 2D field, both ways).
@@ -494,15 +496,22 @@ impl BoxFilter {
         if s.hole > 0.0 {
             // The outer walls the wires go through, and the floor: the
             // jack's PTFE reaches below the box's inside.
-            let t = s.skin + JACK;
+            // The search has a short piece of the hole alone, a matched
+            // line: the jack's pin beside it would leave the mesh a gap of
+            // a tenth of a mm (600 k unknowns for three posts).
+            let t = if square { LINE } else { s.skin + JACK };
             let low = self.tap[0].min(self.tap[1]) - PTFE / 2.0 - 0.3;
-            (lo[0], hi[0], lo[2]) = (-t, size[0] + t, mill(low.min(-0.3)));
-            let ends = [
+            (lo[0], hi[0]) = (-t, size[0] + t);
+            let mut blocks = vec![
                 ([lo[0], 0.0, lo[2]], [0.0, size[1], size[2]]),
                 ([size[0], 0.0, lo[2]], [hi[0], size[1], size[2]]),
-                ([0.0, 0.0, lo[2]], [size[0], size[1], 0.0]),
             ];
-            for (k, (a, b)) in ends.into_iter().enumerate() {
+            if !square {
+                lo[2] = mill(low.min(-0.3));
+                blocks.iter_mut().for_each(|b| b.0[2] = lo[2]);
+                blocks.push(([0.0, 0.0, lo[2]], [size[0], size[1], 0.0]));
+            }
+            for (k, (a, b)) in blocks.into_iter().enumerate() {
                 solids.insert(k, metal(a, b, 0));
             }
         }
@@ -515,10 +524,11 @@ impl BoxFilter {
                 };
                 let net = Fill::Pec { net: i as u32 + 1 };
                 // Along the wire: the post, the wall's outside, the face.
+                let t = if square { LINE } else { s.skin };
                 let (post, out, face) = if e == 0 {
-                    (c[0], -s.skin, lo[0])
+                    (c[0], -t, lo[0])
                 } else {
-                    (c[0], size[0] + s.skin, hi[0])
+                    (c[0], size[0] + t, hi[0])
                 };
                 let inside = if e == 0 { 0.0 } else { size[0] };
                 let mut lie = |half: f64, d: f64, a: f64, b: f64, fill: Fill| {
@@ -539,11 +549,13 @@ impl BoxFilter {
                     };
                     solids.push(Solid { shape, fill });
                 };
-                lie(bore_q(PTFE), PTFE, out, face, ptfe);
                 lie(bore_q(s.hole), s.hole, inside, out, air);
-                lie(rod_q(PIN), PIN, out, face, net);
+                if !square {
+                    lie(bore_q(PTFE), PTFE, out, face, ptfe);
+                    lie(rod_q(PIN), PIN, out, face, net);
+                }
                 lie(rod_q(s.wire), s.wire, post, out, net);
-                let w = PTFE / 2.0 + 0.1;
+                let w = if square { s.hole } else { PTFE } / 2.0 + 0.1;
                 ports.push(Port {
                     name: format!("P{}", e + 1),
                     axis: 0,
@@ -1415,7 +1427,9 @@ mod tests {
             assert_eq!(m.ports.len(), 2);
             assert!(!m.ports[0].high && m.ports[1].high);
             assert_eq!(m.lumped.len(), if v == View::Made { 0 } else { 3 });
-            assert!((m.lo[0] + 5e-3).abs() < 1e-9 && m.lo[2] < -0.5e-3);
+            let t = if v == View::Screws { 1.5e-3 } else { 5e-3 };
+            assert!((m.lo[0] + t).abs() < 1e-9);
+            assert_eq!(m.lo[2] < -0.5e-3, v != View::Screws);
         }
         let s = p.script(View::Made, &p.setup(1000), "t", &Options::default());
         assert_eq!(s.script.matches("box(\"Corner").count(), 12);

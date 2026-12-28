@@ -106,6 +106,10 @@ pub struct StandSma {
     /// Ground vias: radius, pitch along the line.
     pub via_r: f64,
     pub pitch: f64,
+    /// What a measured (or HFSS) S11 has over Trace's own of the same
+    /// launch: GHz, real, imaginary. Added to every S11 solved, since a
+    /// launch a few hundredths of a mm away is off by much the same.
+    pub more: Vec<[f64; 3]>,
 }
 
 impl StandSma {
@@ -129,6 +133,7 @@ impl StandSma {
             l1: 3.0,
             via_r: 0.15,
             pitch: 1.0,
+            more: Vec::new(),
         };
         // The body over it and the vias beside it take some 2 ohm.
         s.w = s.line_width(52.0);
@@ -750,6 +755,70 @@ impl StandSma {
     }
 }
 
+impl StandSma {
+    /// (GHz, S11, S21).
+    fn solved(
+        &self,
+        setup: &Setup,
+        go: &dyn Fn(&str) -> bool,
+    ) -> Result<Vec<(f64, [faer::c64; 2])>, String> {
+        let mut setup = setup.clone();
+        setup.z_ref = setup.z_ref.map(|z| 2.0 * z);
+        let sol = fem3d::solve(&self.model(false)?, &setup, |l| go(l))?;
+        let n = sol.n();
+        Ok((sol.f.iter().zip(&sol.s))
+            .map(|(f, s)| (*f, [s[0] + self.off(*f), s[n]]))
+            .collect())
+    }
+
+    fn off(&self, f: f64) -> faer::c64 {
+        let m = &self.more;
+        let c = |k: usize| faer::c64::new(m[k][1], m[k][2]);
+        match m.iter().position(|p| p[0] >= f) {
+            None => m
+                .last()
+                .map_or(faer::c64::new(0.0, 0.0), |_| c(m.len() - 1)),
+            Some(0) => c(0),
+            Some(k) => {
+                let t = (f - m[k - 1][0]) / (m[k][0] - m[k - 1][0]);
+                c(k - 1) * (1.0 - t) + c(k) * t
+            }
+        }
+    }
+
+    /// Takes a measured S11 of this very launch (GHz, value; upwards) to
+    /// correct every later solve by.
+    pub fn follow(
+        &mut self,
+        s11: &[(f64, faer::c64)],
+        setup: &Setup,
+        go: &dyn Fn(&str) -> bool,
+    ) -> Result<(), String> {
+        self.more.clear();
+        let own = self.solved(setup, go)?;
+        let (Some(a), Some(b)) = (s11.first(), s11.last()) else {
+            return Err("no frequencies in it".into());
+        };
+        let short = |f: f64| f < a.0 - 0.02 * b.0 || f > 1.02 * b.0;
+        if let Some((f, _)) = own.iter().find(|(f, _)| short(*f)) {
+            return Err(format!(
+                "it runs from {} to {} GHz, and {f:.2} GHz is wanted",
+                a.0, b.0
+            ));
+        }
+        self.more = (own.iter())
+            .map(|(f, s)| {
+                let near = |p: &&(f64, faer::c64), q: &&(f64, faer::c64)| {
+                    (p.0 - f).abs().total_cmp(&(q.0 - f).abs())
+                };
+                let d = s11.iter().min_by(near).map_or(s[0], |m| m.1) - s[0];
+                [*f, d.re, d.im]
+            })
+            .collect();
+        Ok(())
+    }
+}
+
 impl Launch for StandSma {
     fn read(&self, k: &str) -> Option<f64> {
         self.get(k)
@@ -761,13 +830,9 @@ impl Launch for StandSma {
         self.check()
     }
     fn curve(&self, setup: &Setup, go: &dyn Fn(&str) -> bool) -> Result<Vec<[f64; 3]>, String> {
-        let mut setup = setup.clone();
-        setup.z_ref = setup.z_ref.map(|z| 2.0 * z);
-        let sol = fem3d::solve(&self.model(false)?, &setup, |l| go(l))?;
         let db = |z: &faer::c64| 20.0 * z.re.hypot(z.im).max(1e-9).log10();
-        let n = sol.n();
-        Ok((sol.f.iter().zip(&sol.s))
-            .map(|(f, s)| [*f, db(&s[0]), db(&s[n])])
+        Ok((self.solved(setup, go)?.iter())
+            .map(|(f, s)| [*f, db(&s[0]), db(&s[1])])
             .collect())
     }
 }
@@ -775,6 +840,20 @@ impl Launch for StandSma {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_correction_between_its_points() {
+        let mut s = StandSma::new(SAMTEC);
+        assert_eq!(s.off(3.0), faer::c64::new(0.0, 0.0));
+        s.more = vec![[1.0, 0.1, 0.0], [3.0, 0.3, -0.2]];
+        let at = |f: f64, re: f64, im: f64| {
+            let d = s.off(f) - faer::c64::new(re, im);
+            assert!(d.re.hypot(d.im) < 1e-12, "{f}");
+        };
+        at(0.5, 0.1, 0.0);
+        at(2.0, 0.2, -0.1);
+        at(9.0, 0.3, -0.2);
+    }
 
     #[test]
     fn both_connectors_stand_on_the_board() {

@@ -14,6 +14,9 @@ is moved to the Recycle Bin.
 - HFSS scripts always ask for first-order elements, HFSS's own default. Those
   of right-angle SMAs asked for zero-order ones, which stop on a mesh too
   coarse for a match of 20 dB.
+- `trace optimize sma ... measured=file.s2p`: learns from HFSS or a bench. S11
+  of the launch as given corrects every try after it, so the search goes for
+  what HFSS will show.
 - `trace optimize sma amphenol`: `down=` cuts the connector's pins short. The
   pin's tail under the board is an open stub beside the line: at full length
   it held S11 at -14 dB at 8 GHz whatever the openings.

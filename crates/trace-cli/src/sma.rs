@@ -8,9 +8,11 @@ use trace_core::standsma::{StandSma, AMPHENOL, SAMTEC};
 use trace_core::{fem3d::Setup, hfss};
 
 pub const HELP: &str = "trace optimize sma samtec|amphenol [band=LO:HI] [goal=DB] [budget=N] [maxdof=N]
-    [vary=KEY[:LO:HI[:STEP]],...] [KEY=mm ...] [csv=] [hfss=file.py] [html=] [board=file.tracepcb|.PcbDoc]
+    [measured=file.s2p] [vary=KEY[:LO:HI[:STEP]],...] [KEY=mm ...] [csv=] [hfss=file.py] [html=] [board=file.tracepcb|.PcbDoc]
   samtec: SMA-J-P-x-RA-SM1, soldered on top, line on top; amphenol: 132225,
   through the board, line on the bottom. budget=0 only solves it as given.
+  measured=file.s2p: S of the launch as given, SMA first, from HFSS or a
+  bench: what Trace is off by there corrects every try.
   Keys: h1 h2 h3 er1.. tand1.. (from the line's side), w g len pad mouth cut deep far w1 l1 via_r pitch";
 
 fn text(s: &StandSma) -> String {
@@ -28,6 +30,7 @@ pub fn run(which: &str, rest: &[&str]) -> crate::Res {
     });
     let mut opts = Vec::new();
     let (mut csv, mut script, mut board, mut html) = (None, None, None, None);
+    let mut measured = None;
     for a in rest {
         let (k, v) = a
             .split_once('=')
@@ -37,6 +40,7 @@ pub fn run(which: &str, rest: &[&str]) -> crate::Res {
             "hfss" => script = Some(v),
             "board" => board = Some(v),
             "html" => html = Some(v),
+            "measured" => measured = Some(v),
             _ if StandSma::KEYS.contains(&k) => {
                 let x = v.parse().map_err(|_| format!("{k}: {v} is not a number"))?;
                 s.set(k, x);
@@ -76,6 +80,16 @@ pub fn run(which: &str, rest: &[&str]) -> crate::Res {
         }
         true
     };
+    if let Some(m) = measured {
+        let text = std::fs::read_to_string(m).map_err(|e| format!("{m}: {e}"))?;
+        let n = trace_core::touchstone::parse(&text, 2)?;
+        let s11: Vec<_> = (n.f.iter().zip(&n.s))
+            .map(|(f, s)| (*f, trace_core::fem3d::c64::new(s[0].re, s[0].im)))
+            .collect();
+        let own = s.follow(&s11, &plan.setup(), &go);
+        own.map_err(|e| format!("{m}: {e}"))?;
+        println!("  corrected by {m}");
+    }
     let worst = |t: &Trial<StandSma>| t.fit.as_ref().map_or(0.0, |f| f.worst[0]);
     let mut n = 0;
     let mut on = |t: &Trial<StandSma>| {

@@ -82,6 +82,8 @@ pub fn run(rest: &[&str]) -> crate::Res {
     let mut say = |l: &str| {
         if l.starts_with("round") {
             println!("  {l}");
+        } else if !l.is_empty() {
+            eprintln!("    {l}");
         }
         true
     };

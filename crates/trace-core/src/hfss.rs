@@ -934,7 +934,8 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
         if li >= ports {
             let ([r, l_nh, c_pf], beside) =
                 (opt.rlc.get(li - ports).copied()).unwrap_or(([l.r, 0.0, 0.0], true));
-            let kind = if beside { "Parallel" } else { "Series" };
+            // ("Series" is taken without a word, for "Parallel".)
+            let kind = if beside { "Parallel" } else { "Serial" };
             let py = |v: f64| if v > 0.0 { "True" } else { "False" };
             let _ = write!(
                 w,

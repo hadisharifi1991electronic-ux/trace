@@ -831,5 +831,10 @@ mod tests {
         // IN, OUT, ground, two posts, and each section's bridge and middle.
         assert_eq!(b.nets.len(), 3 + 2 + 6);
         assert_eq!(m.model().lumped.len(), 20);
+        // HFSS's own word: at any other the capacitors were in parallel
+        // with what they are in series with, and shorts.
+        let t = m.script("x", 100_000).script;
+        assert_eq!(t.matches("\"Serial\"").count(), 6);
+        assert!(!t.contains("\"Series\""));
     }
 }

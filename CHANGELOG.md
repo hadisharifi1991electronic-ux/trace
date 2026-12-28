@@ -9,7 +9,7 @@ is moved to the Recycle Bin.
   cutter's radius in the cavities' corners, `hole=` the wire's hole through
   the outer wall to an SMA jack (`hole=50`: 50 ohm), `skin=` that wall. In
   the 3D solve, the STEP file and the HFSS script, where the corners are truly
-  round and the ports are the jacks' own coax. `like=1` with `sizes=` moves
+  round and the ports are the jacks' own coax. `like=ROUNDS` with `sizes=` moves
   the box until it reads like the plain one that HFSS found right.
 - HFSS scripts always ask for first-order elements, HFSS's own default. Those
   of right-angle SMAs asked for zero-order ones, which stop on a mesh too

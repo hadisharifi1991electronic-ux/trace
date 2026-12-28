@@ -871,10 +871,12 @@ impl BoxFilter {
     /// Moves this box until it reads as `right` does, a box known to be
     /// right that differs from it in a few details (square corners, ideal
     /// ports): both solved alike, so what the mesh and the square posts are
-    /// off by is in both.
+    /// off by is in both. One of `rounds` corrects by the first look and
+    /// solves no more: enough for small details that HFSS sees next.
     pub fn follow(
         &mut self,
         right: &BoxFilter,
+        rounds: usize,
         unknowns: usize,
         progress: &mut dyn FnMut(&str) -> bool,
     ) -> Result<(), String> {
@@ -889,7 +891,7 @@ impl BoxFilter {
         });
         let mut was: Option<BoxFilter> = None;
         let mut best: Option<(f64, BoxFilter)> = None;
-        for round in 1..=7 {
+        for round in 1..=rounds.max(1) {
             self.look(View::Screws, each, progress)?;
             let off = self.off().unwrap_or(f64::MAX);
             let before = self.clone();
@@ -900,6 +902,17 @@ impl BoxFilter {
             ));
             if !go {
                 return Err("Stopped.".into());
+            }
+            if let (Some(q), Some(a)) = (&self.seen, &self.aim) {
+                progress(&format!(
+                    "round {round}: k {:.5?} for {:.5?}, Qe {:.2?} for {:.2?}, lacks {:.4?} for {:.4?} pF",
+                    q.k, a.k, q.qe, a.qe, q.lacks, a.lacks
+                ));
+            }
+            if rounds <= 1 {
+                self.step(None, false);
+                self.load = 0.0;
+                return Ok(());
             }
             // A screw's depth counts about as a coupling: a hundredth of a
             // millimetre as one percent.

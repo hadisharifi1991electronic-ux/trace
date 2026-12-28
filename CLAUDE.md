@@ -1126,7 +1126,7 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
 - filter_box.rs as milled: `corner` = square notches of 0.38 r in Trace's
   models (`NOTCH`, equal field energy), true fillets in HFSS (`hfss::Fillet`)
   and STEP; `hole` = wire in an air hole, then an SMA jack's coax with wave
-  ports. `follow` (CLI like=1) aims at what a box HFSS confirmed reads in
+  ports. `follow` (CLI like=ROUNDS) aims at what a box HFSS confirmed reads in
   Trace, so the mesh's own offset (screws 2.7 % high) drops out.
   `solve` lets missed metal take 80 % of the unknowns (missed_metal loop).
   filter_siw.rs: SIW, a 2D multiple-scattering solve over the vias (no z

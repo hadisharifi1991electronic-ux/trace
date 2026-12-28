@@ -14,8 +14,8 @@ pub const HELP: &str = "trace filter cavity-box lo= hi= (GHz) [order=N] [ripple=
     [corner=mm: the cutter's radius in the cavities' corners]
     [hole=mm: round the wire through the outer wall, to an SMA jack; 50: 50 ohm]
     [skin=mm: the outer wall]
-    [like=1: sizes= is right with square corners and ideal ports; find what
-     this box needs to work the same]";
+    [like=ROUNDS: sizes= is right with square corners and ideal ports; find
+     what this box needs to work the same (1: one look, corrected once)]";
 
 pub fn run(rest: &[&str]) -> crate::Res {
     let mut kv = std::collections::BTreeMap::new();
@@ -68,7 +68,7 @@ pub fn run(rest: &[&str]) -> crate::Res {
     if s.hole == 50.0 {
         s.hole = s.hole_50();
     }
-    let like = kv.remove("like").is_some_and(|v| v != "0");
+    let like = kv.remove("like").map_or(Ok(0.0), |v| num("like", v))? as usize;
     let unknowns = kv
         .remove("solve")
         .map_or(Ok(40_000.0), |v| num("solve", v))? as usize;
@@ -91,10 +91,10 @@ pub fn run(rest: &[&str]) -> crate::Res {
         let text = std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?;
         let mut p = BoxFilter::of_sizes(s, &text)?;
         p.check()?;
-        if like {
+        if like > 0 {
             let mut right = p.clone();
             (right.spec.corner, right.spec.hole) = (0.0, 0.0);
-            p.follow(&right, unknowns, &mut say)?;
+            p.follow(&right, like, unknowns, &mut say)?;
         }
         p
     } else {

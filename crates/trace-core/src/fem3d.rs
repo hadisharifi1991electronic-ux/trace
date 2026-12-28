@@ -1622,7 +1622,7 @@ impl Model {
     /// are merged until it fits; the box, the layers and the sheets keep
     /// theirs, and adaptive refinement then finds the details again.
     pub fn mesh(&self, f_ghz: f64, per_lambda: f64, per_axis: f64, max_tets: usize) -> Mesh {
-        let mut m = self.mesh_grid(f_ghz, per_lambda, per_axis, max_tets);
+        let mut m = self.mesh_grid(f_ghz, per_lambda, per_axis, max_tets, false);
         // Debug: TRACE_FEM_REFINE="x0,y0,z0,x1,y1,z1,h;..." (mm) refines
         // the start mesh in each box to h across the xy plane.
         if let Ok(spec) = std::env::var("TRACE_FEM_REFINE") {
@@ -1736,7 +1736,28 @@ impl Model {
         out
     }
 
-    fn mesh_grid(&self, f_ghz: f64, per_lambda: f64, per_axis: f64, max_tets: usize) -> Mesh {
+    /// A start mesh of second-order elements on every edge of the model when
+    /// 85 % of `unknowns` hold it (`Setup.start`). A start merged to a third
+    /// of them, as one is otherwise, can leave a tenth of fine copper out.
+    pub fn every_edge(&self, f_ghz: f64, unknowns: usize) -> Mesh {
+        self.mesh_grid(
+            f_ghz,
+            3.0,
+            5.0,
+            (0.85 * unknowns as f64 / 6.4) as usize,
+            true,
+        )
+    }
+
+    /// (`bare`: the grid alone when it fits, nothing refined about edges.)
+    fn mesh_grid(
+        &self,
+        f_ghz: f64,
+        per_lambda: f64,
+        per_axis: f64,
+        max_tets: usize,
+        bare: bool,
+    ) -> Mesh {
         let lambda = C0 / (f_ghz * 1e9) / self.er_max().sqrt();
         let h = lambda / per_lambda;
         let tol = self.tol();
@@ -1997,6 +2018,9 @@ impl Model {
         let log = std::env::var_os("TRACE_FEM_MESH").is_some();
         let plain = |g: &[Vec<f64>]| {
             let mut m = self.cut(g, f_ghz, max_tets);
+            if bare {
+                return m;
+            }
             let mut feats = Vec::new();
             if self.sheets.iter().any(|s| self.long_outline(s)) {
                 feats = self.outline_features();

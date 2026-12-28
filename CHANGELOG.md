@@ -5,11 +5,15 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
-- **Directional coupler over a very wide band** (Tools: "Coupler and
+- **Directional coupler over a very wide band** (Tools: "Couplers and
   reflectionless filter…", or `trace coupler`): two striplines that drift
   apart, 1 to 18 GHz at 20 dB by default, one coupled port for the forward
   wave and one for the reverse. Drawing, response, 3D solve with the gaps
   corrected from it (or from a .s4p), fence of vias, board, HFSS script.
+- **Branch-line and ring (rat-race) hybrids** (the same window, or `trace
+  hybrid`): 2 to 4 branches for a wider band; every reflection and loss of the
+  lines in the response, 3D solve with the sizes corrected from it, board,
+  HFSS script.
 - **Reflectionless band-pass** (the same window, or `trace reflectionless`):
   keeps what it rejects in its resistors instead of sending it back. Real
   0402 to 1206 parts with their own losses and strays; the copper is solved

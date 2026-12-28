@@ -415,7 +415,11 @@ impl DividerWindow {
             }
             if ui.button("Touchstone…").clicked() {
                 if let Some(p) = file("Touchstone", "s3p", &name("s3p")) {
-                    self.note = Some(put(&p, &m.touchstone()));
+                    let t = match &self.solved {
+                        Some((s, _)) => m.touchstone(s),
+                        None => m.touchstone(&m.own()),
+                    };
+                    self.note = Some(put(&p, &t));
                 }
             }
         });

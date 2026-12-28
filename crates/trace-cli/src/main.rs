@@ -53,6 +53,9 @@ USAGE:
     trace coupler [lo= hi= couple= key=value ...]
                                                 Directional coupler over a very wide band (1 to 18 GHz), forward
                                                 and reverse; solve=N checks it in 3D, rounds=N corrects the gaps
+    trace hybrid <branch-line|ring> [lo= hi= branches= key=value ...]
+                                                Branch-line (halves 90 degrees apart) and rat-race hybrids; solve=N
+                                                checks them in 3D, rounds=N corrects the sizes
     trace reflectionless [f0= band= key=value ...]
                                                 Band-pass that keeps what it rejects; solve=N solves the copper
                                                 in 3D and fits the parts to it. (trace coupler help: all keys)
@@ -917,6 +920,7 @@ pub fn main() -> ExitCode {
         ["fem", kind, rest @ ..] => fem(kind, rest),
         ["coupler", rest @ ..] => coupler::run(rest).map_err(|e| e.into()),
         ["reflectionless", rest @ ..] => coupler::reflectionless(rest).map_err(|e| e.into()),
+        ["hybrid", rest @ ..] => coupler::hybrid(rest).map_err(|e| e.into()),
         ["divider", kind, rest @ ..] => divider::run(kind, rest).map_err(|e| e.into()),
         ["filter", "cavity-box", rest @ ..] => cavity::run(rest),
         ["filter", kind, rest @ ..] => filter::run(kind, rest).map_err(|e| e.into()),

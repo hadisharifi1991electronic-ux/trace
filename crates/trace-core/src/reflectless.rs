@@ -52,7 +52,7 @@ impl Default for Ask {
     fn default() -> Ask {
         Ask {
             f0: 1.0,
-            band: 0.4,
+            band: 0.5,
             z0: 50.0,
             sections: 3,
             chip: 0,
@@ -591,6 +591,7 @@ impl Made {
     pub fn setup(&self, unknowns: usize) -> crate::fem3d::Setup {
         let f0 = self.ask.f0;
         crate::fem3d::Setup {
+            start: (unknowns > 0).then(|| self.model().every_edge(2.0 * f0, unknowns)),
             f_adapt: 2.0 * f0,
             sweep: (1..=62).map(|i| 0.05 * f64::from(i) * f0).collect(),
             max_unknowns: unknowns,
@@ -803,7 +804,8 @@ mod tests {
             assert!(size(s[0]) < 1e-6 && size(s[2]) < 1e-6, "{f}");
         }
         // 3 dB down at the band's edges, geometrically about the middle.
-        let hi = (1.0 + 0.04f64).sqrt() + 0.2;
+        let half = Ask::default().band / 2.0;
+        let hi = (1.0 + half * half).sqrt() + half;
         for f in [hi, 1.0 / hi] {
             assert!((size(m.s(f)[1]).powi(2) - 0.5).abs() < 1e-6, "{f}");
         }
@@ -815,7 +817,7 @@ mod tests {
         let [back, loss, lo, hi] = m.worst(&m.alone());
         assert!(back < -18.0 && loss < 1.6, "{back} {loss}");
         assert!(
-            lo < 1.0 && hi > 1.0 && (hi - lo - 0.4).abs() < 0.06,
+            lo < 1.0 && hi > 1.0 && (hi - lo - m.ask.band).abs() < 0.06,
             "{lo} {hi}"
         );
     }

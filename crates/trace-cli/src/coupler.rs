@@ -356,3 +356,130 @@ pub fn reflectionless(rest: &[&str]) -> Result<(), String> {
     }
     Ok(())
 }
+
+pub const HELP_H: &str =
+    "trace hybrid branch-line|ring [lo= hi= GHz] [branches=2..4] [z0=] [least= feed= mm]
+  er= tand= h= t= (mm) rough= (um)
+  [across=W,W,.. along=W,.. len=L,L: these sizes instead, mm]
+  [csv=] [s4p=] [board=FILE.tracepcb|PcbDoc] [html=FILE] [hfss=OUT.py]
+  [solve=UNKNOWNS: checks it in 3D] [rounds=N: and corrects it, N times]
+  [measured=FILE.s4p: corrects the sizes given by a solve or measurement]";
+
+/// `trace hybrid`: branch-line and ring hybrids.
+pub fn hybrid(rest: &[&str]) -> Result<(), String> {
+    use trace_core::hybrid;
+    let Some((kind, rest)) = rest.split_first().filter(|r| *r.0 != "help") else {
+        println!("{HELP_H}");
+        return Ok(());
+    };
+    let kind = (hybrid::Kind::ALL.iter())
+        .find(|k| k.0 == *kind)
+        .ok_or(HELP_H)?
+        .1;
+    let mut kv = keys(rest)?;
+    let mut a = hybrid::Ask::new(kind);
+    laminate(&mut kv, &mut a.sub)?;
+    let mut to = [
+        ("lo", &mut a.lo),
+        ("hi", &mut a.hi),
+        ("z0", &mut a.z0),
+        ("least", &mut a.least),
+        ("feed", &mut a.feed),
+    ];
+    numbers(&mut kv, &mut to)?;
+    if let Some(n) = whole(&mut kv, "branches")? {
+        a.branches = n;
+    }
+    let unknowns = whole(&mut kv, "solve")?;
+    let rounds = whole(&mut kv, "rounds")?.unwrap_or(0);
+    let mine = ["across", "along", "len"].map(|k| kv.remove(k));
+    let measured = kv.remove("measured");
+    let files = ["csv", "s4p", "board", "html", "hfss"].map(|k| kv.remove(k));
+    let [csv, s4p, pcb, html, py] = files;
+    spent(&kv, HELP_H)?;
+    let mut m = hybrid::design(&a)?;
+    if let Some(v) = mine[0] {
+        m.across = list("across", v, m.across.len())?;
+    }
+    if let Some(v) = mine[1] {
+        m.along = list("along", v, m.along.len())?;
+    }
+    if let Some(v) = mine[2] {
+        m.len.copy_from_slice(&list("len", v, 2)?);
+    }
+    if let Some(p) = measured {
+        let n = trace_core::touchstone::read(std::path::Path::new(p))?;
+        m = m.corrected(&hybrid::from_network(&n)?, 0.15);
+        println!("corrected by {p}");
+    }
+    let mut solved = Vec::new();
+    if let Some(n) = unknowns {
+        let check = |m: &hybrid::Made| -> Result<Vec<(f64, hybrid::S)>, String> {
+            let sol = trace_core::fem3d::solve(&m.model(), &m.setup(n), |l| {
+                eprintln!("  {l}");
+                true
+            })?;
+            Ok(m.solved(&sol))
+        };
+        solved = check(&m)?;
+        println!("3D: {:.1} dB", m.poorest(&solved));
+        let mut most = 0.2;
+        for i in 0..rounds {
+            let next = m.corrected(&solved, most);
+            let seen = check(&next)?;
+            let (was, is) = (m.poorest(&solved), next.poorest(&seen));
+            println!(
+                "round {}: from {was:.1} to {is:.1} dB, {}",
+                i + 1,
+                next.keys()
+            );
+            if is < was {
+                (m, solved) = (next, seen);
+            } else {
+                most /= 2.0;
+            }
+        }
+    }
+    println!("{}, {} to {} GHz", kind.label(), a.lo, a.hi);
+    say(m.sizes(), m.warnings());
+    println!("  {}", m.keys());
+    let tell = |what: &str, s: &[(f64, hybrid::S)]| {
+        let w = m.worst(s);
+        println!(
+            "  {what}: sends back {:.1} dB, isolation {:.1} dB, halves within {:.2} dB and {:.1} deg, loss {:.2} dB",
+            w[0], -w[1], w[2], w[3], w[4]
+        );
+    };
+    let own = m.own();
+    tell("the lines", &own);
+    if !solved.is_empty() {
+        tell("in 3D", &solved);
+    }
+    let best = if solved.is_empty() { &own } else { &solved };
+    if let Some(p) = s4p {
+        write(p, m.touchstone(best))?;
+    }
+    if let Some(p) = csv {
+        let mut t = String::from("GHz,S11,S21,S31,S41,S32,design S11,S21,S31,S41,S32 (dB)\n");
+        for (f, s) in best {
+            t += &format!("{f:.5}");
+            for s in [s, &m.s(*f)] {
+                for (i, k) in [(0, 0), (1, 0), (2, 0), (3, 0), (2, 1)] {
+                    t += &format!(",{:.4}", db(s[i][k]));
+                }
+            }
+            t.push('\n');
+        }
+        write(p, t)?;
+    }
+    if let Some(p) = html {
+        write(p, trace_core::view3d::html(&m.model(), kind.label()))?;
+    }
+    if let Some(p) = py {
+        script(p, |stem| m.script(stem, unknowns.unwrap_or(300_000)))?;
+    }
+    if let Some(p) = pcb {
+        board(p, &m.to_board())?;
+    }
+    Ok(())
+}

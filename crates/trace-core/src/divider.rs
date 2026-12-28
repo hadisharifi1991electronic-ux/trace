@@ -175,16 +175,16 @@ pub(crate) fn size(v: c64) -> f64 {
 
 /// One way for a wave to go along a line of some width.
 #[derive(Clone, Copy, Debug, Default)]
-struct Way {
-    z: f64,
-    e: f64,
+pub(crate) struct Way {
+    pub(crate) z: f64,
+    pub(crate) e: f64,
     tan: f64,
     /// Series resistance at 1 GHz, ohm a metre.
     r: f64,
 }
 
 /// ABCD.
-type M = [c64; 4];
+pub(crate) type M = [c64; 4];
 
 fn mul(a: M, b: M) -> M {
     [
@@ -197,7 +197,7 @@ fn mul(a: M, b: M) -> M {
 
 impl Way {
     /// `len` mm of it at `f` GHz.
-    fn line(&self, len: f64, f: f64, rough: f64) -> M {
+    pub(crate) fn line(&self, len: f64, f: f64, rough: f64) -> M {
         let beta = 2.0 * PI * f * 1e9 * self.e.sqrt() / C0;
         let rs = self.r * f.sqrt() * crate::sim::loss::rough(f * 1e9, rough);
         let a = beta * self.tan / 2.0 + rs / (2.0 * self.z);
@@ -211,16 +211,16 @@ impl Way {
 /// A line on its own and two of them side by side, by width: the field
 /// solver's answers at some widths, joined.
 #[derive(Clone, Debug)]
-struct Widths {
+pub(crate) struct Widths {
     w: Vec<f64>,
-    single: Vec<Way>,
+    pub(crate) single: Vec<Way>,
     /// Two of them alike and opposite, their middles `apart` mm apart.
     even: Vec<Way>,
     odd: Vec<Way>,
 }
 
 impl Widths {
-    fn new(sub: &Sub, least: f64, most: f64, apart: Option<f64>) -> Option<Widths> {
+    pub(crate) fn new(sub: &Sub, least: f64, most: f64, apart: Option<f64>) -> Option<Widths> {
         let g = sub.geometry();
         let n = 12;
         let w: Vec<f64> = (0..n)
@@ -259,7 +259,7 @@ impl Widths {
         })
     }
 
-    fn at(&self, of: &[Way], w: f64) -> Way {
+    pub(crate) fn at(&self, of: &[Way], w: f64) -> Way {
         let n = self.w.len();
         let k = self.w.partition_point(|x| *x < w).clamp(1, n - 1) - 1;
         let t = (w / self.w[k]).ln() / (self.w[k + 1] / self.w[k]).ln();
@@ -273,7 +273,7 @@ impl Widths {
         }
     }
 
-    fn width(&self, z: f64) -> f64 {
+    pub(crate) fn width(&self, z: f64) -> f64 {
         let (mut a, mut b) = (self.w[0], self.w[self.w.len() - 1]);
         for _ in 0..50 {
             let m = (a * b).sqrt();
@@ -1251,11 +1251,7 @@ impl Made {
         let (d, z0) = (a.hi - a.lo, a.z0);
         let from = (a.lo - 0.25 * d).max(0.1 * a.lo);
         let to = a.hi + 0.25 * d;
-        // Starts on every edge there is when that fits: merged to a third of
-        // the unknowns, as a start is otherwise, a tenth of the copper went
-        // missing and S with it.
-        let most = (0.85 * unknowns as f64 / 6.4) as usize;
-        let start = (unknowns > 0).then(|| self.model().mesh(a.lo + 0.8 * d, 3.0, 5.0, most));
+        let start = (unknowns > 0).then(|| self.model().every_edge(a.lo + 0.8 * d, unknowns));
         crate::fem3d::Setup {
             start,
             f_adapt: a.lo + 0.8 * d,
@@ -1309,16 +1305,21 @@ impl Made {
         crate::hfss::script_with(&self.real(), &setup, &title, &opt)
     }
 
-    /// The design's own S as a .s3p file.
-    pub fn touchstone(&self) -> String {
+    /// The design's own S at the 3D check's frequencies.
+    pub fn own(&self) -> Vec<(f64, S)> {
+        let f = self.setup(0).sweep;
+        f.into_iter().map(|f| (f, self.s(f))).collect()
+    }
+
+    /// S as a .s3p file: `own()`, or what a 3D solve found.
+    pub fn touchstone(&self, of: &[(f64, S)]) -> String {
         use std::fmt::Write;
         let mut o = format!(
             "! {} designed in Trace; port 1 is the common one\n# GHz S RI R {}\n",
             self.ask.kind.label(),
             self.ask.z0
         );
-        for f in self.setup(0).sweep {
-            let s = self.s(f);
+        for (f, s) in of {
             let g = |v: c64| format!(" {:.7} {:.7}", v.re, v.im);
             let _ = writeln!(o, "{f:.6}{}{}{}", g(s.s11), g(s.s21), g(s.s31));
             let _ = writeln!(o, " {}{}{}", g(s.s21), g(s.s22), g(s.s32));

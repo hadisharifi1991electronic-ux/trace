@@ -1,5 +1,5 @@
-//! The Coupler and reflectionless filter window: `trace_core::coupler`, two
-//! striplines drifting apart, and `trace_core::reflectless`, a band-pass
+//! The window of couplers: `trace_core::coupler`, two striplines drifting
+//! apart, `trace_core::hybrid`, branch-line and ring, and `trace_core::reflectless`, a band-pass
 //! that keeps what it rejects. Sizes, copper, response, a check in 3D.
 
 use crate::antwin::card;
@@ -10,6 +10,7 @@ use trace_core::coupler::{self, db};
 use trace_core::divider::CHIPS;
 use trace_core::fem3d;
 use trace_core::filter_line::Sub;
+use trace_core::hybrid;
 use trace_core::reflectless;
 
 const COLORS: [Color32; 5] = [
@@ -24,12 +25,14 @@ const METAL: Color32 = Color32::from_rgb(214, 150, 70);
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Which {
     Coupler,
+    Hybrid(hybrid::Kind),
     Filter,
 }
 
 #[derive(Clone)]
 enum Made {
     Coupler(coupler::Made),
+    Hybrid(hybrid::Made),
     Filter(reflectless::Made),
 }
 
@@ -38,6 +41,7 @@ type Curves = Vec<(f64, Vec<f64>)>;
 
 enum Solved {
     Coupler(Vec<(f64, coupler::S)>, bool),
+    Hybrid(Vec<(f64, hybrid::S)>, bool),
     Filter(reflectless::Raw, bool),
 }
 
@@ -58,6 +62,7 @@ pub struct CouplerWindow {
     pub open: bool,
     which: Which,
     coupler: coupler::Ask,
+    hybrid: hybrid::Ask,
     filter: reflectless::Ask,
     made: Option<Made>,
     solved: Option<Arc<Solved>>,
@@ -74,6 +79,7 @@ impl Default for CouplerWindow {
             open: false,
             which: Which::Coupler,
             coupler: Default::default(),
+            hybrid: hybrid::Ask::new(hybrid::Kind::Branch),
             filter: Default::default(),
             made: None,
             solved: None,
@@ -90,6 +96,7 @@ impl Made {
     fn which(&self) -> Which {
         match self {
             Made::Coupler(_) => Which::Coupler,
+            Made::Hybrid(m) => Which::Hybrid(m.ask.kind),
             Made::Filter(_) => Which::Filter,
         }
     }
@@ -103,6 +110,7 @@ impl Made {
                 "Isolated",
                 "S11",
             ],
+            Made::Hybrid(_) => &["S11", "S21", "S31", "S41", "S32"],
             Made::Filter(_) => &["S11", "S21", "S22"],
         }
     }
@@ -110,6 +118,7 @@ impl Made {
     fn own(&self) -> Curves {
         match self {
             Made::Coupler(m) => of_coupler(&m.own()),
+            Made::Hybrid(m) => of_hybrid(&m.own()),
             Made::Filter(m) => of_filter(&m.alone()),
         }
     }
@@ -117,6 +126,7 @@ impl Made {
     fn sizes(&self) -> Vec<(String, String)> {
         match self {
             Made::Coupler(m) => m.sizes(),
+            Made::Hybrid(m) => m.sizes(),
             Made::Filter(m) => m.sizes(),
         }
     }
@@ -124,6 +134,7 @@ impl Made {
     fn warnings(&self) -> Vec<String> {
         match self {
             Made::Coupler(m) => m.warnings(),
+            Made::Hybrid(m) => m.warnings(),
             Made::Filter(m) => m.warnings(),
         }
     }
@@ -147,6 +158,16 @@ impl Made {
                     );
                 }
                 t + "."
+            }
+            Made::Hybrid(m) => {
+                let w = match solved {
+                    Some(Solved::Hybrid(s, _)) => m.worst(s),
+                    _ => m.worst(&m.own()),
+                };
+                format!(
+                    "In the band: sends back {:.1} dB at most, isolation {:.1} dB, halves within {:.2} dB and {:.1}°, loss up to {:.2} dB.",
+                    w[0], -w[1], w[2], w[3], w[4]
+                )
             }
             Made::Filter(m) => {
                 let w = match solved {
@@ -173,18 +194,26 @@ fn of_coupler(s: &[(f64, coupler::S)]) -> Curves {
         .collect()
 }
 
+fn of_hybrid(s: &[(f64, hybrid::S)]) -> Curves {
+    let at = [(0, 0), (1, 0), (2, 0), (3, 0), (2, 1)];
+    (s.iter())
+        .map(|(f, s)| (*f, at.map(|(i, k)| db(s[i][k])).to_vec()))
+        .collect()
+}
+
 fn of_filter(s: &[(f64, reflectless::S)]) -> Curves {
     (s.iter()).map(|(f, s)| (*f, s.map(db).to_vec())).collect()
 }
 
 impl CouplerWindow {
-    /// `coupler|filter`: designed at once.
+    /// `coupler|branch-line|ring|filter`: designed at once.
     pub fn open_spec(&mut self, spec: &str) {
         self.open = true;
-        self.which = if spec == "filter" {
-            Which::Filter
-        } else {
-            Which::Coupler
+        let hybrid = hybrid::Kind::ALL.iter().find(|k| k.0 == spec);
+        self.which = match hybrid {
+            Some(k) => Which::Hybrid(k.1),
+            None if spec == "filter" => Which::Filter,
+            None => Which::Coupler,
         };
         self.go = true;
     }
@@ -258,6 +287,8 @@ impl CouplerWindow {
         self.work(ctx, "Solving in 3D", move |progress| {
             Said::Solved(match m {
                 Made::Coupler(m) => m.solve(n, progress).map(|(s, ok)| Solved::Coupler(s, ok)),
+                Made::Hybrid(m) => fem3d::solve(&m.model(), &m.setup(n), progress)
+                    .map(|s| Solved::Hybrid(m.solved(&s), s.converged)),
                 Made::Filter(m) => fem3d::solve(&m.model(), &m.setup(n), progress)
                     .map(|s| Solved::Filter(m.raw(&s), s.converged)),
             })
@@ -271,15 +302,20 @@ impl CouplerWindow {
         }
         if std::mem::take(&mut self.go) {
             let (w, c, f) = (self.which, self.coupler, self.filter);
+            if let Which::Hybrid(k) = w {
+                self.hybrid.kind = k;
+            }
+            let h = self.hybrid;
             self.work(ctx, "Designing", move |_| {
                 Said::Made(Box::new(match w {
                     Which::Coupler => coupler::design(&c).map(Made::Coupler),
+                    Which::Hybrid(_) => hybrid::design(&h).map(Made::Hybrid),
                     Which::Filter => reflectless::design(&f).map(Made::Filter),
                 }))
             });
         }
         let mut open = self.open;
-        egui::Window::new("Coupler and reflectionless filter")
+        egui::Window::new("Couplers, hybrids and reflectionless filter")
             .open(&mut open)
             .default_size([980.0, 720.0])
             .show(ctx, |ui| {
@@ -327,6 +363,9 @@ impl CouplerWindow {
             card(ui, "Kind", |ui| {
                 let w = &mut self.which;
                 ui.radio_value(w, Which::Coupler, "Directional coupler, wide band");
+                for (_, k) in hybrid::Kind::ALL {
+                    ui.radio_value(w, Which::Hybrid(k), k.label());
+                }
                 ui.radio_value(w, Which::Filter, "Reflectionless band-pass");
             });
             if self.which == Which::Coupler {
@@ -344,6 +383,29 @@ impl CouplerWindow {
                     ui.label(egui::RichText::new(t).weak());
                 });
                 laminate(ui, &mut a.sub, "Between planes (mm)");
+            } else if let Which::Hybrid(k) = self.which {
+                let a = &mut self.hybrid;
+                a.kind = k;
+                card(ui, "Hybrid", |ui| {
+                    egui::Grid::new("hyb-ask").num_columns(2).show(ui, |ui| {
+                        field(ui, "From (GHz)", &mut a.lo, 0.01, [0.05, 50.0]);
+                        field(ui, "To (GHz)", &mut a.hi, 0.01, [0.06, 60.0]);
+                        field(ui, "Ports (Ω)", &mut a.z0, 0.5, [20.0, 120.0]);
+                        if k == hybrid::Kind::Branch {
+                            ui.label("Branches");
+                            ui.add(egui::DragValue::new(&mut a.branches).range(2..=4).speed(0.05));
+                            ui.end_row();
+                        }
+                        field(ui, "Narrowest line (mm)", &mut a.least, 0.01, [0.05, 2.0]);
+                        field(ui, "Ports' lines (mm)", &mut a.feed, 0.1, [2.0, 60.0]);
+                    });
+                    let t = match k {
+                        hybrid::Kind::Branch => "Port 1's power leaves at 2 and 3, a quarter turn apart; 4 hears nothing.",
+                        hybrid::Kind::Ring => "Port 1 gives 2 and 3 alike, port 4 gives them opposite; 1 and 4 do not hear each other.",
+                    };
+                    ui.label(egui::RichText::new(t).weak());
+                });
+                laminate(ui, &mut a.sub, "Thickness (mm)");
             } else {
                 let a = &mut self.filter;
                 card(ui, "Band-pass", |ui| {
@@ -410,6 +472,7 @@ impl CouplerWindow {
         };
         let same = match &m {
             Made::Coupler(m) => m.ask == self.coupler,
+            Made::Hybrid(m) => m.ask == self.hybrid,
             Made::Filter(m) => m.ask == self.filter,
         };
         if !same {
@@ -422,6 +485,7 @@ impl CouplerWindow {
         let solved = self.solved.clone();
         let found = match (&m, solved.as_deref()) {
             (_, Some(Solved::Coupler(s, _))) => Some(of_coupler(s)),
+            (_, Some(Solved::Hybrid(s, _))) => Some(of_hybrid(s)),
             (Made::Filter(m), Some(Solved::Filter(r, _))) => Some(of_filter(&m.filled(r))),
             _ => None,
         };
@@ -465,6 +529,7 @@ impl CouplerWindow {
                 if ui.button("Show the model").clicked() {
                     self.to_3d = Some(match &m {
                         Made::Coupler(m) => (m.model(), "Coupler".into(), m.ask.hi),
+                        Made::Hybrid(m) => (m.model(), m.ask.kind.label().into(), m.ask.hi),
                         Made::Filter(m) => (m.real(), "Reflectionless band-pass".into(), m.ask.f0),
                     });
                 }
@@ -473,6 +538,10 @@ impl CouplerWindow {
                 Made::Coupler(_) => (
                     "Correct the gaps from it",
                     "Tunes the gaps again for what the 3D solve has beyond the lines' own answer. Solve again after it.",
+                ),
+                Made::Hybrid(_) => (
+                    "Correct the sizes from it",
+                    "Tunes the lines again for what corners and junctions add. Solve again after it.",
                 ),
                 Made::Filter(_) => (
                     "Fit the parts to it",
@@ -488,12 +557,21 @@ impl CouplerWindow {
                             self.solved = None;
                         }
                     }
+                    (Made::Hybrid(m), Some(s)) => {
+                        let (m, s) = (m.clone(), s.clone());
+                        self.work(ctx, "Correcting the sizes", move |_| {
+                            Said::Made(Box::new(Ok(Made::Hybrid(match &*s {
+                                Solved::Hybrid(s, _) => m.corrected(s, 0.2),
+                                _ => m,
+                            }))))
+                        });
+                    }
                     (Made::Filter(m), Some(s)) => {
                         let (m, s) = (m.clone(), s.clone());
                         self.work(ctx, "Fitting the parts", move |_| {
                             let f = match &*s {
                                 Solved::Filter(r, _) => m.fitted(r),
-                                Solved::Coupler(..) => m,
+                                _ => m,
                             };
                             Said::Fitted(Box::new(Made::Filter(f)))
                         });
@@ -502,7 +580,7 @@ impl CouplerWindow {
                 }
             }
             let settled = match solved.as_deref() {
-                Some(Solved::Coupler(_, ok) | Solved::Filter(_, ok)) => *ok,
+                Some(Solved::Coupler(_, ok) | Solved::Hybrid(_, ok) | Solved::Filter(_, ok)) => *ok,
                 None => true,
             };
             if !settled {
@@ -512,6 +590,7 @@ impl CouplerWindow {
         });
         let (stem, ports) = match &m {
             Made::Coupler(_) => ("coupler", "s4p"),
+            Made::Hybrid(_) => ("hybrid", "s4p"),
             Made::Filter(_) => ("reflectionless", "s2p"),
         };
         let name = |ext: &str| format!("{stem}.{ext}");
@@ -520,6 +599,7 @@ impl CouplerWindow {
             if ui.button("Save as a board…").clicked() {
                 let b = match &m {
                     Made::Coupler(m) => m.to_board(),
+                    Made::Hybrid(m) => m.to_board(),
                     Made::Filter(m) => m.to_board(),
                 };
                 self.note = save_board(&b, &name("tracepcb")).or(self.note.take());
@@ -529,6 +609,7 @@ impl CouplerWindow {
                     let stem = p.file_stem().unwrap_or_default().to_string_lossy();
                     let e = match &m {
                         Made::Coupler(m) => m.script(&stem, self.unknowns),
+                        Made::Hybrid(m) => m.script(&stem, self.unknowns),
                         Made::Filter(m) => m.script(&stem, self.unknowns),
                     };
                     self.note = Some(put(&p, &e.script));
@@ -539,6 +620,8 @@ impl CouplerWindow {
                     let t = match (&m, solved.as_deref()) {
                         (Made::Coupler(m), Some(Solved::Coupler(s, _))) => m.touchstone(s),
                         (Made::Coupler(m), _) => m.touchstone(&m.own()),
+                        (Made::Hybrid(m), Some(Solved::Hybrid(s, _))) => m.touchstone(s),
+                        (Made::Hybrid(m), _) => m.touchstone(&m.own()),
                         (Made::Filter(m), Some(Solved::Filter(r, _))) => m.touchstone(&m.filled(r)),
                         (Made::Filter(m), _) => m.touchstone(&m.alone()),
                     };
@@ -570,6 +653,7 @@ fn plot(ui: &mut egui::Ui, m: &Made, solved: Option<&Curves>) {
     let font = egui::FontId::proportional(11.0);
     let (lo, hi) = match m {
         Made::Coupler(m) => (m.ask.lo, m.ask.hi),
+        Made::Hybrid(m) => (m.ask.lo, m.ask.hi),
         Made::Filter(m) => (m.ask.f0 - m.ask.band / 2.0, m.ask.f0 + m.ask.band / 2.0),
     };
     p.rect_filled(
@@ -641,6 +725,7 @@ fn plot(ui: &mut egui::Ui, m: &Made, solved: Option<&Curves>) {
 fn drawing(ui: &mut egui::Ui, m: &Made) {
     let f = match m {
         Made::Coupler(m) => m.frame(),
+        Made::Hybrid(m) => m.plan().frame,
         Made::Filter(m) => m.plan().frame,
     };
     let (w, h) = (f[2] - f[0], f[3] - f[1]);
@@ -694,6 +779,16 @@ fn drawing(ui: &mut egui::Ui, m: &Made) {
             let y = -m.ask.apart / 2.0 - m.w0 / 2.0 - 20.0 / f64::from(k);
             label(f[0], y, "3 forward");
             label(f[2], y, "4 reverse");
+        }
+        Made::Hybrid(m) => {
+            let s = m.plan();
+            for q in &s.top {
+                p.rect_filled(quad(q), 0.0, METAL);
+            }
+            for (i, (q, side)) in s.ports.iter().enumerate() {
+                let up = if *side { m.w0 / 2.0 } else { 0.0 };
+                label(q[0], q[1] + up, &format!("P{}", i + 1));
+            }
         }
         Made::Filter(m) => {
             let s = m.plan();

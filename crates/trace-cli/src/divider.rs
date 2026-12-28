@@ -144,7 +144,11 @@ pub fn run(kind: &str, rest: &[&str]) -> Result<(), String> {
         Ok(())
     };
     if let Some(p) = s3p {
-        write(p, m.touchstone())?;
+        let own = m.own();
+        write(
+            p,
+            m.touchstone(if solved.is_empty() { &own } else { &solved }),
+        )?;
     }
     if let Some(p) = html {
         write(p, trace_core::view3d::html(&m.real(), kind.label()))?;

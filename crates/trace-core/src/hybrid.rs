@@ -1,0 +1,823 @@
+//! Hybrids of microstrip lines: the branch-line one, whose halves are a
+//! quarter turn apart, and the ring (rat race), whose halves are alike from
+//! one port and opposite from another. Copper alone, no parts.
+//!
+//! The lines are a net of nodes solved whole, so S has every reflection
+//! and loss in it; what corners and junctions add comes from a 3D solve,
+//! by which `corrected` puts the sizes right.
+
+use crate::coupler::db;
+use crate::divider::{c, corners, islands, outlines, simplex, size, Widths};
+use crate::filter_copper::Rect;
+use crate::filter_line::Sub;
+use faer::c64;
+use std::f64::consts::PI;
+
+const MM: f64 = 1e-3;
+const C0: f64 = 299_792_458.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// Two lines with branches between them: 1 in, 2 and 3 its halves a
+    /// quarter turn apart, 4 isolated.
+    Branch,
+    /// A ring one and a half waves long: 1 gives 2 and 3 alike, 4 gives
+    /// them opposite, 1 and 4 do not hear each other.
+    Ring,
+}
+
+impl Kind {
+    pub const ALL: [(&'static str, Kind); 2] =
+        [("branch-line", Kind::Branch), ("ring", Kind::Ring)];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Branch => "Branch-line hybrid",
+            Kind::Ring => "Ring hybrid (rat race)",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ask {
+    pub kind: Kind,
+    /// The band, GHz.
+    pub lo: f64,
+    pub hi: f64,
+    pub z0: f64,
+    /// Branches of a branch-line one: 2 to 4, the more the wider.
+    pub branches: usize,
+    /// Narrowest line, mm.
+    pub least: f64,
+    /// Lines from the ports to the hybrid, mm.
+    pub feed: f64,
+    pub sub: Sub,
+}
+
+impl Ask {
+    pub fn new(kind: Kind) -> Ask {
+        Ask {
+            kind,
+            lo: 2.2,
+            hi: 2.8,
+            z0: 50.0,
+            branches: 3,
+            least: 0.15,
+            feed: 6.0,
+            sub: Sub {
+                strip: false,
+                er: 3.66,
+                tand: 0.0037,
+                h: 0.508,
+                t: 0.035,
+                rough: 0.0,
+            },
+        }
+    }
+}
+
+/// S between the four ports.
+pub type S = [[c64; 4]; 4];
+
+#[derive(Clone, Debug)]
+pub struct Made {
+    pub ask: Ask,
+    /// Width of the ports' lines, mm.
+    pub w0: f64,
+    /// Branch-line: the branches' widths, outer one first, up to the
+    /// middle. Ring: the width from port 2 past 1 to 3, from 3 to 4, and
+    /// of the long way round.
+    pub across: Vec<f64>,
+    /// Branch-line: the lines' widths between branches, up to the middle.
+    pub along: Vec<f64>,
+    /// Branch-line: between two branches, and a branch's own. Ring: from
+    /// port 1 to 2 (and 3), and from 3 to 4. Middle to middle, mm.
+    pub len: [f64; 2],
+    lines: Widths,
+}
+
+/// Copper, and the ports: where, and whether on a side (x) or not (y).
+pub struct Plan {
+    pub top: Vec<Rect>,
+    pub frame: Rect,
+    pub ports: [([f64; 2], bool); 4],
+}
+
+pub fn design(ask: &Ask) -> Result<Made, String> {
+    if !(ask.lo > 0.0 && ask.hi > ask.lo && ask.hi < 100.0) {
+        return Err("The band: from below to above, in GHz.".into());
+    }
+    if !(2..=4).contains(&ask.branches) {
+        return Err("Branches: 2 to 4.".into());
+    }
+    let s = &ask.sub;
+    if !(s.h > 0.0 && s.er >= 1.0 && ask.least > 0.01 && ask.z0 > 10.0) {
+        return Err("The laminate or the ports are not possible.".into());
+    }
+    let bad = "The field solver finds no line on this laminate.";
+    let most = (12.0 * s.h).max(4.0 * ask.least);
+    let lines = Widths::new(s, ask.least, most, None).ok_or(bad)?;
+    let mid = (ask.lo + ask.hi) / 2.0;
+    let w0 = (lines.width(ask.z0) * 100.0).round() / 100.0;
+    let long = |z: f64| {
+        let e = lines.at(&lines.single, lines.width(z)).e;
+        C0 / (mid * 1e9) / e.sqrt() / 4.0 / MM
+    };
+    let r = 2.0_f64.sqrt();
+    let w = |z: f64| lines.width(z * ask.z0);
+    let mut m = match ask.kind {
+        Kind::Branch => {
+            let across = match ask.branches {
+                2 => vec![w(1.0)],
+                3 => vec![w(2.4), w(0.71)],
+                _ => vec![w(3.5), w(0.9)],
+            };
+            Made {
+                ask: *ask,
+                w0,
+                across,
+                along: vec![w(1.0 / r); ask.branches / 2],
+                len: [long(ask.z0 / r), long(ask.z0)],
+                lines: lines.clone(),
+            }
+        }
+        Kind::Ring => Made {
+            ask: *ask,
+            w0,
+            across: vec![w(r); 3],
+            along: Vec::new(),
+            len: [long(ask.z0 * r); 2],
+            lines: lines.clone(),
+        },
+    };
+    m.tune();
+    m.round();
+    Ok(m)
+}
+
+/// `a x = b` by elimination; b's columns are the answers' after it.
+fn eliminate(a: &mut [Vec<c64>], b: &mut [Vec<c64>]) {
+    let n = a.len();
+    for i in 0..n {
+        let big = |k: &usize| size(a[*k][i]);
+        let p = (i..n).max_by(|x, y| big(x).total_cmp(&big(y))).unwrap_or(i);
+        a.swap(i, p);
+        b.swap(i, p);
+        let one = c(1.0, 0.0) / a[i][i];
+        a[i].iter_mut().chain(&mut b[i]).for_each(|v| *v *= one);
+        let (ai, bi) = (a[i].clone(), b[i].clone());
+        for k in (0..n).filter(|k| *k != i) {
+            let f = a[k][i];
+            a[k].iter_mut().zip(&ai).for_each(|(v, w)| *v -= f * *w);
+            b[k].iter_mut().zip(&bi).for_each(|(v, w)| *v -= f * *w);
+        }
+    }
+}
+
+impl Made {
+    /// Its lines: from node, to node, width, length. The ports are the
+    /// first four nodes.
+    fn net(&self) -> Vec<(usize, usize, f64, f64)> {
+        let (a, [l, v]) = (&self.ask, self.len);
+        let mut o = Vec::new();
+        match a.kind {
+            Kind::Branch => {
+                let n = a.branches;
+                let (up, low) = (|i: usize| 4 + 2 * i, |i: usize| 5 + 2 * i);
+                for (p, q) in [up(0), up(n - 1), low(n - 1), low(0)].iter().enumerate() {
+                    o.push((p, *q, self.w0, a.feed));
+                }
+                for i in 0..n {
+                    o.push((up(i), low(i), self.across[i.min(n - 1 - i)], v));
+                    if i + 1 < n {
+                        let w = self.along[i.min(n - 2 - i)];
+                        o.push((up(i), up(i + 1), w, l));
+                        o.push((low(i), low(i + 1), w, l));
+                    }
+                }
+            }
+            Kind::Ring => {
+                // Nodes 4.. are where ports 1.. meet the ring.
+                o.extend((0..4).map(|p| (p, 4 + p, self.w0, a.feed)));
+                o.push((4, 5, self.across[0], l));
+                o.push((4, 6, self.across[0], l));
+                o.push((6, 7, self.across[1], v));
+                o.push((7, 5, self.across[2], 2.0 * l + v));
+            }
+        }
+        o
+    }
+
+    /// S at `f` GHz, the ports' lines included.
+    pub fn s(&self, f: f64) -> S {
+        let net = self.net();
+        let n = 1 + net.iter().map(|l| l.0.max(l.1)).max().unwrap_or(3);
+        let zero = c(0.0, 0.0);
+        let mut y = vec![vec![zero; n]; n];
+        for (a, b, w, len) in net {
+            let way = self.lines.at(&self.lines.single, w);
+            let m = way.line(len, f, self.ask.sub.rough);
+            let one = c(1.0, 0.0) / m[1];
+            y[a][a] += m[3] * one;
+            y[b][b] += m[0] * one;
+            y[a][b] -= one;
+            y[b][a] -= one;
+        }
+        let g = 1.0 / self.ask.z0;
+        let mut b = vec![vec![zero; 4]; n];
+        for p in 0..4 {
+            y[p][p] += c(g, 0.0);
+            b[p][p] = c(2.0 * g, 0.0);
+        }
+        eliminate(&mut y, &mut b);
+        let mut s = [[zero; 4]; 4];
+        for i in 0..4 {
+            for k in 0..4 {
+                s[i][k] = b[i][k] - c(f64::from(u8::from(i == k)), 0.0);
+            }
+        }
+        s
+    }
+
+    fn free(&self) -> Vec<f64> {
+        let all = self.across.iter().chain(&self.along).chain(&self.len);
+        all.map(|v| v.ln()).collect()
+    }
+
+    fn put(&mut self, x: &[f64]) {
+        let a = self.ask;
+        let mut v = x.iter().map(|v| v.exp());
+        let k = self.across.len() + self.along.len();
+        self.len = [x[k].exp(), x[k + 1].exp()];
+        // Not wider than leaves it a line.
+        let most = 12.0 * a.sub.h;
+        let to = [0.6 * self.len[0], 0.6 * self.len[1]].map(|v| v.min(most).max(a.least));
+        let ring = a.kind == Kind::Ring;
+        for w in &mut self.across {
+            let t = if ring { to[0].min(to[1]) } else { to[0] };
+            *w = v.next().unwrap_or(1.0).clamp(a.least, t);
+        }
+        for w in &mut self.along {
+            *w = v.next().unwrap_or(1.0).clamp(a.least, to[1]);
+        }
+    }
+
+    /// The poorest of what should be small at one frequency, dB: what the
+    /// ports send back, what the isolated ones hear, and how unlike the
+    /// halves are (1 dB of it counts as -18).
+    fn poor(&self, s: &S) -> f64 {
+        let mut v = (0..4).map(|p| db(s[p][p])).fold(f64::MIN, f64::max);
+        let (iso, pairs) = self.roles();
+        for (a, b) in iso {
+            v = v.max(db(s[a][b]));
+        }
+        for (p, a, b) in pairs {
+            let k = size(s[a][p]) / size(s[b][p]).max(1e-9);
+            v = v.max(20.0 * (k.max(1.0 / k) - 1.0).max(1e-6).log10());
+        }
+        v
+    }
+
+    /// Ports that should not hear each other, and each port with its two
+    /// halves (counted from 0).
+    #[allow(clippy::type_complexity)]
+    fn roles(&self) -> ([(usize, usize); 2], Vec<(usize, usize, usize)>) {
+        match self.ask.kind {
+            Kind::Branch => ([(0, 3), (1, 2)], vec![(0, 1, 2)]),
+            Kind::Ring => ([(0, 3), (1, 2)], vec![(0, 1, 2), (3, 1, 2)]),
+        }
+    }
+
+    fn band(&self, n: u32) -> Vec<f64> {
+        let a = &self.ask;
+        (0..=n)
+            .map(|i| a.lo + (a.hi - a.lo) * f64::from(i) / f64::from(n))
+            .collect()
+    }
+
+    fn search(&self, cost: &dyn Fn(&[f64]) -> f64, spread: f64) -> Vec<f64> {
+        let from = self.free();
+        let mut best = (cost(&from), from.clone());
+        for start in 0..8 {
+            let mut x = from.clone();
+            for (i, v) in x.iter_mut().enumerate() {
+                let u = (f64::from(start) * 0.618_034 * (i as f64 + 1.0)).fract();
+                *v += if start == 0 { 0.0 } else { spread * (u - 0.5) };
+            }
+            for step in [0.4, -0.25, 0.1, -0.03] {
+                x = simplex(cost, x, step * spread, 900);
+            }
+            let k = cost(&x);
+            if k < best.0 {
+                best = (k, x);
+            }
+        }
+        best.1
+    }
+
+    fn at(&self, x: &[f64]) -> Made {
+        let mut m = self.clone();
+        m.put(x);
+        m
+    }
+
+    fn tune(&mut self) {
+        let f = self.band(14);
+        let cost = |x: &[f64]| {
+            let m = self.at(x);
+            let v: Vec<f64> = f.iter().map(|f| m.poor(&m.s(*f))).collect();
+            let most = v.iter().copied().fold(f64::MIN, f64::max);
+            most + v.iter().sum::<f64>() / 400.0
+        };
+        let x = self.search(&cost, 0.4);
+        self.put(&x);
+    }
+
+    fn round(&mut self) {
+        let all = self.across.iter_mut().chain(&mut self.along);
+        for v in all.chain(&mut self.len) {
+            *v = (*v * 100.0).round() / 100.0;
+        }
+    }
+
+    /// Sizes put right by a 3D solve of them, or a measurement: which sizes
+    /// the lines would need to act so is found, and what even those leave
+    /// is kept; then both are made up for, no size by more than `most` (of
+    /// itself).
+    pub fn corrected(&self, found: &[(f64, S)], most: f64) -> Made {
+        let a = &self.ask;
+        let seen: Vec<&(f64, S)> = (found.iter())
+            .filter(|(f, _)| (0.95 * a.lo..=1.05 * a.hi).contains(f))
+            .collect();
+        if seen.is_empty() {
+            return self.clone();
+        }
+        let from = self.free();
+        let miss = |m: &Made, f: f64, v: &S| {
+            let mut d = m.s(f);
+            for i in 0..4 {
+                for k in 0..4 {
+                    d[i][k] = v[i][k] - d[i][k];
+                }
+            }
+            d
+        };
+        let fit = |x: &[f64]| {
+            let m = self.at(x);
+            let all = (seen.iter()).map(|(f, v)| {
+                let d = miss(&m, *f, v);
+                d.iter().flatten().map(|d| size(*d).powi(2)).sum::<f64>()
+            });
+            let far = x.iter().zip(&from).map(|(a, b)| (a - b).powi(2));
+            all.sum::<f64>() / seen.len() as f64 + 0.02 * far.sum::<f64>()
+        };
+        let mut acts = from.clone();
+        for step in [0.05, -0.03, 0.02, -0.01] {
+            acts = simplex(&fit, acts, step, 1200);
+        }
+        let off: Vec<f64> = acts.iter().zip(&from).map(|(a, b)| a - b).collect();
+        let m = self.at(&acts);
+        let more: Vec<(f64, S)> = (seen.iter()).map(|(f, v)| (*f, miss(&m, *f, v))).collect();
+        let cost = |x: &[f64]| {
+            let y: Vec<f64> = x.iter().zip(&off).map(|(x, o)| x + o).collect();
+            let m = self.at(&y);
+            let (mut worst, mut sum) = (f64::MIN, 0.0);
+            for (f, d) in (more.iter()).filter(|(f, _)| (a.lo - 1e-9..=a.hi + 1e-9).contains(f)) {
+                let mut s = m.s(*f);
+                for i in 0..4 {
+                    for k in 0..4 {
+                        s[i][k] += d[i][k];
+                    }
+                }
+                let v = self.poor(&s);
+                worst = worst.max(v);
+                sum += v / 20.0 / more.len() as f64;
+            }
+            let far = (x.iter().zip(&from)).map(|(a, b)| ((a - b).abs() - most).max(0.0));
+            worst + sum + 300.0 * far.sum::<f64>()
+        };
+        let mut m = self.at(&self.search(&cost, most));
+        m.round();
+        m
+    }
+
+    /// Of S over the band: the most a port sends back, the most an isolated
+    /// one hears, the most the halves differ (dB), how far their phases are
+    /// from where they should be (degrees), the most lost (dB).
+    pub fn worst(&self, of: &[(f64, S)]) -> [f64; 5] {
+        let a = &self.ask;
+        let mut w = [f64::MIN, f64::MIN, 0.0, 0.0, 0.0];
+        let (iso, pairs) = self.roles();
+        for (_, s) in (of.iter()).filter(|(f, _)| (a.lo - 1e-9..=a.hi + 1e-9).contains(f)) {
+            for (p, r) in s.iter().enumerate() {
+                w[0] = f64::max(w[0], db(r[p]));
+            }
+            for (p, q) in iso {
+                w[1] = f64::max(w[1], db(s[p][q]));
+            }
+            for (p, q, r) in &pairs {
+                let (u, v) = (s[*q][*p], s[*r][*p]);
+                w[2] = f64::max(w[2], (db(u) - db(v)).abs());
+                let turn = match (a.kind, p) {
+                    (Kind::Branch, _) => PI / 2.0,
+                    (Kind::Ring, 0) => 0.0,
+                    _ => PI,
+                };
+                let d = (u.im.atan2(u.re) - v.im.atan2(v.re) - turn).rem_euclid(2.0 * PI);
+                w[3] = f64::max(w[3], d.min(2.0 * PI - d).to_degrees());
+                let all = size(u).powi(2) + size(v).powi(2);
+                w[4] = f64::max(w[4], -10.0 * all.max(1e-9).log10());
+            }
+        }
+        w
+    }
+
+    /// The poorest over the band, dB: what a design is tuned for.
+    pub fn poorest(&self, of: &[(f64, S)]) -> f64 {
+        let a = &self.ask;
+        (of.iter())
+            .filter(|(f, _)| (a.lo - 1e-9..=a.hi + 1e-9).contains(f))
+            .map(|(_, s)| self.poor(s))
+            .fold(f64::MIN, f64::max)
+    }
+
+    pub fn own(&self) -> Vec<(f64, S)> {
+        (self.sweep(80).into_iter())
+            .map(|f| (f, self.s(f)))
+            .collect()
+    }
+
+    fn sweep(&self, n: u32) -> Vec<f64> {
+        let a = &self.ask;
+        let d = a.hi - a.lo;
+        let (from, to) = ((a.lo - 0.5 * d).max(0.2 * a.lo), a.hi + 0.5 * d);
+        (0..=n)
+            .map(|i| from + (to - from) * f64::from(i) / f64::from(n))
+            .collect()
+    }
+
+    pub fn plan(&self) -> Plan {
+        let (a, [l, v]) = (&self.ask, self.len);
+        let h = self.w0 / 2.0;
+        let mut top: Vec<Rect> = Vec::new();
+        let edge = 4.0 + h;
+        match a.kind {
+            Kind::Branch => {
+                let n = a.branches;
+                let end = l * (n - 1) as f64;
+                let y = v / 2.0;
+                for s in [-y, y] {
+                    top.push([-a.feed, s - h, 0.0, s + h]);
+                    top.push([end, s - h, end + a.feed, s + h]);
+                    for i in 0..n - 1 {
+                        let w = self.along[i.min(n - 2 - i)] / 2.0;
+                        let x = l * i as f64;
+                        top.push([x, s - w, x + l, s + w]);
+                    }
+                }
+                for i in 0..n {
+                    let w = self.across[i.min(n - 1 - i)] / 2.0;
+                    let x = l * i as f64;
+                    top.push([x - w, -y, x + w, y]);
+                }
+                let (left, right) = (-a.feed, end + a.feed);
+                Plan {
+                    top,
+                    frame: [left, -y - edge, right, y + edge],
+                    ports: [
+                        ([left, y], true),
+                        ([right, y], true),
+                        ([right, -y], true),
+                        ([left, -y], true),
+                    ],
+                }
+            }
+            Kind::Ring => {
+                // Ports 2, 1, 3 along the lower side, 4 over 3; the long
+                // way is the upper side and the left one.
+                let w = [0, 1, 2].map(|i| self.across[i] / 2.0);
+                let e = 2.0 * l;
+                top.push([-w[2], -w[0], e + w[1], w[0]]);
+                top.push([e - w[1], -w[0], e + w[1], v + w[2]]);
+                top.push([-w[2], v - w[2], e + w[1], v + w[2]]);
+                top.push([-w[2], -w[0], w[2], v + w[2]]);
+                top.push([-a.feed, -h, 0.0, h]);
+                top.push([e, -h, e + a.feed, h]);
+                top.push([e, v - h, e + a.feed, v + h]);
+                top.push([l - h, -a.feed, l + h, 0.0]);
+                Plan {
+                    top,
+                    frame: [-a.feed, -a.feed, e + a.feed, v + edge],
+                    ports: [
+                        ([l, -a.feed], false),
+                        ([-a.feed, 0.0], true),
+                        ([e + a.feed, 0.0], true),
+                        ([e + a.feed, v], true),
+                    ],
+                }
+            }
+        }
+    }
+
+    pub fn sizes(&self) -> Vec<(String, String)> {
+        let f = self.plan().frame;
+        let mut v: Vec<(String, String)> = Vec::new();
+        let mut put = |k: &str, t: String| v.push((k.into(), t));
+        put(
+            "Board",
+            format!("{:.1} x {:.1} mm", f[2] - f[0], f[3] - f[1]),
+        );
+        put("Ports' lines", format!("{:.2} mm wide", self.w0));
+        let way = |w: f64, l: f64| format!("{w:.2} mm wide, {l:.2} mm long");
+        let [l, h] = self.len;
+        match self.ask.kind {
+            Kind::Branch => {
+                let n = self.ask.branches;
+                for i in 0..n {
+                    let t = way(self.across[i.min(n - 1 - i)], h);
+                    put(&format!("Branch {}", i + 1), t);
+                }
+                for i in 0..n - 1 {
+                    let t = way(self.along[i.min(n - 2 - i)], l);
+                    put(&format!("Lines, branch {} to {}", i + 1, i + 2), t);
+                }
+            }
+            Kind::Ring => {
+                put("Ring, port 1 to 2 and to 3", way(self.across[0], l));
+                put("Ring, port 3 to 4", way(self.across[1], h));
+                put(
+                    "Ring, the long way, 4 to 2",
+                    way(self.across[2], 2.0 * l + h),
+                );
+            }
+        }
+        v
+    }
+
+    /// The sizes as the command line takes them.
+    pub fn keys(&self) -> String {
+        let list = |v: &[f64]| {
+            let v: Vec<String> = v.iter().map(|v| format!("{v:.2}")).collect();
+            v.join(",")
+        };
+        let mut o = format!("across={} ", list(&self.across));
+        if !self.along.is_empty() {
+            o += &format!("along={} ", list(&self.along));
+        }
+        o + &format!("len={}", list(&self.len))
+    }
+
+    pub fn warnings(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        let a = &self.ask;
+        let p = self.poorest(&self.own());
+        if p > -17.0 {
+            v.push(match a.kind {
+                Kind::Branch if a.branches < 4 => {
+                    format!("Only {p:.1} dB over this band: another branch, or a narrower band.")
+                }
+                _ => format!("Only {p:.1} dB over this band: a narrower one."),
+            });
+        }
+        if a.kind == Kind::Branch && self.across[0] <= a.least * 1.02 {
+            v.push(format!(
+                "The outer branches want lines narrower than {} mm: a thicker laminate.",
+                a.least
+            ));
+        }
+        v
+    }
+
+    pub fn model(&self) -> crate::fem3d::Model {
+        use crate::antenna::{dbox, sheet};
+        use crate::fem3d::{Copper, Lumped, Model, Wall};
+        let p = self.plan();
+        let (s, f) = (&self.ask.sub, p.frame);
+        let mut sheets = vec![sheet(0.0, &corners(&f), 0)];
+        sheets.extend(pieces(&p.top).iter().map(|q| sheet(s.h, q, 1)));
+        let h = self.w0 / 2.0;
+        let lumped = (p.ports.iter().enumerate())
+            .map(|(i, (at, side))| {
+                let (z, mid) = if *side {
+                    (at[0], at[1])
+                } else {
+                    (at[1], at[0])
+                };
+                Lumped {
+                    name: format!("P{}", i + 1),
+                    axis: usize::from(!side),
+                    z: z * MM,
+                    lo: [(mid - h) * MM, 0.0],
+                    hi: [(mid + h) * MM, s.h * MM],
+                    dir: 1,
+                    r: self.ask.z0,
+                }
+            })
+            .collect();
+        let air = 4.0 * s.h.max(1.0);
+        let high = (10.0 * s.h).max(8.0);
+        let side = Wall::Radiation;
+        Model {
+            spec_ghz: None,
+            lo: [(f[0] - air) * MM, (f[1] - air) * MM, 0.0],
+            hi: [(f[2] + air) * MM, (f[3] + air) * MM, (s.h + high) * MM],
+            walls: [side, side, side, side, Wall::Pec, side],
+            er: 1.0,
+            solids: vec![dbox([f[0], f[1], 0.0], [f[2], f[3], s.h], s.er, s.tand)],
+            sheets,
+            ports: Vec::new(),
+            copper: Some(Copper {
+                rough_um: s.rough,
+                walls: [false, false, false, false, true, false],
+            }),
+            lumped,
+        }
+    }
+
+    pub fn setup(&self, unknowns: usize) -> crate::fem3d::Setup {
+        let a = &self.ask;
+        crate::fem3d::Setup {
+            start: (unknowns > 0).then(|| self.model().every_edge(a.hi, unknowns)),
+            f_adapt: a.hi,
+            sweep: self.sweep(40),
+            max_unknowns: unknowns,
+            max_passes: 12,
+            z_ref: Some(a.z0),
+            order: 2,
+            delta_s: 0.01,
+            ..Default::default()
+        }
+    }
+
+    pub fn solved(&self, sol: &crate::fem3d::Solution) -> Vec<(f64, S)> {
+        (sol.f.iter().zip(&sol.s))
+            .map(|(f, s)| (*f, grid(|i, k| s[4 * i + k])))
+            .collect()
+    }
+
+    pub fn script(&self, name: &str, unknowns: usize) -> crate::hfss::Export {
+        let mut set = self.setup(unknowns);
+        set.start = None;
+        set.sweep = self.sweep(200);
+        let opt = crate::hfss::Options {
+            name: name.into(),
+            ..Default::default()
+        };
+        let title = format!("Trace: {}", self.ask.kind.label());
+        crate::hfss::script_with(&self.model(), &set, &title, &opt)
+    }
+
+    /// S as a .s4p file.
+    pub fn touchstone(&self, of: &[(f64, S)]) -> String {
+        use std::fmt::Write;
+        let mut o = format!(
+            "! {} designed in Trace\n# GHz S RI R {}\n",
+            self.ask.kind.label(),
+            self.ask.z0
+        );
+        for (f, s) in of {
+            let _ = write!(o, "{f:.6}");
+            for r in s {
+                for v in r {
+                    let _ = write!(o, " {:.7} {:.7}", v.re, v.im);
+                }
+                o.push('\n');
+            }
+        }
+        o
+    }
+
+    /// A board of its own.
+    pub fn to_board(&self) -> crate::Board {
+        use crate::divider::{area, bare_board};
+        let p = self.plan();
+        let mut b = bare_board(&self.ask.sub, &p.frame);
+        b.nets.push(crate::Net {
+            name: "RF".into(),
+            ..Default::default()
+        });
+        let net = b.nets.len() as u32 - 1;
+        for q in pieces(&p.top) {
+            area(&mut b, 0, net, vec![q]);
+        }
+        area(&mut b, 1, 0, vec![corners(&p.frame)]);
+        b
+    }
+}
+
+fn grid(of: impl Fn(usize, usize) -> c64) -> S {
+    let mut s = [[c(0.0, 0.0); 4]; 4];
+    for (i, r) in s.iter_mut().enumerate() {
+        for (k, v) in r.iter_mut().enumerate() {
+            *v = of(i, k);
+        }
+    }
+    s
+}
+
+/// Copper with holes in it as outlines without: cut midway
+/// between the rectangles that stand upright, so through every hole.
+fn pieces(top: &[Rect]) -> Vec<Vec<[f64; 2]>> {
+    let mut cut: Vec<f64> = (top.iter())
+        .filter(|r| r[3] - r[1] > 3.0 * (r[2] - r[0]) && r[1] < r[3])
+        .map(|r| (r[0] + r[2]) / 2.0)
+        .collect();
+    cut.sort_by(f64::total_cmp);
+    cut.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    let cut: Vec<f64> = cut.windows(2).map(|w| (w[0] + w[1]) / 2.0).collect();
+    let far = 1e6;
+    let ends: Vec<f64> = [-far].into_iter().chain(cut).chain([far]).collect();
+    let mut o = Vec::new();
+    for w in ends.windows(2) {
+        let part: Vec<Rect> = (top.iter())
+            .map(|r| [r[0].max(w[0]), r[1], r[2].min(w[1]), r[3]])
+            .filter(|r| r[2] - r[0] > 1e-6)
+            .collect();
+        let nets = islands(&part);
+        for k in 0..=nets.iter().copied().max().unwrap_or(0) {
+            o.extend(outlines(&part, &nets, k));
+        }
+    }
+    o
+}
+
+pub fn from_network(n: &crate::touchstone::Network) -> Result<Vec<(f64, S)>, String> {
+    if n.ports != 4 {
+        return Err("a file with four ports (.s4p) is needed".into());
+    }
+    Ok((n.f.iter().zip(&n.s))
+        .map(|(f, s)| {
+            let at = |i: usize, k: usize| c(s[4 * i + k].re, s[4 * i + k].im);
+            (*f, grid(at))
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn halves_a_quarter_turn_apart() {
+        let m = design(&Ask::new(Kind::Branch)).unwrap();
+        let w = m.worst(&m.own());
+        assert!(w[0] < -18.0 && w[1] < -18.0 && w[2] < 1.1, "{w:?}");
+        assert!(w[3] < 5.0 && w[4] < 0.6, "{w:?}");
+        // Nothing comes out of nowhere.
+        for (_, s) in m.own() {
+            let all: f64 = s.iter().map(|r| size(r[0]).powi(2)).sum();
+            assert!(all < 1.0 && all > 0.8, "{all}");
+        }
+    }
+
+    #[test]
+    fn a_ring_adds_and_subtracts() {
+        let m = design(&Ask::new(Kind::Ring)).unwrap();
+        let w = m.worst(&m.own());
+        assert!(w[0] < -16.0 && w[1] < -18.0 && w[3] < 12.0, "{w:?}");
+        // Its middle: nearly nothing amiss.
+        let s = m.s(2.5);
+        assert!(db(s[3][0]) < -28.0 && db(s[0][0]) < -20.0);
+    }
+
+    #[test]
+    fn its_copper() {
+        for (_, k) in Kind::ALL {
+            let m = design(&Ask::new(k)).unwrap();
+            let p = m.plan();
+            // One piece, holes and all, and no more copper than drawn.
+            assert!(islands(&p.top).iter().all(|n| *n == 0));
+            let area = |q: &Vec<[f64; 2]>| {
+                let n = q.len();
+                let two: f64 = (0..n)
+                    .map(|i| {
+                        let (a, b) = (q[i], q[(i + 1) % n]);
+                        a[0] * b[1] - b[0] * a[1]
+                    })
+                    .sum();
+                two / 2.0
+            };
+            let cut: f64 = pieces(&p.top).iter().map(|q| area(q).abs()).sum();
+            let sum: f64 = (p.top.iter()).map(|r| (r[2] - r[0]) * (r[3] - r[1])).sum();
+            assert!(cut < sum + 1e-6 && cut > 0.8 * sum, "{cut} {sum}");
+            assert_eq!(m.model().lumped.len(), 4);
+            assert_eq!(m.to_board().nets.len(), 2);
+        }
+    }
+
+    /// What the corners add is learned and made up for.
+    #[test]
+    fn corrected_by_a_solve() {
+        let m = design(&Ask::new(Kind::Branch)).unwrap();
+        // As if every length were a twentieth more.
+        let real = |m: &Made| {
+            let mut n = m.clone();
+            n.len = n.len.map(|v| 1.05 * v);
+            let f = m.sweep(40).into_iter();
+            f.map(|f| (f, n.s(f))).collect::<Vec<_>>()
+        };
+        let next = m.corrected(&real(&m), 0.15);
+        let (was, is) = (m.poorest(&real(&m)), next.poorest(&real(&next)));
+        assert!(is < was - 3.0 && is < -17.0, "{was} {is}");
+    }
+}

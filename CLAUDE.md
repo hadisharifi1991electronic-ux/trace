@@ -1111,6 +1111,8 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   parts; the copper is solved once with a port in place of each part, then
   `fitted()` finds the parts' values on that. CLI coupler.rs, window
   couplerwin.rs.
+  hybrid.rs: branch-line and ring hybrids of microstrip lines, a net of nodes
+  solved whole; copper with holes goes to the solver cut into `pieces()`.
 - divider.rs: Wilkinson (even/odd halves from field solver tables, so S and
   resistor power are exact in the model) and Marchand balun (strips in a
   ground window; both outputs on ONE side: on opposite sides the return

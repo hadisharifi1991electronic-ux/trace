@@ -5,10 +5,12 @@ use std::collections::HashMap;
 use trace_core::divider::{design, Ask, Kind, Made, CHIPS, S};
 use trace_core::fem3d;
 
-pub const HELP: &str = "trace divider splitter|balun [lo= hi= GHz] [sections=N] [z0=]
+pub const HELP: &str =
+    "trace divider splitter|balun|isolated-balun [lo= hi= GHz] [sections=N] [z0=]
   er= tand= h= t= (mm) rough= (um) [least=narrowest line] [feed=mm]
   splitter: chip=0402|0603|0805|1206|2010|2512 [watts= into each input]
-  [w1= l1= r1= w2= ... open=W,L strip=W,CLEAR: these sizes instead]
+  [w1= l1= r1= w2= ... open=W,L strip=W,CLEAR
+  bridge=W,L,MIDDLE,R: these sizes instead]
   [csv=FILE] [s3p=FILE] [board=FILE.tracepcb|PcbDoc] [html=FILE] [hfss=OUT.py]
   [solve=UNKNOWNS: checks it in 3D] [rounds=N: and corrects it, N times]
   [measured=FILE.s3p: corrects the sizes given by a solve (HFSS) or a
@@ -70,6 +72,10 @@ pub fn run(kind: &str, rest: &[&str]) -> Result<(), String> {
         if let Some(v) = take(k) {
             to.copy_from_slice(&list(k, v, to.len())?);
         }
+    }
+    if let Some(v) = take("bridge") {
+        let v = list("bridge", v, 4)?;
+        (m.bridge.w, m.bridge.len, m.mid, m.bridge.r) = (v[0], v[1], v[2], v[3]);
     }
     let order = take("order")
         .map_or(Ok(2), str::parse)

@@ -1102,11 +1102,26 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   resonance so every cavity fills; an air twin of every metal box, or its
   faces are merged (k off 2x); dimensions on 10 um, or two mesh lines 1 um
   apart cut a port off its wire. CLI cavity.rs.
+- coupler.rs: tapered asymmetric stripline coupler (Cohn's exact strips; the
+  gaps fitted to flat coupling, `corrected()` from 3D). Solved as two halves
+  (lines alike, opposite) from a start mesh made along the lines
+  (`fem3d::grid_warped`, `Setup.start`); each sweep point is solved, since a
+  curve through few points of a long line goes astray.
+  reflectless.rs: bridged-T sections of constant resistance with real chip
+  parts; the copper is solved once with a port in place of each part, then
+  `fitted()` finds the parts' values on that. CLI coupler.rs, window
+  couplerwin.rs.
 - divider.rs: Wilkinson (even/odd halves from field solver tables, so S and
   resistor power are exact in the model) and Marchand balun (strips in a
   ground window; both outputs on ONE side: on opposite sides the return
   currents must cross the window and S21 falls to -15 dB; a slot balun was
   tried and radiates a third, in a box the box resonates in band).
+  Kind::Isolated adds a bridge (half-wave line, resistor to ground at its
+  middle through a second quarter wave): ideal lines reach -16 dB (one
+  quarter only) or -18 dB (two) on S11, S22 and S32 together over 3:1.
+  `setup()` hands the solver its own start mesh with every edge in it when
+  85 % of the unknowns hold it: the usual start, merged to a third of them,
+  left 10-12 % of the copper out, and S and the loss were wrong with it.
   `corrected()` keeps 3D minus circuit as an offset (complex, feeds taken off)
   and tunes again within a step; fitting sizes to the 3D S did not converge.
   `model()` has ribbons for vias (solver), `real()` round ones (HFSS, view).

@@ -410,6 +410,10 @@ pub struct Options {
     /// The last so many lumped ports are resistors of their impedance, not
     /// ports.
     pub parts: usize,
+    /// Those parts' ohm, nH and pF (0: not in it), and whether they are
+    /// side by side rather than in a row; without, each is a resistor of
+    /// its port's ohm.
+    pub rlc: Vec<([f64; 3], bool)>,
 }
 
 /// Metal left by a round cutter in an inner corner `at` (x, y; metres): what
@@ -428,6 +432,7 @@ impl Default for Options {
             name: "trace_hfss".into(),
             fillets: Vec::new(),
             parts: 0,
+            rlc: Vec::new(),
         }
     }
 }
@@ -927,14 +932,31 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
         a[go] = (l.lo[1 - d] + l.hi[1 - d]) / 2.0;
         b[go] = a[go];
         if li >= ports {
-            let _ = writeln!(
+            let ([r, l_nh, c_pf], beside) =
+                (opt.rlc.get(li - ports).copied()).unwrap_or(([l.r, 0.0, 0.0], true));
+            let kind = if beside { "Parallel" } else { "Series" };
+            let py = |v: f64| if v > 0.0 { "True" } else { "False" };
+            let _ = write!(
                 w,
-                "oBnd.AssignLumpedRLC([\"NAME:{}\", \"Objects:=\", [\"{face}\"], [\"NAME:CurrentLine\", \"Start:=\", {}, \"End:=\", {}], \"RLC Type:=\", \"Parallel\", \"UseResist:=\", True, \"Resistance:=\", \"{}ohm\", \"UseInduct:=\", False, \"UseCap:=\", False])",
+                "oBnd.AssignLumpedRLC([\"NAME:{}\", \"Objects:=\", [\"{face}\"], [\"NAME:CurrentLine\", \"Start:=\", {}, \"End:=\", {}], \"RLC Type:=\", \"{kind}\", \"UseResist:=\", {}",
                 py_name(&l.name),
                 pt(a),
                 pt(b),
-                l.r
+                py(r)
             );
+            for (on, name, unit, v) in [
+                ("", "Resistance", "ohm", r),
+                ("UseInduct", "Inductance", "nH", l_nh),
+                ("UseCap", "Capacitance", "pF", c_pf),
+            ] {
+                if !on.is_empty() {
+                    let _ = write!(w, ", \"{on}:=\", {}", py(v));
+                }
+                if v > 0.0 {
+                    let _ = write!(w, ", \"{name}:=\", \"{v}{unit}\"");
+                }
+            }
+            let _ = writeln!(w, "])");
             continue;
         }
         let _ = write!(

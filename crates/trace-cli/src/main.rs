@@ -2,6 +2,7 @@
 //! when it is given a command).
 
 mod cavity;
+mod coupler;
 mod divider;
 mod filter;
 mod sma;
@@ -46,7 +47,15 @@ USAGE:
                                                 the nearest ground vias). try= solves one design beside the board as
                                                 drawn; out= saves the board with the best one. The connector is a
                                                 50 ohm port from the pad to the ground beside it, not its real shape
-    trace divider <splitter|balun> [key=value ...]
+    trace divider <splitter|balun|isolated-balun> [key=value ...]
+                                                Wideband splitter, combiner or balun: sizes, response, 3D check,
+                                                board and HFSS script; without keys after the kind: 2 to 6 GHz
+    trace coupler [lo= hi= couple= key=value ...]
+                                                Directional coupler over a very wide band (1 to 18 GHz), forward
+                                                and reverse; solve=N checks it in 3D, rounds=N corrects the gaps
+    trace reflectionless [f0= band= key=value ...]
+                                                Band-pass that keeps what it rejects; solve=N solves the copper
+                                                in 3D and fits the parts to it. (trace coupler help: all keys)
     trace filter <edge|hairpin|interdigital|combline|stepped|stubs|cavity-combline|cavity-interdigital|
                     waveguide|helical|crystal|lc-low|lc-high|lc-band|lc-stop> [lo= hi=] [order=] [key=value ...]
                                                 Designs a filter: dimensions and response; csv=, s2p=, cir=, board=,
@@ -906,6 +915,8 @@ pub fn main() -> ExitCode {
         ["pairs", file] => pairs(file, "5mil"),
         ["pairs", file, skew] => pairs(file, skew),
         ["fem", kind, rest @ ..] => fem(kind, rest),
+        ["coupler", rest @ ..] => coupler::run(rest).map_err(|e| e.into()),
+        ["reflectionless", rest @ ..] => coupler::reflectionless(rest).map_err(|e| e.into()),
         ["divider", kind, rest @ ..] => divider::run(kind, rest).map_err(|e| e.into()),
         ["filter", "cavity-box", rest @ ..] => cavity::run(rest),
         ["filter", kind, rest @ ..] => filter::run(kind, rest).map_err(|e| e.into()),

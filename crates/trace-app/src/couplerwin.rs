@@ -1,0 +1,730 @@
+//! The Coupler and reflectionless filter window: `trace_core::coupler`, two
+//! striplines drifting apart, and `trace_core::reflectless`, a band-pass
+//! that keeps what it rejects. Sizes, copper, response, a check in 3D.
+
+use crate::antwin::card;
+use eframe::egui::{self, Color32, Stroke};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use trace_core::coupler::{self, db};
+use trace_core::divider::CHIPS;
+use trace_core::fem3d;
+use trace_core::filter_line::Sub;
+use trace_core::reflectless;
+
+const COLORS: [Color32; 5] = [
+    Color32::from_rgb(235, 110, 50),
+    Color32::from_rgb(60, 140, 230),
+    Color32::from_rgb(70, 175, 110),
+    Color32::from_rgb(170, 110, 215),
+    Color32::from_rgb(130, 135, 145),
+];
+const METAL: Color32 = Color32::from_rgb(214, 150, 70);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Which {
+    Coupler,
+    Filter,
+}
+
+#[derive(Clone)]
+enum Made {
+    Coupler(coupler::Made),
+    Filter(reflectless::Made),
+}
+
+/// A response: at each frequency its curves, dB.
+type Curves = Vec<(f64, Vec<f64>)>;
+
+enum Solved {
+    Coupler(Vec<(f64, coupler::S)>, bool),
+    Filter(reflectless::Raw, bool),
+}
+
+enum Said {
+    Made(Box<Result<Made, String>>),
+    Solved(Result<Solved, String>),
+    Fitted(Box<Made>),
+}
+
+struct Job {
+    rx: mpsc::Receiver<Said>,
+    stop: Arc<AtomicBool>,
+    line: Arc<Mutex<String>>,
+    what: &'static str,
+}
+
+pub struct CouplerWindow {
+    pub open: bool,
+    which: Which,
+    coupler: coupler::Ask,
+    filter: reflectless::Ask,
+    made: Option<Made>,
+    solved: Option<Arc<Solved>>,
+    job: Option<Job>,
+    unknowns: usize,
+    note: Option<String>,
+    to_3d: Option<(fem3d::Model, String, f64)>,
+    go: bool,
+}
+
+impl Default for CouplerWindow {
+    fn default() -> Self {
+        CouplerWindow {
+            open: false,
+            which: Which::Coupler,
+            coupler: Default::default(),
+            filter: Default::default(),
+            made: None,
+            solved: None,
+            job: None,
+            unknowns: 300_000,
+            note: None,
+            to_3d: None,
+            go: false,
+        }
+    }
+}
+
+impl Made {
+    fn which(&self) -> Which {
+        match self {
+            Made::Coupler(_) => Which::Coupler,
+            Made::Filter(_) => Which::Filter,
+        }
+    }
+
+    fn names(&self) -> &'static [&'static str] {
+        match self {
+            Made::Coupler(_) => &[
+                "Coupled, forward",
+                "Coupled, reverse",
+                "Through",
+                "Isolated",
+                "S11",
+            ],
+            Made::Filter(_) => &["S11", "S21", "S22"],
+        }
+    }
+
+    fn own(&self) -> Curves {
+        match self {
+            Made::Coupler(m) => of_coupler(&m.own()),
+            Made::Filter(m) => of_filter(&m.alone()),
+        }
+    }
+
+    fn sizes(&self) -> Vec<(String, String)> {
+        match self {
+            Made::Coupler(m) => m.sizes(),
+            Made::Filter(m) => m.sizes(),
+        }
+    }
+
+    fn warnings(&self) -> Vec<String> {
+        match self {
+            Made::Coupler(m) => m.warnings(),
+            Made::Filter(m) => m.warnings(),
+        }
+    }
+
+    /// In a sentence, of S found in 3D or its own.
+    fn told(&self, solved: Option<&Solved>) -> String {
+        match self {
+            Made::Coupler(m) => {
+                let w = match solved {
+                    Some(Solved::Coupler(s, _)) => m.worst(s),
+                    _ => m.worst(&m.own()),
+                };
+                let mut t = format!(
+                    "In the band: coupling {:.2} to {:.2} dB, loss up to {:.2} dB",
+                    w[0], w[1], w[2]
+                );
+                if solved.is_some() {
+                    t += &format!(
+                        ", directivity at least {:.1} dB, S11 up to {:.1} dB",
+                        w[3], w[4]
+                    );
+                }
+                t + "."
+            }
+            Made::Filter(m) => {
+                let w = match solved {
+                    Some(Solved::Filter(r, _)) => m.worst(&m.filled(r)),
+                    _ => m.worst(&m.alone()),
+                };
+                format!(
+                    "It sends back {:.1} dB at most from {:.3} to {:.3} GHz, passes {:.3} to {:.3} GHz, {:.2} dB down.",
+                    w[0],
+                    0.1 * m.ask.f0,
+                    3.0 * m.ask.f0,
+                    w[2],
+                    w[3],
+                    w[1]
+                )
+            }
+        }
+    }
+}
+
+fn of_coupler(s: &[(f64, coupler::S)]) -> Curves {
+    (s.iter())
+        .map(|(f, s)| (*f, [s.s31, s.s42, s.s21, s.s41, s.s11].map(db).to_vec()))
+        .collect()
+}
+
+fn of_filter(s: &[(f64, reflectless::S)]) -> Curves {
+    (s.iter()).map(|(f, s)| (*f, s.map(db).to_vec())).collect()
+}
+
+impl CouplerWindow {
+    /// `coupler|filter`: designed at once.
+    pub fn open_spec(&mut self, spec: &str) {
+        self.open = true;
+        self.which = if spec == "filter" {
+            Which::Filter
+        } else {
+            Which::Coupler
+        };
+        self.go = true;
+    }
+
+    pub fn take_3d(&mut self) -> Option<(fem3d::Model, String, f64)> {
+        self.to_3d.take()
+    }
+
+    fn listen(&mut self, ctx: &egui::Context) {
+        let Some(j) = &self.job else {
+            return;
+        };
+        match j.rx.try_recv() {
+            Ok(said) => {
+                self.job = None;
+                match said {
+                    Said::Made(m) => {
+                        self.solved = None;
+                        match *m {
+                            Ok(m) => self.made = Some(m),
+                            Err(e) => (self.made, self.note) = (None, Some(e)),
+                        }
+                    }
+                    Said::Fitted(m) => self.made = Some(*m),
+                    Said::Solved(Ok(s)) => self.solved = Some(Arc::new(s)),
+                    Said::Solved(Err(e)) => self.note = Some(e),
+                }
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            }
+            Err(_) => {
+                self.job = None;
+                self.note = Some("The work stopped unexpectedly.".into());
+            }
+        }
+    }
+
+    fn work(
+        &mut self,
+        ctx: &egui::Context,
+        what: &'static str,
+        f: impl FnOnce(&mut dyn FnMut(&str) -> bool) -> Said + Send + 'static,
+    ) {
+        let (tx, rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let line = Arc::new(Mutex::new(String::new()));
+        let (s, l, c) = (stop.clone(), line.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let r = f(&mut |m: &str| {
+                if let Ok(mut l) = l.lock() {
+                    *l = m.to_string();
+                }
+                c.request_repaint();
+                !s.load(Ordering::Relaxed)
+            });
+            let _ = tx.send(r);
+            c.request_repaint();
+        });
+        self.note = None;
+        self.job = Some(Job {
+            rx,
+            stop,
+            line,
+            what,
+        });
+    }
+
+    fn solve(&mut self, ctx: &egui::Context, m: Made) {
+        let n = self.unknowns;
+        self.work(ctx, "Solving in 3D", move |progress| {
+            Said::Solved(match m {
+                Made::Coupler(m) => m.solve(n, progress).map(|(s, ok)| Solved::Coupler(s, ok)),
+                Made::Filter(m) => fem3d::solve(&m.model(), &m.setup(n), progress)
+                    .map(|s| Solved::Filter(m.raw(&s), s.converged)),
+            })
+        });
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context) {
+        self.listen(ctx);
+        if !self.open {
+            return;
+        }
+        if std::mem::take(&mut self.go) {
+            let (w, c, f) = (self.which, self.coupler, self.filter);
+            self.work(ctx, "Designing", move |_| {
+                Said::Made(Box::new(match w {
+                    Which::Coupler => coupler::design(&c).map(Made::Coupler),
+                    Which::Filter => reflectless::design(&f).map(Made::Filter),
+                }))
+            });
+        }
+        let mut open = self.open;
+        egui::Window::new("Coupler and reflectionless filter")
+            .open(&mut open)
+            .default_size([980.0, 720.0])
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.horizontal_top(|ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(300.0);
+                                self.asked(ui);
+                            });
+                            ui.vertical(|ui| {
+                                ui.set_width(ui.available_width().max(420.0));
+                                self.answer(ui, ctx);
+                            });
+                        });
+                    });
+            });
+        self.open = open;
+    }
+
+    fn asked(&mut self, ui: &mut egui::Ui) {
+        let field = |ui: &mut egui::Ui, t: &str, v: &mut f64, by: f64, to: [f64; 2]| {
+            ui.label(t);
+            ui.add(
+                egui::DragValue::new(v)
+                    .speed(by)
+                    .range(to[0]..=to[1])
+                    .max_decimals(4),
+            );
+            ui.end_row();
+        };
+        let laminate = |ui: &mut egui::Ui, s: &mut Sub, h: &str| {
+            card(ui, "Laminate", |ui| {
+                egui::Grid::new("cpl-sub").num_columns(2).show(ui, |ui| {
+                    field(ui, "Permittivity", &mut s.er, 0.01, [1.0, 12.0]);
+                    field(ui, "Loss tangent", &mut s.tand, 0.0001, [0.0, 0.1]);
+                    field(ui, h, &mut s.h, 0.005, [0.05, 10.0]);
+                    field(ui, "Copper (mm)", &mut s.t, 0.001, [0.0, 0.2]);
+                    field(ui, "Roughness (µm)", &mut s.rough, 0.05, [0.0, 10.0]);
+                });
+            });
+        };
+        ui.add_enabled_ui(self.job.is_none(), |ui| {
+            card(ui, "Kind", |ui| {
+                let w = &mut self.which;
+                ui.radio_value(w, Which::Coupler, "Directional coupler, wide band");
+                ui.radio_value(w, Which::Filter, "Reflectionless band-pass");
+            });
+            if self.which == Which::Coupler {
+                let a = &mut self.coupler;
+                card(ui, "Coupler", |ui| {
+                    egui::Grid::new("cpl-ask").num_columns(2).show(ui, |ui| {
+                        field(ui, "From (GHz)", &mut a.lo, 0.01, [0.05, 50.0]);
+                        field(ui, "To (GHz)", &mut a.hi, 0.05, [0.06, 60.0]);
+                        field(ui, "Coupling (dB down)", &mut a.couple, 0.1, [8.0, 40.0]);
+                        field(ui, "Ports (Ω)", &mut a.z0, 0.5, [20.0, 120.0]);
+                        field(ui, "Length (mm, 0 auto)", &mut a.len, 0.5, [0.0, 500.0]);
+                        field(ui, "Ports apart (mm)", &mut a.apart, 0.1, [5.0, 60.0]);
+                    });
+                    let t = "Reads the wave each way: one coupled port for the forward, one for the reverse.";
+                    ui.label(egui::RichText::new(t).weak());
+                });
+                laminate(ui, &mut a.sub, "Between planes (mm)");
+            } else {
+                let a = &mut self.filter;
+                card(ui, "Band-pass", |ui| {
+                    egui::Grid::new("rfl-ask").num_columns(2).show(ui, |ui| {
+                        field(ui, "Middle (GHz)", &mut a.f0, 0.01, [0.01, 20.0]);
+                        field(ui, "3 dB width (GHz)", &mut a.band, 0.01, [0.001, 20.0]);
+                        field(ui, "Ports (Ω)", &mut a.z0, 0.5, [10.0, 150.0]);
+                        ui.label("Sections");
+                        ui.add(egui::DragValue::new(&mut a.sections).range(1..=6).speed(0.05));
+                        ui.end_row();
+                    });
+                });
+                card(ui, "Parts", |ui| {
+                    egui::ComboBox::from_label("Size")
+                        .selected_text(CHIPS[a.chip].name)
+                        .show_ui(ui, |ui| {
+                            for (i, c) in CHIPS.iter().enumerate() {
+                                ui.selectable_value(&mut a.chip, i, c.name);
+                            }
+                        });
+                    egui::Grid::new("rfl-parts").num_columns(2).show(ui, |ui| {
+                        field(ui, "Inductors' Q", &mut a.ql, 0.5, [2.0, 1000.0]);
+                        field(ui, "Capacitors' Q", &mut a.qc, 1.0, [2.0, 5000.0]);
+                        field(ui, "Their C (pF)", &mut a.cp, 0.005, [0.0, 5.0]);
+                        field(ui, "Their L (nH)", &mut a.esl, 0.01, [0.0, 5.0]);
+                    });
+                });
+                laminate(ui, &mut a.sub, "Thickness (mm)");
+            }
+        });
+        ui.add_space(6.0);
+        if let Some(j) = &self.job {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(j.what);
+                if j.what == "Solving in 3D" && ui.button("Stop").clicked() {
+                    j.stop.store(true, Ordering::Relaxed);
+                }
+            });
+            if let Ok(l) = j.line.lock() {
+                ui.label(egui::RichText::new(l.as_str()).weak());
+            }
+        } else if ui
+            .add_sized([300.0, 32.0], egui::Button::new("Design"))
+            .clicked()
+        {
+            self.go = true;
+            ui.ctx().request_repaint();
+        }
+        if let Some(n) = &self.note {
+            ui.colored_label(ui.visuals().warn_fg_color, n);
+        }
+    }
+
+    fn answer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let made = self.made.clone().filter(|m| m.which() == self.which);
+        let Some(m) = made else {
+            ui.add_space(120.0);
+            ui.vertical_centered(|ui| {
+                let t = egui::RichText::new("Say what it should do and press Design.");
+                ui.label(t.weak().size(16.0));
+            });
+            return;
+        };
+        let same = match &m {
+            Made::Coupler(m) => m.ask == self.coupler,
+            Made::Filter(m) => m.ask == self.filter,
+        };
+        if !same {
+            let t = "The fields have changed: Design again to see it.";
+            ui.label(egui::RichText::new(t).weak());
+        }
+        for w in m.warnings() {
+            ui.colored_label(ui.visuals().warn_fg_color, format!("⚠ {w}"));
+        }
+        let solved = self.solved.clone();
+        let found = match (&m, solved.as_deref()) {
+            (_, Some(Solved::Coupler(s, _))) => Some(of_coupler(s)),
+            (Made::Filter(m), Some(Solved::Filter(r, _))) => Some(of_filter(&m.filled(r))),
+            _ => None,
+        };
+        card(ui, "Response", |ui| {
+            plot(ui, &m, found.as_ref());
+            ui.label(m.told(solved.as_deref()));
+        });
+        card(ui, "Copper", |ui| drawing(ui, &m));
+        card(ui, "Sizes", |ui| {
+            let rows = m.sizes();
+            egui::Grid::new("cpl-sizes")
+                .num_columns(2)
+                .striped(true)
+                .show(ui, |ui| {
+                    for (k, v) in &rows {
+                        ui.label(k);
+                        ui.label(egui::RichText::new(v).monospace());
+                        ui.end_row();
+                    }
+                });
+            if ui.button("Copy").clicked() {
+                let t: Vec<String> = rows.iter().map(|(k, v)| format!("{k}\t{v}")).collect();
+                ui.ctx().copy_text(t.join("\n"));
+            }
+        });
+        let busy = self.job.is_some();
+        card(ui, "3D check", |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Unknowns up to");
+                ui.add(
+                    egui::DragValue::new(&mut self.unknowns)
+                        .range(60_000..=2_000_000)
+                        .speed(1000.0),
+                );
+                let b = ui.add_enabled(!busy, egui::Button::new("Solve in 3D"));
+                if b.on_hover_text("The full-wave field solver on this very copper")
+                    .clicked()
+                {
+                    self.solve(ctx, m.clone());
+                }
+                if ui.button("Show the model").clicked() {
+                    self.to_3d = Some(match &m {
+                        Made::Coupler(m) => (m.model(), "Coupler".into(), m.ask.hi),
+                        Made::Filter(m) => (m.real(), "Reflectionless band-pass".into(), m.ask.f0),
+                    });
+                }
+            });
+            let (word, tip) = match &m {
+                Made::Coupler(_) => (
+                    "Correct the gaps from it",
+                    "Tunes the gaps again for what the 3D solve has beyond the lines' own answer. Solve again after it.",
+                ),
+                Made::Filter(_) => (
+                    "Fit the parts to it",
+                    "Tunes the parts' values with the copper as solved, to values there are. No new solve is needed.",
+                ),
+            };
+            let b = ui.add_enabled(!busy && solved.is_some(), egui::Button::new(word));
+            if b.on_hover_text(tip).clicked() {
+                match (&m, &solved) {
+                    (Made::Coupler(m), Some(s)) => {
+                        if let Solved::Coupler(s, _) = &**s {
+                            self.made = Some(Made::Coupler(m.corrected(s)));
+                            self.solved = None;
+                        }
+                    }
+                    (Made::Filter(m), Some(s)) => {
+                        let (m, s) = (m.clone(), s.clone());
+                        self.work(ctx, "Fitting the parts", move |_| {
+                            let f = match &*s {
+                                Solved::Filter(r, _) => m.fitted(r),
+                                Solved::Coupler(..) => m,
+                            };
+                            Said::Fitted(Box::new(Made::Filter(f)))
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            let settled = match solved.as_deref() {
+                Some(Solved::Coupler(_, ok) | Solved::Filter(_, ok)) => *ok,
+                None => true,
+            };
+            if !settled {
+                let t = "⚠ The mesh had not settled: allow more unknowns.";
+                ui.colored_label(ui.visuals().warn_fg_color, t);
+            }
+        });
+        let (stem, ports) = match &m {
+            Made::Coupler(_) => ("coupler", "s4p"),
+            Made::Filter(_) => ("reflectionless", "s2p"),
+        };
+        let name = |ext: &str| format!("{stem}.{ext}");
+        ui.horizontal_wrapped(|ui| {
+            use crate::dividerwin::{file, put, save_board};
+            if ui.button("Save as a board…").clicked() {
+                let b = match &m {
+                    Made::Coupler(m) => m.to_board(),
+                    Made::Filter(m) => m.to_board(),
+                };
+                self.note = save_board(&b, &name("tracepcb")).or(self.note.take());
+            }
+            if ui.button("HFSS script…").clicked() {
+                if let Some(p) = file("HFSS script", "py", &name("py")) {
+                    let stem = p.file_stem().unwrap_or_default().to_string_lossy();
+                    let e = match &m {
+                        Made::Coupler(m) => m.script(&stem, self.unknowns),
+                        Made::Filter(m) => m.script(&stem, self.unknowns),
+                    };
+                    self.note = Some(put(&p, &e.script));
+                }
+            }
+            if ui.button("Touchstone…").clicked() {
+                if let Some(p) = file("Touchstone", ports, &name(ports)) {
+                    let t = match (&m, solved.as_deref()) {
+                        (Made::Coupler(m), Some(Solved::Coupler(s, _))) => m.touchstone(s),
+                        (Made::Coupler(m), _) => m.touchstone(&m.own()),
+                        (Made::Filter(m), Some(Solved::Filter(r, _))) => m.touchstone(&m.filled(r)),
+                        (Made::Filter(m), _) => m.touchstone(&m.alone()),
+                    };
+                    self.note = Some(put(&p, &t));
+                }
+            }
+        });
+    }
+}
+
+fn plot(ui: &mut egui::Ui, m: &Made, solved: Option<&Curves>) {
+    const LOW: f64 = -60.0;
+    let own = m.own();
+    let (Some(a), Some(b)) = (own.first(), own.last()) else {
+        return;
+    };
+    let (fa, fb) = (a.0, b.0);
+    let w = ui.available_width().clamp(300.0, 900.0);
+    let (rect, at) = ui.allocate_exact_size(egui::vec2(w, 280.0), egui::Sense::hover());
+    let p = ui.painter_at(rect);
+    let r = egui::Rect::from_min_max(
+        rect.min + egui::vec2(36.0, 8.0),
+        rect.max - egui::vec2(10.0, 40.0),
+    );
+    let x = |q: f64| r.left() + r.width() * ((q - fa) / (fb - fa)) as f32;
+    let y = |d: f64| r.top() + r.height() * (d.clamp(LOW, 0.0) / LOW) as f32;
+    let grid = Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color);
+    let weak = ui.visuals().weak_text_color();
+    let font = egui::FontId::proportional(11.0);
+    let (lo, hi) = match m {
+        Made::Coupler(m) => (m.ask.lo, m.ask.hi),
+        Made::Filter(m) => (m.ask.f0 - m.ask.band / 2.0, m.ask.f0 + m.ask.band / 2.0),
+    };
+    p.rect_filled(
+        egui::Rect::from_min_max(egui::pos2(x(lo), r.top()), egui::pos2(x(hi), r.bottom())),
+        0.0,
+        COLORS[1].gamma_multiply(0.08),
+    );
+    for i in 0..=6 {
+        let d = f64::from(-10 * i);
+        let ends = [egui::pos2(r.left(), y(d)), egui::pos2(r.right(), y(d))];
+        p.line_segment(ends, grid);
+        let c = egui::pos2(r.left() - 4.0, y(d));
+        let align = egui::Align2::RIGHT_CENTER;
+        p.text(c, align, format!("{d:.0}"), font.clone(), weak);
+        let q = fa + (fb - fa) * f64::from(i) / 6.0;
+        let ends = [egui::pos2(x(q), r.top()), egui::pos2(x(q), r.bottom())];
+        p.line_segment(ends, grid);
+        let align = match i {
+            0 => egui::Align2::LEFT_TOP,
+            6 => egui::Align2::RIGHT_TOP,
+            _ => egui::Align2::CENTER_TOP,
+        };
+        let c = egui::pos2(x(q), r.bottom() + 3.0);
+        p.text(c, align, format!("{q:.2} GHz"), font.clone(), weak);
+    }
+    let mut key = egui::pos2(r.left() + 2.0, rect.bottom() - 2.0);
+    for (k, name) in m.names().iter().enumerate() {
+        // (The lines alone have no fourth port's wave, nor a reflection.)
+        let none = own.iter().all(|v| v.1[k] < -90.0);
+        if none && solved.is_none() {
+            continue;
+        }
+        let c = COLORS[k];
+        if !none {
+            let pts = own.iter().map(|(f, d)| egui::pos2(x(*f), y(d[k])));
+            p.add(egui::Shape::line(pts.collect(), Stroke::new(1.8_f32, c)));
+        }
+        // At most sixty circles a curve.
+        let every = solved.map_or(1, |s| s.len().div_ceil(60).max(1));
+        for (f, d) in solved.into_iter().flatten().step_by(every) {
+            if (fa..=fb).contains(f) {
+                let q = egui::pos2(x(*f), y(d[k]));
+                p.circle_stroke(q, 2.6, Stroke::new(1.3_f32, c));
+            }
+        }
+        let big = egui::FontId::proportional(12.0);
+        let q = p.text(key, egui::Align2::LEFT_BOTTOM, name, big, c);
+        key.x = q.right() + 10.0;
+    }
+    if solved.is_some() {
+        let t = "lines: design, circles: 3D";
+        p.text(key, egui::Align2::LEFT_BOTTOM, t, font, weak);
+    }
+    if let Some(q) = at.hover_pos().filter(|q| r.contains(*q)) {
+        let g = fa + (fb - fa) * f64::from((q.x - r.left()) / r.width());
+        let i = own.partition_point(|v| v.0 < g).min(own.len() - 1);
+        let ends = [egui::pos2(q.x, r.top()), egui::pos2(q.x, r.bottom())];
+        p.line_segment(ends, Stroke::new(1.0_f32, weak));
+        let mut t = format!("{g:.3} GHz");
+        for (n, d) in m.names().iter().zip(&own[i].1) {
+            if *d > -90.0 {
+                t += &format!("\n{n} {d:.2} dB");
+            }
+        }
+        at.on_hover_text(t);
+    }
+}
+
+fn drawing(ui: &mut egui::Ui, m: &Made) {
+    let f = match m {
+        Made::Coupler(m) => m.frame(),
+        Made::Filter(m) => m.plan().frame,
+    };
+    let (w, h) = (f[2] - f[0], f[3] - f[1]);
+    let wide = ui.available_width().min(900.0);
+    let k = ((f64::from(wide) - 4.0) / w).min(300.0 / h) as f32;
+    let size = egui::vec2(wide, h as f32 * k + 24.0);
+    let (r, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let p = ui.painter_at(r);
+    let left = r.center().x - w as f32 * k / 2.0;
+    let at = |x: f64, y: f64| {
+        egui::pos2(
+            left + (x - f[0]) as f32 * k,
+            r.top() + 2.0 + (f[3] - y) as f32 * k,
+        )
+    };
+    let quad = |q: &[f64; 4]| egui::Rect::from_two_pos(at(q[0], q[1]), at(q[2], q[3]));
+    let weak = ui.visuals().weak_text_color();
+    let ink = ui.visuals().text_color();
+    let ground = ui.visuals().extreme_bg_color;
+    p.rect(quad(&f), 2.0, ground, Stroke::new(1.5_f32, weak));
+    let font = egui::FontId::proportional(11.0);
+    let hole = Color32::from_rgb(38, 80, 128);
+    let label = |x: f64, y: f64, name: &str| {
+        let (dx, align) = if x < (f[0] + f[2]) / 2.0 {
+            (4.0, egui::Align2::LEFT_BOTTOM)
+        } else {
+            (-4.0, egui::Align2::RIGHT_BOTTOM)
+        };
+        let c = at(x, y) + egui::vec2(dx, -6.0);
+        p.text(c, align, name, egui::FontId::proportional(12.0), ink);
+    };
+    match m {
+        Made::Coupler(m) => {
+            for v in m.fence() {
+                p.circle_filled(at(v[0], v[1]), (0.15 * k).max(0.8), hole);
+            }
+            // The outline goes out along one edge and back along the other.
+            let o = m.line();
+            let n = o.len() / 2;
+            for s in [1.0, -1.0] {
+                for i in 0..n - 1 {
+                    let q = [o[i], o[i + 1], o[2 * n - 2 - i], o[2 * n - 1 - i]];
+                    let q = q.map(|q| at(q[0], s * q[1])).to_vec();
+                    p.add(egui::Shape::convex_polygon(q, METAL, Stroke::NONE));
+                }
+            }
+            let y = m.ask.apart / 2.0 + m.w0 / 2.0;
+            label(f[0], y, "1 in");
+            label(f[2], y, "2 through");
+            // (Below its line: the lines bend together above it.)
+            let y = -m.ask.apart / 2.0 - m.w0 / 2.0 - 20.0 / f64::from(k);
+            label(f[0], y, "3 forward");
+            label(f[2], y, "4 reverse");
+        }
+        Made::Filter(m) => {
+            let s = m.plan();
+            for q in &s.top {
+                p.rect_filled(quad(q), 0.0, METAL);
+            }
+            for q in &s.vias {
+                p.circle_filled(at(q[0], q[1]), 0.15 * k, hole);
+            }
+            for q in &m.parts {
+                let b = quad(&q.gap);
+                p.rect_filled(b, 0.0, Color32::from_rgb(60, 66, 80));
+                let white = Color32::from_rgb(235, 238, 245);
+                let font = egui::FontId::proportional(9.0);
+                p.text(
+                    b.center(),
+                    egui::Align2::CENTER_CENTER,
+                    &q.name,
+                    font,
+                    white,
+                );
+            }
+            label(f[0], m.w0 / 2.0, "P1");
+            label(f[2], m.w0 / 2.0, "P2");
+        }
+    }
+    p.text(
+        egui::pos2(r.center().x, r.bottom()),
+        egui::Align2::CENTER_BOTTOM,
+        format!("{w:.1} × {h:.1} mm"),
+        font,
+        weak,
+    );
+}

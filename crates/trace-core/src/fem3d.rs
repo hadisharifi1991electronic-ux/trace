@@ -563,6 +563,9 @@ pub struct Setup {
     /// elsewhere sends all of the wave back pass after pass, and looks
     /// converged.
     pub also: Vec<f64>,
+    /// The mesh to start from, made for the model by whoever knows its
+    /// shape (`grid_warped`): every edge of copper on its nodes.
+    pub start: Option<Mesh>,
 }
 
 /// Which fields to keep after the solve.
@@ -1089,6 +1092,7 @@ impl Default for Setup {
             fields: None,
             loads: Vec::new(),
             also: Vec::new(),
+            start: None,
         }
     }
 }
@@ -1379,7 +1383,7 @@ impl Solution {
 
 // ---------------------------------------------------------------- mesh
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mesh {
     pub nodes: Vec<[f64; 3]>,
     pub tets: Vec<[u32; 4]>,
@@ -2200,7 +2204,15 @@ impl Model {
         let n = s.poly.len();
         // (A line whose port stands on it from its ground: any that is no
         // plain strip.)
-        (9..=64).contains(&n) && self.at_lumped(s)
+        // (Or an angled one of square corners, as a tee among parts' pads:
+        // a pad's own round-off, an octagon, is none.)
+        let square = || {
+            (0..n).all(|i| {
+                let (a, b) = (s.poly[i], s.poly[(i + 1) % n]);
+                (a[0] - b[0]).abs() < self.tol() || (a[1] - b[1]).abs() < self.tol()
+            })
+        };
+        ((9..=64).contains(&n) || (5..9).contains(&n) && square()) && self.at_lumped(s)
             || (5..=64).contains(&n) && s.net != 0 && self.under_port(s)
     }
 
@@ -3447,6 +3459,15 @@ fn on_sheet(s: &Sheet, p: [f64; 3], tol: f64) -> bool {
         && s.holes
             .iter()
             .all(|(a, b, r)| crate::fdtd::seg_dist(q, *a, *b) >= r - tol)
+}
+
+/// A grid of tetrahedra on these lines, every node then moved to where `to`
+/// puts it: lines that bend along a coupler's strips have their edges on
+/// the nodes, and halving an edge keeps them there.
+pub fn grid_warped(x: &[f64], y: &[f64], z: &[f64], to: impl Fn([f64; 3]) -> [f64; 3]) -> Mesh {
+    let mut m = kuhn(x, y, z);
+    m.nodes.iter_mut().for_each(|p| *p = to(*p));
+    m
 }
 
 /// Kuhn's split of a graded grid into tetrahedra.
@@ -8421,7 +8442,9 @@ pub fn solve(
     // 1.2 at order 1).
     let per_tet = if setup.order >= 2 { 5.5 } else { 1.2 };
     let max_tets = ((setup.max_unknowns as f64 / 3.0) / per_tet) as usize;
-    let mut mesh = if setup.order >= 2 {
+    let mut mesh = if let Some(m) = &setup.start {
+        m.clone()
+    } else if setup.order >= 2 {
         model.mesh(setup.f_adapt, setup.per_lambda / 2.0, 5.0, max_tets)
     } else {
         model.mesh(setup.f_adapt, setup.per_lambda, 12.0, max_tets)
@@ -8980,7 +9003,9 @@ pub fn solve(
     if setup.interp_tol > 0.0 && sweep.len() > 4 {
         // Interpolating sweep: solve the ends of each band, then the middle
         // of the widest gap, until two in a row land within interp_tol of
-        // what the solved points predict.
+        // what the solved points predict. (Each band has the whole number
+        // of points: once the high one took them all, and the low one of a
+        // long coupler was drawn through its two ends.)
         for band in [&high, &low] {
             if band.is_empty() {
                 continue;
@@ -8996,7 +9021,7 @@ pub fn solve(
             let mut good = 0;
             let mut last_f = 0.5 * (f0 + f1);
             while (good < 2 || band_points(&solved, f0, f1) < INTERP_MIN)
-                && solved.len() < setup.interp_max
+                && band_points(&solved, f0, f1) < setup.interp_max
             {
                 let inb: Vec<f64> = solved
                     .iter()

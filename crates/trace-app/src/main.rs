@@ -15,6 +15,7 @@ mod canvas;
 mod clearwin;
 mod cm;
 mod comparewin;
+mod couplerwin;
 mod cutview;
 mod datasheet;
 mod dividerwin;
@@ -281,6 +282,7 @@ pub struct App {
     launch: launchwin::LaunchWindow,
     filter: filterwin::FilterWindow,
     divider: dividerwin::DividerWindow,
+    coupler: couplerwin::CouplerWindow,
     /// View > 3D model of an area: the next drag on the board is the box.
     box3d: bool,
     /// The last box drawn on the board (mil) and where the board's context
@@ -489,6 +491,7 @@ impl App {
             launch: Default::default(),
             filter: Default::default(),
             divider: Default::default(),
+            coupler: Default::default(),
             box3d: false,
             last_box: None,
             menu_at: None,
@@ -637,6 +640,9 @@ impl App {
             } else if let Some(q) = w.strip_prefix("search:") {
                 app.open_search();
                 app.finder.text = q.into();
+            } else if let Some(spec) = w.strip_prefix("coupler:") {
+                // coupler:coupler|filter
+                app.coupler.open_spec(spec);
             } else if let Some(spec) = w.strip_prefix("divider:") {
                 // divider:splitter|balun[:LO/HI[:UNKNOWNS]]
                 app.divider.open_spec(spec);
@@ -5598,6 +5604,10 @@ impl eframe::App for App {
         }
         self.divider.show(ctx);
         if let Some((m, title, f)) = self.divider.take_3d() {
+            self.model3d.set_model(m, &title, f);
+        }
+        self.coupler.show(ctx);
+        if let Some((m, title, f)) = self.coupler.take_3d() {
             self.model3d.set_model(m, &title, f);
         }
         if let Some(clip) = self.filter.take_clip() {

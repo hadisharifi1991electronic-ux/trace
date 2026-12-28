@@ -13,6 +13,12 @@
 //! the same for both, so they are opposite at any frequency. The field in
 //! the window points away from the strip on both of its sides, so it
 //! radiates little, unlike a slot's.
+//!
+//! Nothing in it takes what arrives alike at both outputs, so they are
+//! neither matched nor apart. With a bridge they are: a half-wave line from
+//! one output to the other, a resistor from its middle to the ground. For
+//! opposite outputs that middle is at zero and the resistor idle; what they
+//! have alike ends in it (Chen and Hsieh, Sensors and Materials 38, 2653).
 
 use crate::field;
 use crate::filter_copper::Rect;
@@ -21,7 +27,7 @@ use faer::c64;
 use std::f64::consts::PI;
 
 const C0: f64 = 299_792_458.0;
-const MIL: f64 = 39.370_078_74;
+pub(crate) const MIL: f64 = 39.370_078_74;
 const MM: f64 = 1e-3;
 /// The balun's vias, their pads and the gap between its strips, mm.
 const HOLE: f64 = 0.3;
@@ -29,6 +35,10 @@ const PAD: f64 = 0.7;
 const GAP: f64 = 0.3;
 /// Its outputs, middle to middle.
 const OUT: f64 = 3.0;
+/// The isolated one: its outputs' lines leave this far to the side of the
+/// bridge, and it joins them this far past the window.
+const ASIDE: f64 = 5.0;
+const PAST: f64 = 1.5;
 /// The number of a ground with a window in it.
 const GROUND: u32 = 100;
 
@@ -36,16 +46,32 @@ const GROUND: u32 = 100;
 pub enum Kind {
     Wilkinson,
     Marchand,
+    /// The same with a bridge between its outputs, which isolates them.
+    Isolated,
 }
 
 impl Kind {
-    pub const ALL: [(&'static str, Kind); 2] =
-        [("splitter", Kind::Wilkinson), ("balun", Kind::Marchand)];
+    pub const ALL: [(&'static str, Kind); 3] = [
+        ("splitter", Kind::Wilkinson),
+        ("balun", Kind::Marchand),
+        ("isolated-balun", Kind::Isolated),
+    ];
+
+    /// Are its outputs opposite?
+    pub fn balun(self) -> bool {
+        self != Kind::Wilkinson
+    }
+
+    /// Has it resistors, that is, are its outputs matched and isolated?
+    pub fn isolates(self) -> bool {
+        self != Kind::Marchand
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             Kind::Wilkinson => "Wilkinson splitter / combiner",
             Kind::Marchand => "Marchand balun",
+            Kind::Isolated => "Marchand balun, outputs isolated",
         }
     }
 }
@@ -139,11 +165,11 @@ impl Ask {
     }
 }
 
-fn c(re: f64, im: f64) -> c64 {
+pub(crate) fn c(re: f64, im: f64) -> c64 {
     c64::new(re, im)
 }
 
-fn size(v: c64) -> f64 {
+pub(crate) fn size(v: c64) -> f64 {
     v.re.hypot(v.im)
 }
 
@@ -262,7 +288,7 @@ impl Widths {
 }
 
 /// K(k) / K(k').
-fn ratio(k: f64) -> f64 {
+pub(crate) fn ratio(k: f64) -> f64 {
     let agm = |mut a: f64, mut b: f64| {
         for _ in 0..20 {
             (a, b) = ((a + b) / 2.0, (a * b).sqrt());
@@ -284,7 +310,7 @@ pub fn coplanar(er: f64, h: f64, w: f64, s: f64) -> [f64; 2] {
     [30.0 * PI / e.sqrt() / k, e]
 }
 
-#[derive(Clone, Debug)]
+#[derive(Default, Clone, Debug)]
 pub struct Section {
     /// mm.
     pub w: f64,
@@ -316,6 +342,12 @@ pub struct Made {
     /// is as long as the last section, which runs over the first.
     pub strip: [f64; 2],
     lines: Widths,
+    /// The bridge between an isolated balun's outputs: half its length, and
+    /// the resistor at its middle.
+    pub bridge: Section,
+    /// The line from that middle to the resistor, as wide as the bridge:
+    /// only what the outputs have alike goes along it. Its length.
+    pub mid: f64,
 }
 
 /// What a splitter's resistors take, as a share of the power into one arm,
@@ -378,6 +410,8 @@ pub fn design(ask: &Ask) -> Result<Made, String> {
         open: [0.0; 2],
         strip: [5.0 * sub.h, 4.0 * sub.h],
         lines,
+        bridge: Section::default(),
+        mid: 0.0,
     };
     // Impedances in even steps from one end's to the other's.
     let step = |i: usize, from: f64, to: f64| from * (to / from).powf((i as f64 + 0.5) / n as f64);
@@ -396,15 +430,23 @@ pub fn design(ask: &Ask) -> Result<Made, String> {
             r,
         });
     }
-    if ask.kind == Kind::Marchand {
+    if ask.kind.balun() {
         let w = m.lines.width(0.7 * ask.z0);
         m.open = [w, 0.9 * quarter(m.lines.at(&m.lines.single, w).e)];
+        let w = m.lines.width(1.5 * ask.z0);
+        m.bridge = Section {
+            w,
+            len: quarter(m.lines.at(&m.lines.single, w).e),
+            r: 2.7 * ask.z0,
+        };
+        m.mid = m.bridge.len;
     }
     m.tune(false);
-    if ask.kind == Kind::Wilkinson {
+    if ask.kind.isolates() {
         for s in &mut m.sections {
             s.r = e24(s.r);
         }
+        m.bridge.r = e24(m.bridge.r);
         m.tune(true);
     }
     m.round();
@@ -414,14 +456,23 @@ pub fn design(ask: &Ask) -> Result<Made, String> {
 impl Made {
     fn free(&self, fixed: bool) -> Vec<f64> {
         let mut x: Vec<f64> = Vec::new();
+        if self.ask.kind == Kind::Isolated {
+            x.extend(self.strip.map(f64::ln));
+        }
         for s in &self.sections {
             x.extend([s.w.ln(), s.len.ln()]);
             if self.ask.kind == Kind::Wilkinson && !fixed {
                 x.push(s.r.ln());
             }
         }
-        if self.ask.kind == Kind::Marchand {
+        if self.ask.kind.balun() {
             x.extend([self.open[0], self.open[1]].map(f64::ln));
+        }
+        if self.ask.kind == Kind::Isolated {
+            x.extend([self.bridge.w, self.bridge.len, self.mid].map(f64::ln));
+            if !fixed {
+                x.push(self.bridge.r.ln());
+            }
         }
         x
     }
@@ -431,6 +482,15 @@ impl Made {
         let mut next = || v.next().unwrap_or(1.0);
         let (lo, hi) = (self.lines.w[0], self.lines.w[self.lines.w.len() - 1]);
         let wilkinson = self.ask.kind == Kind::Wilkinson;
+        if self.ask.kind == Kind::Isolated {
+            // Its strips are high in impedance (what is alike sees them as
+            // a short) against a short way across the window.
+            let h = self.ask.sub.h;
+            self.strip = [
+                next().clamp(3.0 * h, 8.0 * h),
+                next().clamp(2.0 * h, 10.0 * h),
+            ];
+        }
         for s in &mut self.sections {
             s.w = next().clamp(lo, hi);
             s.len = next();
@@ -448,6 +508,14 @@ impl Made {
                 s.len
             });
             self.open = [next().clamp(lo, hi.min(most)), next().min(over - 0.3)];
+            if self.ask.kind == Kind::Isolated {
+                self.bridge.w = next().clamp(lo, hi.min(1.2));
+                self.bridge.len = next().max(self.apart() + 2.0);
+                self.mid = next().max(1.0);
+                if !fixed {
+                    self.bridge.r = next().clamp(5.0, 1000.0);
+                }
+            }
         }
     }
 
@@ -459,8 +527,8 @@ impl Made {
         for f in f {
             let s = self.s(*f);
             let v = match self.ask.kind {
-                Kind::Wilkinson => db(s.s11).max(db(s.s22)).max(db(s.s32)),
                 Kind::Marchand => db(s.s11),
+                _ => db(s.s11).max(db(s.s22)).max(db(s.s32)),
             };
             worst = worst.max(v);
             sum += v / 400.0;
@@ -479,13 +547,21 @@ impl Made {
         let from = self.free(true);
         let a = &self.ask;
         let feed = self.lines.at(&self.lines.single, self.w0);
+        let out = if a.kind == Kind::Isolated {
+            ASIDE + self.bridge.len - self.apart() + self.above()
+        } else {
+            a.feed
+        };
         let seen: Vec<(f64, [c64; 3])> = (found.iter())
             .filter(|(f, _)| (0.98 * a.lo..=1.02 * a.hi).contains(f))
             .map(|(f, s)| {
                 // Without the lines from the ports.
-                let q = 4.0 * PI * f * 1e9 * feed.e.sqrt() / C0 * a.feed * MM;
-                let back = c(q.cos(), q.sin());
-                (*f, [s.s11 * back, s.s22 * back, s.s32 * back])
+                let back = |l: f64| {
+                    let q = 4.0 * PI * f * 1e9 * feed.e.sqrt() / C0 * l * MM;
+                    c(q.cos(), q.sin())
+                };
+                let (one, two) = (back(a.feed), back(out));
+                (*f, [s.s11 * one, s.s22 * two, s.s32 * two])
             })
             .collect();
         let at = |x: &[f64]| {
@@ -512,6 +588,14 @@ impl Made {
         }
         let off: Vec<f64> = acts.iter().zip(&from).map(|(a, b)| a - b).collect();
         let m = at(&acts);
+        if std::env::var_os("TRACE_DIV").is_some() {
+            eprintln!("acts as {}", m.keys());
+            for (f, v) in seen.iter().step_by(3) {
+                let (o, d) = (miss(self, *f, v), miss(&m, *f, v));
+                let r = |d: [c64; 3]| d.map(|d| format!("{:.2}", size(d))).join(" ");
+                eprintln!("  {f:.2} off by {} then {}", r(o), r(d));
+            }
+        }
         let more: Vec<(f64, [c64; 3])> =
             (seen.iter()).map(|(f, v)| (*f, miss(&m, *f, v))).collect();
         let db = |v: c64| 20.0 * size(v).max(0.01).log10();
@@ -521,7 +605,7 @@ impl Made {
             for (f, d) in &more {
                 let s = m.s(*f);
                 let mut v = db(s.s11 + d[0]);
-                if a.kind == Kind::Wilkinson {
+                if a.kind.isolates() {
                     v = v.max(db(s.s22 + d[1])).max(db(s.s32 + d[2]));
                 }
                 worst = worst.max(v);
@@ -559,11 +643,7 @@ impl Made {
             .map(|(_, s)| {
                 let v = size(s.s11);
                 let both = size(s.s22).max(size(s.s32));
-                let v = if a.kind == Kind::Wilkinson {
-                    v.max(both)
-                } else {
-                    v
-                };
+                let v = if a.kind.isolates() { v.max(both) } else { v };
                 20.0 * v.max(1e-6).log10()
             })
             .fold(f64::MIN, f64::max)
@@ -576,6 +656,9 @@ impl Made {
             to(&mut s.w);
             to(&mut s.len);
         }
+        to(&mut self.bridge.w);
+        to(&mut self.bridge.len);
+        to(&mut self.mid);
         (self.open.iter_mut().chain(&mut self.strip)).for_each(to);
         to(&mut self.w0);
     }
@@ -724,10 +807,26 @@ impl Made {
         let two = c(2.0, 0.0);
         m = mul(m, [one, zero, y / two, one]);
         m = mul(m, [out[0], out[1] * two, out[2] / two, out[3]]);
+        let mut zi = (out[3] + out[1] * y) / (out[2] + out[0] * y);
+        if self.ask.kind == Kind::Isolated {
+            let arm = l.at(&l.single, self.w0).line(PAST, f, rough);
+            m = mul(m, [arm[0], arm[1] * two, arm[2] / two, arm[3]]);
+            zi = (arm[0] * zi + arm[1]) / (arm[2] * zi + arm[3]);
+            // Each has half the bridge: shorted at its middle when they are
+            // opposite, on twice the resistor and its via when alike.
+            let q = l
+                .at(&l.single, self.bridge.w)
+                .line(self.bridge.len, f, rough);
+            m = mul(m, [one, zero, q[3] / q[1] / two, one]);
+            let via = 0.2 * self.ask.sub.h + 0.4;
+            let end = c(self.bridge.r, 2.0 * PI * f * via);
+            let n = l.at(&l.single, self.bridge.w).line(self.mid, f, rough);
+            let end = (n[0] * end + n[1]) / (n[2] * end + n[3]) * two;
+            zi = one / (one / zi + (q[2] * end + q[3]) / (q[0] * end + q[1]));
+        }
         // The two outputs, in series across the gap.
         let [s11, d, t] = through(m, z0, 2.0 * z0);
         // Both alike, an output sees only its own strip.
-        let zi = (out[3] + out[1] * y) / (out[2] + out[0] * y);
         let k = (zi - c(z0, 0.0)) / (zi + c(z0, 0.0));
         let h = c(0.5, 0.0);
         S {
@@ -737,6 +836,17 @@ impl Made {
             s22: (k + d) * h,
             s32: (k - d) * h,
         }
+    }
+
+    /// Half the way between the balun's outputs, mm.
+    fn apart(&self) -> f64 {
+        (GAP / 2.0 + (self.w0 / 2.0).max(PAD / 2.0)).max(OUT / 2.0)
+    }
+
+    /// From the bridge's middle to the board's edge, mm.
+    fn above(&self) -> f64 {
+        let ch = &CHIPS[self.ask.chip];
+        self.mid + 2.0 * ch.pad + ch.gap + PAD + 2.0
     }
 
     /// From the balun's via to the window's edge, mm.
@@ -807,7 +917,7 @@ impl Made {
                 format!("{:.2} mm wide, {:.2} mm long", s.w, s.len),
             );
         }
-        if self.ask.kind == Kind::Marchand {
+        if self.ask.kind.balun() {
             put(
                 "Open end past the gap",
                 format!("{:.2} x {:.2} mm", self.open[0], self.open[1]),
@@ -822,6 +932,21 @@ impl Made {
                 "Two strips in it",
                 format!("{w:.2} mm wide, {GAP:.2} mm between their ends"),
             );
+            if self.ask.kind == Kind::Isolated {
+                let b = &self.bridge;
+                put(
+                    "Bridge, each half",
+                    format!("{:.2} mm wide, {:.2} mm long", b.w, b.len),
+                );
+                put(
+                    "From its middle to R1",
+                    format!("{:.2} mm wide, {:.2} mm long", b.w, self.mid),
+                );
+                put(
+                    &format!("R1 ({}), to the ground", ch.name),
+                    format!("{} ohm", b.r),
+                );
+            }
             return v;
         }
         put(
@@ -853,9 +978,13 @@ impl Made {
                 o += &format!("r{i}={} ", s.r);
             }
         }
-        if self.ask.kind == Kind::Marchand {
+        if self.ask.kind.balun() {
             o += &format!("open={:.2},{:.2} ", self.open[0], self.open[1]);
             o += &format!("strip={:.2},{:.2} ", self.strip[0], self.strip[1]);
+        }
+        if self.ask.kind == Kind::Isolated {
+            let b = &self.bridge;
+            o += &format!("bridge={:.2},{:.2},{:.2},{} ", b.w, b.len, self.mid, b.r);
         }
         o.trim_end().into()
     }
@@ -870,7 +999,13 @@ impl Made {
                 w[0]
             ));
         }
-        if a.kind == Kind::Marchand {
+        if a.kind == Kind::Isolated && w[2] > -15.0 {
+            v.push(format!(
+                "Isolation of only {:.1} dB in the band: one bridge covers about 3 to 1.",
+                -w[2]
+            ));
+        }
+        if a.kind.balun() {
             v.push(
                 "Nothing metal close under the window: no plane, no box floor within 8 mm.".into(),
             );
@@ -933,16 +1068,23 @@ impl Made {
         p.top.push([0.0, -ow / 2.0, ol, ow / 2.0]);
         let (g, via) = (GAP / 2.0, self.via());
         let (a1, b1) = (self.strip[0] / 2.0, self.strip[0] / 2.0 + self.strip[1]);
-        let edge = b1 + a.feed;
+        let isolated = a.kind == Kind::Isolated;
+        let join = b1 + PAST;
+        let edge = if isolated {
+            join + self.bridge.len - self.apart() + self.above()
+        } else {
+            b1 + a.feed
+        };
         // The strips reach out under the vias. Both outputs leave on the one
         // side: on opposite sides their return currents would have to cross
         // the window, which is a quarter wave deep.
         let (tab, wide) = (via + PAD / 2.0, h.max(PAD / 2.0));
-        let mid = (g + wide).max(OUT / 2.0);
+        let mid = self.apart();
         for x in [-mid, mid] {
             p.top
                 .push([x - wide, via - PAD / 2.0, x + wide, via + PAD / 2.0]);
-            p.top.push([x - h, via, x + h, edge]);
+            let end = if isolated { join + h } else { edge };
+            p.top.push([x - h, via, x + h, end]);
             p.vias.push(([x, via], HOLE));
         }
         p.window = Some([-l, -b1, l, b1]);
@@ -952,11 +1094,37 @@ impl Made {
             [-mid - wide, 0.0, -mid + wide, tab],
             [mid - wide, 0.0, mid + wide, tab],
         ];
-        p.frame = [left, -b1 - 4.0, l + 4.0, edge];
+        let mut port = mid;
+        if isolated {
+            port += ASIDE;
+            let (b, ch) = (&self.bridge, &CHIPS[a.chip]);
+            let (top, bw) = (join + b.len - mid, b.w / 2.0);
+            for s in [-1.0, 1.0] {
+                let span = |a: f64, b: f64, lo: f64, hi: f64| {
+                    let (a, b) = (s * a, s * b);
+                    [a.min(b), lo, a.max(b), hi]
+                };
+                p.top.push(span(mid, port + h, join - h, join + h));
+                p.top.push(span(port - h, port + h, join, edge));
+                p.top.push(span(mid - bw, mid + bw, join, top + bw));
+                p.top.push(span(0.0, mid + bw, top - bw, top + bw));
+            }
+            let c = ch.wide / 2.0;
+            let y = top + self.mid;
+            p.top.push([-bw, top - bw, bw, y]);
+            p.top.push([-c, y, c, y + ch.pad]);
+            let y = y + ch.pad;
+            p.resistors.push(([-c, y, c, y + ch.gap], b.r));
+            let y = y + ch.gap;
+            p.top
+                .push([-c.max(PAD / 2.0), y, c.max(PAD / 2.0), y + ch.pad + PAD]);
+            p.vias.push(([0.0, y + ch.pad + PAD / 2.0], HOLE));
+        }
+        p.frame = [left, -b1 - 4.0, (l + 4.0).max(port + 4.0), edge];
         p.ports = vec![
             ("P1", [left, 0.0], true),
-            ("P2", [-mid, edge], false),
-            ("P3", [mid, edge], false),
+            ("P2", [-port, edge], false),
+            ("P3", [port, edge], false),
         ];
         p
     }
@@ -1083,7 +1251,13 @@ impl Made {
         let (d, z0) = (a.hi - a.lo, a.z0);
         let from = (a.lo - 0.25 * d).max(0.1 * a.lo);
         let to = a.hi + 0.25 * d;
+        // Starts on every edge there is when that fits: merged to a third of
+        // the unknowns, as a start is otherwise, a tenth of the copper went
+        // missing and S with it.
+        let most = (0.85 * unknowns as f64 / 6.4) as usize;
+        let start = (unknowns > 0).then(|| self.model().mesh(a.lo + 0.8 * d, 3.0, 5.0, most));
         crate::fem3d::Setup {
+            start,
             f_adapt: a.lo + 0.8 * d,
             sweep: (0..=48)
                 .map(|i| from + (to - from) * f64::from(i) / 48.0)
@@ -1123,14 +1297,9 @@ impl Made {
 
     /// The HFSS script: the resistors are in it as parts, three ports.
     pub fn script(&self, name: &str, unknowns: usize) -> crate::hfss::Export {
-        let n = self.sections.len();
         let mut setup = self.setup(unknowns);
         setup.loads.clear();
-        let parts = if self.ask.kind == Kind::Wilkinson {
-            n
-        } else {
-            0
-        };
+        let parts = self.plan().resistors.len();
         let opt = crate::hfss::Options {
             name: name.into(),
             parts,
@@ -1160,81 +1329,38 @@ impl Made {
 
     /// A board of its own.
     pub fn to_board(&self) -> crate::Board {
-        use crate::{Board, LayerKind, LayerRef, Length, Net, Pad, Point, Polygon, StackLayer};
+        use crate::{LayerRef, Length, Pad, Point};
         let mm = Length::from_mm;
         let pt = |x: f64, y: f64| Point { x: mm(x), y: mm(y) };
-        let s = &self.ask.sub;
         let p = self.plan();
-        let layer = |name: &str, kind, t: f64| StackLayer {
-            name: name.into(),
-            altium_id: None,
-            kind,
-            thickness: mm(t),
-            dielectric_constant: (kind == LayerKind::Dielectric).then_some(s.er),
-            loss_tangent: (kind == LayerKind::Dielectric).then_some(s.tand),
-            roughness_um: (kind == LayerKind::Copper && s.rough > 0.0).then_some(s.rough),
-            material: None,
-            spec_ghz: None,
-            etch_factor: None,
-        };
-        let mut b = Board::default();
-        b.stackup.layers = vec![
-            layer("Top", LayerKind::Copper, s.t.max(0.009)),
-            layer("Core", LayerKind::Dielectric, s.h),
-            layer("Ground", LayerKind::Copper, s.t.max(0.009)),
-        ];
-        b.geometry.outline = corners(&p.frame).iter().map(|q| pt(q[0], q[1])).collect();
-        let net = |name: String| Net {
-            name,
-            ..Default::default()
-        };
-        b.nets.push(net("GND".into()));
-        let mut pour = |on: u8, net: u32, shapes: Vec<Vec<Vec<[f64; 2]>>>| {
-            for shape in shapes {
-                let mut rings =
-                    (shape.iter()).map(|r| r.iter().map(|q| pt(q[0], q[1])).collect::<Vec<_>>());
-                let outline = rings.next().unwrap_or_default();
-                b.geometry.polygons.push(Polygon {
-                    layer: LayerRef::Copper(on),
-                    net: Some(net),
-                    outline,
-                    holes: rings.collect(),
-                    pour: None,
-                    component: None,
-                    teardrop: false,
-                });
-            }
-        };
+        let mut b = bare_board(&self.ask.sub, &p.frame);
         // (The balun's outputs hang on the ground, through its strips.)
         let nets = islands(&p.top);
-        let balun = self.ask.kind == Kind::Marchand;
+        let balun = self.ask.kind.balun();
         for k in 0..=nets.iter().copied().max().unwrap_or(0) {
-            let own = (outlines(&p.top, &nets, k).into_iter()).map(|r| vec![r]);
-            pour(0, if balun && k > 0 { 0 } else { 1 }, own.collect());
+            for ring in outlines(&p.top, &nets, k) {
+                area(&mut b, 0, if balun && k > 0 { 0 } else { 1 }, vec![ring]);
+            }
         }
-        pour(1, 0, p.ground(p.frame));
+        for shape in p.ground(p.frame) {
+            area(&mut b, 1, 0, shape);
+        }
         for (at, d) in &p.vias {
-            b.geometry.vias.push(crate::Via {
-                net: Some(0),
-                from_layer: 0,
-                to_layer: 1,
-                at: pt(at[0], at[1]),
-                diameter: mm(PAD),
-                hole: mm(*d),
-                rings: Vec::new(),
-                fab: Default::default(),
-            });
+            via(&mut b, *at, *d, PAD);
         }
-        b.nets.push(net(if balun { "IN" } else { "RF" }.into()));
+        b.nets.push(crate::Net {
+            name: if balun { "IN" } else { "RF" }.into(),
+            ..Default::default()
+        });
         let ch = &CHIPS[self.ask.chip];
         for (i, (r, ohm)) in p.resistors.iter().enumerate() {
-            let x = (r[0] + r[2]) / 2.0;
+            let [x, y0] = [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0];
             b.components.push(crate::Component {
                 designator: format!("R{}", i + 1),
                 footprint: format!("R_{}", ch.name),
                 library_ref: None,
                 x: mm(x),
-                y: mm(0.0),
+                y: mm(y0),
                 rotation_deg: 90.0,
                 side: crate::Side::Top,
                 sheet: None,
@@ -1244,10 +1370,10 @@ impl Made {
             for (k, y) in [(1, -1.0), (2, 1.0)] {
                 b.geometry.pads.push(Pad {
                     layer: LayerRef::Copper(0),
-                    net: Some(1),
+                    net: Some(if balun { 0 } else { 1 }),
                     component: Some(b.components.len() as u32 - 1),
                     name: format!("{k}"),
-                    at: pt(x, y * (ch.gap + ch.pad) / 2.0),
+                    at: pt(x, y0 + y * (ch.gap + ch.pad) / 2.0),
                     size_x: mm(ch.wide),
                     size_y: mm(ch.pad),
                     hole: Length(0),
@@ -1265,7 +1391,96 @@ impl Made {
     }
 }
 
-fn corners(r: &Rect) -> Vec<[f64; 2]> {
+/// A board of nothing but its laminate and a net GND: a ground under it,
+/// or one on either side of a stripline.
+pub(crate) fn bare_board(s: &Sub, frame: &Rect) -> crate::Board {
+    use crate::{Board, LayerKind, Length, Net, Point, StackLayer};
+    let mm = Length::from_mm;
+    let layer = |name: &str, kind, t: f64| StackLayer {
+        name: name.into(),
+        altium_id: None,
+        kind,
+        thickness: mm(t),
+        dielectric_constant: (kind == LayerKind::Dielectric).then_some(s.er),
+        loss_tangent: (kind == LayerKind::Dielectric).then_some(s.tand),
+        roughness_um: (kind == LayerKind::Copper && s.rough > 0.0).then_some(s.rough),
+        material: None,
+        spec_ghz: None,
+        etch_factor: None,
+    };
+    let foil = |name: &str| layer(name, LayerKind::Copper, s.t.max(0.009));
+    let core = |name: &str, h: f64| layer(name, LayerKind::Dielectric, h);
+    let mut b = Board::default();
+    b.stackup.layers = if s.strip {
+        vec![
+            foil("Top"),
+            core("Core 1", s.h / 2.0),
+            foil("Lines"),
+            core("Core 2", s.h / 2.0),
+            foil("Bottom"),
+        ]
+    } else {
+        vec![foil("Top"), core("Core", s.h), foil("Ground")]
+    };
+    b.geometry.outline = (corners(frame).iter())
+        .map(|q| Point {
+            x: mm(q[0]),
+            y: mm(q[1]),
+        })
+        .collect();
+    b.nets.push(Net {
+        name: "GND".into(),
+        ..Default::default()
+    });
+    b
+}
+
+/// Copper: an outline, then its holes.
+pub(crate) fn area(b: &mut crate::Board, on: u8, net: u32, shape: Vec<Vec<[f64; 2]>>) {
+    use crate::{LayerRef, Length, Point};
+    let mm = Length::from_mm;
+    let mut rings = (shape.iter()).map(|r| {
+        (r.iter())
+            .map(|q| Point {
+                x: mm(q[0]),
+                y: mm(q[1]),
+            })
+            .collect::<Vec<_>>()
+    });
+    let outline = rings.next().unwrap_or_default();
+    b.geometry.polygons.push(crate::Polygon {
+        layer: LayerRef::Copper(on),
+        net: Some(net),
+        outline,
+        holes: rings.collect(),
+        pour: None,
+        component: None,
+        teardrop: false,
+    });
+}
+
+/// A via to ground through the whole board.
+pub(crate) fn via(b: &mut crate::Board, at: [f64; 2], hole: f64, pad: f64) {
+    use crate::{LayerKind, Length, Point};
+    let mm = Length::from_mm;
+    let n = (b.stackup.layers.iter()).filter(|l| l.kind == LayerKind::Copper);
+    let last = n.count().max(1) as u8 - 1;
+    b.geometry.vias.push(crate::Via {
+        net: Some(0),
+        from_layer: 0,
+        to_layer: last,
+        at: Point {
+            x: mm(at[0]),
+            y: mm(at[1]),
+        },
+        diameter: mm(pad),
+        hole: mm(hole),
+        rings: Vec::new(),
+        fab: Default::default(),
+    });
+}
+
+pub(crate) fn corners(r: &Rect) -> Vec<[f64; 2]> {
     vec![[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]]
 }
 
@@ -1294,7 +1509,7 @@ impl Plan {
 }
 
 /// The outline round the strips of island `k`.
-fn outlines(top: &[Rect], nets: &[u32], k: u32) -> Vec<Vec<[f64; 2]>> {
+pub(crate) fn outlines(top: &[Rect], nets: &[u32], k: u32) -> Vec<Vec<[f64; 2]>> {
     use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
     use i_overlay::float::single::SingleFloatOverlay;
     let own: Vec<Vec<[f64; 2]>> = (top.iter().zip(nets))
@@ -1312,7 +1527,7 @@ fn outlines(top: &[Rect], nets: &[u32], k: u32) -> Vec<Vec<[f64; 2]>> {
 }
 
 /// Which strips hang together, numbered from 0.
-fn islands(r: &[Rect]) -> Vec<u32> {
+pub(crate) fn islands(r: &[Rect]) -> Vec<u32> {
     let e = 1e-7;
     let touch = |a: &Rect, b: &Rect| {
         a[0] <= b[2] + e && b[0] <= a[2] + e && a[1] <= b[3] + e && b[1] <= a[3] + e
@@ -1361,7 +1576,7 @@ pub fn from_network(n: &crate::touchstone::Network) -> Result<Vec<(f64, S)>, Str
 }
 
 /// Nelder and Mead's downhill simplex.
-fn simplex(f: &dyn Fn(&[f64]) -> f64, x: Vec<f64>, step: f64, tries: usize) -> Vec<f64> {
+pub(crate) fn simplex(f: &dyn Fn(&[f64]) -> f64, x: Vec<f64>, step: f64, tries: usize) -> Vec<f64> {
     let n = x.len();
     let mut s: Vec<(f64, Vec<f64>)> = vec![(f(&x), x.clone())];
     for i in 0..n {
@@ -1458,6 +1673,18 @@ mod tests {
         assert!(m.worst()[0] < -15.0, "{:?} {m:?}", m.worst());
         let s = m.s(3.1);
         assert!(size(s.s21 + s.s31) < 1e-12);
+    }
+
+    #[test]
+    fn a_balun_with_a_bridge() {
+        let m = design(&Ask::new(Kind::Isolated)).unwrap();
+        let w = m.worst();
+        assert!(w[0] < -12.0 && w[1] < -12.0 && w[2] < -14.0, "{w:?}");
+        // The plain one's outputs hear each other.
+        let p = design(&Ask::new(Kind::Marchand)).unwrap().worst();
+        assert!(p[2] > -10.0, "{p:?}");
+        assert_eq!(m.model().lumped.len(), 4);
+        assert_eq!(m.to_board().components.len(), 1);
     }
 
     #[test]

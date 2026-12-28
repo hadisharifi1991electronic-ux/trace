@@ -234,7 +234,7 @@ impl DividerWindow {
                     ui.end_row();
                 });
             });
-            if a.kind == Kind::Wilkinson {
+            if a.kind.isolates() {
                 card(ui, "Resistors", |ui| {
                     egui::ComboBox::from_label("Size")
                         .selected_text(CHIPS[a.chip].name)
@@ -309,7 +309,7 @@ impl DividerWindow {
         card(ui, "Response", |ui| {
             plot(ui, &m, solved);
             let w = m.worst();
-            let t = if m.ask.kind == Kind::Wilkinson {
+            let t = if m.ask.kind.isolates() {
                 format!(
                     "In the band: S11 up to {:.1} dB, S22 {:.1} dB, isolation at least {:.1} dB, loss up to {:.2} dB over the half.",
                     w[0], w[1], -w[2], w[3]
@@ -404,7 +404,7 @@ impl DividerWindow {
         };
         ui.horizontal_wrapped(|ui| {
             if ui.button("Save as a board…").clicked() {
-                self.note = save_board(&m, &name("tracepcb")).or(self.note.take());
+                self.note = save_board(&m.to_board(), &name("tracepcb")).or(self.note.take());
             }
             if ui.button("HFSS script…").clicked() {
                 if let Some(p) = file("HFSS script", "py", &name("py")) {
@@ -425,8 +425,8 @@ impl DividerWindow {
 /// What is plotted of S, dB, with its name.
 fn curves(kind: Kind) -> &'static [&'static str] {
     match kind {
-        Kind::Wilkinson => &["S11", "S21", "S22", "S32"],
         Kind::Marchand => &["S11", "S21"],
+        _ => &["S11", "S21", "S22", "S32"],
     }
 }
 
@@ -599,34 +599,33 @@ fn drawing(ui: &mut egui::Ui, m: &Made) {
     );
 }
 
-fn file(what: &str, ext: &str, name: &str) -> Option<std::path::PathBuf> {
+pub fn file(what: &str, ext: &str, name: &str) -> Option<std::path::PathBuf> {
     rfd::FileDialog::new()
         .add_filter(what, &[ext])
         .set_file_name(name)
         .save_file()
 }
 
-fn put(p: &std::path::Path, text: &str) -> String {
+pub fn put(p: &std::path::Path, text: &str) -> String {
     match std::fs::write(p, text) {
         Ok(()) => format!("Wrote {}", p.display()),
         Err(e) => format!("{}: {e}", p.display()),
     }
 }
 
-fn save_board(m: &Made, name: &str) -> Option<String> {
+pub fn save_board(b: &trace_core::Board, name: &str) -> Option<String> {
     let p = rfd::FileDialog::new()
         .add_filter("Trace board", &["tracepcb"])
         .add_filter("Altium board", &["PcbDoc"])
         .set_file_name(name)
         .save_file()?;
-    let b = m.to_board();
     let done = if (p.extension().unwrap_or_default()).eq_ignore_ascii_case("PcbDoc") {
         let name = p.file_name().unwrap_or_default().to_string_lossy();
-        trace_export::to_altium(&b, &name)
+        trace_export::to_altium(b, &name)
             .map_err(|e| e.to_string())
             .and_then(|d| std::fs::write(&p, d).map_err(|e| e.to_string()))
     } else {
-        trace_core::file::save(&b, &p)
+        trace_core::file::save(b, &p)
     };
     Some(match done {
         Ok(()) => format!("Wrote {}", p.display()),

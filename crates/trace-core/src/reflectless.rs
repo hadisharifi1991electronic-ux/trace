@@ -15,7 +15,7 @@
 //! Its top is as flat as an inverse Chebyshev's, and beyond the band it
 //! comes back to -14.5 dB: 14.5 more with each cell.
 
-use crate::coupler::db;
+use crate::coupler::{db, least_squares};
 use crate::divider::{c, corners, islands, outlines, simplex, CHIPS};
 use crate::fem3d::terminate;
 use crate::filter_copper::Rect;
@@ -126,25 +126,24 @@ pub struct Made {
     pub w0: f64,
 }
 
-/// A flat cell's parts: the kind, how many times the unit's slope, and
-/// which part has the same value (its mirror image). In order: port to
+/// A flat cell's parts: the kind, and how many times the unit's slope. In order: port to
 /// post on the left, on the right; post to ground, left, right; the two
 /// resistors; port to port; middle to ground.
-const CELL: [(What, f64, usize); 14] = [
-    (What::L, -1.0, 0),
-    (What::C, -1.0, 1),
-    (What::L, -1.0, 0),
-    (What::C, -1.0, 1),
-    (What::L, 1.0, 4),
-    (What::C, 1.0, 5),
-    (What::L, 1.0, 4),
-    (What::C, 1.0, 5),
-    (What::R, 1.0, 8),
-    (What::R, 1.0, 8),
-    (What::L, 2.0, 10),
-    (What::C, 2.0, 11),
-    (What::L, -2.0, 12),
-    (What::C, -2.0, 13),
+const CELL: [(What, f64); 14] = [
+    (What::L, -1.0),
+    (What::C, -1.0),
+    (What::L, -1.0),
+    (What::C, -1.0),
+    (What::L, 1.0),
+    (What::C, 1.0),
+    (What::L, 1.0),
+    (What::C, 1.0),
+    (What::R, 1.0),
+    (What::R, 1.0),
+    (What::L, 2.0),
+    (What::C, 2.0),
+    (What::L, -2.0),
+    (What::C, -2.0),
 ];
 
 /// Heights and columns of a flat cell, from its middle, mm.
@@ -259,7 +258,7 @@ pub fn design(ask: &Ask) -> Result<Made, String> {
         let q = [0.66, 0.595, 0.565, 0.55, 0.54, 0.53][a.sections - 1] * a.f0 / a.band;
         let cell = Cell::new(ch);
         for i in 0..a.sections {
-            for (k, (what, slope, _)) in CELL.into_iter().enumerate() {
+            for (k, (what, slope)) in CELL.into_iter().enumerate() {
                 // In series the slope is of X / Z0, in parallel of B Z0.
                 let v = q * slope.abs();
                 let v = match (what, slope > 0.0) {
@@ -519,11 +518,44 @@ impl Made {
             let n = a.sections as f64;
             return 12.0 * ripple
                 + 4.0 * edges
-                + 2.0 * (worst + 22.0).max(0.0)
+                + 3.0 * (worst + 22.0).max(0.0)
                 + 1.5 * (far + 14.5 * n).max(0.0)
                 + 3.0 * (-pass - 0.6 * n).max(0.0);
         }
         worst - 4.0 * pass + 3.0 * edges
+    }
+
+    /// A flat filter's faults, each of the order of 1 where it is just good
+    /// enough: for least squares.
+    fn off(&self, of: &[(f64, S)]) -> Vec<f64> {
+        let a = &self.ask;
+        let edge = |h: f64| (1.0 + h * h).sqrt() + h;
+        let (h, e) = (edge(0.3 * a.band / a.f0), edge(0.5 * a.band / a.f0));
+        let at = |x: f64| {
+            let k = (of.partition_point(|s| s.0 < x * a.f0)).clamp(1, of.len() - 1);
+            let (p, q) = (&of[k - 1], &of[k]);
+            let t = (x * a.f0 - p.0) / (q.0 - p.0);
+            db(p.1[1]) * (1.0 - t) + db(q.1[1]) * t
+        };
+        let n = a.sections as f64;
+        let mid = at(1.0);
+        let top: Vec<f64> = (0..=16)
+            .map(|i| at(h.powf(f64::from(i - 8) / 8.0)))
+            .collect();
+        let mean = top.iter().sum::<f64>() / top.len() as f64;
+        let mut o: Vec<f64> = top.iter().map(|v| 6.0 * (v - mean)).collect();
+        o.extend([1.0 / e, e].map(|x| 0.7 * (at(x) - mid + 3.0)));
+        o.push((mid + 0.45 * n).min(0.0));
+        for (f, s) in of {
+            let x = f / a.f0;
+            for v in [s[0], s[2]] {
+                o.push(1.6 * (v.norm_sqr().sqrt() / 0.09).powi(3));
+            }
+            if (x - 1.0 / x).abs() >= 2.9 * a.band / a.f0 {
+                o.push(0.3 * (db(s[1]) + 14.8 * n).max(0.0));
+            }
+        }
+        o
     }
 
     /// The parts' values for the copper as solved: tuned, then each taken
@@ -534,6 +566,20 @@ impl Made {
             .filter(|(f, _)| (0.09 * a.f0..=3.01 * a.f0).contains(f))
             .cloned()
             .collect();
+        if a.flat {
+            // Few enough points to go over 28 parts in a minute: close
+            // together in the band.
+            let mut few = Raw::new();
+            for (f, s) in raw {
+                let x = f / a.f0;
+                let near = (x - 1.0 / x).abs() < 1.6 * a.band / a.f0;
+                let step = if near { 0.04 * a.band } else { 0.08 * a.f0 };
+                if few.last().is_none_or(|l: &(f64, _)| f - l.0 >= step - 1e-9) {
+                    few.push((f, s));
+                }
+            }
+            return self.tuned(&|m| m.filled(&few));
+        }
         self.tuned(&|m| m.filled(&raw))
     }
 
@@ -543,7 +589,7 @@ impl Made {
         let n = a.sections;
         let kinds = |k: usize| -> (usize, usize) {
             if a.flat {
-                return (k / CELL.len(), CELL[k % CELL.len()].2);
+                return (k / CELL.len(), k % CELL.len());
             }
             let (s, p) = (k / 6, k % 6);
             let t = n - 1 - s;
@@ -564,17 +610,44 @@ impl Made {
             }
             m
         };
-        let cost = |v: &[f64]| {
-            let m = put(v);
-            m.miss(&solve(&m))
-        };
         let from: Vec<f64> = (groups.iter())
             .map(|g| self.parts[g.0 * self.per() + g.1].value)
             .collect();
+        let pull = |k: usize| {
+            let g = groups[k];
+            let r = self.parts[g.0 * self.per() + g.1].what == What::R;
+            if r {
+                3.0
+            } else {
+                1.0
+            }
+        };
+        let cost = |v: &[f64]| {
+            let m = put(v);
+            let far = |k: usize| (pull(k) * (v[k] / from[k]).ln()).powi(2);
+            let far: f64 = if a.flat {
+                (0..v.len()).map(far).sum()
+            } else {
+                0.0
+            };
+            m.miss(&solve(&m)) + far
+        };
         let exp = |x: &[f64]| x.iter().map(|v| v.exp()).collect::<Vec<f64>>();
         let mut x: Vec<f64> = from.iter().map(|v| v.ln()).collect();
-        for step in [0.3, -0.2, 0.15, -0.1, 0.05, 0.03] {
-            x = simplex(&|x: &[f64]| cost(&exp(x)), x, step, 1500);
+        if a.flat {
+            // Kept near where they start: resistors far from the ports'
+            // impedance gain 1 dB on paper and lose 2 to tolerances.
+            let start = x.clone();
+            let off = |x: &[f64]| {
+                let mut r = self.off(&solve(&put(&exp(x))));
+                r.extend((0..x.len()).map(|k| pull(k) * (x[k] - start[k])));
+                r
+            };
+            x = least_squares(&off, x, 60);
+        } else {
+            for step in [0.3, -0.2, 0.15, -0.1, 0.05, 0.03] {
+                x = simplex(&|x: &[f64]| cost(&exp(x)), x, step, 1500);
+            }
         }
         let mut v: Vec<f64> = exp(&x).into_iter().map(near).collect();
         let mut best = cost(&v);

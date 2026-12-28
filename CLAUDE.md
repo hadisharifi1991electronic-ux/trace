@@ -1113,7 +1113,7 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   couplerwin.rs.
   hybrid.rs: branch-line and ring hybrids of microstrip lines, a net of nodes
   solved whole; copper with holes goes to the solver cut into `pieces()`.
-  reflectless.rs: `flat` is Morgan's cell (`CELL`: order, slopes, mirror;
+  reflectless.rs: `flat` is Morgan's cell (`CELL`: order, slopes;
   `Cell`: its layout). HFSS's word for series R-L-C is "Serial".
   `Lumped.film`: a chip resistor as a local sheet, as HFSS has it.
 - divider.rs: Wilkinson (even/odd halves from field solver tables, so S and

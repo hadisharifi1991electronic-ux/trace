@@ -797,7 +797,11 @@ pub fn from_network(n: &crate::touchstone::Network) -> Result<Vec<(f64, S)>, Str
 }
 
 /// Levenberg and Marquardt.
-fn least_squares(f: &dyn Fn(&[f64]) -> Vec<f64>, mut x: Vec<f64>, rounds: usize) -> Vec<f64> {
+pub(crate) fn least_squares(
+    f: &dyn Fn(&[f64]) -> Vec<f64>,
+    mut x: Vec<f64>,
+    rounds: usize,
+) -> Vec<f64> {
     let n = x.len();
     let sum = |r: &[f64]| r.iter().map(|v| v * v).sum::<f64>();
     let mut r = f(&x);

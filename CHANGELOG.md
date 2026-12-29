@@ -34,6 +34,8 @@ is moved to the Recycle Bin.
   the ground, and the output takes the wave from the slot further along; the
   two differ only in the way the output leaves, so they are opposite at any
   frequency, and the splitter's resistors keep them apart.
+  2 to 6 GHz in 3D: 19.5 dB between the outputs, 0.1 dB and 3 degrees apart
+  from opposite, up to 1.4 dB lost, S11 -11.3 dB at worst.
 - EM solver: an interpolating sweep gives each half of a wide band its own
   number of solved points. The upper half could take them all, and the lower
   end was then drawn through two of them.

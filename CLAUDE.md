@@ -1133,6 +1133,8 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   sizes (`CELL`) are from 3D; the circuit's end corrections are fitted to
   two solves. (A bridge with a resistor between a Marchand's outputs was
   tried first: -9 dB at best in 3D.) `enough()`: unknowns for every edge.
+  Whole board in 3D, 2-6 GHz (dS 0.013): S32 -19.5, S11 -11.3 (the circuit
+  says -15.5; worst at 2.6 and 5.5 GHz), S22 -14.7, loss 1.4 dB.
   `setup()` hands the solver its own start mesh with every edge in it when
   85 % of the unknowns hold it: the usual start, merged to a third of them,
   left 10-12 % of the copper out, and S and the loss were wrong with it.

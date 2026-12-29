@@ -6,7 +6,8 @@
 //! third gets is what the even mode's line alone sends back. A step in it
 //! couples the same at every frequency, and the long taper after it is only
 //! there to end without a second step, from the lowest frequency up. The
-//! line's impedances are Cohn's exact ones for thin strips.
+//! line's impedances are Cohn's exact ones for thin strips, as wide as have
+//! the capacitance of the real ones' thickness.
 //!
 //! The same coupling holds from either end, so with a detector on both
 //! coupled ports it reads forward and reflected power at once.
@@ -21,8 +22,6 @@ const MM: f64 = 1e-3;
 /// Knots along the taper, and steps in a bend.
 const KNOTS: usize = 14;
 const TURN: usize = 6;
-/// How steeply the lines leave each other.
-const LEAN: f64 = 50.0 * PI / 180.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ask {
@@ -40,6 +39,10 @@ pub struct Ask {
     pub apart: f64,
     /// Straight line at each port, mm.
     pub feed: f64,
+    /// How steeply the lines leave each other, degrees. Where they lean
+    /// apart their fields still meet and their currents no longer run side
+    /// by side: that is what reaches the fourth port.
+    pub lean: f64,
 }
 
 impl Default for Ask {
@@ -60,6 +63,7 @@ impl Default for Ask {
             len: 0.0,
             apart: 14.0,
             feed: 4.0,
+            lean: 50.0,
         }
     }
 }
@@ -85,6 +89,20 @@ pub struct Made {
     pub knots: Vec<[f64; 3]>,
     /// Loss at 1 GHz: the conductor's, and the laminate's, neper a mm.
     loss: [f64; 2],
+}
+
+/// What a strip `t` thick has at its inner and its outer edge beyond a thin
+/// one of the same capacitance, beside another `s` away. Its faces stand
+/// nearer the planes, which counts as width; its edges have sides. Fitted to
+/// finite differences: right to 0.06 of `t` for `t` up to 0.05 `b` and `s`
+/// from 0.08 `b`.
+pub fn grown(b: f64, t: f64, w: f64, s: f64) -> [f64; 2] {
+    if t <= 0.0 {
+        return [0.0; 2];
+    }
+    let edge = 0.327 + (b / t).ln() / (2.0 * PI);
+    let near = (0.017 * b / s).min(edge / 2.0);
+    [t * (edge - near), t * (edge + w / (b - t))]
 }
 
 /// Even and odd impedance of two thin strips `w` wide, `s` apart, between
@@ -119,20 +137,37 @@ fn root(mut lo: f64, mut hi: f64, f: impl Fn(f64) -> f64) -> f64 {
 }
 
 impl Ask {
+    /// Even and odd impedance of the real strips.
+    fn pair(&self, w: f64, s: f64) -> [f64; 2] {
+        let u = &self.sub;
+        let [i, o] = grown(u.h, u.t, w, s);
+        pair(u.er, u.h, w + i + o, (s - 2.0 * i).max(1e-3 * u.h))
+    }
+
+    fn alone(&self, w: f64) -> f64 {
+        let u = &self.sub;
+        let [i, o] = grown(u.h, u.t, w, f64::INFINITY);
+        alone(u.er, u.h, w + i + o)
+    }
+
+    fn lean(&self) -> f64 {
+        self.lean.clamp(5.0, 75.0) * PI / 180.0
+    }
+
     /// The width that keeps Ze Zo = Z0² at a gap `s`.
     fn width(&self, s: f64) -> f64 {
-        let (er, b) = (self.sub.er, self.sub.h);
+        let b = self.sub.h;
         root(0.02 * b, 6.0 * b, |w| {
-            let [e, o] = pair(er, b, w, s);
+            let [e, o] = self.pair(w, s);
             e * o - self.z0 * self.z0
         })
     }
 
     /// Width and gap for ln(Ze / Z0) = -ln(Zo / Z0) = `q`.
     fn strips(&self, q: f64) -> [f64; 2] {
-        let (er, b) = (self.sub.er, self.sub.h);
+        let b = self.sub.h;
         let s = root(0.01 * b, 5.0 * b, |s| {
-            let [e, o] = pair(er, b, self.width(s), s);
+            let [e, o] = self.pair(self.width(s), s);
             (e / o).ln() / 2.0 - q
         });
         [self.width(s), s]
@@ -150,9 +185,7 @@ pub fn design(ask: &Ask) -> Result<Made, String> {
     if !(a.sub.strip && a.sub.er >= 1.0 && a.sub.h > 0.0 && a.z0 > 10.0) {
         return Err("Stripline: a laminate between two planes.".into());
     }
-    let w0 = root(0.02 * a.sub.h, 6.0 * a.sub.h, |w| {
-        alone(a.sub.er, a.sub.h, w) - a.z0
-    });
+    let w0 = root(0.02 * a.sub.h, 6.0 * a.sub.h, |w| a.alone(w) - a.z0);
     // The next kind of wave between the planes.
     let next = C0 / 1e6 / (a.sub.er.sqrt() * (2.0 * w0 + PI * a.sub.h / 2.0));
     if a.hi > 0.9 * next {
@@ -219,7 +252,7 @@ impl Made {
     fn steps(&self) -> Vec<[f64; 2]> {
         let a = &self.ask;
         let q = |w: f64, s: f64| {
-            let [e, o] = pair(a.sub.er, a.sub.h, w, s);
+            let [e, o] = a.pair(w, s);
             (e / o).ln() / 2.0
         };
         let fine = C0 / 1e6 / a.hi / a.sub.er.sqrt() / 24.0;
@@ -343,7 +376,7 @@ impl Made {
         let a = &self.ask;
         (self.knots[..self.knots.len() - 1].iter())
             .map(|k| {
-                let [e, o] = pair(a.sub.er, a.sub.h, k[1], k[2]);
+                let [e, o] = a.pair(k[1], k[2]);
                 ((e / o).ln() / 2.0).ln()
             })
             .collect()
@@ -376,16 +409,16 @@ impl Made {
 
     /// Along the board from the coupled part's end to the ports' side.
     fn lead(&self, k: &[f64; 3]) -> f64 {
-        let r = self.radius();
+        let (r, lean) = (self.radius(), self.ask.lean());
         let rise = self.ask.apart / 2.0 - (k[1] + k[2]) / 2.0;
-        let turned = 2.0 * r * (1.0 - LEAN.cos());
-        2.0 * r * LEAN.sin() + (rise - turned).max(0.0) / LEAN.tan() + self.ask.feed
+        let turned = 2.0 * r * (1.0 - lean.cos());
+        2.0 * r * lean.sin() + (rise - turned).max(0.0) / lean.tan() + self.ask.feed
     }
 
     /// Out from the coupled part's end `k`: a bend away, a slope, a bend
     /// back, and straight on to the port. Points and widths.
     fn out(&self, k: &[f64; 3], dir: f64) -> Vec<[f64; 3]> {
-        let r = self.radius();
+        let (r, lean) = (self.radius(), self.ask.lean());
         let y = (k[1] + k[2]) / 2.0;
         let yp = self.ask.apart / 2.0;
         let end = self.lead(k);
@@ -393,12 +426,12 @@ impl Made {
         let mut o = Vec::new();
         for i in 1..=TURN {
             let u = i as f64 / TURN as f64;
-            let t = u * LEAN;
+            let t = u * lean;
             let w = k[1] + (self.w0 - k[1]) * u;
             o.push([k[0] + dir * r * t.sin(), y + r * (1.0 - t.cos()), w]);
         }
         for i in 0..=TURN {
-            let t = (1.0 - i as f64 / TURN as f64) * LEAN;
+            let t = (1.0 - i as f64 / TURN as f64) * lean;
             o.push([
                 k[0] + dir * (back - r * t.sin()),
                 yp - r * (1.0 - t.cos()),
@@ -422,8 +455,9 @@ impl Made {
     }
 
     /// The upper line cut straight up at each point along it: where, and
-    /// its lower and upper edge.
-    fn cuts(&self) -> Vec<[f64; 3]> {
+    /// its lower and upper edge; `thin`: of the thin strip that does as it
+    /// does, thickness and all.
+    fn cuts(&self, thin: bool) -> Vec<[f64; 3]> {
         let (p, first, last) = self.trail();
         let n = p.len();
         (0..n)
@@ -437,14 +471,21 @@ impl Made {
                     (b[0] - a[0]).hypot(b[1] - a[1]) / (b[0] - a[0])
                 };
                 let h = p[i][2] / 2.0 * lean;
-                [p[i][0], p[i][1] - h, p[i][1] + h]
+                let u = &self.ask.sub;
+                let t = if thin { u.t } else { 0.0 };
+                let [near, far] = grown(u.h, t, p[i][2], 2.0 * (p[i][1] - h)).map(|g| g * lean);
+                [p[i][0], p[i][1] - h - near, p[i][1] + h + far]
             })
             .collect()
     }
 
     /// The upper line's outline; the lower is its mirror image.
     pub fn line(&self) -> Vec<[f64; 2]> {
-        let c = self.cuts();
+        self.outline(false)
+    }
+
+    fn outline(&self, thin: bool) -> Vec<[f64; 2]> {
+        let c = self.cuts(thin);
         (c.iter().map(|c| [c[0], c[1]]))
             .chain(c.iter().rev().map(|c| [c[0], c[2]]))
             .collect()
@@ -454,7 +495,7 @@ impl Made {
     fn mesh(&self) -> crate::fem3d::Mesh {
         let f = self.frame();
         let h = self.ask.sub.h;
-        let cuts = self.cuts();
+        let cuts = self.cuts(true);
         let step = C0 / 1e6 / self.ask.hi / self.ask.sub.er.sqrt() / 7.0;
         let mut x = vec![cuts[0][0]];
         for c in cuts.windows(2) {
@@ -462,8 +503,13 @@ impl Made {
             x.extend((1..=n as usize).map(|i| c[0][0] + (c[1][0] - c[0][0]) * i as f64 / n));
         }
         // Across: 0 to 1 below the line, 1 to 2 on it, 2 to 3 above it.
-        let y = [0.0, 0.5, 1.0, 1.15, 1.5, 1.85, 2.0, 2.06, 2.2, 2.5, 3.0];
-        let z = [0.0, 0.25, 0.42, 0.5, 0.58, 0.75, 1.0].map(|z| z * h * MM);
+        // Fine about the strip's edges, where the field has no bound: a
+        // coarse mesh there gives the two ways to travel two speeds, and
+        // that difference is all that reaches the fourth port.
+        let y = [
+            0.0, 0.5, 0.85, 1.0, 1.03, 1.15, 1.5, 1.85, 1.97, 2.0, 2.007, 2.04, 2.15, 2.45, 3.0,
+        ];
+        let z = [0.0, 0.25, 0.42, 0.48, 0.5, 0.52, 0.58, 0.75, 1.0].map(|z| z * h * MM);
         let edges = |x: f64| -> [f64; 2] {
             let i = cuts.partition_point(|c| c[0] < x).clamp(1, cuts.len() - 1);
             let (a, b) = (cuts[i - 1], cuts[i]);
@@ -591,20 +637,20 @@ impl Made {
 
     /// The whole coupler, four wave ports.
     pub fn model(&self) -> crate::fem3d::Model {
-        self.build(None)
+        self.build(None, false)
     }
 
     /// Half of it: the upper line, both alike or opposite. Ports 1 and 2.
     fn part(&self, alike: bool) -> crate::fem3d::Model {
-        self.build(Some(alike))
+        self.build(Some(alike), true)
     }
 
-    fn build(&self, part: Option<bool>) -> crate::fem3d::Model {
+    fn build(&self, part: Option<bool>, thin: bool) -> crate::fem3d::Model {
         use crate::antenna::{dbox, sheet};
         use crate::fem3d::{Copper, Mode, Model, Port, Wall};
         let f = self.frame();
         let s = &self.ask.sub;
-        let up = self.line();
+        let up = self.outline(thin);
         let low: Vec<[f64; 2]> = up.iter().rev().map(|p| [p[0], -p[1]]).collect();
         let y0 = if part.is_some() { 0.0 } else { f[1] };
         let mut sheets = vec![sheet(s.h / 2.0, &up, 1)];
@@ -656,11 +702,12 @@ impl Made {
     }
 
     pub fn setup(&self, unknowns: usize) -> crate::fem3d::Setup {
+        let f = self.frame();
         crate::fem3d::Setup {
             f_adapt: self.ask.hi,
             // Each solved: the phase turns many times over the band, and a
             // curve through few points goes astray; the sizes are smooth.
-            sweep: self.sweep(36),
+            sweep: self.sweep((0.4 * (f[2] - f[0])).clamp(12.0, 80.0) as u32),
             max_unknowns: unknowns,
             max_passes: 12,
             order: 2,
@@ -708,12 +755,21 @@ impl Made {
 
     pub fn script(&self, name: &str, unknowns: usize) -> crate::hfss::Export {
         let mut set = self.setup(unknowns);
-        set.sweep = self.sweep(368);
+        set.sweep = self.sweep(148);
+        // Settled low in the band too, twice over.
+        set.also = vec![(self.ask.lo * self.ask.hi).sqrt()];
+        let mut model = self.model();
+        // The metal's middle midway between the planes.
+        let t = self.ask.sub.t;
+        for s in &mut model.sheets {
+            s.at -= t / 2.0 * MM;
+        }
         let opt = crate::hfss::Options {
             name: name.into(),
+            copper: t,
             ..Default::default()
         };
-        crate::hfss::script_with(&self.model(), &set, "Trace: tapered coupler", &opt)
+        crate::hfss::script_with(&model, &set, "Trace: tapered coupler", &opt)
     }
 
     /// S as a .s4p file.
@@ -872,8 +928,25 @@ mod tests {
         let [e, o] = pair(3.0, 1.524, 1.0, 12.0);
         assert!((e - o).abs() < 1e-6 && (e - alone(3.0, 1.524, 1.0)).abs() < 1e-6);
         let [w, s] = a.strips(0.1);
-        let [e, o] = pair(3.0, 1.524, w, s);
+        let [e, o] = a.pair(w, s);
         assert!((e * o - 2500.0).abs() < 0.1 && ((e / o).ln() - 0.2).abs() < 1e-4);
+    }
+
+    #[test]
+    fn thick_strips() {
+        // Against finite differences of the cross-section.
+        for (t, w, s, e, o) in [
+            (0.017, 0.91, 0.2356, 60.0, 38.75),
+            (0.035, 0.951, 0.3934, 54.88, 40.59),
+        ] {
+            let mut a = Ask::default();
+            a.sub.t = t;
+            let [x, y] = a.pair(w, s);
+            assert!(
+                (x / e - 1.0).abs() < 0.004 && (y / o - 1.0).abs() < 0.004,
+                "{x} {y}"
+            );
+        }
     }
 
     #[test]

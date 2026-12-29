@@ -157,6 +157,7 @@ impl DividerWindow {
         };
         let n = self.unknowns;
         self.work(ctx, "Solving in 3D", move |progress| {
+            let n = n.max(m.enough());
             Said::Solved(
                 fem3d::solve(&m.model(), &m.setup(n), progress)
                     .map(|sol| (m.solved(&sol), sol.converged)),
@@ -352,7 +353,7 @@ impl DividerWindow {
                 );
                 let b = ui.add_enabled(!busy, egui::Button::new("Solve in 3D"));
                 if b.on_hover_text(
-                    "The full-wave field solver on this very copper, its resistors in place",
+                    "The full-wave field solver on this very copper, its resistors in place. It takes more unknowns than given when the copper's edges need them.",
                 )
                 .clicked()
                 {
@@ -562,6 +563,9 @@ fn drawing(ui: &mut egui::Ui, m: &Made) {
     if let Some(q) = &s.window {
         p.rect_filled(quad(q), 0.0, blue);
     }
+    for q in s.slots.iter().flatten() {
+        p.rect_filled(quad(q), 0.0, blue);
+    }
     for q in &s.under {
         p.rect_filled(quad(q), 0.0, ui.visuals().extreme_bg_color);
     }
@@ -593,6 +597,8 @@ fn drawing(ui: &mut egui::Ui, m: &Made) {
     let mut t = format!("{w:.1} × {h:.1} mm");
     if s.window.is_some() {
         t += "; blue: the window in the ground under it";
+    } else if !s.slots.is_empty() {
+        t += "; blue: the slots in the ground under it";
     }
     p.text(
         egui::pos2(r.center().x, r.bottom()),

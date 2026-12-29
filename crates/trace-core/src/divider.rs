@@ -15,10 +15,13 @@
 //! radiates little, unlike a slot's.
 //!
 //! Nothing in it takes what arrives alike at both outputs, so they are
-//! neither matched nor apart. With a bridge they are: a half-wave line from
-//! one output to the other, a resistor from its middle to the ground. For
-//! opposite outputs that middle is at zero and the resistor idle; what they
-//! have alike ends in it (Chen and Hsieh, Sensors and Materials 38, 2653).
+//! neither matched nor apart. The isolated one is a splitter instead, with
+//! an inverter in each arm: the line crosses a slot in the ground and ends
+//! open past it, and another takes the wave from the slot further along. The
+//! two are the same but for the way the second line leaves the slot, which
+//! turns the wave over at any frequency. A quarter wave of slot past either
+//! crossing and a quarter wave of line past the slot make each crossing a
+//! band-pass, three to one wide and more.
 
 use crate::field;
 use crate::filter_copper::Rect;
@@ -35,10 +38,11 @@ const PAD: f64 = 0.7;
 const GAP: f64 = 0.3;
 /// Its outputs, middle to middle.
 const OUT: f64 = 3.0;
-/// The isolated one: its outputs' lines leave this far to the side of the
-/// bridge, and it joins them this far past the window.
-const ASIDE: f64 = 5.0;
-const PAST: f64 = 1.5;
+/// The isolated one: its lines' open ends begin this far past the slot, and
+/// its outputs turn aside this far from it. (The slot's own ends begin at the
+/// lines' edges: edges that nearly meet cost the solver most.)
+const PAST: f64 = 0.3;
+const TURN: f64 = 4.0;
 /// The number of a ground with a window in it.
 const GROUND: u32 = 100;
 
@@ -46,7 +50,7 @@ const GROUND: u32 = 100;
 pub enum Kind {
     Wilkinson,
     Marchand,
-    /// The same with a bridge between its outputs, which isolates them.
+    /// A splitter with an inverter in each arm, one of them turned over.
     Isolated,
 }
 
@@ -62,6 +66,11 @@ impl Kind {
         self != Kind::Wilkinson
     }
 
+    /// Is it, or does it begin with, a splitter with its resistors?
+    fn splits(self) -> bool {
+        self != Kind::Marchand
+    }
+
     /// Has it resistors, that is, are its outputs matched and isolated?
     pub fn isolates(self) -> bool {
         self != Kind::Marchand
@@ -71,7 +80,7 @@ impl Kind {
         match self {
             Kind::Wilkinson => "Wilkinson splitter / combiner",
             Kind::Marchand => "Marchand balun",
-            Kind::Isolated => "Marchand balun, outputs isolated",
+            Kind::Isolated => "Balun with isolated outputs",
         }
     }
 }
@@ -140,7 +149,7 @@ impl Ask {
                 t: 0.035,
                 rough: 0.0,
             },
-            sections: if kind == Kind::Wilkinson { 3 } else { 2 },
+            sections: if kind.splits() { 3 } else { 2 },
             chip: 1,
             watts: 1.0,
             least: 0.15,
@@ -329,6 +338,34 @@ pub struct S {
     pub s32: c64,
 }
 
+/// An inverter's slot in the ground, mm.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Slot {
+    pub w: f64,
+    /// Between the two lines that cross it, middle to middle.
+    pub apart: f64,
+    /// The slot past either line: width and length.
+    pub end: [f64; 2],
+}
+
+/// Impedance and permittivity of a slot `w` wide in the ground of a
+/// laminate, open to the air on both sides (Janaswamy and Schaubert's
+/// formulas for a low permittivity), at `f` GHz.
+pub fn slotline(er: f64, h: f64, w: f64, f: f64) -> [f64; 2] {
+    let er = er.clamp(2.22, 3.8);
+    let l0 = C0 / (f * 1e6);
+    let (wh, ln) = (w / h, er.ln());
+    let k = 1.045 - 0.365 * ln + 6.3 * wh * er.powf(0.945) / (238.64 + 100.0 * wh)
+        - (0.148 - 8.81 * (er + 0.95) / (100.0 * er)) * (h / l0).ln();
+    let z = 60.0
+        + 3.69 * ((er - 2.22) * PI / 2.36).sin()
+        + 133.5 * (10.0 * er).ln() * (w / l0).sqrt()
+        + 2.81 * (1.0 - 0.011 * er * (4.48 + ln)) * wh * (100.0 * h / l0).ln()
+        + 131.1 * (1.028 - ln) * (h / l0).sqrt()
+        + 12.48 * (1.0 + 0.18 * ln) * wh / (er - 2.06 + 0.85 * wh * wh).sqrt();
+    [z, 1.0 / (k * k)]
+}
+
 /// A designed splitter or balun.
 #[derive(Clone, Debug)]
 pub struct Made {
@@ -342,12 +379,8 @@ pub struct Made {
     /// is as long as the last section, which runs over the first.
     pub strip: [f64; 2],
     lines: Widths,
-    /// The bridge between an isolated balun's outputs: half its length, and
-    /// the resistor at its middle.
-    pub bridge: Section,
-    /// The line from that middle to the resistor, as wide as the bridge:
-    /// only what the outputs have alike goes along it. Its length.
-    pub mid: f64,
+    /// The isolated balun's inverters; their lines' open ends are `open`.
+    pub slot: Slot,
 }
 
 /// What a splitter's resistors take, as a share of the power into one arm,
@@ -369,6 +402,9 @@ pub struct Plan {
     /// Cleared in the ground, and the ground's strips across that.
     pub window: Option<Rect>,
     pub under: Vec<Rect>,
+    /// Slots in the ground, along x: each a row of rectangles about one
+    /// middle.
+    pub slots: Vec<Vec<Rect>>,
     /// Where, and the hole, mm.
     pub vias: Vec<([f64; 2], f64)>,
     pub resistors: Vec<(Rect, f64)>,
@@ -391,12 +427,18 @@ pub fn e24(r: f64) -> f64 {
         .map_or(r, |v| (v * 1e6).round() / 1e6)
 }
 
+/// The isolated balun's inverter: lines' open ends (mm on 0.508 mm of
+/// laminate; quarter waves); then between the lines, the slot's ends' width
+/// and length, the lines' width (of the ports') and length.
+const CELL_OPEN: [f64; 2] = [2.4, 0.62];
+const CELL: [f64; 3] = [0.237, 0.5, 0.8];
+
 pub fn design(ask: &Ask) -> Result<Made, String> {
     ask.check()?;
     let sub = &ask.sub;
     let f0 = (ask.lo + ask.hi) / 2.0;
     let ch = &CHIPS[ask.chip];
-    let apart = (ask.kind == Kind::Wilkinson).then_some(ch.gap + ch.pad);
+    let apart = ask.kind.splits().then_some(ch.gap + ch.pad);
     let most = apart.map_or(8.0 * sub.h, |d| (0.9 * d).min(8.0 * sub.h));
     let bad = "The field solver has no answer for lines this narrow on this laminate.";
     let lines = Widths::new(sub, ask.least, most.max(1.5 * ask.least), apart).ok_or(bad)?;
@@ -410,13 +452,12 @@ pub fn design(ask: &Ask) -> Result<Made, String> {
         open: [0.0; 2],
         strip: [5.0 * sub.h, 4.0 * sub.h],
         lines,
-        bridge: Section::default(),
-        mid: 0.0,
+        slot: Slot::default(),
     };
     // Impedances in even steps from one end's to the other's.
     let step = |i: usize, from: f64, to: f64| from * (to / from).powf((i as f64 + 0.5) / n as f64);
     for i in 0..n {
-        let to = if ask.kind == Kind::Wilkinson {
+        let to = if ask.kind.splits() {
             step(i, 2.0 * ask.z0, ask.z0)
         } else {
             step(i, ask.z0, 2.0 * ask.z0)
@@ -430,23 +471,38 @@ pub fn design(ask: &Ask) -> Result<Made, String> {
             r,
         });
     }
-    if ask.kind.balun() {
+    if ask.kind == Kind::Marchand {
         let w = m.lines.width(0.7 * ask.z0);
         m.open = [w, 0.9 * quarter(m.lines.at(&m.lines.single, w).e)];
-        let w = m.lines.width(1.5 * ask.z0);
-        m.bridge = Section {
-            w,
-            len: quarter(m.lines.at(&m.lines.single, w).e),
-            r: 2.7 * ask.z0,
+    }
+    if ask.kind == Kind::Isolated {
+        // Found by 3D solves for 2 to 6 GHz on 0.508 mm of 3.66; lengths go
+        // with the wave, widths with the laminate.
+        let wide = sub.h / 0.508;
+        let e = m.lines.at(&m.lines.single, CELL_OPEN[0] * wide).e;
+        let q = quarter(slotline(sub.er, sub.h, 0.2 * wide, f0)[1]);
+        m.open = [CELL_OPEN[0] * wide, CELL_OPEN[1] * quarter(e)];
+        m.slot = Slot {
+            w: (0.2 * wide).max(ask.least),
+            apart: CELL[0] * q,
+            end: [CELL[1] * wide, CELL[2] * q],
         };
-        m.mid = m.bridge.len;
+    }
+    if ask.kind == Kind::Isolated {
+        // Its splitter is one on its own: the inverters match by themselves.
+        let own = design(&Ask {
+            kind: Kind::Wilkinson,
+            ..*ask
+        })?;
+        m.sections = own.sections;
+        m.round();
+        return Ok(m);
     }
     m.tune(false);
     if ask.kind.isolates() {
         for s in &mut m.sections {
             s.r = e24(s.r);
         }
-        m.bridge.r = e24(m.bridge.r);
         m.tune(true);
     }
     m.round();
@@ -456,23 +512,18 @@ pub fn design(ask: &Ask) -> Result<Made, String> {
 impl Made {
     fn free(&self, fixed: bool) -> Vec<f64> {
         let mut x: Vec<f64> = Vec::new();
-        if self.ask.kind == Kind::Isolated {
-            x.extend(self.strip.map(f64::ln));
-        }
         for s in &self.sections {
             x.extend([s.w.ln(), s.len.ln()]);
-            if self.ask.kind == Kind::Wilkinson && !fixed {
+            if self.ask.kind.splits() && !fixed {
                 x.push(s.r.ln());
             }
         }
         if self.ask.kind.balun() {
-            x.extend([self.open[0], self.open[1]].map(f64::ln));
+            x.extend(self.open.map(f64::ln));
         }
         if self.ask.kind == Kind::Isolated {
-            x.extend([self.bridge.w, self.bridge.len, self.mid].map(f64::ln));
-            if !fixed {
-                x.push(self.bridge.r.ln());
-            }
+            let s = &self.slot;
+            x.extend([s.apart, s.end[1]].map(f64::ln));
         }
         x
     }
@@ -481,24 +532,22 @@ impl Made {
         let mut v = x.iter().map(|v| v.exp());
         let mut next = || v.next().unwrap_or(1.0);
         let (lo, hi) = (self.lines.w[0], self.lines.w[self.lines.w.len() - 1]);
-        let wilkinson = self.ask.kind == Kind::Wilkinson;
-        if self.ask.kind == Kind::Isolated {
-            // Its strips are high in impedance (what is alike sees them as
-            // a short) against a short way across the window.
-            let h = self.ask.sub.h;
-            self.strip = [
-                next().clamp(3.0 * h, 8.0 * h),
-                next().clamp(2.0 * h, 10.0 * h),
-            ];
-        }
+        let kind = self.ask.kind;
         for s in &mut self.sections {
             s.w = next().clamp(lo, hi);
             s.len = next();
-            if wilkinson && !fixed {
+            if kind.splits() && !fixed {
                 s.r = next();
             }
         }
-        if !wilkinson {
+        if kind == Kind::Isolated {
+            let h = self.ask.sub.h;
+            self.open = [next().clamp(h, 8.0 * h), next()];
+            let s = &mut self.slot;
+            s.apart = next().max(5.0 * h);
+            s.end[1] = next();
+        }
+        if kind == Kind::Marchand {
             // Not wider than the strip under it keeps the field, nor past
             // that strip's end.
             let most = self.strip[0] / 2.0;
@@ -508,14 +557,6 @@ impl Made {
                 s.len
             });
             self.open = [next().clamp(lo, hi.min(most)), next().min(over - 0.3)];
-            if self.ask.kind == Kind::Isolated {
-                self.bridge.w = next().clamp(lo, hi.min(1.2));
-                self.bridge.len = next().max(self.apart() + 2.0);
-                self.mid = next().max(1.0);
-                if !fixed {
-                    self.bridge.r = next().clamp(5.0, 1000.0);
-                }
-            }
         }
     }
 
@@ -548,7 +589,7 @@ impl Made {
         let a = &self.ask;
         let feed = self.lines.at(&self.lines.single, self.w0);
         let out = if a.kind == Kind::Isolated {
-            ASIDE + self.bridge.len - self.apart() + self.above()
+            self.leaving()
         } else {
             a.feed
         };
@@ -656,9 +697,11 @@ impl Made {
             to(&mut s.w);
             to(&mut s.len);
         }
-        to(&mut self.bridge.w);
-        to(&mut self.bridge.len);
-        to(&mut self.mid);
+        let s = &mut self.slot;
+        for v in [&mut s.w, &mut s.apart] {
+            to(v);
+        }
+        s.end.iter_mut().for_each(to);
         (self.open.iter_mut().chain(&mut self.strip)).for_each(to);
         to(&mut self.w0);
     }
@@ -710,7 +753,41 @@ impl Made {
             m = mul(m, l.at(&l.even, s.w).line(s.len, f, r));
             m = mul(m, l.at(&l.even, ch.pad).line(ch.wide, f, r));
         }
-        m
+        match self.inverter(f) {
+            Some(i) => mul(m, i),
+            None => m,
+        }
+    }
+
+    /// An isolated balun's inverter from the resistors' pads on, the line's
+    /// turning over aside.
+    fn inverter(&self, f: f64) -> Option<M> {
+        if self.ask.kind != Kind::Isolated {
+            return None;
+        }
+        let (one, zero) = (c(1.0, 0.0), c(0.0, 0.0));
+        let (l, u, s) = (&self.lines, &self.ask.sub, &self.slot);
+        let line = |w: f64, len: f64| l.at(&l.single, w).line(len, f, u.rough);
+        let slot = |w: f64, len: f64| {
+            let [z, e] = slotline(u.er, u.h, w, f);
+            Way {
+                z: 0.91 * z,
+                e,
+                tan: u.tand / 2.0,
+                r: 0.0,
+            }
+            .line(len, f, 0.0)
+        };
+        // (What the ends and the crossing add is as two 3D solves had it.)
+        let q = line(self.open[0], self.open[1] + 3.6 * u.h);
+        let open = [one, q[0] / q[2] + c(0.0, -0.32 * f), zero, one];
+        let q = slot(s.end[0], s.end[1] + self.w0 / 2.0 + 6.6 * u.h);
+        let end = [one, zero, q[3] / q[1], one];
+        let mut m = line(self.w0, self.reach());
+        for p in [open, end, slot(s.w, s.apart), end, open] {
+            m = mul(m, p);
+        }
+        Some(m)
     }
 
     /// Half a resistor of `r` ohm with the inductance of its own length.
@@ -743,6 +820,9 @@ impl Made {
             heat.push(size(through).powi(2) * s.r / 2.0 / 2.0);
             go(pad, &mut v, &mut i);
         }
+        if let Some(m) = self.inverter(f) {
+            go(m, &mut v, &mut i);
+        }
         (v, i, heat)
     }
 
@@ -761,18 +841,19 @@ impl Made {
         };
         let z0 = self.ask.z0;
         let half = c(0.5f64.sqrt(), 0.0);
-        if self.ask.kind == Kind::Wilkinson {
+        if self.ask.kind.splits() {
             let [s11, e, t] = through(self.alike(f), 2.0 * z0, z0);
             let (v, i, _) = self.opposite(f);
             let z = v / i;
             let o = (z - c(z0, 0.0)) / (z + c(z0, 0.0));
             let h = c(0.5, 0.0);
+            let turned = c(if self.ask.kind.balun() { -1.0 } else { 1.0 }, 0.0);
             return S {
                 s11,
                 s21: t * half,
-                s31: t * half,
+                s31: t * half * turned,
                 s22: (e + o) * h,
-                s32: (e - o) * h,
+                s32: (e - o) * h * turned,
             };
         }
         let (l, rough) = (&self.lines, self.ask.sub.rough);
@@ -807,23 +888,7 @@ impl Made {
         let two = c(2.0, 0.0);
         m = mul(m, [one, zero, y / two, one]);
         m = mul(m, [out[0], out[1] * two, out[2] / two, out[3]]);
-        let mut zi = (out[3] + out[1] * y) / (out[2] + out[0] * y);
-        if self.ask.kind == Kind::Isolated {
-            let arm = l.at(&l.single, self.w0).line(PAST, f, rough);
-            m = mul(m, [arm[0], arm[1] * two, arm[2] / two, arm[3]]);
-            zi = (arm[0] * zi + arm[1]) / (arm[2] * zi + arm[3]);
-            // Each has half the bridge: shorted at its middle when they are
-            // opposite, on twice the resistor and its via when alike.
-            let q = l
-                .at(&l.single, self.bridge.w)
-                .line(self.bridge.len, f, rough);
-            m = mul(m, [one, zero, q[3] / q[1] / two, one]);
-            let via = 0.2 * self.ask.sub.h + 0.4;
-            let end = c(self.bridge.r, 2.0 * PI * f * via);
-            let n = l.at(&l.single, self.bridge.w).line(self.mid, f, rough);
-            let end = (n[0] * end + n[1]) / (n[2] * end + n[3]) * two;
-            zi = one / (one / zi + (q[2] * end + q[3]) / (q[0] * end + q[1]));
-        }
+        let zi = (out[3] + out[1] * y) / (out[2] + out[0] * y);
         // The two outputs, in series across the gap.
         let [s11, d, t] = through(m, z0, 2.0 * z0);
         // Both alike, an output sees only its own strip.
@@ -843,10 +908,20 @@ impl Made {
         (GAP / 2.0 + (self.w0 / 2.0).max(PAD / 2.0)).max(OUT / 2.0)
     }
 
-    /// From the bridge's middle to the board's edge, mm.
-    fn above(&self) -> f64 {
-        let ch = &CHIPS[self.ask.chip];
-        self.mid + 2.0 * ch.pad + ch.gap + PAD + 2.0
+    /// From the resistors' pads to an isolated balun's slot, mm: room for
+    /// the output line's open end between them.
+    fn reach(&self) -> f64 {
+        self.open[1] + PAST + 3.0
+    }
+
+    /// Its slots reach this far past the lines' middles, mm.
+    fn beyond(&self) -> f64 {
+        self.w0 / 2.0 + self.slot.end[1]
+    }
+
+    /// The ports' line after an inverter, mm.
+    fn leaving(&self) -> f64 {
+        TURN + self.beyond() + 4.0
     }
 
     /// From the balun's via to the window's edge, mm.
@@ -862,7 +937,7 @@ impl Made {
 
     /// The worst power in each resistor.
     pub fn heat(&self) -> Heat {
-        if self.ask.kind != Kind::Wilkinson {
+        if !self.ask.kind.splits() {
             return Heat::default();
         }
         let (a, n) = (self.ask, self.sections.len());
@@ -917,7 +992,7 @@ impl Made {
                 format!("{:.2} mm wide, {:.2} mm long", s.w, s.len),
             );
         }
-        if self.ask.kind.balun() {
+        if self.ask.kind == Kind::Marchand {
             put(
                 "Open end past the gap",
                 format!("{:.2} x {:.2} mm", self.open[0], self.open[1]),
@@ -932,22 +1007,22 @@ impl Made {
                 "Two strips in it",
                 format!("{w:.2} mm wide, {GAP:.2} mm between their ends"),
             );
-            if self.ask.kind == Kind::Isolated {
-                let b = &self.bridge;
-                put(
-                    "Bridge, each half",
-                    format!("{:.2} mm wide, {:.2} mm long", b.w, b.len),
-                );
-                put(
-                    "From its middle to R1",
-                    format!("{:.2} mm wide, {:.2} mm long", b.w, self.mid),
-                );
-                put(
-                    &format!("R1 ({}), to the ground", ch.name),
-                    format!("{} ohm", b.r),
-                );
-            }
             return v;
+        }
+        if self.ask.kind == Kind::Isolated {
+            let s = &self.slot;
+            put(
+                "Slots in the ground",
+                format!("{:.2} mm wide, lines {:.2} mm apart", s.w, s.apart),
+            );
+            put(
+                "Slots' ends",
+                format!("{:.2} mm wide, {:.2} mm long", s.end[0], s.end[1]),
+            );
+            put(
+                "Lines' open ends",
+                format!("{:.2} mm wide, {:.2} mm long", self.open[0], self.open[1]),
+            );
         }
         put(
             "Arms, middle to middle",
@@ -974,17 +1049,22 @@ impl Made {
         for (i, s) in self.sections.iter().enumerate() {
             let i = i + 1;
             o += &format!("w{i}={:.2} l{i}={:.2} ", s.w, s.len);
-            if self.ask.kind == Kind::Wilkinson {
+            if self.ask.kind.splits() {
                 o += &format!("r{i}={} ", s.r);
             }
         }
         if self.ask.kind.balun() {
             o += &format!("open={:.2},{:.2} ", self.open[0], self.open[1]);
+        }
+        if self.ask.kind == Kind::Marchand {
             o += &format!("strip={:.2},{:.2} ", self.strip[0], self.strip[1]);
         }
         if self.ask.kind == Kind::Isolated {
-            let b = &self.bridge;
-            o += &format!("bridge={:.2},{:.2},{:.2},{} ", b.w, b.len, self.mid, b.r);
+            let s = &self.slot;
+            o += &format!(
+                "slot={:.2},{:.2},{:.2},{:.2} ",
+                s.w, s.apart, s.end[0], s.end[1]
+            );
         }
         o.trim_end().into()
     }
@@ -1001,15 +1081,16 @@ impl Made {
         }
         if a.kind == Kind::Isolated && w[2] > -15.0 {
             v.push(format!(
-                "Isolation of only {:.1} dB in the band: one bridge covers about 3 to 1.",
+                "Isolation of only {:.1} dB in the band: more sections, or a narrower band.",
                 -w[2]
             ));
         }
         if a.kind.balun() {
             v.push(
-                "Nothing metal close under the window: no plane, no box floor within 8 mm.".into(),
+                "Nothing metal close under the openings in the ground: no plane, no box floor within 8 mm.".into(),
             );
-        } else {
+        }
+        if a.kind.splits() {
             let most = self.heat().one.iter().fold(0f64, |m, v| m.max(*v)) * a.watts;
             if most > 0.1 {
                 v.push(format!(
@@ -1025,7 +1106,7 @@ impl Made {
         let a = &self.ask;
         let mut p = Plan::default();
         let n = self.sections.len();
-        if a.kind == Kind::Wilkinson {
+        if a.kind.splits() {
             let ch = &CHIPS[a.chip];
             let d = (ch.gap + ch.pad) / 2.0;
             let first = self.sections[0].w;
@@ -1044,7 +1125,15 @@ impl Made {
                 p.resistors.push(([e, -g, e + ch.wide, g], s.r));
                 x = e + ch.wide;
             }
-            let (mid, out) = (x - ch.wide / 2.0, d + ch.pad / 2.0 + a.feed);
+            let mid = x - ch.wide / 2.0;
+            if a.kind == Kind::Isolated {
+                // Flush with the last resistor's pad.
+                self.inverters(&mut p, x - ch.wide + self.w0 / 2.0, d + ch.pad / 2.0);
+                p.frame[0] = -first - a.feed;
+                p.ports.insert(0, ("P1", [p.frame[0], 0.0], true));
+                return p;
+            }
+            let out = d + ch.pad / 2.0 + a.feed;
             p.top.push([mid - h, d + ch.pad / 2.0, mid + h, out]);
             p.top.push([mid - h, -out, mid + h, -d - ch.pad / 2.0]);
             p.frame = [-first - a.feed, -out, x.max(mid + h) + 4.0, out];
@@ -1068,13 +1157,7 @@ impl Made {
         p.top.push([0.0, -ow / 2.0, ol, ow / 2.0]);
         let (g, via) = (GAP / 2.0, self.via());
         let (a1, b1) = (self.strip[0] / 2.0, self.strip[0] / 2.0 + self.strip[1]);
-        let isolated = a.kind == Kind::Isolated;
-        let join = b1 + PAST;
-        let edge = if isolated {
-            join + self.bridge.len - self.apart() + self.above()
-        } else {
-            b1 + a.feed
-        };
+        let edge = b1 + a.feed;
         // The strips reach out under the vias. Both outputs leave on the one
         // side: on opposite sides their return currents would have to cross
         // the window, which is a quarter wave deep.
@@ -1083,8 +1166,7 @@ impl Made {
         for x in [-mid, mid] {
             p.top
                 .push([x - wide, via - PAD / 2.0, x + wide, via + PAD / 2.0]);
-            let end = if isolated { join + h } else { edge };
-            p.top.push([x - h, via, x + h, end]);
+            p.top.push([x - h, via, x + h, edge]);
             p.vias.push(([x, via], HOLE));
         }
         p.window = Some([-l, -b1, l, b1]);
@@ -1094,39 +1176,60 @@ impl Made {
             [-mid - wide, 0.0, -mid + wide, tab],
             [mid - wide, 0.0, mid + wide, tab],
         ];
-        let mut port = mid;
-        if isolated {
-            port += ASIDE;
-            let (b, ch) = (&self.bridge, &CHIPS[a.chip]);
-            let (top, bw) = (join + b.len - mid, b.w / 2.0);
-            for s in [-1.0, 1.0] {
-                let span = |a: f64, b: f64, lo: f64, hi: f64| {
-                    let (a, b) = (s * a, s * b);
-                    [a.min(b), lo, a.max(b), hi]
-                };
-                p.top.push(span(mid, port + h, join - h, join + h));
-                p.top.push(span(port - h, port + h, join, edge));
-                p.top.push(span(mid - bw, mid + bw, join, top + bw));
-                p.top.push(span(0.0, mid + bw, top - bw, top + bw));
-            }
-            let c = ch.wide / 2.0;
-            let y = top + self.mid;
-            p.top.push([-bw, top - bw, bw, y]);
-            p.top.push([-c, y, c, y + ch.pad]);
-            let y = y + ch.pad;
-            p.resistors.push(([-c, y, c, y + ch.gap], b.r));
-            let y = y + ch.gap;
-            p.top
-                .push([-c.max(PAD / 2.0), y, c.max(PAD / 2.0), y + ch.pad + PAD]);
-            p.vias.push(([0.0, y + ch.pad + PAD / 2.0], HOLE));
-        }
-        p.frame = [left, -b1 - 4.0, (l + 4.0).max(port + 4.0), edge];
+        p.frame = [left, -b1 - 4.0, (l + 4.0).max(mid + 4.0), edge];
         p.ports = vec![
             ("P1", [left, 0.0], true),
-            ("P2", [-port, edge], false),
-            ("P3", [port, edge], false),
+            ("P2", [-mid, edge], false),
+            ("P3", [mid, edge], false),
         ];
         p
+    }
+
+    /// The two inverters after a splitter whose arms leave it at `x`, `y`
+    /// from its middle: a slot along x, the arm across it, the output across
+    /// it further on. Both outputs turn towards the far edge on the same side
+    /// of their slot, so the one leaves it as the arm came and the other back.
+    fn inverters(&self, p: &mut Plan, x: f64, y: f64) {
+        let (s, h) = (&self.slot, self.w0 / 2.0);
+        let half = s.w / 2.0;
+        let at = y + self.reach();
+        let out = x + s.apart;
+        let far = out + self.beyond() + 4.0;
+        let past = half + PAST;
+        // A strip across the slot at `v`, middle `u`, from `a` to `b` on the
+        // side `k` of it.
+        let up = |u: f64, w: f64, v: f64, k: f64, a: f64, b: f64| {
+            let (a, b) = (v + k * a, v + k * b);
+            [u - w, a.min(b), u + w, a.max(b)]
+        };
+        for k in [1.0, -1.0] {
+            let v = k * at;
+            p.top.push(up(x, h, v, k, -self.reach(), past));
+            p.top
+                .push(up(x, self.open[0] / 2.0, v, k, past, past + self.open[1]));
+            // (Both upwards.)
+            p.top.push(up(out, h, v, 1.0, -past, TURN + h));
+            p.top.push(up(
+                out,
+                self.open[0] / 2.0,
+                v,
+                -1.0,
+                past,
+                past + self.open[1],
+            ));
+            p.top.push([out, v + TURN - h, far, v + TURN + h]);
+            let (a, b) = (x - h, out + h);
+            let e = s.end[0] / 2.0;
+            p.slots.push(vec![
+                [a - s.end[1], v - e, a, v + e],
+                [a, v - half, b, v + half],
+                [b, v - e, b + s.end[1], v + e],
+            ]);
+            p.ports
+                .push((if k > 0.0 { "P2" } else { "P3" }, [far, v + TURN], true));
+        }
+        let top = at + (past + self.open[1]).max(TURN + h) + 4.0;
+        p.frame = [0.0, -top, far, top];
     }
 
     /// For the 3D solver: ports 1 to 3, then a port for every resistor. Its
@@ -1158,21 +1261,24 @@ impl Made {
         let s = &self.ask.sub;
         let quad = |r: &Rect| [[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]];
         // A ground with a window is a conductor like any other to the mesh,
-        // which looks closely at the edges of those that have a number. In
-        // two halves, so neither has a hole.
+        // which looks closely at the edges of those that have a number. Cut
+        // along the openings' middles, so no part has a hole.
         let air = 4.0 * s.h.max(1.0);
         let f = p.frame;
         let mut sheets = Vec::new();
-        match p.window {
-            None => sheets.push(sheet(0.0, &quad(&f), 0)),
-            Some(_) => {
-                for half in [[f[0], f[1], f[2], 0.0], [f[0], 0.0, f[2], f[3]]] {
-                    let rings = p
-                        .ground(half)
-                        .into_iter()
-                        .filter_map(|s| s.into_iter().next());
-                    sheets.extend(rings.map(|q| sheet(0.0, &q, GROUND)));
-                }
+        if p.whole() {
+            sheets.push(sheet(0.0, &quad(&f), 0));
+        } else {
+            let mut cut: Vec<f64> = p.window.iter().map(|_| 0.0).collect();
+            cut.extend(p.slots.iter().map(|s| (s[0][1] + s[0][3]) / 2.0));
+            cut.extend([f[1], f[3]]);
+            cut.sort_by(f64::total_cmp);
+            for y in cut.windows(2) {
+                let rings = p
+                    .ground([f[0], y[0], f[2], y[1]])
+                    .into_iter()
+                    .filter_map(|s| s.into_iter().next());
+                sheets.extend(rings.map(|q| sheet(0.0, &q, GROUND)));
             }
         }
         // One outline for all that hangs together: a coarse mesh can leave
@@ -1216,7 +1322,7 @@ impl Made {
             }),
         );
         let high = (10.0 * s.h).max(8.0);
-        let open = p.window.is_some();
+        let open = !p.whole();
         let below = if open { -high } else { 0.0 };
         let side = Wall::Radiation;
         let floor = if open { side } else { Wall::Pec };
@@ -1246,6 +1352,17 @@ impl Made {
             }),
             lumped,
         }
+    }
+
+    /// Fewest unknowns whose start mesh has every edge of the copper in it:
+    /// with less, lines come out narrower than they are.
+    pub fn enough(&self) -> usize {
+        let a = &self.ask;
+        let m = self
+            .model()
+            .every_edge(a.lo + 0.8 * (a.hi - a.lo), 50_000_000);
+        // (As `every_edge` counts them.)
+        (m.tets.len() as f64 * 6.4 / 0.85 / 1e4).ceil() as usize * 10_000
     }
 
     pub fn setup(&self, unknowns: usize) -> crate::fem3d::Setup {
@@ -1339,7 +1456,7 @@ impl Made {
         let mut b = bare_board(&self.ask.sub, &p.frame);
         // (The balun's outputs hang on the ground, through its strips.)
         let nets = islands(&p.top);
-        let balun = self.ask.kind.balun();
+        let balun = self.ask.kind == Kind::Marchand;
         for k in 0..=nets.iter().copied().max().unwrap_or(0) {
             for ring in outlines(&p.top, &nets, k) {
                 area(&mut b, 0, if balun && k > 0 { 0 } else { 1 }, vec![ring]);
@@ -1488,11 +1605,19 @@ pub(crate) fn corners(r: &Rect) -> Vec<[f64; 2]> {
 }
 
 impl Plan {
+    /// Has the ground no opening?
+    fn whole(&self) -> bool {
+        self.window.is_none() && self.slots.is_empty()
+    }
+
     /// The ground within `part`: outlines, each with its holes after it.
     fn ground(&self, part: Rect) -> Vec<Vec<Vec<[f64; 2]>>> {
         use i_overlay::core::{fill_rule::FillRule, overlay_rule::OverlayRule};
         use i_overlay::float::single::SingleFloatOverlay;
-        let less: Vec<_> = self.window.iter().map(corners).collect();
+        let less: Vec<_> = (self.window.iter())
+            .chain(self.slots.iter().flatten())
+            .map(corners)
+            .collect();
         let add: Vec<_> = self.under.iter().map(corners).collect();
         let part = vec![corners(&part)];
         let all = [corners(&self.frame)].to_vec();
@@ -1679,15 +1804,18 @@ mod tests {
     }
 
     #[test]
-    fn a_balun_with_a_bridge() {
+    fn a_balun_with_inverters() {
         let m = design(&Ask::new(Kind::Isolated)).unwrap();
         let w = m.worst();
         assert!(w[0] < -12.0 && w[1] < -12.0 && w[2] < -14.0, "{w:?}");
         // The plain one's outputs hear each other.
         let p = design(&Ask::new(Kind::Marchand)).unwrap().worst();
         assert!(p[2] > -10.0, "{p:?}");
-        assert_eq!(m.model().lumped.len(), 4);
-        assert_eq!(m.to_board().components.len(), 1);
+        assert_eq!(m.model().lumped.len(), 6);
+        assert!((300_000..900_000).contains(&m.enough()), "{}", m.enough());
+        assert_eq!(m.to_board().components.len(), 3);
+        let s = m.s(3.1);
+        assert!(size(s.s21 + s.s31) < 1e-12);
     }
 
     #[test]

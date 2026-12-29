@@ -379,6 +379,7 @@ impl CouplerWindow {
                         field(ui, "Ports (Ω)", &mut a.z0, 0.5, [20.0, 120.0]);
                         field(ui, "Length (mm, 0 auto)", &mut a.len, 0.5, [0.0, 500.0]);
                         field(ui, "Ports apart (mm)", &mut a.apart, 0.1, [5.0, 60.0]);
+                        field(ui, "Lines part at (°)", &mut a.lean, 0.5, [10.0, 70.0]);
                     });
                     let t = "Reads the wave each way: one coupled port for the forward, one for the reverse.";
                     ui.label(egui::RichText::new(t).weak());

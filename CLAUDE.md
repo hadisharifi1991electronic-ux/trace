@@ -1107,6 +1107,11 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   (lines alike, opposite) from a start mesh made along the lines
   (`fem3d::grid_warped`, `Setup.start`); each sweep point is solved, since a
   curve through few points of a long line goes astray.
+  `grown()`: a thick strip as a thin one (fitted to finite differences); 3D
+  solves thin equivalents, boards and HFSS get the real widths. Zero-thick
+  sheets in HFSS couple 0.7 dB too much and lose twice (its HFSS18 run).
+  Edges need a fine mesh: a coarse one gives even and odd two speeds, which
+  is all that reaches the isolated port.
   reflectless.rs: bridged-T sections of constant resistance with real chip
   parts; the copper is solved once with a port in place of each part, then
   `fitted()` finds the parts' values on that. CLI coupler.rs, window
@@ -1121,9 +1126,13 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   ground window; both outputs on ONE side: on opposite sides the return
   currents must cross the window and S21 falls to -15 dB; a slot balun was
   tried and radiates a third, in a box the box resonates in band).
-  Kind::Isolated adds a bridge (half-wave line, resistor to ground at its
-  middle through a second quarter wave): ideal lines reach -16 dB (one
-  quarter only) or -18 dB (two) on S11, S22 and S32 together over 3:1.
+  Kind::Isolated is a Wilkinson with an inverter in each arm (microstrip to
+  slot and back, `Slot`): both alike but for the way the output leaves the
+  slot. Crossings need an open stub on the line and a long slot past them
+  (quarter waves); a via and a round slot end hold -5 dB only. The cell's
+  sizes (`CELL`) are from 3D; the circuit's end corrections are fitted to
+  two solves. (A bridge with a resistor between a Marchand's outputs was
+  tried first: -9 dB at best in 3D.) `enough()`: unknowns for every edge.
   `setup()` hands the solver its own start mesh with every edge in it when
   85 % of the unknowns hold it: the usual start, merged to a third of them,
   left 10-12 % of the copper out, and S and the loss were wrong with it.

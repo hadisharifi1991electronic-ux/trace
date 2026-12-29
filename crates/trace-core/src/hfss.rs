@@ -414,6 +414,8 @@ pub struct Options {
     /// side by side rather than in a row; without, each is a resistor of
     /// its port's ohm.
     pub rlc: Vec<([f64; 3], bool)>,
+    /// The copper's thickness where the script gives it one, mm.
+    pub copper: f64,
 }
 
 /// Metal left by a round cutter in an inner corner `at` (x, y; metres): what
@@ -433,6 +435,7 @@ impl Default for Options {
             fillets: Vec::new(),
             parts: 0,
             rlc: Vec::new(),
+            copper: 0.035,
         }
     }
 }
@@ -664,7 +667,8 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
     if thick {
         let _ = writeln!(
             w,
-            "# Copper: drawn as sheets, then given its thickness\n# (mm; 0 leaves sheets, which lose too much in HFSS)\nCOPPER = 0.035"
+            "# Copper: drawn as sheets, then given its thickness\n# (mm; 0 leaves sheets, which lose too much in HFSS)\nCOPPER = {}",
+            opt.copper
         );
     } else {
         let _ = writeln!(w, "# Copper sheets (zero thickness)");
@@ -700,7 +704,7 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
                     // The solids it cuts into: those its slab overlaps.
                     let (u, v) = plane_axes(*axis);
                     let at = *at as f64 * 1e-9;
-                    let end = at + f64::from(sign) * 35e-6;
+                    let end = at + f64::from(sign) * opt.copper * 1e-3;
                     let slabs: Vec<_> = model
                         .sheets
                         .iter()

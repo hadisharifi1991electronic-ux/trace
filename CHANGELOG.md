@@ -10,6 +10,9 @@ is moved to the Recycle Bin.
   apart, 1 to 18 GHz at 20 dB by default, one coupled port for the forward
   wave and one for the reverse. Drawing, response, 3D solve with the gaps
   corrected from it (or from a .s4p), fence of vias, board, HFSS script.
+  The copper's thickness counts: 17 um of it couple 0.7 dB more than a strip
+  without, and HFSS gets the lines as solid metal. `lean=` sets how steeply
+  the lines leave each other.
 - **Branch-line and ring (rat-race) hybrids** (the same window, or `trace
   hybrid`): 2 to 4 branches for a wider band; every reflection and loss of the
   lines in the response, 3D solve with the sizes corrected from it, board,
@@ -24,11 +27,13 @@ is moved to the Recycle Bin.
   HFSS. Between the arms of a combiner it takes power from the wave that runs
   along them.
 - The splitter, balun, filter and hybrid tools start from a mesh with every
-  edge of their copper in it, and `s3p=` writes what the 3D solve found.
+  edge of their copper in it, and `s3p=` writes what the 3D solve found. The
+  splitter and balun take more unknowns than given where that needs them.
 - **Balun with isolated outputs** (`trace divider isolated-balun`, and in its
-  window): a bridge between the outputs with one resistor to the ground at its
-  middle takes what they have alike, so both are matched and hear little of
-  each other.
+  window): a splitter with an inverter in each arm. The arm crosses a slot in
+  the ground, and the output takes the wave from the slot further along; the
+  two differ only in the way the output leaves, so they are opposite at any
+  frequency, and the splitter's resistors keep them apart.
 - EM solver: an interpolating sweep gives each half of a wide band its own
   number of solved points. The upper half could take them all, and the lower
   end was then drawn through two of them.

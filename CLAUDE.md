@@ -1145,6 +1145,9 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   port drives are split before the first pass; `TRACE_FEM_CONN=1` prints each
   sheet's copper area in the mesh against the model's. CLI/window divider.rs,
   dividerwin.rs.
+  Coupler S41 is one delay: opposite lags alike by 0.55 ps (HFSS 1.1), from
+  the bend at the close end. `Ask.teeth` is a trial against it, not proven.
+  Its mesh takes the iterative solver 416 s, TRACE_FEM_DIRECT=1 31 s.
   hfss.rs: `full` = a laminate fills the box: no "Region" (stripline).
   hfss.rs (2026-12-27, from two failed HFSS runs): a cut that leaves nothing
   is a null body and stops the solver; a Region cut by dozens of abutting

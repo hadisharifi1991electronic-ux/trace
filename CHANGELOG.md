@@ -5,6 +5,9 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- `trace coupler teeth=`: teeth on the lines' outer edges at their close end,
+  to take back the delay the bend there gives (a trial, off by default).
+
 ## 0.124.21 (2026-12-29)
 
 - **Directional coupler over a very wide band** (Tools: "Couplers and

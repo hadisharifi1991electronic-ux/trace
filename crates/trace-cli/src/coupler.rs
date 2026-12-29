@@ -8,7 +8,7 @@ use trace_core::filter_line::Sub;
 use trace_core::reflectless;
 
 pub const HELP: &str = "trace coupler [lo= hi= GHz] [couple=dB down] [z0=] [len= apart= feed= mm]
-  [lean= degrees the lines leave each other at]
+  [lean= degrees the lines leave each other at] [teeth= mm deep, on their outer edges]
   er= tand= h= t= (mm, h between the planes) rough= (um)
   [gaps=S,S,...: these gaps along it instead] [csv=] [s4p=]
   [board=FILE.tracepcb|PcbDoc] [html=FILE] [hfss=OUT.py]
@@ -128,6 +128,7 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
         ("apart", &mut a.apart),
         ("feed", &mut a.feed),
         ("lean", &mut a.lean),
+        ("teeth", &mut a.teeth),
     ];
     numbers(&mut kv, &mut to)?;
     let unknowns = whole(&mut kv, "solve")?;

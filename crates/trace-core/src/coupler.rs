@@ -22,6 +22,10 @@ const MM: f64 = 1e-3;
 /// Knots along the taper, and steps in a bend.
 const KNOTS: usize = 14;
 const TURN: usize = 6;
+/// Teeth on a line, each as wide as the slit after it: this part of the
+/// distance between the planes.
+const TEETH: usize = 12;
+const TOOTH: f64 = 0.1;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ask {
@@ -43,6 +47,13 @@ pub struct Ask {
     /// apart their fields still meet and their currents no longer run side
     /// by side: that is what reaches the fourth port.
     pub lean: f64,
+    /// Depth of the teeth along the lines' outer edges at their close end,
+    /// mm; 0: none. Bending apart there, what flows on the lines' inner
+    /// edges (lines opposite) goes a little further than on the outer ones
+    /// (lines alike), and that difference reaches the fourth port. The
+    /// teeth, half of them beyond the edge, slow the lines alike and leave
+    /// the impedance.
+    pub teeth: f64,
 }
 
 impl Default for Ask {
@@ -64,6 +75,7 @@ impl Default for Ask {
             apart: 14.0,
             feed: 4.0,
             lean: 50.0,
+            teeth: 0.0,
         }
     }
 }
@@ -217,6 +229,14 @@ pub fn design(ask: &Ask) -> Result<Made, String> {
     let first = m.with(&x, len);
     m = first.tuned(&x, len, &|_| 0.0);
     Ok(m)
+}
+
+/// A line's lower and upper edge at `x`, by its `cuts`.
+fn edges(cuts: &[[f64; 3]], x: f64) -> [f64; 2] {
+    let i = cuts.partition_point(|c| c[0] < x).clamp(1, cuts.len() - 1);
+    let (a, b) = (cuts[i - 1], cuts[i]);
+    let t = ((x - a[0]) / (b[0] - a[0])).clamp(0.0, 1.0);
+    [a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 }
 
 impl Made {
@@ -486,9 +506,46 @@ impl Made {
 
     fn outline(&self, thin: bool) -> Vec<[f64; 2]> {
         let c = self.cuts(thin);
+        let flanks = self.flanks();
+        let mut top: Vec<[f64; 2]> = Vec::new();
+        let (from, to) = match flanks[..] {
+            [a, .., b] => (a, b),
+            _ => (f64::MAX, f64::MAX),
+        };
+        top.extend(
+            c.iter()
+                .filter(|c| c[0] < from - 1e-6)
+                .map(|c| [c[0], c[2]]),
+        );
+        for (k, x) in flanks.windows(2).enumerate() {
+            let off = self.ask.teeth / 2.0 * if k % 2 == 0 { 1.0 } else { -1.0 };
+            let (a, b) = (x[0], x[1]);
+            top.push([a, edges(&c, a)[1] + off]);
+            let within = c.iter().filter(|c| c[0] > a + 1e-6 && c[0] < b - 1e-6);
+            top.extend(within.map(|c| [c[0], c[2] + off]));
+            top.push([b, edges(&c, b)[1] + off]);
+        }
+        if to < f64::MAX {
+            top.push([to, edges(&c, to)[1]]);
+        }
+        top.extend(c.iter().filter(|c| c[0] > to + 1e-6).map(|c| [c[0], c[2]]));
+        if to == f64::MAX {
+            top = c.iter().map(|c| [c[0], c[2]]).collect();
+        }
         (c.iter().map(|c| [c[0], c[1]]))
-            .chain(c.iter().rev().map(|c| [c[0], c[2]]))
+            .chain(top.into_iter().rev())
             .collect()
+    }
+
+    /// Where the teeth's sides are along the board: a tooth first, a tooth
+    /// last.
+    fn flanks(&self) -> Vec<f64> {
+        if self.ask.teeth <= 0.0 {
+            return Vec::new();
+        }
+        let from = self.knots[0][0];
+        let w = TOOTH * self.ask.sub.h;
+        (0..2 * TEETH).map(|k| from + w * k as f64).collect()
     }
 
     /// The start mesh of one half (`part`), along its line.
@@ -498,29 +555,38 @@ impl Made {
         let cuts = self.cuts(true);
         let step = C0 / 1e6 / self.ask.hi / self.ask.sub.er.sqrt() / 7.0;
         let mut x = vec![cuts[0][0]];
-        for c in cuts.windows(2) {
-            let n = ((c[1][0] - c[0][0]) / step).ceil().max(1.0);
-            x.extend((1..=n as usize).map(|i| c[0][0] + (c[1][0] - c[0][0]) * i as f64 / n));
+        let mut at: Vec<f64> = cuts.iter().map(|c| c[0]).collect();
+        let flanks = self.flanks();
+        at.extend(&flanks);
+        at.extend(flanks.windows(2).map(|f| (f[0] + f[1]) / 2.0));
+        at.sort_by(f64::total_cmp);
+        at.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+        for c in at.windows(2) {
+            let n = ((c[1] - c[0]) / step).ceil().max(1.0);
+            x.extend((1..=n as usize).map(|i| c[0] + (c[1] - c[0]) * i as f64 / n));
         }
         // Across: 0 to 1 below the line, 1 to 2 on it, 2 to 3 above it.
         // Fine about the strip's edges, where the field has no bound: a
         // coarse mesh there gives the two ways to travel two speeds, and
         // that difference is all that reaches the fourth port.
-        let y = [
-            0.0, 0.5, 0.85, 1.0, 1.03, 1.15, 1.5, 1.85, 1.97, 2.0, 2.007, 2.04, 2.15, 2.45, 3.0,
-        ];
+        // With teeth, 2 to 3 is from their roots to their tips, the plain
+        // edge between, and 3 to 4 above.
+        let a = self.ask.teeth / 2.0;
+        let mut y = vec![0.0, 0.5, 0.85, 1.0, 1.03, 1.15, 1.5, 1.85];
+        if a > 0.0 {
+            y.extend([1.97, 2.0, 2.15, 2.4, 2.5, 2.6, 2.85]);
+            y.extend([3.0, 3.007, 3.04, 3.15, 3.45, 4.0]);
+        } else {
+            y.extend([1.97, 2.0, 2.007, 2.04, 2.15, 2.45, 3.0]);
+        }
         let z = [0.0, 0.25, 0.42, 0.48, 0.5, 0.52, 0.58, 0.75, 1.0].map(|z| z * h * MM);
-        let edges = |x: f64| -> [f64; 2] {
-            let i = cuts.partition_point(|c| c[0] < x).clamp(1, cuts.len() - 1);
-            let (a, b) = (cuts[i - 1], cuts[i]);
-            let t = ((x - a[0]) / (b[0] - a[0])).clamp(0.0, 1.0);
-            [a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
-        };
         crate::fem3d::grid_warped(&x, &y, &z, |p| {
-            let [lo, hi] = edges(p[0]);
+            let [lo, hi] = edges(&cuts, p[0]);
             let v = match p[1] {
                 v if v <= 1.0 => lo * v,
-                v if v <= 2.0 => lo + (hi - lo) * (v - 1.0),
+                v if v <= 2.0 => lo + (hi - a - lo) * (v - 1.0),
+                v if a > 0.0 && v <= 3.0 => hi - a + 2.0 * a * (v - 2.0),
+                v if a > 0.0 => hi + a + (f[3] - hi - a) * (v - 3.0),
                 v => hi + (f[3] - hi) * (v - 2.0),
             };
             [p[0] * MM, v * MM, p[2]]

@@ -369,17 +369,28 @@ impl Made {
         v + 300.0 * none
     }
 
+    /// How far apart in phase ports 2 and 3 are, beyond what they should
+    /// be, degrees: with the wave into port 1, and into port 4.
+    pub fn phases(&self, s: &S) -> [f64; 2] {
+        [0, 3].map(|p| self.turned(s, p, 1, 2).to_degrees())
+    }
+
+    fn astray(&self, s: &S, p: usize, q: usize, r: usize) -> f64 {
+        self.turned(s, p, q, r).abs()
+    }
+
     /// How far the phases of port `p`'s halves are from where they should
     /// be, radians.
-    fn astray(&self, s: &S, p: usize, q: usize, r: usize) -> f64 {
+    fn turned(&self, s: &S, p: usize, q: usize, r: usize) -> f64 {
         let (u, v) = (s[q][p], s[r][p]);
         let turn = match (self.ask.kind, p) {
+            (Kind::Branch | Kind::Wide90, 3) => -PI / 2.0,
             (Kind::Branch | Kind::Wide90, _) => PI / 2.0,
             (Kind::Ring | Kind::Wide180, 0) => 0.0,
             _ => PI,
         };
-        let d = (u.im.atan2(u.re) - v.im.atan2(v.re) - turn).rem_euclid(2.0 * PI);
-        d.min(2.0 * PI - d)
+        let d = u.im.atan2(u.re) - v.im.atan2(v.re) - turn;
+        (d + PI).rem_euclid(2.0 * PI) - PI
     }
 
     /// Ports that should not hear each other, and each port with its two
@@ -920,6 +931,18 @@ mod tests {
         for (_, s) in m.own() {
             let all: f64 = s.iter().map(|r| size(r[0]).powi(2)).sum();
             assert!(all < 1.0 && all > 0.8, "{all}");
+        }
+    }
+
+    /// From either of the two inputs.
+    #[test]
+    fn phases_are_told() {
+        for (_, k) in Kind::ALL {
+            let a = Ask::new(k);
+            let m = design(&a).unwrap();
+            for p in m.phases(&m.s((a.lo + a.hi) / 2.0)) {
+                assert!(p.abs() < 3.0, "{k:?} {p}");
+            }
         }
     }
 

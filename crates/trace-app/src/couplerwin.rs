@@ -534,6 +534,15 @@ impl CouplerWindow {
             plot(ui, &m, found.as_ref());
             ui.label(m.told(solved.as_deref()));
         });
+        if let Made::Hybrid(m) = &m {
+            card(ui, "Phase", |ui| {
+                let s = match solved.as_deref() {
+                    Some(Solved::Hybrid(s, _)) => Some(s),
+                    _ => None,
+                };
+                phase(ui, m, s);
+            });
+        }
         card(ui, "Copper", |ui| drawing(ui, &m));
         card(ui, "Sizes", |ui| {
             let rows = m.sizes();
@@ -761,6 +770,98 @@ fn plot(ui: &mut egui::Ui, m: &Made, solved: Option<&Curves>) {
         }
         at.on_hover_text(t);
     }
+}
+
+/// How far ports 2 and 3 are from the phase they should be apart.
+fn phase(ui: &mut egui::Ui, m: &hybrid::Made, solved: Option<&Vec<(f64, hybrid::S)>>) {
+    let of = |s: &[(f64, hybrid::S)]| -> Vec<(f64, [f64; 2])> {
+        (s.iter()).map(|(f, s)| (*f, m.phases(s))).collect()
+    };
+    let own = of(&m.own());
+    let found = solved.map(|s| of(s));
+    let (Some(a), Some(b)) = (own.first(), own.last()) else {
+        return;
+    };
+    let (fa, fb, lo, hi) = (a.0, b.0, m.ask.lo, m.ask.hi);
+    // As high as the band asks, in steps one can read.
+    let worst = (own.iter().chain(found.iter().flatten()))
+        .filter(|v| (lo - 1e-9..=hi + 1e-9).contains(&v.0))
+        .flat_map(|v| v.1)
+        .fold(0.0, |a: f64, v| a.max(v.abs()));
+    let top = ([2.0, 5.0, 10.0, 20.0, 45.0, 90.0].into_iter())
+        .find(|t| *t >= 1.15 * worst)
+        .unwrap_or(180.0);
+    let w = ui.available_width().clamp(300.0, 900.0);
+    let (rect, at) = ui.allocate_exact_size(egui::vec2(w, 170.0), egui::Sense::hover());
+    let r = egui::Rect::from_min_max(
+        rect.min + egui::vec2(36.0, 8.0),
+        rect.max - egui::vec2(10.0, 34.0),
+    );
+    let p = ui.painter_at(rect);
+    let x = |q: f64| r.left() + r.width() * ((q - fa) / (fb - fa)) as f32;
+    let y = |d: f64| r.center().y - r.height() / 2.0 * (d / top) as f32;
+    let grid = Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color);
+    let weak = ui.visuals().weak_text_color();
+    let font = egui::FontId::proportional(11.0);
+    p.rect_filled(
+        egui::Rect::from_min_max(egui::pos2(x(lo), r.top()), egui::pos2(x(hi), r.bottom())),
+        0.0,
+        COLORS[1].gamma_multiply(0.08),
+    );
+    for k in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+        let d = k * top;
+        p.line_segment(
+            [egui::pos2(r.left(), y(d)), egui::pos2(r.right(), y(d))],
+            grid,
+        );
+        let c = egui::pos2(r.left() - 4.0, y(d));
+        p.text(
+            c,
+            egui::Align2::RIGHT_CENTER,
+            format!("{d}°"),
+            font.clone(),
+            weak,
+        );
+    }
+    for (q, align) in [
+        (fa, egui::Align2::LEFT_TOP),
+        (lo, egui::Align2::CENTER_TOP),
+        (hi, egui::Align2::CENTER_TOP),
+        (fb, egui::Align2::RIGHT_TOP),
+    ] {
+        let c = egui::pos2(x(q), r.bottom() + 2.0);
+        p.text(c, align, format!("{q:.2} GHz"), font.clone(), weak);
+    }
+    // What runs off the band's scale is cut, not squeezed on the edge.
+    let inside = p.with_clip_rect(r);
+    let mut key = egui::pos2(r.left() + 2.0, rect.bottom() - 1.0);
+    for (i, name) in ["Into port 1", "Into port 4"].into_iter().enumerate() {
+        let c = COLORS[i];
+        let pts = own.iter().map(|(f, d)| egui::pos2(x(*f), y(d[i])));
+        inside.add(egui::Shape::line(pts.collect(), Stroke::new(1.8_f32, c)));
+        let every = found.as_ref().map_or(1, |s| s.len().div_ceil(60).max(1));
+        for (f, d) in found.iter().flatten().step_by(every) {
+            inside.circle_stroke(egui::pos2(x(*f), y(d[i])), 2.6, Stroke::new(1.3_f32, c));
+        }
+        let big = egui::FontId::proportional(12.0);
+        let q = p.text(key, egui::Align2::LEFT_BOTTOM, name, big, c);
+        key.x = q.right() + 10.0;
+    }
+    if let Some(q) = at.hover_pos().filter(|q| r.contains(*q)) {
+        let g = fa + (fb - fa) * f64::from((q.x - r.left()) / r.width());
+        let v = &own[own.partition_point(|v| v.0 < g).min(own.len() - 1)];
+        at.on_hover_text(format!(
+            "{g:.3} GHz\nInto port 1: {:.2}°\nInto port 4: {:.2}°",
+            v.1[0], v.1[1]
+        ));
+    }
+    let t = match m.ask.kind {
+        hybrid::Kind::Branch | hybrid::Kind::Wide90 => {
+            "Error from a quarter turn (90°) between ports 2 and 3."
+        }
+        _ => "Error between ports 2 and 3: from alike (0°, into port 1) and from opposite (180°, into port 4).",
+    };
+    ui.label(egui::RichText::new(t).weak());
 }
 
 fn drawing(ui: &mut egui::Ui, m: &Made) {

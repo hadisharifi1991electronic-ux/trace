@@ -486,13 +486,16 @@ pub fn hybrid(rest: &[&str]) -> Result<(), String> {
         write(p, m.touchstone(best))?;
     }
     if let Some(p) = csv {
-        let mut t = String::from("GHz,S11,S21,S31,S41,S32,design S11,S21,S31,S41,S32 (dB)\n");
+        let mut t = String::from("GHz,S11,S21,S31,S41,S32,design S11,S21,S31,S41,S32 (dB),phase error from port 1,from port 4 (deg)\n");
         for (f, s) in best {
             t += &format!("{f:.5}");
             for s in [s, &m.s(*f)] {
                 for (i, k) in [(0, 0), (1, 0), (2, 0), (3, 0), (2, 1)] {
                     t += &format!(",{:.4}", db(s[i][k]));
                 }
+            }
+            for p in m.phases(s) {
+                t += &format!(",{p:.3}");
             }
             t.push('\n');
         }

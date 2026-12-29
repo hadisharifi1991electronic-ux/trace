@@ -15,6 +15,8 @@ is moved to the Recycle Bin.
   tuned round that: 2 to 4 GHz came to 27.6 dB of isolation in 3D, from 20.7.
 - All hybrids: the isolation wanted is a goal of the design (`iso=`,
   "Isolation wanted"; 25 dB by default, 30 for the wide ones, where it counted no more than match).
+- All hybrids: a plot of the phase error between the halves, from either
+  input, lines and 3D; the same in the .csv.
 - HFSS scripts: a port's line met the wrong place where one net crosses the
   same side of the model twice.
 - Coupler: teeth on the lines' outer edges at their close end (`teeth=`,

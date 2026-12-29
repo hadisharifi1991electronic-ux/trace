@@ -1125,7 +1125,8 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   (`mesh()`): the solver's merges near lines and lost 4% of the copper.
   `stray`: what ends and corners add, learned from S (`learn()`), kept in the
   design. The ports' lines meet the strips as narrow as those are: wide
-  ones faced the other layer there and cost 7 dB of isolation.
+  ones faced the other layer there and cost 7 dB of isolation. `phases()`:
+  the error between ports 2 and 3, from port 1 and from port 4.
   reflectless.rs: `flat` is Morgan's cell (`CELL`: order, slopes;
   `Cell`: its layout). HFSS's word for series R-L-C is "Serial".
   `Lumped.film`: a chip resistor as a local sheet, as HFSS has it.

@@ -91,6 +91,19 @@ impl Sub {
         }
     }
 
+    /// How wide a strip over a plane without thickness is that has the
+    /// impedance of one `w` wide with it, mm: what a sheet in 3D stands for
+    /// (Hammerstad and Jensen).
+    pub fn sheet_width(&self, w: f64) -> f64 {
+        if self.t <= 0.0 {
+            return w;
+        }
+        let (u, t) = (w / self.h, self.t / self.h);
+        let coth = 1.0 / (6.517 * u).sqrt().tanh();
+        let more = t / PI * (1.0 + 4.0 * std::f64::consts::E / (t * coth * coth)).ln();
+        w + self.h * more / 2.0 * (1.0 + 1.0 / (self.er - 1.0).sqrt().cosh())
+    }
+
     /// How much longer an open end is than its copper, mm.
     pub fn open_end(&self, w: f64, eeff: f64) -> f64 {
         let u = w / self.h;
@@ -660,6 +673,28 @@ pub(crate) mod tests {
         let (x, y) = (make(false), make(true));
         for q in 0..2 {
             assert!((x[q] - y[q]).re.abs() + (x[q] - y[q]).im.abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn a_sheet_for_a_thick_strip() {
+        let s = Sub {
+            strip: false,
+            er: 3.66,
+            tand: 0.0,
+            h: 0.508,
+            t: 0.035,
+            rough: 0.0,
+        };
+        let thin = Sub { t: 5e-4, ..s };
+        for w in [0.15, 0.49, 1.06, 1.86] {
+            let (a, b) = (
+                s.line(w).unwrap().z0,
+                thin.line(s.sheet_width(w)).unwrap().z0,
+            );
+            let raw = thin.line(w).unwrap().z0;
+            println!("{w} {} {a:.2} {b:.2} {raw:.2}", s.sheet_width(w));
+            assert!((a - b).abs() < 0.012 * a && raw > a);
         }
     }
 }

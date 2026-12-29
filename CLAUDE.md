@@ -1127,6 +1127,10 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   design. The ports' lines meet the strips as narrow as those are: wide
   ones faced the other layer there and cost 7 dB of isolation. `phases()`:
   the error between ports 2 and 3, from port 1 and from port 4.
+- `matching.rs`: matching networks (`trace matching`; `trace match` is length
+  matching). `parts` go from the load to the source. `ladders()` lists the
+  orders, `best()` tunes each from spread starts, `rank()` sorts. A line's
+  width takes ~1 s to find: `sizes()` off the window's thread.
   reflectless.rs: `flat` is Morgan's cell (`CELL`: order, slopes;
   `Cell`: its layout). HFSS's word for series R-L-C is "Serial".
   `Lumped.film`: a chip resistor as a local sheet, as HFSS has it.

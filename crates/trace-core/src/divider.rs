@@ -1418,6 +1418,8 @@ impl Made {
         let opt = crate::hfss::Options {
             name: name.into(),
             parts,
+            copper: self.ask.sub.t,
+            thick: true,
             ..Default::default()
         };
         let title = format!("Trace: {}", self.ask.kind.label());

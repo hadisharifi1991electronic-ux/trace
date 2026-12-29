@@ -5,6 +5,7 @@ mod cavity;
 mod coupler;
 mod divider;
 mod filter;
+mod matching;
 mod sma;
 mod view;
 
@@ -57,6 +58,7 @@ USAGE:
                                                 90 and 180 degree hybrids, narrow and wide; solve=N
                                                 checks them in 3D, rounds=N corrects the sizes
     trace reflectionless [f0= band= key=value ...]
+    trace matching [lo= hi= load= key=value ...]
                                                 Band-pass that keeps what it rejects; solve=N solves the copper
                                                 in 3D and fits the parts to it. (trace coupler help: all keys)
     trace filter <edge|hairpin|interdigital|combline|stepped|stubs|cavity-combline|cavity-interdigital|
@@ -921,6 +923,7 @@ pub fn main() -> ExitCode {
         ["coupler", rest @ ..] => coupler::run(rest).map_err(|e| e.into()),
         ["reflectionless", rest @ ..] => coupler::reflectionless(rest).map_err(|e| e.into()),
         ["hybrid", rest @ ..] => coupler::hybrid(rest).map_err(|e| e.into()),
+        ["matching", rest @ ..] => matching::run(rest).map_err(|e| e.into()),
         ["divider", kind, rest @ ..] => divider::run(kind, rest).map_err(|e| e.into()),
         ["filter", "cavity-box", rest @ ..] => cavity::run(rest),
         ["filter", kind, rest @ ..] => filter::run(kind, rest).map_err(|e| e.into()),

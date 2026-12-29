@@ -423,6 +423,9 @@ pub struct Options {
     pub rlc: Vec<([f64; 3], bool)>,
     /// The copper's thickness where the script gives it one, mm.
     pub copper: f64,
+    /// It does: for designs sized as real copper. (So does any with a
+    /// second frequency to settle at.)
+    pub thick: bool,
 }
 
 /// Metal left by a round cutter in an inner corner `at` (x, y; metres): what
@@ -443,6 +446,7 @@ impl Default for Options {
             parts: 0,
             rlc: Vec::new(),
             copper: 0.035,
+            thick: false,
         }
     }
 }
@@ -682,7 +686,8 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
     // Sheets, grouped by net.
     // A filter's loss counts: HFSS gives a strip without thickness nearly
     // twice the loss of a real one.
-    let thick = !setup.also.is_empty() && model.copper.is_some() && !model.sheets.is_empty();
+    let thick =
+        (opt.thick || !setup.also.is_empty()) && model.copper.is_some() && !model.sheets.is_empty();
     if thick {
         let _ = writeln!(
             w,
@@ -719,35 +724,48 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
                     let on_wall = [blo[*axis], bhi[*axis]]
                         .iter()
                         .any(|w| (*at as f64 * 1e-9 - w).abs() < 1e-6);
-                    let sign = i32::from(!on_wall);
+                    let mut sign = i32::from(!on_wall);
                     // The solids it cuts into: those its slab overlaps.
                     let (u, v) = plane_axes(*axis);
                     let at = *at as f64 * 1e-9;
-                    let end = at + f64::from(sign) * opt.copper * 1e-3;
-                    let slabs: Vec<_> = model
-                        .sheets
-                        .iter()
-                        .filter(|s| s.net == *net && s.axis == *axis && (s.at - at).abs() < 1e-9)
-                        .map(|s| {
-                            let pts = match s.disc {
-                                Some((c, r)) => vec![[c[0] - r, c[1] - r], [c[0] + r, c[1] + r]],
-                                None => s.poly.clone(),
-                            };
-                            let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
-                            (lo[*axis], hi[*axis]) = (at.min(end), at.max(end));
-                            for p in pts {
-                                for (k, x) in [(u, p[0]), (v, p[1])] {
-                                    lo[k] = lo[k].min(x);
-                                    hi[k] = hi[k].max(x);
+                    let slab = |sign: i32| -> Vec<_> {
+                        let end = at + f64::from(sign) * opt.copper * 1e-3;
+                        model
+                            .sheets
+                            .iter()
+                            .filter(|s| {
+                                s.net == *net && s.axis == *axis && (s.at - at).abs() < 1e-9
+                            })
+                            .map(|s| {
+                                let pts = match s.disc {
+                                    Some((c, r)) => {
+                                        vec![[c[0] - r, c[1] - r], [c[0] + r, c[1] + r]]
+                                    }
+                                    None => s.poly.clone(),
+                                };
+                                let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+                                (lo[*axis], hi[*axis]) = (at.min(end), at.max(end));
+                                for p in pts {
+                                    for (k, x) in [(u, p[0]), (v, p[1])] {
+                                        lo[k] = lo[k].min(x);
+                                        hi[k] = hi[k].max(x);
+                                    }
                                 }
-                            }
-                            (lo, hi)
-                        })
-                        .collect();
-                    let cut: Vec<&str> = (0..model.solids.len())
-                        .filter(|&i| !skip[i] && slabs.iter().any(|b| overlap(&boxes[i], b)))
-                        .map(|i| names[i].as_str())
-                        .collect();
+                                (lo, hi)
+                            })
+                            .collect()
+                    };
+                    let into = |slabs: &[_]| -> Vec<usize> {
+                        (0..model.solids.len())
+                            .filter(|&i| !skip[i] && slabs.iter().any(|b| overlap(&boxes[i], b)))
+                            .collect()
+                    };
+                    let mut hit = into(&slab(sign));
+                    // A ground under the laminate grows down, out of it.
+                    if sign > 0 && !hit.is_empty() && into(&slab(-1)).is_empty() {
+                        (sign, hit) = (-1, Vec::new());
+                    }
+                    let cut: Vec<&str> = (hit.into_iter()).map(|i| names[i].as_str()).collect();
                     let _ = writeln!(
                         w,
                         "step(\"copper {net}\", lambda: copper(\"Cu_net{net}{}\", {objs:?}, {axis}, {sign}, \"{}um\", {cut:?}))",
@@ -852,7 +870,18 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
             poly_pts(p.axis, at, &rect)
         );
         let lines: Vec<Option<([f64; 3], [f64; 3])>> = match p.mode {
-            Mode::Tem { signal } => vec![int_line(model, p, at, signal, &[0])],
+            Mode::Tem { signal } => {
+                let mut l = int_line(model, p, at, signal, &[0]);
+                // From above it ends on the copper, not inside it.
+                if let Some((from, to)) = l.as_mut().filter(|_| thick) {
+                    for k in 0..3 {
+                        if from[k] > to[k] + opt.copper * 1e-3 {
+                            to[k] += opt.copper * 1e-3;
+                        }
+                    }
+                }
+                vec![l]
+            }
             Mode::Diff { plus, minus } => {
                 let odd = match (
                     signal_point(model, p, at, minus),

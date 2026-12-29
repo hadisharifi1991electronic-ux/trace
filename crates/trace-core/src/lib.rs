@@ -76,6 +76,7 @@ pub mod impedance;
 pub(crate) mod keepout;
 pub mod launch;
 pub mod lcparts;
+pub mod matching;
 pub mod multiboard;
 pub mod netfollow;
 pub mod nettie;

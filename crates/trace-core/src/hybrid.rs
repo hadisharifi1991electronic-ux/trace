@@ -738,9 +738,30 @@ impl Made {
         if let Some(w) = &self.wide {
             return w.model();
         }
+        // Sheets, wider by what the copper's thickness does.
+        let mut m = self.clone();
+        let sub = self.ask.sub;
+        (m.across.iter_mut().chain(&mut m.along))
+            .chain([&mut m.w0])
+            .for_each(|w| *w = sub.sheet_width(*w));
+        // The board stays as big as it is.
+        let mut p = m.plan();
+        let real = self.plan();
+        (p.frame, p.ports) = (real.frame, real.ports);
+        m.build(&p)
+    }
+
+    /// Its copper as drawn, for HFSS to give its thickness.
+    pub fn made(&self) -> crate::fem3d::Model {
+        match &self.wide {
+            Some(w) => w.made(),
+            None => self.build(&self.plan()),
+        }
+    }
+
+    fn build(&self, p: &Plan) -> crate::fem3d::Model {
         use crate::antenna::{dbox, sheet};
         use crate::fem3d::{Copper, Lumped, Model, Wall};
-        let p = self.plan();
         let (s, f) = (&self.ask.sub, p.frame);
         let mut sheets = vec![sheet(0.0, &corners(&f), 0)];
         sheets.extend(pieces(&p.top).iter().map(|q| sheet(s.h, q, 1)));
@@ -815,17 +836,12 @@ impl Made {
         set.sweep = self.sweep(200);
         let opt = crate::hfss::Options {
             name: name.into(),
+            copper: self.ask.sub.t,
+            thick: true,
             ..Default::default()
         };
         let title = format!("Trace: {}", self.ask.kind.label());
-        if let Some(w) = &self.wide {
-            let opt = crate::hfss::Options {
-                copper: self.ask.sub.t,
-                ..opt
-            };
-            return crate::hfss::script_with(&w.made(), &set, &title, &opt);
-        }
-        crate::hfss::script_with(&self.model(), &set, &title, &opt)
+        crate::hfss::script_with(&self.made(), &set, &title, &opt)
     }
 
     /// S as a .s4p file.
@@ -978,6 +994,8 @@ mod tests {
             assert!(cut < sum + 1e-6 && cut > 0.8 * sum, "{cut} {sum}");
             assert_eq!(m.model().lumped.len(), 4);
             assert_eq!(m.to_board().nets.len(), 2);
+            // HFSS is given real copper.
+            assert!(m.script("h", 0).script.contains("COPPER = 0.035"));
         }
     }
 

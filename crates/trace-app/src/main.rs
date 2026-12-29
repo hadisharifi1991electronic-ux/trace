@@ -44,6 +44,7 @@ mod launchwin;
 mod libfiles;
 mod linetool;
 mod mapview;
+mod matchwin;
 mod mbwin;
 mod mechwin;
 mod menus;
@@ -345,6 +346,7 @@ pub struct App {
     emi: emiwin::EmiWindow,
     via: viawin::ViaWindow,
     smith: smithwin::SmithWindow,
+    matching: matchwin::MatchWindow,
     zcheck: zwin::ZWindow,
     pathloss: pathwin::PathWindow,
     rf: rfwin::RfWindow,
@@ -531,6 +533,7 @@ impl App {
             emi: emiwin::EmiWindow::default(),
             via: viawin::ViaWindow::default(),
             smith: smithwin::SmithWindow::default(),
+            matching: Default::default(),
             zcheck: zwin::ZWindow::default(),
             pathloss: pathwin::PathWindow::default(),
             rf: rfwin::RfWindow::default(),
@@ -643,6 +646,9 @@ impl App {
             } else if let Some(spec) = w.strip_prefix("coupler:") {
                 // coupler:coupler|filter
                 app.coupler.open_spec(spec);
+            } else if let Some(spec) = w.strip_prefix("matching:") {
+                // matching:[LOAD[/lumped|lines|both[/LO/HI]]]
+                app.matching.open_spec(spec);
             } else if let Some(spec) = w.strip_prefix("divider:") {
                 // divider:splitter|balun[:LO/HI[:UNKNOWNS]]
                 app.divider.open_spec(spec);
@@ -5625,6 +5631,7 @@ impl eframe::App for App {
         // The Smith chart needs no board (Touchstone files alone).
         let via_curve = self.via.smith_curve();
         self.smith.show(ctx, via_curve);
+        self.matching.show(ctx);
         // Results that go on the board.
         if let Some(o) = self.emi.overlay.take() {
             self.overlays.set("emi", o);

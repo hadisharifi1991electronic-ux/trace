@@ -5,6 +5,13 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Design > Impedance matching (also `trace matching`): joins a source and a
+  load over a band, either one an impedance, R-L-C or a Touchstone file.
+  Every ladder of up to six inductors, capacitors, lines and stubs is tried
+  and tuned; the list shows the fewest parts that do it first. Its way over
+  the Smith chart, response, sliders, sold values (E24), what spread values
+  do to it, lines' copper, and the least any network could reflect.
+
 - **Wide-band hybrids, 90 and 180 degrees** (Tools: "Couplers and
   reflectionless filter...", or `trace hybrid wide-90|wide-180`): strips over
   each other between two planes, one section for an octave or three for more;
@@ -17,6 +24,10 @@ is moved to the Recycle Bin.
   "Isolation wanted"; 25 dB by default, 30 for the wide ones, where it counted no more than match).
 - All hybrids: a plot of the phase error between the halves, from either
   input, lines and 3D; the same in the .csv.
+- HFSS scripts of hybrids, splitters and baluns give the copper its real
+  thickness; it was left without, which couples less and loses more.
+- Hybrids over a plane: the 3D check's sheets are as wide as the copper's
+  thickness makes them.
 - HFSS scripts: a port's line met the wrong place where one net crosses the
   same side of the model twice.
 - Coupler: teeth on the lines' outer edges at their close end (`teeth=`,

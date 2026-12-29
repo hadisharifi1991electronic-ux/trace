@@ -18,11 +18,22 @@ is moved to the Recycle Bin.
   matching networks on both sides, tuned together for gain, match and noise.
   Noise data in Touchstone files is read; such files were refused before.
 
+- `trace pull MODEL`: load pull. Reads a bipolar transistor's model (Gummel
+  and Poon, from an ADS netlist or a SPICE file, with its case), finds the
+  power, gain and efficiency into every load by harmonic balance, designs
+  the matching networks for a band round the best one, and drives the
+  amplifier into compression. Each design is checked for oscillating by
+  itself at any frequency, which a load pull does not show; those come last
+  and say so. `ads=FILE.bat` runs the same in Keysight ADS and compares.
+  Checked against ngspice: power out within 0.01 dB, and all of six designs
+  that start to oscillate or stay quiet as said.
+
 - Impedance matching and Amplifier: "Keysight ADS..." (also `ads=FILE.bat`)
   writes one file; a double click on a PC with ADS (2023 Update 2 or later)
   simulates the network there, says how it compares with Trace, writes the
   .s2p and draws the schematic. Two networks checked so in ADS 2026: lumped
-  parts the same to 7 digits, microstrip within 0.06 dB in the band.
+  parts the same to 7 digits, microstrip within 0.06 dB in the band; and an amplifier, gain
+  within 0.06 dB.
 
 - **Wide-band hybrids, 90 and 180 degrees** (Tools: "Couplers and
   reflectionless filter...", or `trace hybrid wide-90|wide-180`): strips over

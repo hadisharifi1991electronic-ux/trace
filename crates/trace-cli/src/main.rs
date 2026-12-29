@@ -7,6 +7,7 @@ mod coupler;
 mod divider;
 mod filter;
 mod matching;
+mod pull;
 mod sma;
 mod view;
 
@@ -66,6 +67,9 @@ USAGE:
     trace amp <DEVICE.s2p> [lo= hi= key=value ...]
                                                 Stability, gain and noise of a transistor, the resistor
                                                 that steadies it, and an amplifier round it
+    trace pull <MODEL> [lo= hi= vcc= ic= drive= key=value ...]
+                                                Load pull of a transistor's model (ADS .net, SPICE), the
+                                                amplifier made from it, driven into compression
     trace filter <edge|hairpin|interdigital|combline|stepped|stubs|cavity-combline|cavity-interdigital|
                     waveguide|helical|crystal|lc-low|lc-high|lc-band|lc-stop> [lo= hi=] [order=] [key=value ...]
                                                 Designs a filter: dimensions and response; csv=, s2p=, cir=, board=,
@@ -929,6 +933,7 @@ pub fn main() -> ExitCode {
         ["reflectionless", rest @ ..] => coupler::reflectionless(rest).map_err(|e| e.into()),
         ["hybrid", rest @ ..] => coupler::hybrid(rest).map_err(|e| e.into()),
         ["amp", rest @ ..] => amp::run(rest).map_err(|e| e.into()),
+        ["pull", rest @ ..] => pull::run(rest).map_err(|e| e.into()),
         ["matching", rest @ ..] => matching::run(rest).map_err(|e| e.into()),
         ["divider", kind, rest @ ..] => divider::run(kind, rest).map_err(|e| e.into()),
         ["filter", "cavity-box", rest @ ..] => cavity::run(rest),

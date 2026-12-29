@@ -3,112 +3,19 @@
 It writes ADS_NAME next to this file: the S-parameters, how they compare
 with Trace's, log.txt, and a workspace with the schematic.
 """
-import math
-import os
-import re
-import sys
-import time
-import traceback
-from pathlib import Path
-
-#DATA#
-
-HERE = Path(sys.argv[0]).resolve().parent
-OUT = HERE / f"ADS_{NAME}"
-DATA = OUT / "data"
-DATA.mkdir(parents=True, exist_ok=True)
-LOG = open(OUT / "log.txt", "w", encoding="utf-8")
-SUB = "MSub1"
-
-
-def say(t):
-    print(t, flush=True)
-    LOG.write(str(t) + "\n")
-    LOG.flush()
-
-
-def device_file():
-    p = DATA / "device.s2p"
-    p.write_text(DEVICE, encoding="utf-8")
-    return str(p)
-
-
-def msub():
-    s = LAMINATE
-    return {"H": f"{s['h']} mm", "Er": f"{s['er']}", "Mur": "1", "Cond": "5.8E+7",
-            "Hu": "1.0e+33 mm", "T": f"{s['t']} mm", "TanD": f"{s['tand']}",
-            "Rough": f"{s['rough']} mm"}
+#HEAD#
 
 
 def netlist():
-    """Parts from port 1 to port 2. Coils and capacitors keep their quality
-    at every frequency: an equation of an impedance, as ADS lets no resistor
-    change with frequency."""
-    rows, here, n = [], "n1", 0
-    last = max((i for i, p in enumerate(PARTS) if p[0] in THROUGH), default=-1)
-    if last < 0:
-        rows.append("R:Join n1 n2 R=1e-6 Ohm")
-
-    def loss(k, a, b, kind, v, q):
-        if kind.endswith("L"):
-            z = f"{2 * math.pi * v * 1e-9 / q:.9e}*freq"
-        else:
-            r = 1 / (2 * math.pi * v * 1e-12)
-            r = r / q if kind == "SeriesC" else r * q
-            z = f"if freq==0 then 1e12 else {r:.9e}/freq endif"
-        rows.append(f"Z_Port:Q{k} {a} {b} Z[1,1]={z}")
-
-    def line(k, a, b, p):
-        if p[3] is None or LAMINATE["strip"]:
-            rows.append(f"TLIN:TL{k} {a} {b} Z={p[1]} Ohm E={p[2]} F={MIDDLE} GHz")
-        else:
-            rows.append(f'MLIN2:TL{k} {a} {b} Subst="{SUB}" W={p[3]} mm L={p[5]} mm '
-                        "Wall1=1.0E+30 mm Wall2=1.0E+30 mm Mod=1")
-
-    for i, p in enumerate(PARTS):
-        k, kind, to = i + 1, p[0], here
-        if kind in THROUGH:
-            n += 1
-            to = "n2" if i == last else f"m{n}"
-        if last < 0 or i > last:
-            here = to = "n2"
-        if kind == "SeriesL":
-            rows.append(f"L:L{k} {here} q{k} L={p[1]} nH")
-            loss(k, f"q{k}", to, *p)
-        elif kind == "SeriesC":
-            rows.append(f"C:C{k} {here} q{k} C={p[1]} pF")
-            loss(k, f"q{k}", to, *p)
-        elif kind == "ShuntL":
-            rows.append(f"L:L{k} {here} q{k} L={p[1]} nH")
-            loss(k, f"q{k}", "0", *p)
-        elif kind == "ShuntC":
-            rows.append(f"C:C{k} {here} 0 C={p[1]} pF")
-            loss(k, here, "0", *p)
-        elif kind == "Line":
-            line(k, here, to, p)
-        elif kind == "Open":
-            line(k, here, f"e{k}", p)
-            rows.append(f"R:R{k} e{k} 0 R=1e12 Ohm")
-        elif kind == "Short":
-            line(k, here, "0", p)
-        else:
-            rows.append(f'S2P:SNP{k} {here} {to} 0 File="{device_file()}" '
-                        'Type="touchstone" InterpMode="linear" InterpDom="" '
-                        'ExtrapMode="constant" Temp=27.0 CheckPassivity=0')
-        here = to
+    rows = chain(PARTS, "n1", "n2")
     a, b, s = SWEEP
     head = [f'Options ResourceUsage=yes UseNutmegFormat=no EnableOptim=no TopDesignName="{NAME}"']
-    head += [f"Port:Term{i} n{i} 0 Num={i} Z={Z0} Ohm Noise=yes" for i in (1, 2)]
     if DEVICE:
-        head.insert(1, '#uselib "ckt" , "S2P"')
-    if any(r.startswith("MLIN2") for r in rows):
-        head.append(f"model {SUB} MSUB " + " ".join(f"{k}={v}" for k, v in msub().items()))
+        head.append('#uselib "ckt" , "S2P"')
+    head += [f"Port:Term{i} n{i} 0 Num={i} Z={Z0} Ohm Noise=yes" for i in (1, 2)]
     tail = [f"SweepPlan: SP1_stim Start={a} GHz Stop={b} GHz Step={s} MHz",
             'S_Param:SP1 CalcS=yes CalcY=no CalcZ=no SweepVar="freq" SweepPlan="SP1_stim"']
-    return "\n".join(head + rows + tail) + "\n"
-
-
-THROUGH = ("SeriesL", "SeriesC", "Line", "Device")
+    return "\n".join(head + laminate(rows) + rows + tail) + "\n"
 
 
 def column(table, i, k):
@@ -147,10 +54,6 @@ def between(table, f):
     a, b = table[k - 1], table[k]
     t = (f - a[0]) / (b[0] - a[0])
     return [x + (y - x) * t for x, y in zip(a[1:], b[1:])]
-
-
-def db(v):
-    return 20 * math.log10(max(abs(v), 1e-12))
 
 
 def joined(s, ends):

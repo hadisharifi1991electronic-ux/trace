@@ -2,9 +2,11 @@
 //! finds ADS's own Python (ADS 2023 Update 2 and later), simulates the
 //! netlist, says how that compares with Trace and draws the schematic.
 //!
-//! The file is both a batch file and the Python program (`ads.py`) it starts.
+//! The file is both a batch file and the Python program it starts: `ads.py`,
+//! or `ads_pull.py` for a load pull, with `ads_head.py` in either.
 
 use crate::amp;
+use crate::loadpull::{self, Point};
 use crate::matching::{Kind, Made};
 use crate::reflectless::wave;
 use faer::c64;
@@ -92,16 +94,7 @@ fn script(
         band[1],
         (b - a) * 1e3 / (rows.len() - 1).max(1) as f64,
     );
-    let _ = writeln!(
-        d,
-        "LAMINATE = {{\"strip\": {}, \"er\": {}, \"tand\": {}, \"h\": {}, \"t\": {}, \"rough\": {}}}  # mm",
-        if s.strip { "True" } else { "False" },
-        s.er,
-        s.tand,
-        s.h,
-        s.t,
-        s.rough * 1e-3,
-    );
+    d += &laminate(s);
     d += "# From port 1 to port 2: a coil's nH or a capacitor's pF, and quality; a line's\n\
           # ohm and degrees at MIDDLE, its width, its length and that with its open end, mm.\n";
     let _ = write!(d, "PARTS = [\n{parts}]\n");
@@ -120,10 +113,111 @@ fn script(
         d += "),\n";
     }
     d += "]\n";
-    let body = include_str!("ads.py").replace("#DATA#", d.trim_end());
+    file(include_str!("ads.py"), &d)
+}
+
+fn file(body: &str, data: &str) -> String {
+    let body =
+        (body.replace("#HEAD#\n", include_str!("ads_head.py"))).replace("#DATA#", data.trim_end());
     (BATCH.to_string() + &body)
         .replace("\r\n", "\n")
         .replace('\n', "\r\n")
+}
+
+fn laminate(s: &crate::filter_line::Sub) -> String {
+    format!(
+        "LAMINATE = {{\"strip\": {}, \"er\": {}, \"tand\": {}, \"h\": {}, \"t\": {}, \"rough\": {}}}  # mm\n",
+        if s.strip { "True" } else { "False" },
+        s.er,
+        s.tand,
+        s.h,
+        s.t,
+        s.rough * 1e-3,
+    )
+}
+
+/// The device's parts as an ADS netlist, between `collector`, `base` and 0.
+fn device(d: &loadpull::Device) -> String {
+    let place = |n: &String| match d.pins.iter().position(|p| p == n) {
+        Some(0) => "collector".into(),
+        Some(1) => "base".into(),
+        Some(_) => "0".into(),
+        None => format!("x_{}", n.trim_start_matches('_')),
+    };
+    let mut o = String::new();
+    for p in &d.parts {
+        let (a, b) = (place(&p.at[0]), place(&p.at[1]));
+        let _ = writeln!(o, "{0}:X_{1} {a} {b} {0}={2:e}", p.kind, p.name, p.v);
+    }
+    let [c, b, e] = [0, 1, 2].map(|i| place(&d.q[i]));
+    let _ = writeln!(o, "TraceBJT:Q1 {c} {b} {e} Mode=1");
+    o += "model TraceBJT BJT Tnom=25";
+    for (n, v) in d.bjt.told() {
+        let _ = write!(o, " {n}={v:e}");
+    }
+    o += " NPN=1 PNP=0 RbModel=1 Tlev=0 Tlevc=0\n";
+    o
+}
+
+/// The load pull and the amplifier made from it, with what Trace has for
+/// `loads` (their reflections and points) and for each carrier's drives.
+pub fn pull(
+    m: &loadpull::Made,
+    loads: &[(c64, Point)],
+    swept: &[(f64, Vec<Point>)],
+    name: &str,
+) -> String {
+    let b = &m.pulled.bench;
+    let mut d = format!(
+        "NAME = \"{}\"\nMIDDLE = {:.9}  # GHz\nVCC, VBB, STEADY = {}, {:.9}, {}  # V, V, ohm before the base\n\
+         DRIVE = {}  # dBm\nSOURCE = complex({:.9}, {:.9})  # ohm\n",
+        plain(name),
+        b.f,
+        b.bias.vcc,
+        b.vbb,
+        b.steady,
+        m.pulled.drive,
+        m.pulled.source.re,
+        m.pulled.source.im,
+    );
+    d += &laminate(&m.input.ask.sub);
+    let _ = write!(
+        d,
+        "DEVICE = None\nDEVICE_PARTS = \"\"\"\n{}\"\"\"\n",
+        device(&b.device)
+    );
+    d += "# From port 1 to the base and from the collector to port 2: a coil's nH or a\n\
+          # capacitor's pF, and quality; a line's ohm and degrees at MIDDLE, its width,\n\
+          # its length and that with its open end, mm.\n";
+    for (n, side) in [("INPUT", &m.input), ("OUTPUT", &m.output)] {
+        let mut p = String::new();
+        parts(side, &mut p);
+        let _ = write!(d, "{n} = [\n{p}]\n");
+    }
+    let told = |p: &Point| {
+        format!(
+            "{:.5}, {:.5}, {:.5}, {:.5}",
+            p.out,
+            p.gain,
+            p.pae,
+            p.ic * 1e3
+        )
+    };
+    d += "# What Trace has: a load's reflection, power out (dBm), gain (dB), efficiency\n\
+          # with the drive taken off (%), collector current (mA).\nLOADS = [\n";
+    for (g, p) in loads {
+        let _ = writeln!(d, "    ({:.9}, {:.9}, {}),", g.re, g.im, told(p));
+    }
+    d += "]\n# Each carrier (GHz) and its drives (dBm), the same after each.\nSWEPT = [\n";
+    for (f, all) in swept {
+        let _ = writeln!(d, "    ({f:.9}, [");
+        for p in all {
+            let _ = writeln!(d, "        ({}, {}),", p.drive, told(p));
+        }
+        d += "    ]),\n";
+    }
+    d += "]\n";
+    file(include_str!("ads_pull.py"), &d)
 }
 
 /// A matching network, between ports of `z0`. Its lines' widths take a

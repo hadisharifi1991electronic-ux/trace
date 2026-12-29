@@ -1146,8 +1146,10 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   sheet's copper area in the mesh against the model's. CLI/window divider.rs,
   dividerwin.rs.
   Coupler S41 is one delay: opposite lags alike by 0.55 ps (HFSS 1.1), from
-  the bend at the close end. `Ask.teeth` is a trial against it, not proven.
-  Its mesh takes the iterative solver 416 s, TRACE_FEM_DIRECT=1 31 s.
+  the bend at the close end. `Ask.teeth` (centred on the edge, so Z stays)
+  slows alike: 0, 0.3, 0.5 mm deep give 10.0, 12.6, 17.8 dB (8-18 GHz).
+  fem3d `light()`: past FULL_MAX the symbolic factor's size and work decide
+  between a whole single-precision factor and p-multigrid (kept per mesh).
   hfss.rs: `full` = a laminate fills the box: no "Region" (stripline).
   hfss.rs (2026-12-27, from two failed HFSS runs): a cut that leaves nothing
   is a null body and stops the solver; a Region cut by dozens of abutting

@@ -231,6 +231,13 @@ impl<T: Cx> SymFactor<T> {
         Ok(f)
     }
 
+    /// What a factor would hold (entries) and cost (products), unmade.
+    pub(crate) fn cost(ptr: &[usize], col: &[u32], order: &[usize]) -> [f64; 2] {
+        let f = Self::symbolic(ptr, col, order);
+        let sum = |of: fn(&Node) -> f64| f.roots.iter().map(|&r| of(&f.nodes[r])).sum::<f64>();
+        [sum(|k| k.size), sum(|k| k.work)]
+    }
+
     /// The fronts: which columns go together, their rows, the tree.
     fn symbolic(ptr: &[usize], col: &[u32], order: &[usize]) -> SymFactor<T> {
         const NONE: usize = usize::MAX;

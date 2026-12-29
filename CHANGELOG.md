@@ -5,8 +5,14 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
-- `trace coupler teeth=`: teeth on the lines' outer edges at their close end,
-  to take back the delay the bend there gives (a trial, off by default).
+- **Coupler: teeth on the lines' outer edges** at their close end (`teeth=`,
+  "Teeth, deep" in the window, 0.5 mm by default). Bending apart there delays
+  the lines opposite against the lines alike by half a picosecond, and that
+  is what reached the isolated port. In 3D, 8 to 18 GHz: directivity 17.8 dB
+  at worst against 10.0 without.
+- EM solver: past 400k unknowns it works out what a whole factor would take,
+  and uses one where that is quick and fits. An isolated balun of 445k
+  unknowns: 25 s a pass against 249.
 
 ## 0.124.21 (2026-12-29)
 

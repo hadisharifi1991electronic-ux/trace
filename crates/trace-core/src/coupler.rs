@@ -75,7 +75,7 @@ impl Default for Ask {
             apart: 14.0,
             feed: 4.0,
             lean: 50.0,
-            teeth: 0.0,
+            teeth: 0.5,
         }
     }
 }
@@ -517,8 +517,11 @@ impl Made {
                 .filter(|c| c[0] < from - 1e-6)
                 .map(|c| [c[0], c[2]]),
         );
+        if from < f64::MAX {
+            top.push([from, edges(&c, from)[1]]);
+        }
         for (k, x) in flanks.windows(2).enumerate() {
-            let off = self.ask.teeth / 2.0 * if k % 2 == 0 { 1.0 } else { -1.0 };
+            let off = self.teeth() / 2.0 * if k % 2 == 0 { 1.0 } else { -1.0 };
             let (a, b) = (x[0], x[1]);
             top.push([a, edges(&c, a)[1] + off]);
             let within = c.iter().filter(|c| c[0] > a + 1e-6 && c[0] < b - 1e-6);
@@ -537,10 +540,21 @@ impl Made {
             .collect()
     }
 
+    /// The teeth's depth: no more than leaves the line most of its width,
+    /// and none on a coupler hardly longer than they are.
+    fn teeth(&self) -> f64 {
+        let n = self.knots.len();
+        let long = self.knots[n - 1][0] - self.knots[0][0];
+        if long < 3.0 * TOOTH * self.ask.sub.h * TEETH as f64 {
+            return 0.0;
+        }
+        self.ask.teeth.clamp(0.0, 0.8 * self.knots[0][1])
+    }
+
     /// Where the teeth's sides are along the board: a tooth first, a tooth
     /// last.
     fn flanks(&self) -> Vec<f64> {
-        if self.ask.teeth <= 0.0 {
+        if self.teeth() <= 0.0 {
             return Vec::new();
         }
         let from = self.knots[0][0];
@@ -571,7 +585,7 @@ impl Made {
         // that difference is all that reaches the fourth port.
         // With teeth, 2 to 3 is from their roots to their tips, the plain
         // edge between, and 3 to 4 above.
-        let a = self.ask.teeth / 2.0;
+        let a = self.teeth() / 2.0;
         let mut y = vec![0.0, 0.5, 0.85, 1.0, 1.03, 1.15, 1.5, 1.85];
         if a > 0.0 {
             y.extend([1.97, 2.0, 2.15, 2.4, 2.5, 2.6, 2.85]);
@@ -1013,6 +1027,28 @@ mod tests {
                 "{x} {y}"
             );
         }
+    }
+
+    #[test]
+    fn teeth_about_the_edge() {
+        let area = |p: &[[f64; 2]]| {
+            let n = p.len();
+            let two = |i: usize| p[i][0] * p[(i + 1) % n][1] - p[(i + 1) % n][0] * p[i][1];
+            ((0..n).map(two).sum::<f64>() / 2.0).abs()
+        };
+        let m = design(&Ask::default()).unwrap();
+        let bare = |teeth: f64| Made {
+            ask: Ask { teeth, ..m.ask },
+            ..m.clone()
+        };
+        let (with, without) = (m.line(), bare(0.0).line());
+        // A tooth first and last, so one more than there are slits.
+        let one = TOOTH * m.ask.sub.h * m.ask.teeth / 2.0;
+        assert!((area(&with) - area(&without) - one).abs() < 1e-3);
+        let long = |p: &[[f64; 2]]| p.iter().map(|p| p[1]).fold(0.0, f64::max);
+        assert!((long(&with) - long(&without)).abs() < 1e-9);
+        // Never through the line.
+        assert!(bare(9.0).teeth() < 0.81 * m.knots[0][1]);
     }
 
     #[test]

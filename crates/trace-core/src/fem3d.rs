@@ -199,6 +199,12 @@ const FULL_MAX: usize = 400_000;
 /// 2.1 GB at 179k, 7 GB at 417k; the slot 7.2 GB at 275k).
 const FULL_BYTES: [f64; 2] = [18_000.0, 27_000.0];
 
+/// Past those limits it is still taken where its true size, worked out
+/// first, is small: this many products at most (some 30 s on four cores),
+/// looked at up to this many unknowns.
+const LIGHT_WORK: f64 = 1.2e12;
+const LIGHT_MAX: usize = 1_500_000;
+
 /// What a solid is made of.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Fill {
@@ -5513,22 +5519,23 @@ fn build_at(
         Q_TET2.to_vec()
     };
     let nb = if order >= 2 { 20 } else { 6 };
+    // Straight into the matrix's own pattern (every pair of unknowns that
+    // share a tetrahedron), not a list of entries: a fifth of the memory.
+    let mut trip = Csr::pattern(n, &asm.dof);
+    tlog("pattern");
     let pmg = order >= 2
         && match std::env::var("TRACE_FEM_PRE").as_deref() {
             Ok("full") => false,
             Ok("pmg") => true,
             _ => {
                 let each = FULL_BYTES[asm.pml.contains(&true) as usize];
-                n > FULL_MAX || free_memory().is_some_and(|b| (b as f64) < n as f64 * each)
+                let tight = free_memory().is_some_and(|b| (b as f64) < n as f64 * each);
+                (n > FULL_MAX || tight) && !light(&trip)
             }
         };
     // TRACE_FEM_DIRECT=1 (debug): the direct solver at any size.
     let direct = std::env::var_os("TRACE_FEM_DIRECT").is_some();
     let iter = !direct && iterative.unwrap_or(n > if pmg { PMG_MIN } else { ITER_MIN });
-    // Straight into the matrix's own pattern (every pair of unknowns that
-    // share a tetrahedron), not a list of entries: a fifth of the memory.
-    let mut trip = Csr::pattern(n, &asm.dof);
-    tlog("pattern");
     // The iterative solver's factor is taken at f_pre: keep ε·mass, on
     // the same pattern.
     // p-multigrid factors at the frequency itself: no ε·mass kept.
@@ -6342,6 +6349,41 @@ fn factor<T: Cx>(a: &Csr, val: impl Fn(usize, c64) -> c64) -> Result<SymFactor<T
         .map(|(k, &v)| T::of(val(k, v)))
         .collect();
     SymFactor::new(&a.ptr, &a.col, &v, &nd_order(a))
+}
+
+/// Whether a whole single-precision factor is cheap for its unknowns and
+/// fits: so for long, thin models (a coupler's half at 551k: 31 s with a
+/// factor, 416 s by p-multigrid, whose steps its flat cells also spoil).
+/// Kept for the next frequency on the same mesh, whose memory the factor
+/// then holds.
+fn light(a: &Csr) -> bool {
+    type Key = (usize, usize, u64);
+    static LAST: std::sync::Mutex<Option<(Key, bool)>> = std::sync::Mutex::new(None);
+    if a.n() > LIGHT_MAX {
+        return false;
+    }
+    let mix = |h: u64, &c: &u32| (h ^ u64::from(c)).wrapping_mul(0x100_0000_01b3);
+    let key = (a.n(), a.col.len(), a.col.iter().step_by(97).fold(7, mix));
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((k, yes)) = *last {
+        if k == key {
+            return yes;
+        }
+    }
+    let [size, work] = SymFactor::<c32>::cost(&a.ptr, &a.col, &nd_order(a));
+    let bytes = 1.1 * size * std::mem::size_of::<c32>() as f64;
+    let room = free_memory().is_none_or(|b| bytes < 0.65 * b as f64);
+    let yes = room && work < LIGHT_WORK;
+    if std::env::var_os("TRACE_FEM_TIME").is_some() {
+        eprintln!(
+            "  whole factor: {:.2} GB, {:.0} G products: {}",
+            bytes * 1e-9,
+            work * 1e-9,
+            if yes { "taken" } else { "too much" }
+        );
+    }
+    *last = Some((key, yes));
+    yes
 }
 
 /// Solves the complex symmetric system (`trip`, both triangles given) for

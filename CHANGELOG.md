@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+## 0.124.22 (2026-12-29)
+
 - Design > Impedance matching (also `trace matching`): joins a source and a
   load over a band, either one an impedance, R-L-C or a Touchstone file.
   Every ladder of up to six inductors, capacitors, lines and stubs is tried

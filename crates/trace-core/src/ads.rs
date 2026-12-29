@@ -118,7 +118,8 @@ fn script(
 
 fn file(body: &str, data: &str) -> String {
     let body =
-        (body.replace("#HEAD#\n", include_str!("ads_head.py"))).replace("#DATA#", data.trim_end());
+        // (On Windows git may give the templates with CRLF.)
+        (body.replace("#HEAD#", include_str!("ads_head.py").trim_end())).replace("#DATA#", data.trim_end());
     (BATCH.to_string() + &body)
         .replace("\r\n", "\n")
         .replace('\n', "\r\n")
@@ -315,6 +316,13 @@ mod tests {
     use crate::matching::{Ask, End, Part};
 
     /// Like the networks that were run in ADS 2026.
+    #[test]
+    fn templates_of_either_line_ending() {
+        let of = |body: &str| file(body, "NAME = 1\n");
+        assert_eq!(of("#HEAD#\r\nX\r\n"), of("#HEAD#\nX\n"));
+        assert!(of("#HEAD#\r\n").contains("NAME = 1"));
+    }
+
     /// Every outline and port is told, in what draws it and in what starts it.
     #[test]
     fn a_coupler_for_momentum() {

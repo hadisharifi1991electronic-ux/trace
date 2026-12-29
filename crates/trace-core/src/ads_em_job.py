@@ -195,7 +195,7 @@ def solve(home):
         o.adaptiveFpMaxSamples = 100
         m = o.momMeshSettings
         m.meshGranularity = empro.core.Expression("30 cpw")
-        for kind in ("Auto", "On"):
+        for kind in ("Automatic", "Auto", "On"):
             try:
                 m.edgeMesh = kind
                 break

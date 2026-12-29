@@ -811,7 +811,15 @@ impl Made {
         let a = &self.ask;
         crate::fem3d::Setup {
             start: (unknowns > 0).then(|| match &self.wide {
-                Some(w) => w.mesh(a.hi, Block::All),
+                Some(w) => {
+                    // (6.2 unknowns a tetrahedron.)
+                    let m = w.mesh(a.hi, Block::All, 0.5);
+                    if m.tets.len() * 31 < unknowns * 5 {
+                        m
+                    } else {
+                        w.mesh(a.hi, Block::All, 9.0)
+                    }
+                }
                 None => self.model().every_edge(a.hi, unknowns),
             }),
             f_adapt: a.hi,
@@ -845,7 +853,8 @@ impl Made {
                 let whole = of == Block::All;
                 let part = if whole { w.coupler() } else { (**w).clone() };
                 let mut set = self.setup(unknowns);
-                set.start = (unknowns > 0).then(|| part.mesh(a.hi, of));
+                set.start =
+                    (unknowns > 0).then(|| part.mesh(a.hi, of, if whole { 9.0 } else { 0.3 }));
                 set.sweep = (0..=10)
                     .map(|i| a.lo * 0.95 + (a.hi * 1.05 - a.lo * 0.95) * f64::from(i) / 10.0)
                     .collect();

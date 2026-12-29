@@ -937,11 +937,13 @@ impl Wide {
     }
 
     /// A grid with a line on every edge of the copper, however near two of
-    /// them come: one that merges lines takes a twentieth of the copper.
-    pub fn mesh(&self, hi: f64, of: Block) -> crate::fem3d::Mesh {
+    /// them come: one that merges lines takes a twentieth of the copper. By
+    /// the edges its cells are `fine` times the height between the planes.
+    pub fn mesh(&self, hi: f64, of: Block, fine: f64) -> crate::fem3d::Mesh {
         let p = self.plan_of(true, of);
         let f = p.frame;
         let step = C0 / 1e6 / hi / self.sub.er.sqrt() / 7.0;
+        let fine = fine * self.sub.h;
         let mut at = [vec![f[0], f[2]], vec![f[1], f[3]]];
         for q in p.copper.iter().flat_map(|c| &c.2) {
             (0..2).for_each(|k| at[k].push(q[k]));
@@ -958,8 +960,21 @@ impl Wide {
             v.dedup_by(|a, b| (*a - *b).abs() < 2e-5);
             let mut o = vec![v[0]];
             for g in v.windows(2) {
-                let n = ((g[1] - g[0]) / step).ceil().max(1.0);
-                o.extend((1..=n as usize).map(|i| g[0] + (g[1] - g[0]) * i as f64 / n));
+                // Small by the copper's edges, twice as large each time away
+                // from them: with one cell from edge to wall a line across
+                // the board came out at 45 ohm, and sent back -20 dB.
+                let half = (g[1] - g[0]) / 2.0;
+                let (mut at, mut d) = (vec![0.0], fine);
+                while d < step && at[at.len() - 1] + 1.5 * d < half {
+                    at.push(at[at.len() - 1] + d);
+                    d *= 2.0;
+                }
+                let end = at[at.len() - 1];
+                let n = (2.0 * (half - end) / step.min(d)).ceil().max(1.0);
+                let mid = (1..n as usize).map(|i| g[0] + end + 2.0 * (half - end) * i as f64 / n);
+                o.extend(at.iter().skip(1).map(|a| g[0] + a));
+                o.extend(mid);
+                o.extend(at.iter().rev().map(|a| g[1] - a));
             }
             o.iter().map(|v| v * MM).collect::<Vec<f64>>()
         });
@@ -1207,7 +1222,7 @@ mod tests {
         for k in [Kind::Wide90, Kind::Wide180] {
             let mut w = Wide::new(&Ask::new(k)).unwrap();
             w.settle().unwrap();
-            let m = w.mesh(4.0, Block::All);
+            let m = w.mesh(4.0, Block::All, 9.0);
             for q in w.plan(true).copper.iter().flat_map(|c| &c.2) {
                 for i in 0..2 {
                     let on = |n: &[f64; 3]| (n[i] / MM - q[i]).abs() < 3e-5;

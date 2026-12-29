@@ -30,7 +30,12 @@ is moved to the Recycle Bin.
 
 - Coupler: "Keysight Momentum..." (also `momentum=FILE.bat`): a double click
   makes the workspace, solves the coupler with ADS Momentum and
-  compares. (Not yet run in ADS itself.)
+  compares. Run in ADS 2026: coupling within 0.7 dB of Trace and HFSS from 1
+  to 18 GHz, directivity 12.0 dB at worst (Trace 11.0, HFSS 10.6).
+
+- Wide-band 180 degree hybrid: solved on a grid that is fine by the copper's
+  edges. On the coarse one a line across the board read 45 ohm. In 3D over 2
+  to 4 GHz: isolation 23.1 dB, sent back -22.1 dB, phase within 6.3 degrees.
 
 - Impedance matching and Amplifier: "Keysight ADS..." (also `ads=FILE.bat`)
   writes one file; a double click on a PC with ADS (2023 Update 2 or later)

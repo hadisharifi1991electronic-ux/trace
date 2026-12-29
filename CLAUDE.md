@@ -1136,7 +1136,8 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   at `#HEAD#`.
 - `ads_em.py` + `ads_em_job.py`: flat copper to Momentum (`ads::momentum`):
   `draw` runs in ADS's Python (de, subst, emtools), `solve` in RFPro's
-  (empro), both through `multi_python`, so not from the .bat itself.
+  (empro), both through `multi_python`, so not from the .bat itself. Coupler at
+  18 GHz loses 0.44 dB in Trace, 0.52 HFSS, 0.68 Momentum (0.55 by formula).
 - `loadpull.rs`: harmonic balance of one bipolar transistor (`trace pull`,
   pullwin.rs; within 0.001 dB of ADS 2026). Everything linear is folded onto the device's four places
   (`round()`); slopes come from dual numbers `D`. ADS writes `C=0.05 pF` with

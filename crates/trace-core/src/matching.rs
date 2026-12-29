@@ -558,6 +558,11 @@ impl Made {
 
     /// A line's width and length on the laminate, mm.
     pub fn copper(&self, p: &Part) -> Option<[f64; 2]> {
+        self.laid(p).map(|[w, l, _]| [w, l])
+    }
+
+    /// Its width, its length, and that with what an open end adds.
+    pub fn laid(&self, p: &Part) -> Option<[f64; 3]> {
         if p.kind.lumped() {
             return None;
         }
@@ -569,7 +574,7 @@ impl Made {
         } else {
             0.0
         };
-        Some([w, (len - less).max(0.0)])
+        Some([w, (len - less).max(0.0), len])
     }
 
     /// From the source to the load, in words.

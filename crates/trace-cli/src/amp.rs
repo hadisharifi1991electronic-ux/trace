@@ -1,7 +1,7 @@
 //! `trace amp DEVICE.s2p key=value...`: how stable a transistor is, what
 //! gain and noise it can have, and an amplifier round it.
 
-use crate::matching::pair;
+use crate::matching::{pair, stem};
 use trace_core::amp::{self, Ask, Device, Place};
 use trace_core::matching::{said, Style};
 
@@ -12,7 +12,8 @@ pub const HELP: &str = "trace amp DEVICE.s2p [f=GHz,GHz,...: what it can do ther
   [gain=dB wanted] [noise=dB wanted] [parts=N at most on each side, 3]
   [style=lumped|lines|both] [ql= qc=] [l=LEAST,GREATEST nH] [c=LEAST,GREATEST pF]
   [z=LEAST,GREATEST ohm] [er= tand= h= t= rough=: the lines' laminate]
-  [pick=N of the list, 1] [s2p=FILE] [csv=FILE]";
+  [pick=N of the list, 1] [s2p=FILE] [csv=FILE]
+  [ads=FILE.bat: a double click simulates and draws it in Keysight ADS]";
 
 pub fn run(rest: &[&str]) -> Result<(), String> {
     let Some((file, rest)) = rest.split_first() else {
@@ -22,6 +23,7 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
     let mut d = Device::read(std::path::Path::new(file))?;
     let mut a = Ask::default();
     let (mut lo, mut hi, mut pick) = (None, None, 1usize);
+    let mut ads = None;
     let (mut s2p, mut csv, mut look) = (None, None, Vec::new());
     for r in rest {
         let (k, v) = r.split_once('=').ok_or(format!("{r}: key=value"))?;
@@ -61,6 +63,7 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
             "pick" => pick = v.parse().map_err(|_| bad())?,
             "s2p" => s2p = Some(v),
             "csv" => csv = Some(v),
+            "ads" => ads = Some(v),
             _ => return Err(format!("{k}: not known\n{HELP}")),
         }
     }
@@ -147,6 +150,9 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
     let put = |p: &str, t: String| std::fs::write(p, t).map_err(|e| format!("{p}: {e}"));
     if let Some(p) = s2p {
         put(p, m.touchstone())?;
+    }
+    if let Some(p) = ads {
+        put(p, trace_core::ads::amplifier(m, &stem(p)))?;
     }
     if let Some(p) = csv {
         let mut t = String::from("GHz,gain dB,input dB,output dB,noise dB,mu\n");

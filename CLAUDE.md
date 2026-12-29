@@ -1127,6 +1127,10 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   design; `rest` is what no stray explains, added at each frequency. The ports' lines meet the strips as narrow as those are: wide
   ones faced the other layer there and cost 7 dB of isolation. `phases()`:
   the error between ports 2 and 3, from port 1 and from port 4.
+- `ads.rs` + `ads.py`: a .bat that is also Python (`python -x`), run by ADS's
+  own Python. Facts from Hadi's ADS 2026: a resistor may not change with
+  frequency (use Z_Port), microstrip is `MLIN2`, an open stub a line as long
+  as it acts. S2P in netlist and drawing is not yet run in a real ADS.
 - `amp.rs`: amplifiers (window ampwin.rs). S is S11, S12, S21, S22.
   `Device::with()` puts a resistor in, noise by chain correlation matrices;
   `design()` matches each side by matching.rs, then tunes both at once.

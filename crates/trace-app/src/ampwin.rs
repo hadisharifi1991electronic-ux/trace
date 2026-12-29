@@ -31,6 +31,8 @@ pub struct AmpWindow {
     sizing: Option<mpsc::Receiver<[Sizes; 2]>>,
     job: Option<mpsc::Receiver<Result<Vec<Made>, String>>>,
     note: Option<String>,
+    /// An ADS file on its way: what became of it.
+    writing: Option<std::sync::mpsc::Receiver<String>>,
     go: bool,
 }
 
@@ -53,6 +55,7 @@ impl Default for AmpWindow {
             sizing: None,
             job: None,
             note: None,
+            writing: None,
             go: false,
         }
     }
@@ -140,6 +143,9 @@ impl AmpWindow {
     pub fn show(&mut self, ctx: &egui::Context) {
         if !self.open {
             return;
+        }
+        if let Some(t) = self.writing.as_ref().and_then(|w| w.try_recv().ok()) {
+            (self.note, self.writing) = (Some(t), None);
         }
         if std::mem::take(&mut self.go) {
             self.design(ctx);
@@ -471,6 +477,22 @@ impl AmpWindow {
                         self.note = Some(put(&p, &m.touchstone()));
                     }
                 }
+            if ui
+                .button("Keysight ADS…")
+                .on_hover_text("A .bat: a double click on a PC with ADS simulates this, says how it compares with Trace, and draws the schematic")
+                .clicked()
+            {
+                if let Some(p) = file("ADS starter", "bat", "amplifier.bat") {
+                    let (q, c) = (m.clone(), ctx.clone());
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let name = p.file_stem().unwrap_or_default().to_string_lossy();
+                        let _ = tx.send(put(&p, &trace_core::ads::amplifier(&q, &name)));
+                        c.request_repaint();
+                    });
+                    self.writing = Some(rx);
+                }
+            }
             });
         });
         if let Some(k) = pick {

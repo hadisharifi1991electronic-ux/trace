@@ -8,7 +8,8 @@ pub const HELP: &str = "trace matching lo= hi= (GHz) load=END [source=END, 50]
   [l=LEAST,GREATEST nH] [c=LEAST,GREATEST pF] [z=LEAST,GREATEST ohm of lines] [e24=yes]
   [er= tand= h= t= rough=: the lines' laminate] [strip=yes]
   [off=PERCENT the values are off by, 5] [pick=N of the list, 1]
-  [s2p=FILE: the network picked] [csv=FILE] [z0=ohm of that file]";
+  [s2p=FILE: the network picked] [csv=FILE] [z0=ohm of that file]
+  [ads=FILE.bat: a double click simulates and draws it in Keysight ADS]";
 
 fn end(v: &str) -> Result<End, String> {
     let (path, port) = match v.rsplit_once(':') {
@@ -25,6 +26,15 @@ fn end(v: &str) -> Result<End, String> {
     End::parse(v)
 }
 
+/// A file's name without its ending.
+pub fn stem(p: &str) -> String {
+    let p = std::path::Path::new(p);
+    p.file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
 pub fn pair(v: &str) -> Option<[f64; 2]> {
     let (a, b) = v.split_once(',')?;
     Some([a.parse().ok()?, b.parse().ok()?])
@@ -37,6 +47,7 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
     }
     let mut a = Ask::default();
     let (mut off, mut pick, mut z0) = (5.0, 1usize, 50.0);
+    let mut ads = None;
     let (mut s2p, mut csv) = (None, None);
     for r in rest {
         let (k, v) = r.split_once('=').ok_or(format!("{r}: key=value"))?;
@@ -70,6 +81,7 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
             "z0" => z0 = n()?,
             "s2p" => s2p = Some(v),
             "csv" => csv = Some(v),
+            "ads" => ads = Some(v),
             _ => return Err(format!("{k}: not known\n{HELP}")),
         }
     }
@@ -105,6 +117,9 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
     let put = |p: &str, t: String| std::fs::write(p, t).map_err(|e| format!("{p}: {e}"));
     if let Some(p) = s2p {
         put(p, m.touchstone(z0))?;
+    }
+    if let Some(p) = ads {
+        put(p, trace_core::ads::matching(m, &stem(p), z0))?;
     }
     if let Some(p) = csv {
         let mut t = String::from("GHz,reflected dB,through dB,R in,X in\n");

@@ -322,6 +322,17 @@ impl Device {
     }
 
     /// S at `f` GHz, straight between the file's points; its ends hold.
+    /// Its data as a file, without the noise.
+    pub fn touchstone(&self) -> String {
+        use std::fmt::Write;
+        let mut o = format!("! {}\n# GHz S RI R {}\n", self.name, self.z0);
+        for (f, s) in self.f.iter().zip(&self.s) {
+            let g = |v: c64| format!(" {:.9} {:.9}", v.re, v.im);
+            let _ = writeln!(o, "{f:.9}{}{}{}{}", g(s[0]), g(s[2]), g(s[1]), g(s[3]));
+        }
+        o
+    }
+
     pub fn at(&self, f: f64) -> S {
         let k = self.f.partition_point(|v| *v < f);
         if k == 0 {

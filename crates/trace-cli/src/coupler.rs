@@ -434,6 +434,9 @@ pub fn hybrid(rest: &[&str]) -> Result<(), String> {
         let n = trace_core::touchstone::read(std::path::Path::new(p))?;
         m = m.corrected(&hybrid::from_network(&n)?, 0.15);
         println!("corrected by {p}");
+        if let Some(w) = &m.wide {
+            println!("  strays {:.3?}", w.stray);
+        }
     }
     let mut solved = Vec::new();
     if let Some(n) = unknowns {

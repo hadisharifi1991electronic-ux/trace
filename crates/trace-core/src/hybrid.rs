@@ -86,7 +86,7 @@ impl Ask {
                 z0: 50.0,
                 branches: 1,
                 least: 0.15,
-                iso: 25.0,
+                iso: 30.0,
                 mid: 0.1,
                 feed: 6.0,
                 sub: Sub {
@@ -465,6 +465,20 @@ impl Made {
         if seen.is_empty() {
             return self.clone();
         }
+        if self.wide.is_some() {
+            let seen: Vec<(f64, S)> = seen.into_iter().copied().collect();
+            let mut m = self.clone();
+            if let Some(w) = &mut m.wide {
+                w.learn(&seen);
+            }
+            for _ in 0..2 {
+                m.tune();
+                if m.settle().is_err() {
+                    return self.clone();
+                }
+            }
+            return m;
+        }
         let from = self.free();
         let miss = |m: &Made, f: f64, v: &S| {
             let mut d = m.s(f);
@@ -772,7 +786,8 @@ impl Made {
             max_passes: 12,
             z_ref: Some(a.z0),
             order: 2,
-            delta_s: 0.01,
+            // (What is 30 dB down is told to 2 dB by 0.006.)
+            delta_s: if self.wide.is_some() { 0.006 } else { 0.01 },
             ..Default::default()
         }
     }
@@ -977,5 +992,22 @@ mod tests {
             assert_eq!(b.nets.len(), 3);
             assert!(b.geometry.vias.len() > 20);
         }
+    }
+
+    /// What the coupler's ends add is found from S, and tuned round.
+    #[test]
+    fn wide_one_corrected() {
+        let m = design(&Ask::new(Kind::Wide90)).unwrap();
+        let real = |m: &Made| {
+            let mut n = m.clone();
+            let w = n.wide.as_mut().unwrap();
+            w.stray = vec![-0.02, 0.03, 0.0, 0.04, 0.02, 0.06];
+            (m.sweep(20).into_iter())
+                .map(|f| (f, n.s(f)))
+                .collect::<Vec<_>>()
+        };
+        let next = m.corrected(&real(&m), 0.2);
+        let (was, is) = (m.worst(&real(&m)), next.worst(&real(&next)));
+        assert!(is[1] < was[1] - 3.0 && is[1] < -26.0, "{was:?} {is:?}");
     }
 }

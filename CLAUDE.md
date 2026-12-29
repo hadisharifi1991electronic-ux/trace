@@ -1123,6 +1123,9 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   sizes found after (`settle()`). The 3D model has sheets that act like the
   thick copper (`thin`), HFSS the real one. It brings its own start grid
   (`mesh()`): the solver's merges near lines and lost 4% of the copper.
+  `stray`: what ends and corners add, learned from S (`learn()`), kept in the
+  design. The ports' lines meet the strips as narrow as those are: wide
+  ones faced the other layer there and cost 7 dB of isolation.
   reflectless.rs: `flat` is Morgan's cell (`CELL`: order, slopes;
   `Cell`: its layout). HFSS's word for series R-L-C is "Serial".
   `Lumped.film`: a chip resistor as a local sheet, as HFSS has it.

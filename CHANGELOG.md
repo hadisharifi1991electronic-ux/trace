@@ -11,8 +11,10 @@ is moved to the Recycle Bin.
   the 180 degree one has a folded pair after one half and a longer line after
   the other. Drawing, response, 3D solve with the sizes corrected from it,
   four-layer board with its ground vias, HFSS script.
+  The 3D solve also tells what the coupler's ends add, and the sizes are
+  tuned round that: 2 to 4 GHz came to 27.6 dB of isolation in 3D, from 20.7.
 - All hybrids: the isolation wanted is a goal of the design (`iso=`,
-  "Isolation wanted"; 25 dB by default, where it counted no more than match).
+  "Isolation wanted"; 25 dB by default, 30 for the wide ones, where it counted no more than match).
 - HFSS scripts: a port's line met the wrong place where one net crosses the
   same side of the model twice.
 - Coupler: teeth on the lines' outer edges at their close end (`teeth=`,

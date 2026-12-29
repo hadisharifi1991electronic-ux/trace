@@ -41,14 +41,20 @@ pub struct Wide {
     pub z: Vec<P>,
     /// Each section's length, mm.
     pub len: f64,
-    /// The bit of each port's line next to the coupler: its impedance makes
-    /// up for the corners there.
+    /// The bit of each port's line next to the coupler, as narrow as its
+    /// strips so the two layers' copper hardly faces there: its length
+    /// makes up for the corner.
     pub neck: f64,
     /// The folded pair: impedances and length; and how much longer the
     /// other half's line is.
     pub fold: P,
     pub fold_len: f64,
     pub extra: f64,
+    /// What corners and all else add to the lines, of a 3D solve: shifts of
+    /// the even, odd and necks' impedances and the length (logarithms), and
+    /// at each end of the coupler pF to ground and between the strips; of
+    /// the folded pair the same, and its other line's mm.
+    pub stray: Vec<f64>,
     /// Of real copper, and of copper without thickness that acts the same.
     pub real: Cut,
     thin: Cut,
@@ -61,7 +67,8 @@ pub struct Wide {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Cut {
     pub w0: f64,
-    pub neck: f64,
+    /// Impedance of a line as narrow as the coupler's ends.
+    neck_z: f64,
     pub pairs: Vec<Pair>,
     pub fold: Pair,
 }
@@ -290,10 +297,11 @@ impl Wide {
                 vec![pair(0.2), pair(0.84)]
             },
             len: quarter,
-            neck: a.z0,
+            neck: 0.1 * quarter,
             fold: pair(0.46),
             fold_len: quarter,
             extra: 3.0 * quarter,
+            stray: vec![0.0; if a.kind == Kind::Wide180 { 12 } else { 6 }],
             real: Cut::default(),
             thin: Cut::default(),
             most: (0..12)
@@ -308,6 +316,7 @@ impl Wide {
         };
         // Losses are wanted before the sizes are.
         w.real.pairs = vec![Pair::default(); w.z.len()];
+        w.real.neck_z = 1.4 * a.z0;
         Ok(w)
     }
 
@@ -401,22 +410,27 @@ impl Wide {
     /// The sizes that give the impedances.
     pub fn settle(&mut self) -> Result<(), String> {
         // (In whole µm, so the copper meets the board's edge.)
-        for v in [&mut self.len, &mut self.fold_len, &mut self.extra] {
+        self.neck = self.neck_len();
+        for v in [
+            &mut self.len,
+            &mut self.neck,
+            &mut self.fold_len,
+            &mut self.extra,
+        ] {
             *v = (*v * 1000.0).round() / 1000.0;
         }
         let cut = |t: f64| -> Result<Cut, String> {
             let (b, k) = (self.sub.h, self.sub.er.sqrt());
-            let one = |z: f64| {
-                falls(0.02 * b, 4.0 * b, |w| {
-                    moments(b, self.mid, t, w, 0.0, true)[0] - z * k
-                })
-            };
+            let w0 = falls(0.02 * b, 4.0 * b, |w| {
+                moments(b, self.mid, t, w, 0.0, true)[0] - self.z0 * k
+            });
+            let pairs: Vec<Pair> = (self.z.iter())
+                .map(|z| self.pair(*z, t))
+                .collect::<Result<_, _>>()?;
             Ok(Cut {
-                w0: one(self.z0),
-                neck: one(self.neck),
-                pairs: (self.z.iter())
-                    .map(|z| self.pair(*z, t))
-                    .collect::<Result<_, _>>()?,
+                w0,
+                neck_z: moments(b, self.mid, t, pairs[0].w, 0.0, true)[0] / k,
+                pairs,
                 fold: if self.half() {
                     self.pair(self.fold, t)?
                 } else {
@@ -449,14 +463,16 @@ impl Wide {
     ) {
         let n = self.n;
         let (up, low) = (|i: usize| 4 + 2 * i, |i: usize| 5 + 2 * i);
+        let q = &self.stray;
         let mut pairs = Vec::new();
         for i in 0..n {
             let k = i.min(n - 1 - i);
+            let z = [self.z[k][0] * q[0].exp(), self.z[k][1] * q[1].exp()];
             let skin = self.real.pairs[k].skin;
             pairs.push((
                 [up(i), up(i + 1), low(i), low(i + 1)],
-                self.z[k],
-                self.len,
+                z,
+                self.len * q[3].exp(),
                 skin,
             ));
         }
@@ -467,14 +483,17 @@ impl Wide {
         let neck = self.neck_len();
         for (i, end) in [up(0), low(0), up(n), low(n)].into_iter().enumerate() {
             let far = if i == 2 && self.half() { last } else { i };
-            one.push((end, first + i, self.neck, neck));
-            one.push((first + i, far, self.z0, long(&r[i]) - neck));
+            one.push((end, first + i, self.real.neck_z * q[2].exp(), neck));
+            let more = if i == 1 && self.half() { q[11] } else { 0.0 };
+            one.push((first + i, far, self.z0, long(&r[i]) - neck + more));
         }
         if self.half() {
             // In, out, and where the two are joined.
             let [a, b, v] = [last, last + 1, last + 2];
             one.push((b, 2, self.z0, long(&r[4])));
-            pairs.push(([a, v, b, v], self.fold, self.fold_len, self.real.fold.skin));
+            let z = [self.fold[0] * q[6].exp(), self.fold[1] * q[7].exp()];
+            let len = self.fold_len * q[8].exp();
+            pairs.push(([a, v, b, v], z, len, self.real.fold.skin));
         }
         (pairs, one)
     }
@@ -519,6 +538,21 @@ impl Wide {
             y[a][b] -= m;
             y[b][a] -= m;
         }
+        // (pF at so many GHz, siemens)
+        let mut lump = |a: usize, b: usize, [own, across]: P| {
+            let w = 2.0 * PI * f * 1e-3;
+            let (g, m) = (c(0.0, w * own), c(0.0, w * across));
+            for (i, k) in [(a, b), (b, a)] {
+                y[i][i] += g + m;
+                y[i][k] -= m;
+            }
+        };
+        let (q, n) = (&self.stray, self.n);
+        lump(4, 5, [q[4], q[5]]);
+        lump(4 + 2 * n, 5 + 2 * n, [q[4], q[5]]);
+        if self.half() {
+            lump(10 + 2 * n, 11 + 2 * n, [q[9], q[10]]);
+        }
         crate::hybrid::scattered(y, self.z0)
     }
 
@@ -560,9 +594,33 @@ impl Wide {
         [one, two, on, vec![[x2, -y], [all, -y]], out]
     }
 
+    /// The strays that make it act as S found by a solve, port by port.
+    pub fn learn(&mut self, found: &[(f64, S)]) {
+        let from = self.stray.clone();
+        let miss = |x: &[f64]| {
+            let mut w = self.clone();
+            w.stray = x.to_vec();
+            // What should be small tells most.
+            let mut o: Vec<f64> = (found.iter())
+                .flat_map(|(f, v)| {
+                    let s = w.s(*f);
+                    (0..16).flat_map(move |i| {
+                        let (a, b) = (i / 4, i % 4);
+                        let d = v[a][b] - s[a][b];
+                        let k = if a == b || a + b == 3 { 3.0 } else { 1.0 };
+                        [k * d.re, k * d.im]
+                    })
+                })
+                .collect();
+            o.extend(x.iter().zip(&from).map(|(a, b)| 0.05 * (a - b)));
+            o
+        };
+        self.stray = crate::coupler::least_squares(&miss, from.clone(), 40);
+    }
+
     /// How long the necks are.
     fn neck_len(&self) -> f64 {
-        (0.6 * self.apart()).min(0.4 * self.len)
+        self.neck.clamp(0.2, 0.8 * self.apart())
     }
 
     /// Between lines that should not hear each other.
@@ -590,7 +648,7 @@ impl Wide {
             // (One goes on from the coupler, the others come to it.)
             let (line, neck) = parted(r, self.neck_len(), i == 2 && half);
             paths.push((layer, net, line, cut.w0));
-            paths.push((layer, net, neck, cut.neck));
+            paths.push((layer, net, neck, cut.pairs[0].w));
         }
         for i in 0..self.n {
             let p = cut.pairs[i.min(self.n - 1 - i)];
@@ -601,15 +659,15 @@ impl Wide {
             }
         }
         // Ends squared off, so a line that leaves across is met in full.
-        let square = |layer, net, x: f64, y: f64, w: f64| {
-            let h = cut.w0 / 2.0;
+        let square = |layer, net, x: f64, y: f64, w: f64, h: f64| {
             (layer, net, vec![[x - h, y], [x + h, y]], w)
         };
         let end = cut.pairs[0];
+        let h = end.w / 2.0;
         for x in [0.0, all] {
-            paths.push(square(0, 1, x, end.off / 2.0, end.w));
+            paths.push(square(0, 1, x, end.off / 2.0, end.w, h));
             if !half || x == 0.0 {
-                paths.push(square(1, 2, x, -end.off / 2.0, end.w));
+                paths.push(square(1, 2, x, -end.off / 2.0, end.w, h));
             }
         }
         let mut via = None;
@@ -623,7 +681,7 @@ impl Wide {
                 let r = (p.off + p.w) / 2.0;
                 paths.push((l, 1, vec![[b - 0.3, y - r], [b - 0.3, y + r]], 0.6));
             }
-            paths.push(square(1, 1, x1, y - p.off / 2.0, p.w));
+            paths.push(square(1, 1, x1, y - p.off / 2.0, p.w, cut.w0 / 2.0));
             via = Some([b - 0.3, y]);
             let low = runs[1].iter().map(|p| p[1]).fold(0.0, f64::min);
             [-self.feed, low - e, self.right(), 3.0 * e]
@@ -895,7 +953,7 @@ impl Wide {
                 "Last bit to the coupler".into(),
                 format!(
                     "{:.3} mm wide, {:.3} mm long",
-                    self.real.neck,
+                    self.real.pairs[0].w,
                     self.neck_len()
                 ),
             ),
@@ -927,7 +985,7 @@ impl Wide {
         let r = &self.real;
         let thin = (r.pairs.iter().map(|p| p.w))
             .chain(self.half().then_some(r.fold.w))
-            .chain([r.w0, r.neck])
+            .chain([r.w0])
             .fold(f64::MAX, f64::min);
         let mut o = Vec::new();
         if thin < least {

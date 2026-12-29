@@ -66,6 +66,7 @@ mod pdnwin;
 mod placing;
 mod polywin;
 mod power;
+mod pullwin;
 mod quick;
 mod returnlist;
 mod returnview;
@@ -349,6 +350,7 @@ pub struct App {
     smith: smithwin::SmithWindow,
     matching: matchwin::MatchWindow,
     amp: ampwin::AmpWindow,
+    pull: pullwin::PullWindow,
     zcheck: zwin::ZWindow,
     pathloss: pathwin::PathWindow,
     rf: rfwin::RfWindow,
@@ -537,6 +539,7 @@ impl App {
             smith: smithwin::SmithWindow::default(),
             matching: Default::default(),
             amp: Default::default(),
+            pull: Default::default(),
             zcheck: zwin::ZWindow::default(),
             pathloss: pathwin::PathWindow::default(),
             rf: rfwin::RfWindow::default(),
@@ -652,6 +655,9 @@ impl App {
             } else if let Some(spec) = w.strip_prefix("amp:") {
                 // amp:LO/HI/GIVE/PATH.s2p
                 app.amp.open_spec(spec);
+            } else if let Some(spec) = w.strip_prefix("pull:") {
+                // pull:LO/HI/OHM/DRIVE/PATH.net
+                app.pull.open_spec(spec);
             } else if let Some(spec) = w.strip_prefix("matching:") {
                 // matching:[LOAD[/lumped|lines|both[/LO/HI]]]
                 app.matching.open_spec(spec);
@@ -5639,6 +5645,7 @@ impl eframe::App for App {
         self.smith.show(ctx, via_curve);
         self.matching.show(ctx);
         self.amp.show(ctx);
+        self.pull.show(ctx);
         // Results that go on the board.
         if let Some(o) = self.emi.overlay.take() {
             self.overlays.set("emi", o);

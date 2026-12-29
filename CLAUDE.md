@@ -1134,8 +1134,11 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   within 0.06 dB of Trace).
 - `ads_head.py`: what `ads.py` and `ads_pull.py` (load pull) share, put in
   at `#HEAD#`.
-- `loadpull.rs`: harmonic balance of one bipolar transistor (`trace pull`; no
-  window yet). Everything linear is folded onto the device's four places
+- `ads_em.py` + `ads_em_job.py`: flat copper to Momentum (`ads::momentum`):
+  `draw` runs in ADS's Python (de, subst, emtools), `solve` in RFPro's
+  (empro), both through `multi_python`, so not from the .bat itself.
+- `loadpull.rs`: harmonic balance of one bipolar transistor (`trace pull`,
+  pullwin.rs; within 0.001 dB of ADS 2026). Everything linear is folded onto the device's four places
   (`round()`); slopes come from dual numbers `D`. ADS writes `C=0.05 pF` with
   a space: `unitless()`. `oscillates()` is Platzker's normalised determinant:
   harmonic balance alone calls an oscillating amplifier fine. No vendor's

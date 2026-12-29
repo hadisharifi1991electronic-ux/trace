@@ -7,7 +7,7 @@
 //! `.lib` or an ADS `.net` with the package round it.
 
 use crate::reflectless::wave;
-use faer::c64;
+pub use faer::c64;
 use std::collections::HashMap;
 use std::f64::consts::PI;
 
@@ -534,6 +534,11 @@ impl Side {
     pub fn gamma(g: c64) -> Side {
         let one = wave(1.0, 0.0);
         Side::Ohm([(one + g) / (one - g) * 50.0, wave(50.0, 0.0)])
+    }
+
+    /// Its reflection at the carrier, about 50 ohm.
+    pub fn seen(&self) -> c64 {
+        gamma(self.behind(1).0)
     }
 
     /// Impedance back into it, and its open voltage for one volt at the port.
@@ -1439,6 +1444,80 @@ pub fn compression(p: &[Point]) -> Option<[f64; 2]> {
         })
 }
 
+/// Something over the loads tried, smoothed onto a square of `N` by `N`
+/// reflections from -0.9 to 0.9, to draw lines of equal value.
+pub struct Field(Vec<Option<f64>>);
+
+impl Field {
+    const N: usize = 61;
+
+    fn g(i: usize) -> f64 {
+        -0.9 + 1.8 * i as f64 / (Field::N - 1) as f64
+    }
+
+    pub fn new(tried: &[(c64, Point)], of: fn(&Point) -> f64) -> Field {
+        let near = (0.9 * 0.9 * 3.6 / tried.len().max(1) as f64).max(1e-6);
+        let one = |x: f64, y: f64| {
+            if x.hypot(y) > 0.905 {
+                return None;
+            }
+            // A curved surface through the loads about it.
+            let mut a = vec![vec![0.0; 7]; 6];
+            for (g, p) in tried {
+                let (u, v) = (g.re - x, g.im - y);
+                let w = (-(u * u + v * v) / near).exp();
+                if w < 1e-6 {
+                    continue;
+                }
+                let t = [1.0, u, v, u * u, u * v, v * v];
+                for (r, m) in a.iter_mut().zip(t) {
+                    for (c, n) in r.iter_mut().zip(t.into_iter().chain([of(p)])) {
+                        *c += w * m * n;
+                    }
+                }
+            }
+            solve_real(&mut a);
+            Some(a[0][6]).filter(|v| v.is_finite())
+        };
+        let n = Field::N;
+        Field(
+            (0..n * n)
+                .map(|k| one(Field::g(k % n), Field::g(k / n)))
+                .collect(),
+        )
+    }
+
+    /// Where it is `level`, as short straight pieces.
+    pub fn at(&self, level: f64) -> Vec<[c64; 2]> {
+        let n = Field::N;
+        let mut o = Vec::new();
+        let corner = |i: usize, j: usize| {
+            let v = self.0[j * n + i]?;
+            Some((wave(Field::g(i), Field::g(j)), v - level))
+        };
+        for j in 0..n - 1 {
+            for i in 0..n - 1 {
+                let c = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
+                let c = c.map(|(i, j)| corner(i, j));
+                for t in [[0, 1, 2], [0, 2, 3]] {
+                    let [Some(a), Some(b), Some(d)] = t.map(|k| c[k]) else {
+                        continue;
+                    };
+                    let cut = |p: (c64, f64), q: (c64, f64)| {
+                        ((p.1 < 0.0) != (q.1 < 0.0))
+                            .then(|| p.0 + (q.0 - p.0) * wave(p.1 / (p.1 - q.1), 0.0))
+                    };
+                    let mut e = [cut(a, b), cut(b, d), cut(d, a)].into_iter().flatten();
+                    if let (Some(p), Some(q)) = (e.next(), e.next()) {
+                        o.push([p, q]);
+                    }
+                }
+            }
+        }
+        o
+    }
+}
+
 /// The amplifier: the device between two matching networks.
 #[derive(Clone, Debug)]
 pub struct Made {
@@ -1481,6 +1560,45 @@ impl Made {
             f,
             ..self.pulled.bench.clone()
         }
+    }
+
+    /// At the pull's drive, the least power (dBm) and efficiency (%) and the
+    /// most that comes back (dB) in the band.
+    pub fn worst(&self) -> Result<[f64; 3], String> {
+        let mut w = [f64::MAX, f64::MAX, f64::MIN];
+        for f in self.band() {
+            let q = self.sweep(f, &[self.pulled.drive])?[0];
+            w = [w[0].min(q.out), w[1].min(q.pae), w[2].max(q.back)];
+        }
+        Ok(w)
+    }
+
+    /// The band's ends and its middle, GHz.
+    pub fn band(&self) -> [f64; 3] {
+        let a = &self.input.ask;
+        [a.lo, a.mid(), a.hi]
+    }
+
+    /// What to drive it with to see it compress, dBm.
+    pub fn drives(&self) -> Vec<f64> {
+        (-20..=(self.pulled.drive.ceil() as i32 + 6))
+            .map(f64::from)
+            .collect()
+    }
+
+    /// The same load pull and amplifier for Keysight ADS, a .bat.
+    pub fn ads(&self, name: &str) -> Result<String, String> {
+        let q = &self.pulled;
+        let grid = grid(0.8, 4);
+        let points = q.bench.pull(&Side::ohm(q.source), q.drive, &grid);
+        let loads: Vec<_> = (grid.iter().zip(points))
+            .filter_map(|(g, p)| Some((*g, p.ok()?)))
+            .collect();
+        let mut by = Vec::new();
+        for f in self.band() {
+            by.push((f, self.sweep(f, &self.drives())?));
+        }
+        Ok(crate::ads::pull(self, &loads, &by, name))
     }
 
     pub fn sweep(&self, f: f64, drives: &[f64]) -> Result<Vec<Point>, String> {
@@ -1613,6 +1731,29 @@ end T1
         let most = |v: fn(&Point) -> f64| q.tried.iter().map(|t| v(&t.1)).fold(f64::MIN, f64::max);
         assert!(q.best[0].1.out >= most(|p| p.out) - 1e-6);
         assert!(q.best[1].1.pae >= most(|p| p.pae) - 1e-6);
+    }
+
+    #[test]
+    fn lines_of_equal_value_are_where_they_should() {
+        // A bowl about 0.2 - 0.1j: its lines are circles.
+        let q = bench(10.0).sweep(
+            &Side::gamma(wave(0.0, 0.0)),
+            &Side::gamma(wave(0.0, 0.0)),
+            &[-20.0],
+        );
+        let p = q.unwrap()[0];
+        let mid = wave(0.2, -0.1);
+        let tried: Vec<_> = (grid(0.9, 7).into_iter())
+            .map(|g| {
+                let out = 10.0 - 8.0 * (g - mid).norm_sqr();
+                (g, Point { out, ..p })
+            })
+            .collect();
+        let l = Field::new(&tried, |p| p.out).at(9.0);
+        assert!(l.len() > 50);
+        for g in l.iter().flatten() {
+            assert!(((g - mid).norm() - 0.125f64.sqrt()).abs() < 0.002);
+        }
     }
 
     #[test]

@@ -18,15 +18,19 @@ is moved to the Recycle Bin.
   matching networks on both sides, tuned together for gain, match and noise.
   Noise data in Touchstone files is read; such files were refused before.
 
-- `trace pull MODEL`: load pull. Reads a bipolar transistor's model (Gummel
-  and Poon, from an ADS netlist or a SPICE file, with its case), finds the
-  power, gain and efficiency into every load by harmonic balance, designs
-  the matching networks for a band round the best one, and drives the
-  amplifier into compression. Each design is checked for oscillating by
-  itself at any frequency, which a load pull does not show; those come last
-  and say so. `ads=FILE.bat` runs the same in Keysight ADS and compares.
-  Checked against ngspice: power out within 0.01 dB, and all of six designs
-  that start to oscillate or stay quiet as said.
+- Design > Load pull (also `trace pull MODEL`): reads a bipolar transistor's
+  model (Gummel and Poon, from an ADS netlist or a SPICE file, with its case),
+  finds the power, gain and efficiency into every load by harmonic balance,
+  designs the matching networks for a band round the best one, and drives the
+  amplifier into compression. Each design is checked for oscillating by itself
+  at any frequency, which a load pull does not show; those come last and say
+  so. `ads=FILE.bat` runs the same in Keysight ADS and compares. Checked in
+  ADS 2026: power within 0.001 dB over 61 loads and into compression. ngspice
+  starts or stays quiet as Trace says, for all five designs tried.
+
+- Coupler: "Keysight Momentum..." (also `momentum=FILE.bat`): a double click
+  makes the workspace, solves the coupler with ADS Momentum and
+  compares. (Not yet run in ADS itself.)
 
 - Impedance matching and Amplifier: "Keysight ADS..." (also `ads=FILE.bat`)
   writes one file; a double click on a PC with ADS (2023 Update 2 or later)

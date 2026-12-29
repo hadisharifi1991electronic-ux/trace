@@ -7,6 +7,7 @@
 //! and loss in it; what corners and junctions add comes from a 3D solve,
 //! by which `corrected` puts the sizes right.
 
+use crate::broadside::Block;
 use crate::coupler::db;
 use crate::divider::{c, corners, islands, outlines, simplex, size, Widths};
 use crate::filter_copper::Rect;
@@ -737,7 +738,7 @@ impl Made {
 
     pub fn model(&self) -> crate::fem3d::Model {
         if let Some(w) = &self.wide {
-            return w.model();
+            return w.model(Block::All);
         }
         // Sheets, wider by what the copper's thickness does.
         let mut m = self.clone();
@@ -810,7 +811,7 @@ impl Made {
         let a = &self.ask;
         crate::fem3d::Setup {
             start: (unknowns > 0).then(|| match &self.wide {
-                Some(w) => w.mesh(a.hi),
+                Some(w) => w.mesh(a.hi, Block::All),
                 None => self.model().every_edge(a.hi, unknowns),
             }),
             f_adapt: a.hi,
@@ -823,6 +824,73 @@ impl Made {
             delta_s: if self.wide.is_some() { 0.006 } else { 0.01 },
             ..Default::default()
         }
+    }
+
+    /// The adding and subtracting one, tuned by its parts: the coupler, the
+    /// folded pair and the long line, each solved alone. Small, they come
+    /// out exact where the whole does not, and each tells what it adds.
+    pub fn by_parts(
+        &self,
+        unknowns: usize,
+        rounds: usize,
+        say: &dyn Fn(&str) -> bool,
+    ) -> Result<Made, String> {
+        let mut m = self.clone();
+        let a = &self.ask;
+        for _ in 0..rounds {
+            for of in [Block::All, Block::Fold, Block::Long] {
+                let Some(w) = &mut m.wide else {
+                    return Ok(m);
+                };
+                let whole = of == Block::All;
+                let part = if whole { w.coupler() } else { (**w).clone() };
+                let mut set = self.setup(unknowns);
+                set.start = (unknowns > 0).then(|| part.mesh(a.hi, of));
+                set.sweep = (0..=10)
+                    .map(|i| a.lo * 0.95 + (a.hi * 1.05 - a.lo * 0.95) * f64::from(i) / 10.0)
+                    .collect();
+                let name = ["The coupler", "The folded pair", "The long line"][of as usize];
+                if !say(&format!("{name} alone:")) {
+                    return Err("Stopped.".into());
+                }
+                let sol = crate::fem3d::solve(&part.model(of), &set, |l| say(l))?;
+                let n = if whole { 4 } else { 2 };
+                let none = c(0.0, 0.0);
+                let found: Vec<(f64, S)> = (sol.f.iter().zip(&sol.s))
+                    .map(|(f, s)| {
+                        let v = grid(|i, k| if i < n && k < n { s[n * i + k] } else { none });
+                        (*f, v)
+                    })
+                    .collect();
+                w.learn_block(of, &found);
+                let left = (found.iter())
+                    .map(|(f, v)| {
+                        let s = if whole { w.coupler() } else { (**w).clone() }.lines(*f, of);
+                        (0..n * n)
+                            .map(|i| size(v[i / n][i % n] - s[i / n][i % n]))
+                            .fold(0.0, f64::max)
+                    })
+                    .fold(0.0, f64::max);
+                for (f, v) in &found {
+                    let u = if whole { w.coupler() } else { (**w).clone() }.lines(*f, of);
+                    let deg = |v: c64| v.im.atan2(v.re).to_degrees();
+                    say(&format!(
+                        "    {f:.2} GHz: S11 {:.1} dB (lines {:.1}), S21 {:.2} dB, {:.1} deg off",
+                        db(v[0][0]),
+                        db(u[0][0]),
+                        db(v[1][0]),
+                        deg(v[1][0] / u[1][0])
+                    ));
+                }
+                say(&format!(
+                    "  lines and strays leave {left:.3} of its S; strays {:.3?}",
+                    w.stray
+                ));
+            }
+            m.tune(0.2, true);
+            m.settle()?;
+        }
+        Ok(m)
     }
 
     pub fn solved(&self, sol: &crate::fem3d::Solution) -> Vec<(f64, S)> {

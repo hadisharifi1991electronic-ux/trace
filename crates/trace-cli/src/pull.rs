@@ -161,11 +161,7 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
     let all = loadpull::design(&q, &p)?;
     println!("\n{} to {} GHz, least in the band at {drive} dBm\n #     out    PAE   back  input | output, source to load", p.lo, p.hi);
     for (i, m) in all.iter().enumerate() {
-        let mut w = [f64::MAX, f64::MAX, f64::MIN];
-        for f in [p.lo, p.mid(), p.hi] {
-            let q = m.sweep(f, &[drive])?[0];
-            w = [w[0].min(q.out), w[1].min(q.pae), w[2].max(q.back)];
-        }
+        let w = m.worst()?;
         println!(
             "{:2}  {:6.2}  {:5.1}  {:5.1}  {} | {}{}",
             i + 1,
@@ -196,17 +192,7 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
     let t = m.sweep(f, &drives)?;
     table(&t);
     if let Some(at) = ads {
-        let grid = loadpull::grid(0.8, 4);
-        let source = loadpull::Side::ohm(q.source);
-        let loads: Vec<_> = (grid.iter().zip(b.pull(&source, drive, &grid)))
-            .filter_map(|(g, p)| Some((*g, p.ok()?)))
-            .collect();
-        let mut by = Vec::new();
-        for f in [p.lo, f, p.hi] {
-            by.push((f, m.sweep(f, &drives)?));
-        }
-        let name = crate::matching::stem(at);
-        put(at, trace_core::ads::pull(m, &loads, &by, &name))?;
+        put(at, m.ads(&crate::matching::stem(at))?)?;
     }
     if let Some(p) = swept {
         let mut o = String::from("drive dBm,out dBm,gain dB,PAE %,Ic mA,back dB\n");

@@ -136,6 +136,54 @@ fn laminate(s: &crate::filter_line::Sub) -> String {
     )
 }
 
+/// Flat copper between planes (or over one) for Momentum: its outlines, the
+/// ports' places with the way out of the board in degrees, the band, and
+/// Trace's S from port 1, dB.
+pub struct Flat<'a> {
+    pub sub: &'a crate::filter_line::Sub,
+    pub z0: f64,
+    pub metal: Vec<Vec<[f64; 2]>>,
+    pub ports: Vec<[f64; 3]>,
+    pub band: [f64; 2],
+    pub seen: Vec<(f64, Vec<f64>)>,
+}
+
+/// A .bat that draws it in ADS, solves it with Momentum and compares.
+pub fn momentum(a: &Flat, name: &str) -> String {
+    let mut d = format!(
+        "NAME = \"{}\"\nZ0 = {}  # ohm\nMIDDLE = {:.4}  # GHz\nBAND = ({}, {})  # GHz\n",
+        plain(name),
+        a.z0,
+        (a.band[0] * a.band[1]).sqrt(),
+        a.band[0],
+        a.band[1],
+    );
+    d += &laminate(a.sub);
+    d += "# Where each port is, mm, and the way out of the board, degrees.\nPORTS = [\n";
+    for [x, y, way] in &a.ports {
+        let _ = writeln!(d, "    ({x:.4}, {y:.4}, {way}),");
+    }
+    d += "]\n# The copper's outlines, mm.\nMETAL = [\n";
+    for m in &a.metal {
+        d += "    [";
+        for (i, p) in m.iter().enumerate() {
+            d += if i > 0 && i % 6 == 0 { "\n     " } else { "" };
+            let _ = write!(d, "({:.4}, {:.4}), ", p[0], p[1]);
+        }
+        d += "],\n";
+    }
+    d += "]\n";
+    let mut t = String::from("# What Trace has: GHz, then S11, S21... in dB.\nTRACE = [\n");
+    for (f, s) in &a.seen {
+        let s: Vec<String> = s.iter().map(|v| format!("{v:.3}")).collect();
+        let _ = writeln!(t, "    ({f:.4}, [{}]),", s.join(", "));
+    }
+    t += "]\n";
+    let job = include_str!("ads_em_job.py").replace("#DATA#", d.trim_end());
+    let body = include_str!("ads_em.py").replace("#JOB#", job.trim_end());
+    file(&body, &(d + &t))
+}
+
 /// The device's parts as an ADS netlist, between `collector`, `base` and 0.
 fn device(d: &loadpull::Device) -> String {
     let place = |n: &String| match d.pins.iter().position(|p| p == n) {
@@ -267,6 +315,23 @@ mod tests {
     use crate::matching::{Ask, End, Part};
 
     /// Like the networks that were run in ADS 2026.
+    /// Every outline and port is told, in what draws it and in what starts it.
+    #[test]
+    fn a_coupler_for_momentum() {
+        let m = crate::coupler::design(&Default::default()).unwrap();
+        let t = m.momentum("1 to 18", &m.own());
+        assert!(t.starts_with("@echo off\r\n") && !t.contains("#DATA#") && !t.contains("#JOB#"));
+        assert_eq!(t.matches("NAME = \"Trace_1_to_18\"").count(), 2);
+        let ports = t.split("PORTS = [").nth(1).unwrap();
+        assert_eq!(
+            ports.split(']').next().unwrap().matches(", 180),").count(),
+            2
+        );
+        // (Its Python is within a raw string of the other's.)
+        let job = t.split("JOB = r'''").nth(1).unwrap();
+        assert!(job.contains("def solve(") && job.matches("'''").count() == 1);
+    }
+
     #[test]
     fn both_a_batch_file_and_python() {
         let part = |kind, v, z| Part { kind, v, z };

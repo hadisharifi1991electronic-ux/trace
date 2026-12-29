@@ -1076,6 +1076,9 @@ impl App {
         if item(ui, true, "Amplifier…", "", "From a transistor's S-parameters and noise: is it stable, which resistor makes it so, what gain and noise it gives from which source and load, and the matching networks on both sides, tuned together over a band") {
             self.amp.open = true;
         }
+        if item(ui, true, "Load pull…", "", "From a transistor's model: power and efficiency into every load, the matching networks for the best one over a band, whether the amplifier oscillates, and what it does driven into compression") {
+            self.pull.open = true;
+        }
         if item(ui, true, "Couplers and reflectionless filter…", "", "A directional coupler over a very wide band (1 to 18 GHz), forward and reverse at once, a branch-line or ring hybrid, or a band-pass that keeps what it rejects instead of sending it back; response, 3D check, HFSS script, board") {
             self.coupler.open = true;
         }

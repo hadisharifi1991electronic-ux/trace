@@ -665,6 +665,22 @@ impl CouplerWindow {
                     self.note = Some(put(&p, &e.script));
                 }
             }
+            if let Made::Coupler(m) = &m {
+                let b = ui.button("Keysight Momentum…").on_hover_text(
+                    "A .bat: a double click on a PC with ADS draws it there, solves it with Momentum and says how it compares",
+                );
+                if b.clicked() {
+                    if let Some(p) = file("ADS starter", "bat", "coupler.bat") {
+                        let stem = p.file_stem().unwrap_or_default().to_string_lossy();
+                        let own = m.own();
+                        let of = match solved.as_deref() {
+                            Some(Solved::Coupler(s, _)) => s,
+                            _ => &own,
+                        };
+                        self.note = Some(put(&p, &m.momentum(&stem, of)));
+                    }
+                }
+            }
             if ui.button("Touchstone…").clicked() {
                 if let Some(p) = file("Touchstone", ports, &name(ports)) {
                     let t = match (&m, solved.as_deref()) {
@@ -950,9 +966,13 @@ fn drawing(ui: &mut egui::Ui, m: &Made) {
             if let Some(v) = s.via {
                 p.circle_filled(at(v[0], v[1]), (0.15 * k).max(1.5), hole);
             }
-            for (i, (right, y, _)) in s.ports.iter().enumerate() {
+            for (i, (right, reach, _)) in s.ports.iter().enumerate() {
                 let x = if *right { f[2] } else { f[0] };
-                label(x, y + w.real.w0 / 2.0, &format!("P{}", i + 1));
+                label(
+                    x,
+                    (reach[0] + reach[1] + w.real.w0) / 2.0,
+                    &format!("P{}", i + 1),
+                );
             }
         }
         Made::Hybrid(m) => {

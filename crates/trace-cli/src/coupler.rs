@@ -12,6 +12,8 @@ pub const HELP: &str = "trace coupler [lo= hi= GHz] [couple=dB down] [z0=] [len=
   er= tand= h= t= (mm, h between the planes) rough= (um)
   [gaps=S,S,...: these gaps along it instead] [csv=] [s4p=]
   [board=FILE.tracepcb|PcbDoc] [html=FILE] [hfss=OUT.py]
+  [momentum=FILE.bat: a double click solves it in Keysight ADS and compares]
+  [seen=FILE.s4p: a solve from before, taken as this one's]
   [solve=UNKNOWNS: checks it in 3D] [rounds=N: and corrects it, N times]
   [measured=FILE.s4p: corrects the gaps given by a solve or measurement]";
 
@@ -135,6 +137,7 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
     let rounds = whole(&mut kv, "rounds")?.unwrap_or(0);
     let gaps = kv.remove("gaps");
     let measured = kv.remove("measured");
+    let (seen, mom) = (kv.remove("seen"), kv.remove("momentum"));
     let files = ["csv", "s4p", "board", "html", "hfss"].map(|k| kv.remove(k));
     let [csv, s4p, pcb, html, py] = files;
     spent(&kv, HELP)?;
@@ -172,6 +175,10 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
             (m, solved) = (next, seen);
         }
     }
+    if let Some(p) = seen {
+        let n = trace_core::touchstone::read(std::path::Path::new(p))?;
+        solved = coupler::from_network(&n)?;
+    }
     println!("Coupler, {} to {} GHz, {} dB down", a.lo, a.hi, a.couple);
     say(m.sizes(), m.warnings());
     let g: Vec<String> = m.knots.iter().map(|k| format!("{:.4}", k[2])).collect();
@@ -193,6 +200,10 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
             p,
             m.touchstone(if solved.is_empty() { &own } else { &solved }),
         )?;
+    }
+    if let Some(p) = mom {
+        let s = if solved.is_empty() { &own } else { &solved };
+        write(p, m.momentum(&crate::matching::stem(p), s))?;
     }
     if let Some(p) = html {
         write(p, trace_core::view3d::html(&m.model(), "Coupler"))?;
@@ -377,6 +388,8 @@ pub const HELP_H: &str =
   [across=W,W,.. along=W,.. len=L,L: these sizes instead, mm]
   [csv=] [s4p=] [board=FILE.tracepcb|PcbDoc] [html=FILE] [hfss=OUT.py]
   [solve=UNKNOWNS: checks it in 3D] [rounds=N: and corrects it, N times]
+  wide-180: [parts=N: first corrects its coupler, folded pair and long
+  line, each solved alone] [whole=no: only that]
   [measured=FILE.s4p: corrects the sizes given by a solve or measurement]";
 
 /// `trace hybrid`: branch-line and ring hybrids, and the wide-band ones.
@@ -409,6 +422,11 @@ pub fn hybrid(rest: &[&str]) -> Result<(), String> {
     }
     let unknowns = whole(&mut kv, "solve")?;
     let rounds = whole(&mut kv, "rounds")?.unwrap_or(0);
+    // (The adding one's correction starts with its parts.)
+    let half = kind == hybrid::Kind::Wide180;
+    let parts = whole(&mut kv, "parts")?;
+    let parts = parts.unwrap_or(if rounds > 0 { 2 } else { 0 }) * usize::from(half);
+    let whole_too = kv.remove("whole") != Some("no");
     let mine = ["across", "along", "len"].map(|k| kv.remove(k));
     let tuned = kv.remove("tuned");
     let measured = kv.remove("measured");
@@ -446,6 +464,13 @@ pub fn hybrid(rest: &[&str]) -> Result<(), String> {
             }
         }
     }
+    let tell = |m: &hybrid::Made, what: &str, s: &[(f64, hybrid::S)]| {
+        let w = m.worst(s);
+        println!(
+            "  {what}: sends back {:.1} dB, isolation {:.1} dB, halves within {:.2} dB and {:.1} deg, loss {:.2} dB",
+            w[0], -w[1], w[2], w[3], w[4]
+        );
+    };
     let mut solved = Vec::new();
     if let Some(n) = unknowns {
         let check = |m: &hybrid::Made| -> Result<Vec<(f64, hybrid::S)>, String> {
@@ -455,10 +480,20 @@ pub fn hybrid(rest: &[&str]) -> Result<(), String> {
             })?;
             Ok(m.solved(&sol))
         };
-        solved = check(&m)?;
-        println!("3D: {:.1} dB", m.poorest(&solved));
+        if parts > 0 {
+            m = m.by_parts(n.min(300_000), parts, &|l| {
+                eprintln!("  {l}");
+                true
+            })?;
+            println!("by its parts: {}", m.keys());
+            tell(&m, "so far", &m.own());
+        }
+        if whole_too {
+            solved = check(&m)?;
+            println!("3D: {:.1} dB", m.poorest(&solved));
+        }
         let mut most = 0.2;
-        for i in 0..rounds {
+        for i in 0..if whole_too { rounds } else { 0 } {
             let next = m.corrected(&solved, most);
             let seen = check(&next)?;
             let (was, is) = (m.poorest(&solved), next.poorest(&seen));
@@ -477,17 +512,10 @@ pub fn hybrid(rest: &[&str]) -> Result<(), String> {
     println!("{}, {} to {} GHz", kind.label(), a.lo, a.hi);
     say(m.sizes(), m.warnings());
     println!("  {}", m.keys());
-    let tell = |what: &str, s: &[(f64, hybrid::S)]| {
-        let w = m.worst(s);
-        println!(
-            "  {what}: sends back {:.1} dB, isolation {:.1} dB, halves within {:.2} dB and {:.1} deg, loss {:.2} dB",
-            w[0], -w[1], w[2], w[3], w[4]
-        );
-    };
     let own = m.own();
-    tell("the lines", &own);
+    tell(&m, "the lines", &own);
     if !solved.is_empty() {
-        tell("in 3D", &solved);
+        tell(&m, "in 3D", &solved);
     }
     let best = if solved.is_empty() { &own } else { &solved };
     if let Some(p) = s4p {

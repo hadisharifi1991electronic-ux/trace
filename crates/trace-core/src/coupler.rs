@@ -852,6 +852,40 @@ impl Made {
         crate::hfss::script_with(&model, &set, "Trace: tapered coupler", &opt)
     }
 
+    /// For Momentum in Keysight ADS, with S found in Trace beside it. The
+    /// planes go on without end there, so it has no ground vias.
+    pub fn momentum(&self, name: &str, of: &[(f64, S)]) -> String {
+        let (f, up) = (self.frame(), self.line());
+        let low = up.iter().rev().map(|p| [p[0], -p[1]]).collect();
+        let middle = |x: f64| {
+            let on: Vec<f64> = (up.iter())
+                .filter(|p| (p[0] - x).abs() < 1e-6)
+                .map(|p| p[1])
+                .collect();
+            on.iter().sum::<f64>() / on.len().max(1) as f64
+        };
+        let (l, r) = (middle(f[0]), middle(f[2]));
+        // Some thirty of the many frequencies.
+        let step = of.len().div_ceil(30).max(1);
+        let seen = (of.iter().step_by(step))
+            .map(|(f, s)| (*f, [s.s11, s.s21, s.s31, s.s41].map(db).to_vec()))
+            .collect();
+        let flat = crate::ads::Flat {
+            sub: &self.ask.sub,
+            z0: self.ask.z0,
+            metal: vec![up, low],
+            ports: vec![
+                [f[0], l, 180.0],
+                [f[2], r, 0.0],
+                [f[0], -l, 180.0],
+                [f[2], -r, 0.0],
+            ],
+            band: [self.ask.lo, self.ask.hi],
+            seen,
+        };
+        crate::ads::momentum(&flat, name)
+    }
+
     /// S as a .s4p file.
     pub fn touchstone(&self, of: &[(f64, S)]) -> String {
         use std::fmt::Write;

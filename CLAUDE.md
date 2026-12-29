@@ -1148,6 +1148,8 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   Coupler S41 is one delay: opposite lags alike by 0.55 ps (HFSS 1.1), from
   the bend at the close end. `Ask.teeth` (centred on the edge, so Z stays)
   slows alike: 0, 0.3, 0.5 mm deep give 10.0, 12.6, 17.8 dB (8-18 GHz).
+  Not the same depth for all: on the 1-18 GHz one 0.55 mm turned +0.55 ps
+  into -0.6 (8.4 dB), so none by default until it is worked out per design.
   fem3d `light()`: past FULL_MAX the symbolic factor's size and work decide
   between a whole single-precision factor and p-multigrid (kept per mesh).
   hfss.rs: `full` = a laminate fills the box: no "Region" (stripline).

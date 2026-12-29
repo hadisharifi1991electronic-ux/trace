@@ -5,11 +5,12 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
-- **Coupler: teeth on the lines' outer edges** at their close end (`teeth=`,
-  "Teeth, deep" in the window, 0.5 mm by default). Bending apart there delays
+- Coupler: teeth on the lines' outer edges at their close end (`teeth=`,
+  "Teeth, deep" in the window; none by default). Bending apart there delays
   the lines opposite against the lines alike by half a picosecond, and that
-  is what reached the isolated port. In 3D, 8 to 18 GHz: directivity 17.8 dB
-  at worst against 10.0 without.
+  is what reaches the isolated port. The right depth differs from coupler to
+  coupler: 0.5 mm took one for 8 to 18 GHz from 10.0 to 17.8 dB of
+  directivity, and 0.55 mm was twice too much for 1 to 18 GHz (8.4 dB).
 - EM solver: past 400k unknowns it works out what a whole factor would take,
   and uses one where that is quick and fits. An isolated balun of 445k
   unknowns: 25 s a pass against 249.

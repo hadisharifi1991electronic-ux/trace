@@ -75,7 +75,7 @@ impl Default for Ask {
             apart: 14.0,
             feed: 4.0,
             lean: 50.0,
-            teeth: 0.5,
+            teeth: 0.0,
         }
     }
 }
@@ -1036,7 +1036,11 @@ mod tests {
             let two = |i: usize| p[i][0] * p[(i + 1) % n][1] - p[(i + 1) % n][0] * p[i][1];
             ((0..n).map(two).sum::<f64>() / 2.0).abs()
         };
-        let m = design(&Ask::default()).unwrap();
+        let ask = Ask {
+            teeth: 0.5,
+            ..Ask::default()
+        };
+        let m = design(&ask).unwrap();
         let bare = |teeth: f64| Made {
             ask: Ask { teeth, ..m.ask },
             ..m.clone()

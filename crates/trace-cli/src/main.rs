@@ -1,6 +1,7 @@
 //! `trace`: the command-line front end (also run by `trace-app.exe`
 //! when it is given a command).
 
+mod amp;
 mod cavity;
 mod coupler;
 mod divider;
@@ -58,9 +59,13 @@ USAGE:
                                                 90 and 180 degree hybrids, narrow and wide; solve=N
                                                 checks them in 3D, rounds=N corrects the sizes
     trace reflectionless [f0= band= key=value ...]
-    trace matching [lo= hi= load= key=value ...]
                                                 Band-pass that keeps what it rejects; solve=N solves the copper
                                                 in 3D and fits the parts to it. (trace coupler help: all keys)
+    trace matching [lo= hi= load= key=value ...]
+                                                Matching networks for a load over a band
+    trace amp <DEVICE.s2p> [lo= hi= key=value ...]
+                                                Stability, gain and noise of a transistor, the resistor
+                                                that steadies it, and an amplifier round it
     trace filter <edge|hairpin|interdigital|combline|stepped|stubs|cavity-combline|cavity-interdigital|
                     waveguide|helical|crystal|lc-low|lc-high|lc-band|lc-stop> [lo= hi=] [order=] [key=value ...]
                                                 Designs a filter: dimensions and response; csv=, s2p=, cir=, board=,
@@ -923,6 +928,7 @@ pub fn main() -> ExitCode {
         ["coupler", rest @ ..] => coupler::run(rest).map_err(|e| e.into()),
         ["reflectionless", rest @ ..] => coupler::reflectionless(rest).map_err(|e| e.into()),
         ["hybrid", rest @ ..] => coupler::hybrid(rest).map_err(|e| e.into()),
+        ["amp", rest @ ..] => amp::run(rest).map_err(|e| e.into()),
         ["matching", rest @ ..] => matching::run(rest).map_err(|e| e.into()),
         ["divider", kind, rest @ ..] => divider::run(kind, rest).map_err(|e| e.into()),
         ["filter", "cavity-box", rest @ ..] => cavity::run(rest),

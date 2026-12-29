@@ -12,6 +12,12 @@ is moved to the Recycle Bin.
   the Smith chart, response, sliders, sold values (E24), what spread values
   do to it, lines' copper, and the least any network could reflect.
 
+- Design > Amplifier (also `trace amp`): opens a transistor's .s2p with its
+  noise data. Stability (K, mu, circles), gain and noise circles for source
+  and load, the mildest resistor at each place that makes it stable, and the
+  matching networks on both sides, tuned together for gain, match and noise.
+  Noise data in Touchstone files is read; such files were refused before.
+
 - **Wide-band hybrids, 90 and 180 degrees** (Tools: "Couplers and
   reflectionless filter...", or `trace hybrid wide-90|wide-180`): strips over
   each other between two planes, one section for an octave or three for more;
@@ -19,7 +25,10 @@ is moved to the Recycle Bin.
   the other. Drawing, response, 3D solve with the sizes corrected from it,
   four-layer board with its ground vias, HFSS script.
   The 3D solve also tells what the coupler's ends add, and the sizes are
-  tuned round that: 2 to 4 GHz came to 27.6 dB of isolation in 3D, from 20.7.
+  tuned round that: 2 to 4 GHz came to 27.6 dB of isolation in 3D, from 20.7;
+  HFSS says 25.5 dB, phase within 0.7 degrees.
+  Bends lose 0.7 of the width at the corner (half before): four of them send
+  back -39 dB instead of -30.
 - All hybrids: the isolation wanted is a goal of the design (`iso=`,
   "Isolation wanted"; 25 dB by default, 30 for the wide ones, where it counted no more than match).
 - All hybrids: a plot of the phase error between the halves, from either

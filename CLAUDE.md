@@ -1124,9 +1124,13 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   thick copper (`thin`), HFSS the real one. It brings its own start grid
   (`mesh()`): the solver's merges near lines and lost 4% of the copper.
   `stray`: what ends and corners add, learned from S (`learn()`), kept in the
-  design. The ports' lines meet the strips as narrow as those are: wide
+  design; `rest` is what no stray explains, added at each frequency. The ports' lines meet the strips as narrow as those are: wide
   ones faced the other layer there and cost 7 dB of isolation. `phases()`:
   the error between ports 2 and 3, from port 1 and from port 4.
+- `amp.rs`: amplifiers (window ampwin.rs). S is S11, S12, S21, S22.
+  `Device::with()` puts a resistor in, noise by chain correlation matrices;
+  `design()` matches each side by matching.rs, then tunes both at once.
+  Checked against Pozar's examples and scikit-rf (0.01 dB).
 - `matching.rs`: matching networks (`trace matching`; `trace match` is length
   matching). `parts` go from the load to the source. `ladders()` lists the
   orders, `best()` tunes each from spread starts, `rank()` sorts. A line's

@@ -6,6 +6,7 @@
 mod ahead;
 mod airlines;
 mod allegro;
+mod ampwin;
 mod antwin;
 mod asideview;
 mod autowin;
@@ -347,6 +348,7 @@ pub struct App {
     via: viawin::ViaWindow,
     smith: smithwin::SmithWindow,
     matching: matchwin::MatchWindow,
+    amp: ampwin::AmpWindow,
     zcheck: zwin::ZWindow,
     pathloss: pathwin::PathWindow,
     rf: rfwin::RfWindow,
@@ -534,6 +536,7 @@ impl App {
             via: viawin::ViaWindow::default(),
             smith: smithwin::SmithWindow::default(),
             matching: Default::default(),
+            amp: Default::default(),
             zcheck: zwin::ZWindow::default(),
             pathloss: pathwin::PathWindow::default(),
             rf: rfwin::RfWindow::default(),
@@ -646,6 +649,9 @@ impl App {
             } else if let Some(spec) = w.strip_prefix("coupler:") {
                 // coupler:coupler|filter
                 app.coupler.open_spec(spec);
+            } else if let Some(spec) = w.strip_prefix("amp:") {
+                // amp:LO/HI/GIVE/PATH.s2p
+                app.amp.open_spec(spec);
             } else if let Some(spec) = w.strip_prefix("matching:") {
                 // matching:[LOAD[/lumped|lines|both[/LO/HI]]]
                 app.matching.open_spec(spec);
@@ -5632,6 +5638,7 @@ impl eframe::App for App {
         let via_curve = self.via.smith_curve();
         self.smith.show(ctx, via_curve);
         self.matching.show(ctx);
+        self.amp.show(ctx);
         // Results that go on the board.
         if let Some(o) = self.emi.overlay.take() {
             self.overlays.set("emi", o);

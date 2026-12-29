@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use trace_core::matching::{self, Ask, End, Made, Style};
 use trace_core::smith;
 
-const COLORS: [Color32; 6] = [
+pub const COLORS: [Color32; 6] = [
     Color32::from_rgb(60, 140, 230),
     Color32::from_rgb(235, 110, 50),
     Color32::from_rgb(70, 175, 110),
@@ -460,7 +460,8 @@ impl MatchWindow {
     }
 }
 
-fn chart(ui: &mut egui::Ui, m: &Made) {
+/// An empty Smith chart: to paint on, its middle and radius.
+pub fn smith_paper(ui: &mut egui::Ui) -> (egui::Painter, Pos2, f32) {
     let side = ui.available_width().clamp(260.0, 520.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
     let p = ui.painter_at(rect);
@@ -477,6 +478,13 @@ fn chart(ui: &mut egui::Ui, m: &Made) {
     for (g, t) in smith::labels() {
         p.text(to(g), egui::Align2::CENTER_BOTTOM, t, small.clone(), weak);
     }
+    (p, c, r)
+}
+
+fn chart(ui: &mut egui::Ui, m: &Made) {
+    let (p, c, r) = smith_paper(ui);
+    let to = |g: [f64; 2]| Pos2::new(c.x + g[0] as f32 * r, c.y - g[1] as f32 * r);
+    let weak = ui.visuals().weak_text_color();
     // About a real source, so its middle is the goal.
     let mid = m.ask.mid();
     let zs = m.ask.source.z(mid);

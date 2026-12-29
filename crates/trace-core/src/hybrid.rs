@@ -166,7 +166,7 @@ pub fn design(ask: &Ask) -> Result<Made, String> {
         };
         // Its corners' places and losses are known once it has sizes.
         for _ in 0..2 {
-            m.tune();
+            m.tune(0.4, false);
             m.settle()?;
         }
         return Ok(m);
@@ -216,7 +216,7 @@ pub fn design(ask: &Ask) -> Result<Made, String> {
             lines: Some(lines.clone()),
         },
     };
-    m.tune();
+    m.tune(0.4, false);
     m.round();
     Ok(m)
 }
@@ -436,15 +436,18 @@ impl Made {
         m
     }
 
-    fn tune(&mut self) {
-        let f = self.band(14);
+    /// Tuned; near where it was, if so asked: within `most` of itself.
+    fn tune(&mut self, most: f64, near: bool) {
+        let (f, from, by) = (self.band(14), self.free(), most);
         let cost = |x: &[f64]| {
             let m = self.at(x);
             let v: Vec<f64> = f.iter().map(|f| m.poor(&m.s(*f))).collect();
             let most = v.iter().copied().fold(f64::MIN, f64::max);
-            most + v.iter().sum::<f64>() / 400.0
+            let far = (x.iter().zip(&from)).map(|(a, b)| ((a - b).abs() - by).max(0.0));
+            let far = if near { 300.0 * far.sum::<f64>() } else { 0.0 };
+            most + v.iter().sum::<f64>() / 400.0 + far
         };
-        let x = self.search(&cost, 0.4);
+        let x = self.search(&cost, most);
         self.put(&x);
     }
 
@@ -482,11 +485,9 @@ impl Made {
             if let Some(w) = &mut m.wide {
                 w.learn(&seen);
             }
-            for _ in 0..2 {
-                m.tune();
-                if m.settle().is_err() {
-                    return self.clone();
-                }
+            m.tune(most, true);
+            if m.settle().is_err() {
+                return self.clone();
             }
             return m;
         }

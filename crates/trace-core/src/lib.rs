@@ -5,6 +5,7 @@
 
 pub mod airlines;
 pub mod ami;
+pub mod amp;
 pub mod annotate;
 pub mod antenna;
 pub mod arrange;

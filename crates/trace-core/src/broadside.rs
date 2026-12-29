@@ -55,6 +55,8 @@ pub struct Wide {
     /// at each end of the coupler pF to ground and between the strips; of
     /// the folded pair the same, and its other line's mm.
     pub stray: Vec<f64>,
+    /// What a solve found beyond even those: at each frequency, on top.
+    pub rest: Vec<(f64, S)>,
     /// Of real copper, and of copper without thickness that acts the same.
     pub real: Cut,
     thin: Cut,
@@ -229,10 +231,11 @@ fn ribbon(p: &[P], w: f64) -> Vec<P> {
             if turn * s > 0.0 {
                 o.push(q);
             } else {
-                // The outer corner loses a square of half the width, so
-                // the bend passes a wave on (a slanted cut would do, but no
-                // grid follows it).
-                let cut = 0.5 * w;
+                // The outer corner loses a square, so the bend passes a
+                // wave on (a slanted cut would do, but no grid follows it).
+                // In 3D four such bends send back -39 dB up to 4 GHz with
+                // 0.7 of the width gone, -30 with half, -23 uncut.
+                let cut = 0.7 * w;
                 let (p, r) = (
                     [q[0] - a[0] * cut, q[1] - a[1] * cut],
                     [q[0] + b[0] * cut, q[1] + b[1] * cut],
@@ -302,6 +305,7 @@ impl Wide {
             fold_len: quarter,
             extra: 3.0 * quarter,
             stray: vec![0.0; if a.kind == Kind::Wide180 { 12 } else { 6 }],
+            rest: Vec::new(),
             real: Cut::default(),
             thin: Cut::default(),
             most: (0..12)
@@ -500,6 +504,26 @@ impl Wide {
 
     /// S at `f` GHz, the ports' lines included.
     pub fn s(&self, f: f64) -> S {
+        let mut s = self.lines(f);
+        let r = &self.rest;
+        if r.is_empty() {
+            return s;
+        }
+        let k = r
+            .partition_point(|v| v.0 < f)
+            .clamp(1, (r.len() - 1).max(1));
+        let (a, b) = (&r[k - 1], &r[k.min(r.len() - 1)]);
+        let u = ((f - a.0) / (b.0 - a.0).max(1e-9)).clamp(0.0, 1.0);
+        for (i, row) in s.iter_mut().enumerate() {
+            for (j, v) in row.iter_mut().enumerate() {
+                *v += a.1[i][j] * c(1.0 - u, 0.0) + b.1[i][j] * c(u, 0.0);
+            }
+        }
+        s
+    }
+
+    /// The same of lines and strays alone.
+    fn lines(&self, f: f64) -> S {
         let (pairs, one) = self.net();
         let zero = c(0.0, 0.0);
         let n = 1
@@ -603,7 +627,7 @@ impl Wide {
             // What should be small tells most.
             let mut o: Vec<f64> = (found.iter())
                 .flat_map(|(f, v)| {
-                    let s = w.s(*f);
+                    let s = w.lines(*f);
                     (0..16).flat_map(move |i| {
                         let (a, b) = (i / 4, i % 4);
                         let d = v[a][b] - s[a][b];
@@ -612,10 +636,22 @@ impl Wide {
                     })
                 })
                 .collect();
-            o.extend(x.iter().zip(&from).map(|(a, b)| 0.05 * (a - b)));
+            // (None of them large: what lines cannot say goes to `rest`.)
+            let much = (x.iter().zip(&from).enumerate())
+                .map(|(i, (a, b))| if i == 11 { 0.05 } else { 0.4 } * (a - b));
+            o.extend(much);
             o
         };
         self.stray = crate::coupler::least_squares(&miss, from.clone(), 40);
+        self.rest = (found.iter())
+            .map(|(f, v)| {
+                let mut d = self.lines(*f);
+                for (d, v) in d.iter_mut().flatten().zip(v.iter().flatten()) {
+                    *d = *v - *d;
+                }
+                (*f, d)
+            })
+            .collect();
     }
 
     /// How long the necks are.

@@ -25,7 +25,7 @@ fn end(v: &str) -> Result<End, String> {
     End::parse(v)
 }
 
-fn pair(v: &str) -> Option<[f64; 2]> {
+pub fn pair(v: &str) -> Option<[f64; 2]> {
     let (a, b) = v.split_once(',')?;
     Some([a.parse().ok()?, b.parse().ok()?])
 }

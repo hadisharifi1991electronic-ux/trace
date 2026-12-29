@@ -17,9 +17,66 @@ pub struct Network {
     pub comments: Vec<String>,
 }
 
+/// A row of a 2-port file's noise data.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Noise {
+    /// GHz.
+    pub f: f64,
+    /// The least noise figure, dB, and the source's reflection it takes.
+    pub least: f64,
+    pub best: Cx,
+    /// Noise resistance over the reference impedance.
+    pub rn: f64,
+}
+
+/// The noise data after a 2-port's S-parameters: rows of five numbers,
+/// from where the frequency falls back.
+pub fn noise(text: &str) -> Vec<Noise> {
+    split(text).1
+}
+
+/// The text without its noise rows, and those.
+fn split(text: &str) -> (String, Vec<Noise>) {
+    let (mut unit, mut last, mut on) = (1.0, f64::NEG_INFINITY, false);
+    let (mut keep, mut rows) = (String::new(), Vec::new());
+    for line in text.lines() {
+        let data = line.split('!').next().unwrap_or("").trim();
+        if let Some(o) = data.strip_prefix('#') {
+            let has = |u: &str| o.split_whitespace().any(|w| w.eq_ignore_ascii_case(u));
+            unit = match () {
+                () if has("HZ") => 1e-9,
+                () if has("KHZ") => 1e-6,
+                () if has("MHZ") => 1e-3,
+                () => 1.0,
+            };
+        }
+        let v: Vec<f64> = (data.split_whitespace())
+            .map_while(|t| t.parse().ok())
+            .collect();
+        // (A wide file's rows wrap: five numbers alone say nothing.)
+        on |= v.len() == 5 && v[0] <= last;
+        if on && v.len() == 5 {
+            rows.push(Noise {
+                f: v[0] * unit,
+                least: v[1],
+                best: Cx::expj(v[3].to_radians()).scale(v[2]),
+                rn: v[4],
+            });
+            continue;
+        }
+        if v.len() == 9 {
+            last = v[0];
+        }
+        keep += line;
+        keep.push('\n');
+    }
+    (keep, rows)
+}
+
 /// Reads a Touchstone 1.x file of `ports` ports (from the file name's
 /// .sNp, or 1 or 2 when that is missing).
 pub fn parse(text: &str, ports: usize) -> Result<Network, String> {
+    let text = &split(text).0;
     let mut unit = 1e9;
     let mut fmt = "MA".to_string();
     let mut z_ref = 50.0;

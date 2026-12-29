@@ -436,6 +436,14 @@ pub fn hybrid(rest: &[&str]) -> Result<(), String> {
         println!("corrected by {p}");
         if let Some(w) = &m.wide {
             println!("  strays {:.3?}", w.stray);
+            // What those leave, by port and frequency.
+            for (f, d) in w.rest.iter().step_by((w.rest.len() / 8).max(1)) {
+                let of = |i: usize, k: usize| d[i][k].re.hypot(d[i][k].im);
+                println!(
+                    "  {f:.2} GHz beyond them: S11 {:.3} S22 {:.3} S33 {:.3} S44 {:.3} S21 {:.3} S31 {:.3} S24 {:.3} S34 {:.3} S41 {:.3} S32 {:.3}",
+                    of(0, 0), of(1, 1), of(2, 2), of(3, 3), of(1, 0), of(2, 0), of(1, 3), of(2, 3), of(3, 0), of(2, 1)
+                );
+            }
         }
     }
     let mut solved = Vec::new();

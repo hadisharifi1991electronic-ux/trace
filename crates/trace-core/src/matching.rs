@@ -329,7 +329,7 @@ impl Ask {
         (self.lo * self.hi).sqrt()
     }
 
-    fn within(&self, n: usize) -> Vec<f64> {
+    pub(crate) fn within(&self, n: usize) -> Vec<f64> {
         if self.hi - self.lo < 1e-6 * self.hi {
             return vec![self.mid()];
         }
@@ -414,7 +414,7 @@ impl Made {
     }
 
     /// The whole of it, from the source to the load.
-    fn chain(&self, f: f64) -> [c64; 4] {
+    pub(crate) fn chain(&self, f: f64) -> [c64; 4] {
         let start = [
             wave(1.0, 0.0),
             wave(0.0, 0.0),
@@ -669,7 +669,7 @@ impl Made {
         m
     }
 
-    fn values(&self) -> Vec<f64> {
+    pub(crate) fn values(&self) -> Vec<f64> {
         (self.parts.iter())
             .flat_map(|p| {
                 let z = (!p.kind.lumped()).then_some(p.z.ln());
@@ -678,7 +678,7 @@ impl Made {
             .collect()
     }
 
-    fn with(&self, x: &[f64]) -> Made {
+    pub(crate) fn with(&self, x: &[f64]) -> Made {
         let mut m = self.clone();
         let mut x = x.iter().map(|v| v.clamp(-30.0, 30.0).exp());
         for p in &mut m.parts {
@@ -691,7 +691,7 @@ impl Made {
     }
 
     /// How far values are outside what is allowed.
-    fn beyond(&self) -> Vec<f64> {
+    pub(crate) fn beyond(&self) -> Vec<f64> {
         let out = |v: f64, r: [f64; 2]| 3.0 * ((r[0] / v).ln().max((v / r[1]).ln()).max(0.0));
         (self.parts.iter())
             .flat_map(|p| {
@@ -703,7 +703,7 @@ impl Made {
             .collect()
     }
 
-    fn inside(mut self) -> Made {
+    pub(crate) fn inside(mut self) -> Made {
         for p in &mut self.parts {
             let r = self.ask.range(p.kind);
             p.v = p.v.clamp(r[0], r[1]);

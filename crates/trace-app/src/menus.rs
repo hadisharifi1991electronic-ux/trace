@@ -1073,6 +1073,9 @@ impl App {
         if item(ui, true, "Impedance matching…", "", "Networks that join a source and a load over a band: every ladder of inductors, capacitors, lines and stubs tried, its way over the Smith chart, sliders to tune it, how it stands values that are off") {
             self.matching.open = true;
         }
+        if item(ui, true, "Amplifier…", "", "From a transistor's S-parameters and noise: is it stable, which resistor makes it so, what gain and noise it gives from which source and load, and the matching networks on both sides, tuned together over a band") {
+            self.amp.open = true;
+        }
         if item(ui, true, "Couplers and reflectionless filter…", "", "A directional coupler over a very wide band (1 to 18 GHz), forward and reverse at once, a branch-line or ring hybrid, or a band-pass that keeps what it rejects instead of sending it back; response, 3D check, HFSS script, board") {
             self.coupler.open = true;
         }

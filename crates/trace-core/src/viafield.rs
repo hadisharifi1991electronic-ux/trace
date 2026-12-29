@@ -35,6 +35,9 @@ pub struct Near {
     pub along: f64,
     /// Ground vias in a row halfway between.
     pub fence: usize,
+    /// How far the traces of the two run side by side, away from the vias
+    /// at either end, mil.
+    pub beside: f64,
 }
 
 /// Where the vias stand, mil.
@@ -149,6 +152,9 @@ pub struct Field {
     ports: Vec<usize>,
     nodes: usize,
     rough: f64,
+    /// Traces side by side: a first channel's via, a neighbour's, the end,
+    /// Kb, Kf, and the angle along them per GHz.
+    along: Vec<(usize, usize, usize, f64, f64, f64)>,
 }
 
 /// Capacitance (F) of a via at 1 V to each plane, and what of it leaves
@@ -303,6 +309,41 @@ fn statics(m: &fdtd::Model, share: f64) -> (Vec<f64>, [f64; 2]) {
     (planes, ends)
 }
 
+/// How the traces of two channels couple, end by end.
+fn beside(
+    st: &Stackup,
+    m: &fdtd::Model,
+    site: &Site,
+    near: Option<&Near>,
+) -> Vec<(usize, usize, usize, f64, f64, f64)> {
+    let geo = crate::impedance::layer_geometry(st);
+    let mut o = Vec::new();
+    let Some(n) = near.filter(|n| n.beside > 0.0) else {
+        return o;
+    };
+    for (end, l) in [m.from, m.to].into_iter().enumerate() {
+        let Some(g) = geo.get(l) else {
+            continue;
+        };
+        let h = [g.above, g.below].into_iter().flatten().fold(1e9, f64::min);
+        for a in 0..site.each {
+            for b in site.each..site.signal.len() {
+                let gap = (site.signal[a][1] - site.signal[b][1]).abs() - m.w[end];
+                let gap = gap.max(1.0);
+                let Some((kb, kf)) = crate::sim::xtalk::field_coupling(g, m.w[end], gap) else {
+                    continue;
+                };
+                // (Solved to six heights; from there as the square, or in
+                // stripline still faster.)
+                let k = (6.0 * h / gap).min(1.0).powi(2);
+                let turn = 2.0 * PI * 1e9 * m.eeff[end].sqrt() / 299_792_458.0;
+                o.push((a, b, end, kb * k, kf * k, turn * n.beside * MIL));
+            }
+        }
+    }
+    o
+}
+
 impl Field {
     pub fn new(stackup: &Stackup, setup: &ViaSetup, near: Option<&Near>) -> Result<Field, String> {
         let st = fdtd::materials(stackup, setup.er, setup.df);
@@ -345,6 +386,7 @@ impl Field {
             ports: Vec::new(),
             nodes: 1,
             rough: setup.rough_um * 1e-6,
+            along: beside(&st, &m, &site, near),
             site,
         };
         if !(setup.lossy || setup.metal_loss) {
@@ -512,8 +554,31 @@ impl Field {
             .collect()
     }
 
+    /// Adds what goes from trace to trace. (So little that each stretch
+    /// counts by itself.)
+    fn traces(&self, ghz: f64, s: &mut [Vec<c64>]) {
+        let was = s.to_vec();
+        let turn = |a: f64| c(a.cos(), a.sin());
+        for &(a, b, end, kb, kf, t) in &self.along {
+            let t = t * ghz;
+            // Out of the vias, where S is told: what came back before them,
+            // what ran along with it, and what the far stretch returns.
+            let back = (turn(2.0 * t) - turn(0.0)) * c(kb, 0.0);
+            let round = (turn(0.0) - turn(-2.0 * t)) * c(kb, 0.0);
+            for (p, q) in [(a, b), (b, a)] {
+                let (p0, p1) = (2 * p + end, 2 * p + 1 - end);
+                let (q0, q1) = (2 * q + end, 2 * q + 1 - end);
+                s[q0][p0] += back;
+                s[q1][p1] += was[p0][p1] * was[q1][q0] * round;
+                s[q1][p0] += was[q1][q0] * c(0.0, kf * t);
+                s[q0][p1] += was[p0][p1] * c(0.0, kf * t);
+            }
+        }
+    }
+
     pub fn at(&self, ghz: f64) -> At {
-        let s = self.single(ghz);
+        let mut s = self.single(ghz);
+        self.traces(ghz, &mut s);
         let zero = c(0.0, 0.0);
         let h = 0.5f64.sqrt();
         // A port's share of each via's end: differential or common.
@@ -564,6 +629,8 @@ pub struct Want {
     pub ghz: f64,
     /// Isolation from the via or pair beside it, dB.
     pub iso: f64,
+    /// How far the traces run on beside its traces at either end, mil.
+    pub beside: f64,
     /// Least gap of copper to copper, mil.
     pub gap: f64,
     /// Largest antipad, mil.
@@ -580,6 +647,7 @@ impl Want {
         Want {
             ghz: 10.0,
             iso: 40.0,
+            beside: 100.0,
             gap: 5.0,
             antipad: 3.0 * base.pad,
             returns: 4,
@@ -673,6 +741,7 @@ impl Design {
             away,
             along: 0.0,
             fence,
+            beside: self.want.beside,
         })
     }
 
@@ -835,6 +904,7 @@ pub fn design(st: &Stackup, want: &Want, go_on: &dyn Fn() -> bool) -> Result<Des
                 away,
                 along: 0.0,
                 fence,
+                beside: want.beside,
             };
             if site(st, &setup, Some(&n)).map_or(0, |s| s.fence) < fence {
                 continue;
@@ -882,6 +952,13 @@ pub fn touchstone(of: &[At], ports: usize, z0: f64) -> String {
         }
     }
     o
+}
+
+/// How far the traces run in the 3D model, pad to port, mil: for `Near`
+/// where the two are compared.
+pub fn run_in_3d(stackup: &Stackup, setup: &ViaSetup) -> Result<f64, String> {
+    let m = crate::fem3d::via_near(stackup, setup, None)?;
+    Ok(m.hi[0] / MIL - setup.pad / 2.0)
 }
 
 /// A starting grid for `fem3d::via_near`: rings of nodes on every barrel,
@@ -1066,6 +1143,7 @@ mod tests {
             away,
             along: 0.0,
             fence: g("FENCE", 0.0) as usize,
+            beside: run_in_3d(&st, &v).unwrap(),
         });
         let f = Field::new(&st, &v, near.as_ref()).unwrap();
         println!("{:?}", f.site());
@@ -1142,6 +1220,7 @@ mod tests {
                 away,
                 along: 0.0,
                 fence: 0,
+                beside: run_in_3d(&st, &v).unwrap(),
             });
             let a = Field::new(&st, &v, near.as_ref()).unwrap().at(10.0);
             assert!((db(a.s[0][0]) - s[0]).abs() < 2.5, "{to} {pair:?}");
@@ -1150,6 +1229,31 @@ mod tests {
                 assert!((db(a.s[3][0]) - s[2]).abs() < 4.0);
             }
         }
+    }
+
+    /// Two vias 42 mil apart with ground between: what is heard goes from
+    /// trace to trace. Without the traces it read -56 dB, in 3D -34. (The
+    /// 3D model's traces are sheets at the copper's top, 5.9 mil up instead
+    /// of 4.5, which alone couples some 3.5 dB more.)
+    #[test]
+    fn traces_are_heard_too() {
+        let st = crate::newdoc::stackup(6, 62.0);
+        let mut v = ViaSetup::new(0, 5);
+        (v.antipad, v.returns, v.return_dist) = (28.0, 4, 23.0);
+        let mut near = Near {
+            away: 42.0,
+            along: 0.0,
+            fence: 3,
+            beside: run_in_3d(&st, &v).unwrap(),
+        };
+        let f = Field::new(&st, &v, Some(&near)).unwrap();
+        for (g, far) in [(5.0, -39.0), (10.0, -34.2), (15.0, -31.1)] {
+            let is = db(f.at(g).s[3][0]);
+            assert!((is - far).abs() < 7.0, "{g} GHz: {is}");
+        }
+        near.beside = 0.0;
+        let f = Field::new(&st, &v, Some(&near)).unwrap();
+        assert!(db(f.at(10.0).s[3][0]) < -50.0);
     }
 
     #[test]
@@ -1178,6 +1282,7 @@ mod tests {
             away: 90.0,
             along: 10.0,
             fence: 1,
+            beside: 50.0,
         };
         let f = Field::new(&st, &ViaSetup::new(0, 3), Some(&near)).unwrap();
         for g in [1.0, 5.0, 12.0, 25.0] {

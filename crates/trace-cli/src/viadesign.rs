@@ -6,7 +6,8 @@ use trace_core::{Length, Stackup};
 
 pub const HELP: &str = "trace viadesign FILE|LAYERSxMIL FROM TO [pair=PITCH[:TO]] [drill=] [pad=]
   [gap=least copper to copper, 5] [antipad=the largest] [returns=ground vias at most, 4]
-  [ghz=up to, 10] [iso=dB from the next one, 40] [backdrill=yes] [er=] [df=]
+  [ghz=up to, 10] [iso=dB from the next one, 40]
+  [beside=how far their traces run side by side at either end, 100] [backdrill=yes] [er=] [df=]
   [away=] [fence=N] (the neighbour in the files; else the nearest that isolates)
   [solve=UNKNOWNS: check in 3D] [csv=] [s4p=] [html=] [hfss=OUT.py]
   Lengths in mil, or with a unit (0.2mm). FILE: a board, or a stack-up as .txt";
@@ -50,6 +51,7 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
         (b.drill, b.pad, b.antipad) = (d, p, a);
     }
     let (mut gap, mut most, mut returns, mut ghz, mut iso) = (None, None, 4, 10.0, 40.0);
+    let mut beside = 100.0;
     let (mut pitch, mut away, mut fence, mut solve) = (None, None, None, None);
     let (mut csv, mut s4p, mut html, mut py) = (None, None, None, None);
     for r in rest {
@@ -73,6 +75,7 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
             "backdrill" => b.backdrill = v == "yes",
             "er" => b.er = Some(n()?),
             "df" => b.df = Some(n()?),
+            "beside" => beside = len(v)?,
             "away" => away = Some(len(v)?),
             "fence" => fence = Some(v.parse().map_err(|_| bad())?),
             "solve" => solve = Some(v.parse().map_err(|_| bad())?),
@@ -84,7 +87,7 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
         }
     }
     let mut w = Want::new(b);
-    (w.ghz, w.iso, w.returns) = (ghz, iso, returns);
+    (w.ghz, w.iso, w.returns, w.beside) = (ghz, iso, returns, beside);
     w.gap = gap.unwrap_or(w.gap);
     w.antipad = most.unwrap_or(w.antipad);
     w.pitch = pitch.unwrap_or(w.pitch);
@@ -122,6 +125,9 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
     }
     let mut near = d.beside();
     if let Some(n) = &mut near {
+        if solve.is_some() {
+            n.beside = viafield::run_in_3d(&st, &d.setup)?;
+        }
         n.away = away.unwrap_or(n.away);
         n.fence = fence.unwrap_or(n.fence);
     }

@@ -22,8 +22,13 @@ is moved to the Recycle Bin.
   differential pair through the board's layers. Finds the antipad, ground
   vias and pitch that send back least up to a frequency, and shows how near
   the next via may stand, with or without ground vias between, for the
-  isolation wanted. A few seconds; within 2.5 dB of the 3D solver for what
-  is sent back. 3D view, HFSS script, Touchstone, and a 3D check (`solve=`).
+  isolation wanted, their traces side by side included. A few seconds;
+  within 4 dB of the 3D solver for what is sent back, 6 dB for what is
+  heard. 3D view, HFSS script, Touchstone, and a 3D check (`solve=`).
+
+- Cavity filter's HFSS scripts: the response is interpolated instead of
+  solved at 201 frequencies, and the one with a port at every post settles
+  at one frequency and solves five. Hours instead of a day.
 
 - 3D solver: a via's barrel can no longer fall through a coarse starting
   mesh, which made good vias look bad; vias into an inner layer were joined

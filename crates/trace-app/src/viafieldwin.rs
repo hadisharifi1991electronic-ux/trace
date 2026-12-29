@@ -45,6 +45,7 @@ impl Default for ViaFieldWindow {
                 away: 100.0,
                 along: 0.0,
                 fence: 0,
+                beside: 100.0,
             },
             seen: Vec::new(),
             note: None,
@@ -213,6 +214,13 @@ impl ViaFieldWindow {
                 );
                 drag(
                     ui,
+                    "Traces side by side (mil)",
+                    "How far its traces and the next one's run beside each other from the vias, on either layer. Often this, not the vias, sets the isolation",
+                    &mut w.beside,
+                    [0.0, 5000.0],
+                );
+                drag(
+                    ui,
                     "Least gap (mil)",
                     "Copper to copper, and hole to plane",
                     &mut w.gap,
@@ -366,8 +374,8 @@ impl ViaFieldWindow {
                 }
             }
         });
-        let weak = "A fast model of the field between the planes: within about 2.5 dB of Trace's 3D solver \
-                    for what is sent back; what is heard is rougher. For the last word, solve it in HFSS or \
+        let weak = "A fast model of the field between the planes: within about 4 dB of Trace's 3D solver \
+                    for what is sent back; for what is heard its 3D solver says up to 6 dB more: leave that margin. For the last word, solve it in HFSS or \
                     with `trace viadesign … solve=300000`.";
         ui.scope(|ui| {
             ui.set_max_width(720.0);

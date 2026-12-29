@@ -149,11 +149,10 @@ pub fn run(rest: &[&str]) -> crate::Res {
     if let Some(f) = ports {
         let mut setup = each.clone();
         let (a, b) = (setup.sweep[0], setup.sweep[2]);
-        setup.sweep = (0..=8).map(|i| a + (b - a) * f64::from(i) / 8.0).collect();
+        // (Smooth with every post held by its port: a few frequencies, one
+        // to settle at. Nine and three took HFSS a day.)
         setup.delta_s = 0.002;
-        // Settled at the band's edges too, and not before a few passes: the
-        // couplings are small beside what the ports send back.
-        setup.also = vec![band.lo, band.hi];
+        setup.sweep = (0..=4).map(|i| a + (b - a) * f64::from(i) / 4.0).collect();
         put(
             f,
             p.script(View::Ports, &setup, title, &named(f))
@@ -165,6 +164,8 @@ pub fn run(rest: &[&str]) -> crate::Res {
         let (f0, w) = (band.f0(), band.hi - band.lo);
         let setup = Setup {
             sweep: (-100..=100).map(|i| f0 + w * f64::from(i) / 50.0).collect(),
+            // (Not 201 solves of their own.)
+            interp_tol: 0.005,
             also: vec![band.lo, band.hi],
             delta_s: 0.01,
             ..each

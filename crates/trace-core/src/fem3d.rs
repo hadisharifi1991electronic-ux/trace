@@ -1779,6 +1779,46 @@ impl Model {
         max_tets: usize,
         bare: bool,
     ) -> Mesh {
+        // A grid too coarse for a barrel leaves nothing of it: a wire along
+        // its axis, or no via at all (a through via between two ground vias
+        // sent back -13 dB so where it does -30). More cells then.
+        let mut most = max_tets;
+        loop {
+            let m = self.mesh_grid_of(f_ghz, per_lambda, per_axis, most, bare);
+            if most >= 4 * max_tets || !self.lost(&m) {
+                return m;
+            }
+            most = most * 3 / 2;
+        }
+    }
+
+    /// Has the mesh no cell in some barrel?
+    fn lost(&self, m: &Mesh) -> bool {
+        let tol = self.tol();
+        self.solids
+            .iter()
+            .filter(|s| {
+                matches!(
+                    (&s.fill, &s.shape),
+                    (Fill::Pec { .. }, Shape::Cyl { r, .. }) if *r > 0.0
+                )
+            })
+            .any(|s| {
+                !m.tets.iter().any(|t| {
+                    t.iter()
+                        .all(|n| inside(&s.shape, m.nodes[*n as usize], tol))
+                })
+            })
+    }
+
+    fn mesh_grid_of(
+        &self,
+        f_ghz: f64,
+        per_lambda: f64,
+        per_axis: f64,
+        max_tets: usize,
+        bare: bool,
+    ) -> Mesh {
         let lambda = C0 / (f_ghz * 1e9) / self.er_max().sqrt();
         let h = lambda / per_lambda;
         let tol = self.tol();
@@ -9495,8 +9535,20 @@ pub fn line_spec(spec: &LineSpec) -> Model {
 /// either end, with the reference planes moved back to the via. Copper is
 /// perfect conductor; side walls radiate (the board goes on).
 pub fn via(stackup: &crate::Stackup, setup: &crate::fdtd::ViaSetup) -> Result<Model, String> {
+    via_near(stackup, setup, None)
+}
+
+/// The same with a second via or pair beside it (`viafield`): ports 1 and 2
+/// the first one's ends, 3 and 4 its neighbour's.
+pub fn via_near(
+    stackup: &crate::Stackup,
+    setup: &crate::fdtd::ViaSetup,
+    near: Option<&crate::viafield::Near>,
+) -> Result<Model, String> {
     let stackup = crate::fdtd::materials(stackup, setup.er, setup.df);
     let m = crate::fdtd::model(&stackup, setup)?;
+    let site = crate::viafield::sited(&m, near)?;
+    let away = near.map_or([0.0; 2], |n| [n.along * MIL, n.away * MIL]);
     let z = |l: usize| -m.st.sheet[l] * MIL;
     let nl = m.nl;
     let h_max = m.st.slabs.iter().map(|s| s.1 - s.0).fold(0.0, f64::max);
@@ -9508,7 +9560,9 @@ pub fn via(stackup: &crate::Stackup, setup: &crate::fdtd::ViaSetup) -> Result<Mo
     let xa = m.port_at.min(m.ra.max(m.rp) + reach + 2.0 * h_max) * MIL;
     // Air beyond an outer copper that is not a plane (a trace or a pad
     // sits there, and a wall on it would short them).
-    let outer = |l: usize| !m.planes[l];
+    // (And where the barrel comes out through an outer plane: the box's
+    // wall on it would join them, a stub to ground.)
+    let outer = |l: usize| !m.planes[l] || !m.thru && (l == m.via_top || l == m.via_bot);
     let air_top = if outer(0) {
         5.0 * (m.st.slabs[0].1 - m.st.slabs[0].0) * MIL
     } else {
@@ -9520,12 +9574,12 @@ pub fn via(stackup: &crate::Stackup, setup: &crate::fdtd::ViaSetup) -> Result<Mo
     } else {
         0.0
     };
-    let lo = [-xa, -half_w, z(nl - 1) - air_bot];
-    let hi = [xa, half_w, z(0) + air_top];
+    let lo = [-xa + away[0].min(0.0), -half_w, z(nl - 1) - air_bot];
+    let hi = [xa + away[0].max(0.0), away[1] + half_w, z(0) + air_top];
     let mut solids = Vec::new();
     // The top slab holds the top copper's thickness too (the stack-up's
     // convention); beside a top trace that is air, not laminate.
-    let t_top = if outer(0) {
+    let t_top = if !m.planes[0] {
         stackup
             .copper_layers()
             .next()
@@ -9582,7 +9636,9 @@ pub fn via(stackup: &crate::Stackup, setup: &crate::fdtd::ViaSetup) -> Result<Mo
             },
         });
     }
-    let sig: Vec<[f64; 2]> = m.sig.iter().map(|c| [c[0] * MIL, c[1] * MIL]).collect();
+    let sig: Vec<[f64; 2]> = (site.signal.iter())
+        .map(|c| [c[0] * MIL, c[1] * MIL])
+        .collect();
     // Each signal via its own net (a pair: 1 and 2).
     for (k, c) in sig.iter().enumerate().filter(|_| !m.thru) {
         solids.push(Solid {
@@ -9596,7 +9652,7 @@ pub fn via(stackup: &crate::Stackup, setup: &crate::fdtd::ViaSetup) -> Result<Mo
             fill: Fill::Pec { net: 1 + k as u32 },
         });
     }
-    for c in &m.ret {
+    for c in &site.ground {
         solids.push(Solid {
             shape: Shape::Cyl {
                 axis: 2,
@@ -9616,8 +9672,8 @@ pub fn via(stackup: &crate::Stackup, setup: &crate::fdtd::ViaSetup) -> Result<Mo
                 axis: 2,
                 at: z(l) - plane_drop(l) * MIL,
                 poly: rect(lo[0], hi[0], lo[1], hi[1]),
-                holes: if setup.antipad_oval && sig.len() == 2 {
-                    vec![(sig[0], sig[1], m.ra * MIL)]
+                holes: if setup.antipad_oval && site.each == 2 {
+                    (sig.chunks(2)).map(|p| (p[0], p[1], m.ra * MIL)).collect()
                 } else {
                     sig.iter().map(|c| (*c, *c, m.ra * MIL)).collect()
                 },
@@ -9678,24 +9734,33 @@ pub fn via(stackup: &crate::Stackup, setup: &crate::fdtd::ViaSetup) -> Result<Mo
             }
         }
     }
-    let c = [
-        sig.iter().map(|c| c[0]).sum::<f64>() / sig.len() as f64,
-        0.0,
-    ];
-    let mode = if sig.len() == 2 {
-        Mode::Diff { plus: 1, minus: 2 }
-    } else {
-        Mode::Tem { signal: 1 }
-    };
-    let port = |name: &str, high: bool| Port {
-        name: name.into(),
-        axis: 0,
-        high,
-        lo: [lo[1], lo[2]],
-        hi: [hi[1], hi[2]],
-        mode,
-        deembed: if high { xa - c[0] } else { xa + c[0] },
-        passive: false,
+    let port = |ch: usize, high: bool| {
+        let c = if ch == 0 { 0.0 } else { away[0] };
+        // Each channel's port ends halfway to the other.
+        let half = away[1] / 2.0;
+        let y = match (near, ch) {
+            (None, _) => [lo[1], hi[1]],
+            (_, 0) => [lo[1], half],
+            _ => [half, hi[1]],
+        };
+        let first = (ch * site.each) as u32 + 1;
+        Port {
+            name: format!("P{}", 2 * ch + 1 + usize::from(high)),
+            axis: 0,
+            high,
+            lo: [y[0], lo[2]],
+            hi: [y[1], hi[2]],
+            mode: if site.each == 2 {
+                Mode::Diff {
+                    plus: first,
+                    minus: first + 1,
+                }
+            } else {
+                Mode::Tem { signal: first }
+            },
+            deembed: if high { hi[0] - c } else { c - lo[0] },
+            passive: false,
+        }
     };
     // Lids over the air are perfect conductor (as in `line`): a radiation
     // wall that close soaks up the traces' fringing field.
@@ -9715,7 +9780,9 @@ pub fn via(stackup: &crate::Stackup, setup: &crate::fdtd::ViaSetup) -> Result<Mo
         er: 1.0,
         solids,
         sheets,
-        ports: vec![port("P1", false), port("P2", true)],
+        ports: (0..sig.len() / site.each)
+            .flat_map(|ch| [port(ch, false), port(ch, true)])
+            .collect(),
         copper: (setup.lossy || setup.metal_loss).then_some(Copper {
             rough_um: setup.rough_um,
             walls: [false, false, false, false, air_bot <= 0.0, air_top <= 0.0],

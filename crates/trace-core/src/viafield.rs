@@ -1,0 +1,1190 @@
+//! Vias between planes, worked out in a blink: what one sends back and
+//! passes on, what a neighbour picks up, and what a pair turns into common
+//! mode, for any pattern of signal and ground vias.
+//!
+//! Between two planes a via's current is a source of the wave that spreads
+//! there (a Hankel function), which gives every via's effect on every other
+//! exactly while the planes are large. Ground vias hold both planes to each
+//! other and so take part as unknowns of their own. Through the planes the
+//! vias meet the capacitance of barrel and pads to each plane, from the
+//! static field about one via. The 3D solver (`fem3d::via_near`) is the
+//! check: see the tests.
+
+use crate::fdtd::{self, ViaSetup};
+use crate::filter_siw::hankel;
+use crate::Stackup;
+pub use faer::c64;
+use std::f64::consts::PI;
+
+const MIL: f64 = 25.4e-6;
+const EPS0: f64 = 8.854_187_812_8e-12;
+const MU0: f64 = 4e-7 * PI;
+const Z0: f64 = 50.0;
+type P = [f64; 2];
+
+fn c(re: f64, im: f64) -> c64 {
+    c64::new(re, im)
+}
+
+/// A second via, or pair, beside the first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Near {
+    /// From centre to centre across the traces, mil.
+    pub away: f64,
+    /// And along them, mil.
+    pub along: f64,
+    /// Ground vias in a row halfway between.
+    pub fence: usize,
+}
+
+/// Where the vias stand, mil.
+#[derive(Clone, Debug)]
+pub struct Site {
+    /// Signal vias: the first channel's one or two, then its neighbour's.
+    pub signal: Vec<P>,
+    pub ground: Vec<P>,
+    /// Vias in a channel: 1, or 2 for a pair.
+    pub each: usize,
+    /// Ground vias of the row between that found room.
+    pub fence: usize,
+}
+
+/// The vias of a channel and its neighbour. Ground vias of the neighbour
+/// that would touch something, or stand by one there is, are left out.
+pub fn site(stackup: &Stackup, setup: &ViaSetup, near: Option<&Near>) -> Result<Site, String> {
+    let m = fdtd::model(stackup, setup)?;
+    sited(&m, near)
+}
+
+pub(crate) fn sited(m: &fdtd::Model, near: Option<&Near>) -> Result<Site, String> {
+    let each = m.sig.len();
+    let mut s = Site {
+        signal: m.sig.clone(),
+        ground: m.ret.clone(),
+        each,
+        fence: 0,
+    };
+    let Some(n) = near else {
+        return Ok(s);
+    };
+    let far = |a: P, b: P| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let to = |p: &P| [p[0] + n.along, p[1] + n.away];
+    s.signal.extend(m.sig.iter().map(to));
+    for a in &s.signal[..each] {
+        for b in &s.signal[each..] {
+            if far(*a, *b) < 2.0 * m.ra + 3.0 {
+                return Err(format!(
+                    "Vias {:.1} mil apart: their antipads run into each other",
+                    far(*a, *b)
+                ));
+            }
+        }
+    }
+    // Clear of the traces, which leave every signal via along x.
+    let w = m.w[0].max(m.w[1]) / 2.0 + m.rp + 1.0;
+    let clear = |s: &Site, g: P| {
+        s.signal.iter().all(|v| {
+            far(g, *v) > m.ra + m.rd + 1.0
+                && ((g[1] - v[1]).abs() > w || (g[0] - v[0]).abs() < 1e-6 && far(g, *v) > w)
+        }) && s.ground.iter().all(|v| far(g, *v) > 2.0 * m.rd + 8.0)
+    };
+    // (The first channel's own can stand on the neighbour's trace.)
+    let own = std::mem::take(&mut s.ground);
+    let step = (2.0 * m.rd + 12.0).max(1.5 * m.ra);
+    let row = (0..n.fence).map(|i| {
+        let x = (i as f64 - (n.fence as f64 - 1.0) / 2.0) * step;
+        [n.along / 2.0 + x, n.away / 2.0]
+    });
+    // Their own first: a row must not cost a via the ground it was made for.
+    let all: Vec<P> = own.iter().copied().chain(own.iter().map(to)).collect();
+    for g in all {
+        if clear(&s, g) {
+            s.ground.push(g);
+        }
+    }
+    for g in row {
+        if clear(&s, g) {
+            s.ground.push(g);
+            s.fence += 1;
+        }
+    }
+    Ok(s)
+}
+
+/// S at one frequency: ports 1 and 2 the first channel's ends, 3 and 4 its
+/// neighbour's (a pair's differential mode, on 100 ohm).
+#[derive(Clone, Copy, Debug)]
+pub struct At {
+    pub f: f64,
+    pub s: [[c64; 4]; 4],
+    /// A pair's: what differential into port 1 gives out as common mode, at
+    /// port 1 and at port 2.
+    pub common: [c64; 2],
+}
+
+/// A piece of barrel between two nodes (0: ground).
+struct Piece {
+    via: usize,
+    a: usize,
+    b: usize,
+    part: f64,
+}
+
+struct Cavity {
+    h: f64,
+    er: f64,
+    tand: f64,
+    pieces: Vec<Piece>,
+}
+
+/// Everything about a site that does not change with frequency.
+pub struct Field {
+    site: Site,
+    rd: f64,
+    cavities: Vec<Cavity>,
+    /// Outer pieces: inductance between two nodes, H.
+    outer: Vec<(usize, usize, f64)>,
+    /// Capacitance to ground, F.
+    caps: Vec<(usize, f64)>,
+    ports: Vec<usize>,
+    nodes: usize,
+    rough: f64,
+}
+
+/// Capacitance (F) of a via at 1 V to each plane, and what of it leaves
+/// from its ends beyond the outermost planes, above and below; sheets of no
+/// thickness, rings about its middle.
+fn statics(m: &fdtd::Model, share: f64) -> (Vec<f64>, [f64; 2]) {
+    let z = &m.st.sheet;
+    let (top, bot) = (z[0], z[m.nl - 1]);
+    let thick = m.st.slabs.iter().map(|s| s.1 - s.0).fold(0.0, f64::max);
+    let mut zs = vec![top - 3.0 * m.ra, bot + 3.0 * m.ra];
+    zs.extend(z);
+    zs.extend(m.st.slabs.iter().flat_map(|s| [s.0, s.1]));
+    let fill = |mut v: Vec<f64>, d: f64| {
+        v.sort_by(f64::total_cmp);
+        v.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
+        let mut o = vec![v[0]];
+        for g in v.windows(2) {
+            let n = ((g[1] - g[0]) / d).ceil().max(3.0);
+            o.extend((1..=n as usize).map(|i| g[0] + (g[1] - g[0]) * i as f64 / n));
+        }
+        o
+    };
+    let small = (m.ra - m.rd) / 9.0;
+    let zs = fill(zs, small.max(thick / 40.0));
+    let rs = fill(
+        vec![m.rd, m.rp, m.ra, m.ra + 1.5 * thick.min(3.0 * m.ra)],
+        small,
+    );
+    let (nr, nz) = (rs.len(), zs.len());
+    let er = |z: f64| {
+        (m.st.slabs.iter())
+            .find(|s| z > s.0 && z < s.1)
+            .map_or(1.0, |s| s.2)
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
+    let mut pads = vec![m.via_top, m.via_bot, m.from, m.to];
+    pads.dedup();
+    // What holds a node: the via (nr of planes), a plane, or nothing.
+    let held: Vec<Option<usize>> = (0..nr * nz)
+        .map(|k| {
+            let (r, y) = (rs[k % nr], zs[k / nr]);
+            let barrel = k % nr == 0 && y > z[m.via_top] - 1e-3 && y < z[m.via_bot] + 1e-3;
+            let pad = r < m.rp + 1e-3 && pads.iter().any(|l| near(z[*l], y));
+            if barrel || pad {
+                return Some(m.nl);
+            }
+            (0..m.nl).find(|l| m.planes[*l] && near(z[*l], y) && r > m.ra - 1e-3)
+        })
+        .collect();
+    // Conductances of the faces to the right of and below each node.
+    let mut g = vec![[0.0; 2]; nr * nz];
+    for j in 0..nz {
+        for i in 0..nr {
+            if j + 1 < nz {
+                let e = er((zs[j] + zs[j + 1]) / 2.0);
+                let dz = zs[j + 1] - zs[j];
+                if i + 1 < nr {
+                    let r = (rs[i] + rs[i + 1]) / 2.0;
+                    let q = 2.0 * PI * r * dz / 2.0 * e / (rs[i + 1] - rs[i]);
+                    g[j * nr + i][0] += q;
+                    g[(j + 1) * nr + i][0] += q;
+                }
+                let a = if i > 0 {
+                    (rs[i - 1] + rs[i]) / 2.0
+                } else {
+                    rs[0]
+                };
+                let b = if i + 1 < nr {
+                    (rs[i] + rs[i + 1]) / 2.0
+                } else {
+                    rs[i]
+                };
+                g[j * nr + i][1] = PI * (b * b - a * a) * e / dz;
+            }
+        }
+    }
+    let out = |v: &[f64]| {
+        let mut o = vec![0.0; v.len()];
+        for k in 0..v.len() {
+            for (q, n) in [(g[k][0], k + 1), (g[k][1], k + nr)] {
+                if q > 0.0 {
+                    let d = q * (v[k] - v[n]);
+                    o[k] += d;
+                    o[n] -= d;
+                }
+            }
+        }
+        o
+    };
+    let mut diag = vec![0.0; nr * nz];
+    for k in 0..nr * nz {
+        for (q, n) in [(g[k][0], k + 1), (g[k][1], k + nr)] {
+            if q > 0.0 {
+                diag[k] += q;
+                diag[n] += q;
+            }
+        }
+    }
+    // Conjugate gradients on the free nodes.
+    let mut v: Vec<f64> = (held.iter())
+        .map(|h| f64::from(u8::from(*h == Some(m.nl))))
+        .collect();
+    let free = |mut r: Vec<f64>| {
+        (r.iter_mut().zip(&held)).for_each(|(r, h)| {
+            if h.is_some() {
+                *r = 0.0;
+            }
+        });
+        r
+    };
+    let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+    let eased = |r: &[f64]| {
+        r.iter()
+            .zip(&diag)
+            .map(|(r, d)| r / d)
+            .collect::<Vec<f64>>()
+    };
+    let mut r: Vec<f64> = free(out(&v)).iter().map(|v| -v).collect();
+    let mut y = eased(&r);
+    let mut p = y.clone();
+    let mut rz = dot(&r, &y);
+    let first = rz;
+    for _ in 0..4000 {
+        if rz <= 1e-14 * first {
+            break;
+        }
+        let q = free(out(&p));
+        let a = rz / dot(&p, &q);
+        (v.iter_mut().zip(&p)).for_each(|(v, p)| *v += a * p);
+        (r.iter_mut().zip(&q)).for_each(|(r, q)| *r -= a * q);
+        y = eased(&r);
+        let next = dot(&r, &y);
+        let b = next / rz;
+        rz = next;
+        (p.iter_mut().zip(&y)).for_each(|(p, y)| *p = y + b * *p);
+    }
+    let q = out(&v);
+    let unit = EPS0 * MIL * share;
+    let mut planes = vec![0.0; m.nl];
+    let mut ends = [0.0; 2];
+    let first = (0..m.nl).find(|l| m.planes[*l]).unwrap_or(0);
+    let last = (0..m.nl).rev().find(|l| m.planes[*l]).unwrap_or(0);
+    for (k, h) in held.iter().enumerate() {
+        let y = zs[k / nr];
+        match h {
+            Some(l) if *l < m.nl => planes[*l] -= q[k] * unit,
+            Some(_) if y < (top + z[first]) / 2.0 && first > 0 => ends[0] += q[k] * unit,
+            Some(_) if y > (bot + z[last]) / 2.0 && last + 1 < m.nl => ends[1] += q[k] * unit,
+            _ => {}
+        }
+    }
+    (planes, ends)
+}
+
+impl Field {
+    pub fn new(stackup: &Stackup, setup: &ViaSetup, near: Option<&Near>) -> Result<Field, String> {
+        let st = fdtd::materials(stackup, setup.er, setup.df);
+        let m = fdtd::model(&st, setup)?;
+        let site = sited(&m, near)?;
+        let z = &m.st.sheet;
+        let planes: Vec<usize> = (0..m.nl).filter(|l| m.planes[*l]).collect();
+        let (Some(&first), Some(&last)) = (planes.first(), planes.last()) else {
+            return Err("the stack-up has no plane".into());
+        };
+        // An oval antipad has no edge towards the other via.
+        let share = match (setup.antipad_oval, setup.pair) {
+            (true, Some(p)) => 1.0 - (p / 2.0 / m.ra).clamp(-1.0, 1.0).acos() / PI,
+            _ => 1.0,
+        };
+        let (cap, ends) = statics(&m, share);
+        let mut f = Field {
+            rd: m.rd,
+            cavities: (planes.windows(2))
+                .map(|w| {
+                    let (a, b) = (z[w[0]], z[w[1]]);
+                    let (mut inv, mut loss) = (0.0, 0.0);
+                    for s in &m.st.slabs {
+                        let h = s.1.min(b) - s.0.max(a);
+                        if h > 0.0 {
+                            inv += h / s.2;
+                            loss += h * s.3;
+                        }
+                    }
+                    Cavity {
+                        h: (b - a) * MIL,
+                        er: (b - a) / inv,
+                        tand: loss / (b - a),
+                        pieces: Vec::new(),
+                    }
+                })
+                .collect(),
+            outer: Vec::new(),
+            caps: Vec::new(),
+            ports: Vec::new(),
+            nodes: 1,
+            rough: setup.rough_um * 1e-6,
+            site,
+        };
+        if !(setup.lossy || setup.metal_loss) {
+            f.cavities.iter_mut().for_each(|c| c.tand = 0.0);
+            f.rough = -1.0;
+        }
+        for via in 0..f.site.signal.len() {
+            // Its nodes from the top down: where it passes a plane or
+            // meets a trace.
+            let mut at: Vec<(usize, usize)> = Vec::new();
+            for l in m.via_top..=m.via_bot {
+                let end = l == 0 && first > 0 || l + 1 == m.nl && last < l;
+                if m.planes[l] || l == m.from || l == m.to || end {
+                    at.push((l, f.nodes));
+                    f.nodes += 1;
+                }
+            }
+            for &(l, n) in &at {
+                if m.planes[l] {
+                    let mut own = cap[l];
+                    own -= if l == first { ends[0] } else { 0.0 };
+                    own -= if l == last { ends[1] } else { 0.0 };
+                    f.caps.push((n, own.max(0.0)));
+                } else if l < first {
+                    f.caps.push((n, ends[0]));
+                } else if l > last {
+                    f.caps.push((n, ends[1]));
+                }
+            }
+            for w in at.windows(2) {
+                let ((a, na), (b, nb)) = (w[0], w[1]);
+                let len = (z[b] - z[a]) * MIL;
+                if a < first || b > last {
+                    // A stud over one plane (Goldfarb and Pucel).
+                    let r = m.rd * MIL;
+                    let d = r.hypot(len);
+                    let l = len * ((len + d) / r).ln() + 1.5 * (r - d);
+                    f.outer.push((na, nb, MU0 / (2.0 * PI) * l));
+                    continue;
+                }
+                let k = planes.windows(2).position(|p| p[0] <= a && b <= p[1]);
+                let v = &mut f.cavities[k.ok_or("a via between no planes")?];
+                v.pieces.push(Piece {
+                    via,
+                    a: na,
+                    b: nb,
+                    part: len / v.h,
+                });
+            }
+            // The last of the trace: over the pad it is pad, and over the
+            // hole it has no plane under it, so less capacitance than a line
+            // and more inductance. (Numbers from eight vias in 3D: holes of
+            // 22 to 44 mil, pads of 18 and 24, 4 to 8 layers.)
+            for (t, l) in [m.from, m.to].into_iter().enumerate() {
+                let node = at.iter().find(|p| p.0 == l).map_or(0, |p| p.1);
+                let (pad, over) = (m.rp * MIL, (m.ra - m.rp) * MIL);
+                let line = m.eeff[t].sqrt() / 299_792_458.0 / m.z0[t];
+                f.caps.push((node, -line * (1.25 * pad + 0.29 * over)));
+                let deep = 2.0 * (z[m.nl - 1] - z[0]) / m.w[t].max(1.0);
+                let more = 6.5e-8 * pad + 2e-7 * over * deep.max(1.5).ln();
+                f.outer.push((f.nodes, node, more));
+                f.ports.push(f.nodes);
+                f.nodes += 1;
+            }
+        }
+        for g in 0..f.site.ground.len() {
+            for v in &mut f.cavities {
+                v.pieces.push(Piece {
+                    via: f.site.signal.len() + g,
+                    a: 0,
+                    b: 0,
+                    part: 1.0,
+                });
+            }
+        }
+        Ok(f)
+    }
+
+    pub fn site(&self) -> &Site {
+        &self.site
+    }
+
+    /// S between the vias' ends, single-ended on 50 ohm: of each signal via
+    /// its first trace, then its second.
+    fn single(&self, ghz: f64) -> Vec<Vec<c64>> {
+        let w = 2.0 * PI * ghz * 1e9;
+        let np = self.ports.len();
+        let zero = c(0.0, 0.0);
+        let pieces: usize = self.cavities.iter().map(|v| v.pieces.len()).sum();
+        let nv = self.nodes - 1;
+        let n = nv + pieces + self.outer.len();
+        let mut a = vec![vec![zero; n + np]; n];
+        for (node, cap) in &self.caps {
+            a[node - 1][node - 1] += c(0.0, w * cap);
+        }
+        for (k, p) in self.ports.iter().enumerate() {
+            a[p - 1][p - 1] += c(1.0 / Z0, 0.0);
+            a[p - 1][n + k] = c(2.0 / Z0, 0.0);
+        }
+        let one = c(1.0, 0.0);
+        let mut row = nv;
+        let join = |a: &mut Vec<Vec<c64>>, row: usize, p: usize, q: usize| {
+            for (node, s) in [(p, one), (q, zero - one)] {
+                if node > 0 {
+                    a[node - 1][row] += s;
+                    a[row][node - 1] += s;
+                }
+            }
+        };
+        let spots: Vec<P> = (self.site.signal.iter())
+            .chain(&self.site.ground)
+            .copied()
+            .collect();
+        for v in &self.cavities {
+            // Loss of the laminate and of both planes' copper.
+            let skin = (2.0 / (w * MU0 * 5.8e7)).sqrt();
+            let metal = if self.rough < 0.0 {
+                0.0
+            } else {
+                let r = self.rough / skin;
+                skin / v.h * (1.0 + 2.0 / PI * (1.4 * r * r).atan())
+            };
+            let k = w * (v.er * EPS0 * MU0).sqrt();
+            let k = c(k, -k * (v.tand + metal) / 2.0);
+            let r = self.rd * MIL;
+            let ka = k * c(r, 0.0);
+            let at = hankel(ka);
+            let lead = c(0.0, w * MU0 * v.h / (2.0 * PI)) / (ka * at[1]);
+            let mut seen: Vec<(f64, c64)> = Vec::new();
+            for (i, p) in v.pieces.iter().enumerate() {
+                join(&mut a, row + i, p.a, p.b);
+                for (j, q) in v.pieces.iter().enumerate() {
+                    let (s, t) = (spots[p.via], spots[q.via]);
+                    let d = (s[0] - t[0]).hypot(s[1] - t[1]);
+                    let z = match seen.iter().find(|e| (e.0 - d).abs() < 1e-6) {
+                        Some(e) => e.1,
+                        None => {
+                            let z = lead
+                                * if p.via == q.via {
+                                    at[0]
+                                } else {
+                                    hankel(k * c(d * MIL, 0.0))[0]
+                                };
+                            seen.push((d, z));
+                            z
+                        }
+                    };
+                    a[row + i][row + j] -= z * c(p.part * q.part, 0.0);
+                }
+            }
+            row += v.pieces.len();
+        }
+        for (p, q, l) in &self.outer {
+            join(&mut a, row, *p, *q);
+            a[row][row] -= c(0.0, w * l);
+            row += 1;
+        }
+        solve(&mut a, n);
+        (0..np)
+            .map(|i| {
+                (0..np)
+                    .map(|k| a[self.ports[i] - 1][n + k] - if i == k { one } else { zero })
+                    .collect()
+            })
+            .collect()
+    }
+
+    pub fn at(&self, ghz: f64) -> At {
+        let s = self.single(ghz);
+        let zero = c(0.0, 0.0);
+        let h = 0.5f64.sqrt();
+        // A port's share of each via's end: differential or common.
+        let mode = |p: usize, common: bool| -> Vec<(usize, f64)> {
+            let (ch, end) = (p / 2, p % 2);
+            if self.site.each == 1 {
+                return vec![(2 * ch + end, 1.0)];
+            }
+            let v = 2 * ch;
+            let other = if common { h } else { -h };
+            vec![(2 * v + end, h), (2 * (v + 1) + end, other)]
+        };
+        let between = |a: &[(usize, f64)], b: &[(usize, f64)]| {
+            let mut o = zero;
+            for (i, u) in a {
+                for (k, v) in b {
+                    o += s[*i][*k] * c(u * v, 0.0);
+                }
+            }
+            o
+        };
+        let n = 2 * self.site.signal.len() / self.site.each;
+        let mut o = [[zero; 4]; 4];
+        for (i, r) in o.iter_mut().enumerate().take(n) {
+            for (k, v) in r.iter_mut().enumerate().take(n) {
+                *v = between(&mode(i, false), &mode(k, false));
+            }
+        }
+        let common = if self.site.each == 2 {
+            [0, 1].map(|p| between(&mode(p, true), &mode(0, false)))
+        } else {
+            [zero; 2]
+        };
+        At {
+            f: ghz,
+            s: o,
+            common,
+        }
+    }
+}
+
+/// What a via is to do.
+#[derive(Clone, Debug)]
+pub struct Want {
+    /// Layers, drill, pad, pair, stub; what is tuned is replaced.
+    pub base: ViaSetup,
+    /// Up to there, GHz.
+    pub ghz: f64,
+    /// Isolation from the via or pair beside it, dB.
+    pub iso: f64,
+    /// Least gap of copper to copper, mil.
+    pub gap: f64,
+    /// Largest antipad, mil.
+    pub antipad: f64,
+    /// Most ground vias for each via or pair (the setup allows up to 6).
+    pub returns: usize,
+    /// Pitch of a pair, from and to, mil; alike: kept.
+    pub pitch: [f64; 2],
+}
+
+impl Want {
+    pub fn new(base: ViaSetup) -> Want {
+        let p = base.pair.unwrap_or(0.0);
+        Want {
+            ghz: 10.0,
+            iso: 40.0,
+            gap: 5.0,
+            antipad: 3.0 * base.pad,
+            returns: 4,
+            pitch: [p, p],
+            base,
+        }
+    }
+
+    /// Frequencies it is judged at.
+    pub fn sweep(&self, n: usize) -> Vec<f64> {
+        (1..=n).map(|i| self.ghz * i as f64 / n as f64).collect()
+    }
+}
+
+/// Worst over a band, dB.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Worst {
+    /// Sent back at either end.
+    pub back: f64,
+    /// Lost on the way (positive).
+    pub loss: f64,
+    /// Heard by the neighbour, at the near and the far end.
+    pub heard: f64,
+    /// A pair's, turned into common mode.
+    pub common: f64,
+}
+
+pub fn worst(of: &[At]) -> Worst {
+    let db = |v: c64| 20.0 * v.norm().max(1e-9).log10();
+    let mut w = Worst {
+        back: -180.0,
+        loss: 0.0,
+        heard: -180.0,
+        common: -180.0,
+    };
+    for a in of {
+        w.back = w.back.max(db(a.s[0][0])).max(db(a.s[1][1]));
+        w.loss = w.loss.max(-db(a.s[1][0]));
+        for (i, k) in [(2, 0), (3, 0), (2, 1), (3, 1)] {
+            w.heard = w.heard.max(db(a.s[i][k]));
+        }
+        w.common = a.common.iter().fold(w.common, |m, v| m.max(db(*v)));
+    }
+    w
+}
+
+/// How near the next one may stand.
+#[derive(Clone, Debug)]
+pub struct Spacing {
+    pub away: f64,
+    /// Heard, dB, with so many ground vias in between.
+    pub heard: Vec<(usize, f64)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Design {
+    pub want: Want,
+    pub setup: ViaSetup,
+    pub worst: Worst,
+    /// The best few, this one first: setup and what each sends back.
+    pub tried: Vec<(ViaSetup, Worst)>,
+    /// Its stub gone (when it has one).
+    pub drilled: Option<Worst>,
+    pub near: Vec<Spacing>,
+}
+
+impl Design {
+    /// The least spacing (mil) that isolates as wanted, and its fence.
+    pub fn least(&self) -> Option<(f64, usize)> {
+        self.near.iter().find_map(|s| {
+            let h = s.heard.iter().find(|h| -h.1 >= self.want.iso)?;
+            Some((s.away, h.0))
+        })
+    }
+
+    /// Over the band and half as far again.
+    pub fn response(&self, st: &Stackup, near: Option<&Near>) -> Result<Vec<At>, String> {
+        let f = Field::new(st, &self.setup, near)?;
+        Ok((1..=90)
+            .map(|i| f.at(self.want.ghz * f64::from(i) / 60.0))
+            .collect())
+    }
+
+    /// Its neighbour as `least` found it, else the furthest tried.
+    pub fn beside(&self) -> Option<Near> {
+        let last = self.near.last()?;
+        let (away, fence) = self
+            .least()
+            .unwrap_or((last.away, last.heard.last().map_or(0, |h| h.0)));
+        Some(Near {
+            away,
+            along: 0.0,
+            fence,
+        })
+    }
+
+    /// The same in 3D, its starting grid, and how it is solved. (The
+    /// model above is a fit to this solver: worth its minutes at the end.)
+    pub fn in_3d(
+        &self,
+        st: &Stackup,
+        near: Option<&Near>,
+        unknowns: usize,
+    ) -> Result<(crate::fem3d::Model, crate::fem3d::Setup), String> {
+        let m = crate::fem3d::via_near(st, &self.setup, near)?;
+        let top = 1.5 * self.want.ghz;
+        let set = crate::fem3d::Setup {
+            start: Some(mesh(&m, top)),
+            f_adapt: top,
+            sweep: (1..=30).map(|i| top * f64::from(i) / 30.0).collect(),
+            max_unknowns: unknowns,
+            z_ref: Some(if self.setup.pair.is_some() {
+                100.0
+            } else {
+                50.0
+            }),
+            order: 2,
+            ..Default::default()
+        };
+        Ok((m, set))
+    }
+
+    /// For HFSS.
+    pub fn script(
+        &self,
+        st: &Stackup,
+        near: Option<&Near>,
+        name: &str,
+    ) -> Result<crate::hfss::Export, String> {
+        let (m, set) = self.in_3d(st, near, 600_000)?;
+        let opt = crate::hfss::Options {
+            name: name.into(),
+            ..Default::default()
+        };
+        Ok(crate::hfss::script_with(&m, &set, "Trace: vias", &opt))
+    }
+
+    pub fn told(&self) -> Vec<(String, String)> {
+        let v = &self.setup;
+        let mm = |m: f64| format!("{m:.1} mil ({:.3} mm)", m * 0.0254);
+        let mut o = vec![
+            ("Drill".into(), mm(v.drill)),
+            ("Pad".into(), mm(v.pad)),
+            (
+                if v.antipad_oval {
+                    "Antipad, one oval"
+                } else {
+                    "Antipad"
+                }
+                .into(),
+                mm(v.antipad),
+            ),
+        ];
+        if let Some(p) = v.pair {
+            o.push(("Pitch of the pair".into(), mm(p)));
+        }
+        o.push((
+            "Ground vias".into(),
+            format!("{}, {} from the via's middle", v.returns, mm(v.return_dist)),
+        ));
+        o
+    }
+}
+
+/// The antipad, ground vias and pitch that send back least up to the wanted
+/// frequency, and how near a neighbour may then stand.
+pub fn design(st: &Stackup, want: &Want, go_on: &dyn Fn() -> bool) -> Result<Design, String> {
+    let b = &want.base;
+    let sweep = want.sweep(12);
+    let (least, most) = (b.pad + 2.0 * want.gap, want.antipad);
+    if most < least {
+        return Err(format!(
+            "An antipad of {most:.1} mil leaves less than {:.1} mil about the pad",
+            want.gap
+        ));
+    }
+    let steps = |a: f64, b: f64, n: usize| -> Vec<f64> {
+        if b - a < 0.5 {
+            return vec![a];
+        }
+        (0..=n).map(|i| a + (b - a) * i as f64 / n as f64).collect()
+    };
+    let one =
+        |anti: f64, pitch: f64, oval: bool, n: usize, out: f64| -> Option<(ViaSetup, Worst)> {
+            let mut v = b.clone();
+            (v.antipad, v.antipad_oval, v.returns) = (anti, oval, n);
+            v.pair = b.pair.map(|_| pitch);
+            v.return_dist = (anti / 2.0 + b.drill / 2.0 + want.gap) * out;
+            // Round holes of a pair must not run into each other.
+            if b.pair.is_some() && !oval && pitch < anti + want.gap {
+                return None;
+            }
+            let f = Field::new(st, &v, None).ok()?;
+            let all: Vec<At> = sweep.iter().map(|f_| f.at(*f_)).collect();
+            Some((v, worst(&all)))
+        };
+    let ovals: &[bool] = if b.pair.is_some() {
+        &[false, true]
+    } else {
+        &[false]
+    };
+    let mut all: Vec<(ViaSetup, Worst)> = Vec::new();
+    // (Even numbers: around the via or pair alike.)
+    let grounds: Vec<usize> = [2, 4, 6]
+        .into_iter()
+        .filter(|n| *n <= want.returns)
+        .collect();
+    for pitch in steps(want.pitch[0], want.pitch[1], 4) {
+        for &oval in ovals {
+            for anti in steps(least, most, 8) {
+                if !go_on() {
+                    return Err("Stopped.".into());
+                }
+                for &n in &grounds {
+                    for out in [1.0, 1.4, 2.0] {
+                        all.extend(one(anti, pitch, oval, n, out));
+                    }
+                }
+            }
+        }
+    }
+    // Less than a tenth of a dB, or below -35 dB: the fewer ground vias.
+    let score = |w: &(ViaSetup, Worst)| w.1.back.max(-35.0) + 0.15 * w.0.returns as f64;
+    all.sort_by(|a, b| score(a).total_cmp(&score(b)));
+    all.dedup_by(|a, b| {
+        (a.0.antipad - b.0.antipad).abs() < 0.1
+            && a.0.pair == b.0.pair
+            && a.0.antipad_oval == b.0.antipad_oval
+    });
+    let Some((setup, w)) = all.first().cloned() else {
+        return Err("No via fits: a smaller pad or gap, or a wider pitch.".into());
+    };
+    let geo = fdtd::model(st, &setup)?;
+    let drilled = if geo.stub > 1.0 {
+        let mut v = setup.clone();
+        v.backdrill = true;
+        let f = Field::new(st, &v, None)?;
+        let all: Vec<At> = sweep.iter().map(|f_| f.at(*f_)).collect();
+        Some(worst(&all))
+    } else {
+        None
+    };
+    let mut near = Vec::new();
+    let first = setup.pair.unwrap_or(0.0) + setup.antipad + want.gap;
+    for k in 0..8 {
+        if !go_on() {
+            return Err("Stopped.".into());
+        }
+        let away = (first * 1.25f64.powi(k)).ceil();
+        let mut heard = Vec::new();
+        for fence in [0, 1, 3] {
+            let n = Near {
+                away,
+                along: 0.0,
+                fence,
+            };
+            if site(st, &setup, Some(&n)).map_or(0, |s| s.fence) < fence {
+                continue;
+            }
+            let Ok(f) = Field::new(st, &setup, Some(&n)) else {
+                continue;
+            };
+            let all: Vec<At> = sweep.iter().map(|f_| f.at(*f_)).collect();
+            heard.push((fence, worst(&all).heard));
+        }
+        if !heard.is_empty() {
+            near.push(Spacing { away, heard });
+        }
+    }
+    all.truncate(8);
+    Ok(Design {
+        want: want.clone(),
+        setup,
+        worst: w,
+        tried: all,
+        drilled,
+        near,
+    })
+}
+
+/// S of a site as a .s2p or .s4p file.
+pub fn touchstone(of: &[At], ports: usize, z0: f64) -> String {
+    use std::fmt::Write;
+    let mut o =
+        format!("! Vias, from Trace's model of the field between the planes\n# GHz S RI R {z0}\n");
+    for a in of {
+        let _ = write!(o, "{:.6}", a.f);
+        for i in 0..ports {
+            for k in 0..ports {
+                // (Two ports go S11 S21 S12 S22.)
+                let v = if ports == 2 { a.s[k][i] } else { a.s[i][k] };
+                let _ = write!(o, " {:.7} {:.7}", v.re, v.im);
+            }
+            if ports > 2 {
+                o.push('\n');
+            }
+        }
+        if ports == 2 {
+            o.push('\n');
+        }
+    }
+    o
+}
+
+/// A starting grid for `fem3d::via_near`: rings of nodes on every barrel,
+/// pad and antipad, so round copper is round from the first pass. (Cells
+/// that only fall within a barrel by chance made it thicker: its
+/// inductance came out a third low.)
+pub fn mesh(model: &crate::fem3d::Model, ghz: f64) -> crate::fem3d::Mesh {
+    use crate::fem3d::{Fill, Shape};
+    // Of each via its middle and its radii: barrel, pad, antipad.
+    let mut vias: Vec<(P, [f64; 3])> = (model.solids.iter())
+        .filter_map(|s| match (&s.fill, &s.shape) {
+            (Fill::Pec { .. }, Shape::Cyl { c, r, .. }) => Some((*c, [*r, 0.0, 0.0])),
+            _ => None,
+        })
+        .collect();
+    let at = |a: &P, b: &P| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-9;
+    for (c, r) in &mut vias {
+        for s in &model.sheets {
+            if let Some((_, d)) = s.disc.filter(|d| at(&d.0, c)) {
+                r[1] = d;
+            }
+            for (a, b, d) in &s.holes {
+                if at(a, c) || at(b, c) {
+                    r[2] = *d;
+                }
+            }
+        }
+    }
+    let planes: Vec<f64> = (model.sheets.iter())
+        .filter(|s| s.axis == 2 && s.net == 0)
+        .map(|s| s.at)
+        .collect();
+    let mut v: [Vec<f64>; 3] = [0, 1, 2].map(|a| vec![model.lo[a], model.hi[a]]);
+    for (c, r) in &vias {
+        for a in 0..2 {
+            v[a].push(c[a]);
+            for r in r.iter().filter(|r| **r > 0.0) {
+                v[a].extend([c[a] - r, c[a] + r]);
+            }
+        }
+    }
+    for s in &model.sheets {
+        v[2].push(s.at);
+        // (A trace's sides; its end is under the pad.)
+        v[1].extend(s.poly.iter().map(|p| p[1]));
+    }
+    for s in &model.solids {
+        match &s.shape {
+            Shape::Box { lo, hi } => {
+                if lo[2] > model.lo[2] && hi[2] < model.hi[2] || matches!(s.fill, Fill::Pec { .. })
+                {
+                    v[2].extend([lo[2], hi[2]]);
+                } else {
+                    v[2].extend([lo[2].max(model.lo[2]), hi[2].min(model.hi[2])]);
+                }
+            }
+            Shape::Cyl { lo, hi, .. } => v[2].extend([*lo, *hi]),
+        }
+    }
+    let er = (model.solids.iter())
+        .map(|s| match s.fill {
+            Fill::Dielectric { er, .. } => er,
+            _ => 1.0,
+        })
+        .fold(1.0, f64::max);
+    let step = 299_792_458.0 / (ghz * 1e9) / er.sqrt() / 6.0;
+    let lines = |mut v: Vec<f64>, near: f64, hold: &[f64]| {
+        // (Of two that nearly meet the trace's side or the box's stays.)
+        let held = |x: f64| hold.iter().any(|h| (h - x).abs() < 1e-9);
+        v.sort_by(f64::total_cmp);
+        v.dedup_by(|b, a| {
+            let one = *b - *a < near && (!held(*a) || !held(*b) || *b - *a < 1e-9);
+            if one && held(*b) {
+                *a = *b;
+            }
+            one
+        });
+        // Halved until no gap is over 3.5 times one beside it.
+        loop {
+            let gap = |i: usize| v[i + 1] - v[i];
+            let wide = (0..v.len() - 1).find(|&i| {
+                let mut most = step;
+                if i > 0 {
+                    most = most.min(3.5 * gap(i - 1));
+                }
+                if i + 2 < v.len() {
+                    most = most.min(3.5 * gap(i + 1));
+                }
+                gap(i) > most * 1.001
+            });
+            let Some(i) = wide else {
+                return v;
+            };
+            v.insert(i + 1, (v[i] + v[i + 1]) / 2.0);
+        }
+    };
+    let small = vias.iter().map(|v| v.1[0]).fold(1.0, f64::min);
+    let [x, y, z] = v;
+    let sides: Vec<f64> = (model.sheets.iter())
+        .flat_map(|s| s.poly.iter().map(|p| p[1]))
+        .chain([model.lo[1], model.hi[1]])
+        .collect();
+    let (x, y, z) = (
+        lines(x, 0.2 * small, &[model.lo[0], model.hi[0]]),
+        lines(y, 0.2 * small, &sides),
+        lines(z, 0.2 * small, &[model.lo[2], model.hi[2]]),
+    );
+    crate::fem3d::grid_warped(&x, &y, &z, |p| {
+        let on_plane = planes.iter().any(|z| (z - p[2]).abs() < 1e-9);
+        for (c, [barrel, pad, anti]) in &vias {
+            let d = [p[0] - c[0], p[1] - c[1]];
+            let s = d[0].abs().max(d[1].abs());
+            let r = d[0].hypot(d[1]);
+            // Round out to there, square again a little further out.
+            let (round, end) = if *anti > 0.0 && on_plane {
+                (*anti, 1.2 * anti)
+            } else if *anti > 0.0 {
+                (pad.max(*barrel), *anti)
+            } else {
+                (*barrel, 2.0 * barrel)
+            };
+            if r < 1e-12 || s >= end {
+                continue;
+            }
+            let k = if s <= round + 1e-9 {
+                1.0
+            } else {
+                (end - s) / (end - round)
+            };
+            let to = k * s / r + 1.0 - k;
+            return [c[0] + d[0] * to, c[1] + d[1] * to, p[2]];
+        }
+        p
+    })
+}
+
+/// Gauss's elimination, the right sides behind the first `n` columns.
+fn solve(a: &mut [Vec<c64>], n: usize) {
+    for i in 0..n {
+        let big = (i..n).max_by(|p, q| a[*p][i].norm_sqr().total_cmp(&a[*q][i].norm_sqr()));
+        a.swap(i, big.unwrap_or(i));
+        let d = a[i][i].inv();
+        let top: Vec<c64> = a[i].iter().map(|v| *v * d).collect();
+        for (k, r) in a.iter_mut().enumerate() {
+            let m = r[i];
+            if k == i || m.norm_sqr() == 0.0 {
+                continue;
+            }
+            (r.iter_mut().zip(&top).skip(i + 1)).for_each(|(v, t)| *v -= m * *t);
+        }
+        a[i] = top;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn db(v: c64) -> f64 {
+        20.0 * v.norm().max(1e-9).log10()
+    }
+
+    /// Prints the model beside the 3D solver: N= TO= PAIR= AWAY= ANTI=...
+    #[test]
+    #[ignore]
+    fn against_3d() {
+        let g = |k: &str, d: f64| std::env::var(k).map_or(d, |v| v.parse().unwrap());
+        let st = crate::newdoc::stackup(g("N", 6.0) as u8, 62.0);
+        let mut v = ViaSetup::new(0, g("TO", 5.0) as u8);
+        let p = g("PAIR", 0.0);
+        v.pair = (p > 0.0).then_some(p);
+        v.returns = g("RET", 2.0) as usize;
+        v.antipad = g("ANTI", 30.0);
+        v.drill = g("DRILL", 8.0);
+        v.pad = g("PAD", 18.0);
+        v.return_dist = g("RD", 30.0);
+        if g("LL", 0.0) > 0.0 {
+            v.metal_loss = false;
+        }
+        let away = g("AWAY", 0.0);
+        let near = (away > 0.0).then(|| Near {
+            away,
+            along: 0.0,
+            fence: g("FENCE", 0.0) as usize,
+        });
+        let f = Field::new(&st, &v, near.as_ref()).unwrap();
+        println!("{:?}", f.site());
+        println!(
+            "caps pF {:?} outer nH {:?} h mm {:?}",
+            f.caps.iter().map(|c| c.1 * 1e12).collect::<Vec<_>>(),
+            f.outer.iter().map(|c| c.2 * 1e9).collect::<Vec<_>>(),
+            f.cavities.iter().map(|c| c.h * 1e3).collect::<Vec<_>>()
+        );
+        let m = crate::fem3d::via_near(&st, &v, near.as_ref()).unwrap();
+        let start = mesh(&m, 20.0);
+        println!("start {} tetrahedra", start.tets.len());
+        let set = crate::fem3d::Setup {
+            start: Some(start),
+            f_adapt: 10.0,
+            sweep: (1..=2).map(|i| 5.0 * i as f64).collect(),
+            max_unknowns: g("UN", 250e3) as usize,
+            max_passes: 12,
+            z_ref: Some(if p > 0.0 { 100.0 } else { 50.0 }),
+            order: 2,
+            delta_s: 0.01,
+            ..Default::default()
+        };
+        let s = crate::fem3d::solve(&m, &set, |l| {
+            if l.contains("pass") {
+                println!("{l}");
+            }
+            true
+        })
+        .unwrap();
+        let np = m.ports.len();
+        for (f_, s) in s.f.iter().zip(&s.s) {
+            let q = f.at(*f_);
+            print!("{f_:5.1}");
+            for (n, i) in [("S11", 0), ("S21", 1), ("S31", 2), ("S41", 3)]
+                .iter()
+                .take(np)
+            {
+                print!("  {n} {:7.2} {:7.2}", db(q.s[*i][0]), db(s[i * np]));
+            }
+            let a = |v: c64| v.im.atan2(v.re).to_degrees();
+            println!("  phase {:6.1} {:6.1}", a(q.s[1][0]), a(s[np]));
+            // Series and shunt of the pi between its ends.
+            for (s11, s21) in [(q.s[0][0], q.s[1][0]), (s[0], s[np])] {
+                let one = c(1.0, 0.0);
+                let (e, o) = (s11 + s21, s11 - s21);
+                let (ye, yo) = ((one - e) / (one + e), (one - o) / (one + o));
+                let w = 2.0 * PI * f_ * 1e9;
+                let zs = c(2.0, 0.0) / (yo - ye) * c(Z0, 0.0);
+                let y = ye * c(2.0 / Z0, 0.0);
+                println!(
+                    "      L {:.3} nH R {:.2}  C {:.3} pF G {:.5}",
+                    zs.im / w * 1e9,
+                    zs.re,
+                    y.im / w * 1e12,
+                    y.re
+                );
+            }
+        }
+    }
+
+    /// A design, and what the 3D solver said of three vias (10 GHz).
+    #[test]
+    fn as_in_3d() {
+        let st = crate::newdoc::stackup(6, 62.0);
+        for (to, pair, away, s) in [
+            (5, None, 80.0, [-15.9, -35.9, -32.6]),
+            (5, Some(36.0), 0.0, [-22.2, 0.0, 0.0]),
+            (2, None, 0.0, [-18.7, 0.0, 0.0]),
+        ] {
+            let mut v = ViaSetup::new(0, to);
+            v.pair = pair;
+            let near = (away > 0.0).then_some(Near {
+                away,
+                along: 0.0,
+                fence: 0,
+            });
+            let a = Field::new(&st, &v, near.as_ref()).unwrap().at(10.0);
+            assert!((db(a.s[0][0]) - s[0]).abs() < 2.5, "{to} {pair:?}");
+            if away > 0.0 {
+                assert!((db(a.s[2][0]) - s[1]).abs() < 4.0);
+                assert!((db(a.s[3][0]) - s[2]).abs() < 4.0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_design_isolates() {
+        let st = crate::newdoc::stackup(6, 62.0);
+        let mut b = ViaSetup::new(0, 5);
+        b.pair = Some(40.0);
+        let mut w = Want::new(b);
+        w.ghz = 8.0;
+        let d = design(&st, &w, &|| true).unwrap();
+        assert!(d.worst.back < -20.0, "{:?}", d.worst);
+        assert!(d.worst.common < -100.0, "balanced: {:?}", d.worst);
+        // Further away is quieter, and so are ground vias in between.
+        let h = |s: &Spacing| s.heard[0].1;
+        assert!(h(d.near.last().unwrap()) < h(&d.near[0]) - 6.0);
+        let far = &d.near[d.near.len() - 3];
+        assert!(far.heard.last().unwrap().1 < h(far) - 1.0);
+    }
+
+    /// Energy: no more comes out than goes in; without loss and nowhere to
+    /// spread to (ground vias close by), nearly all of it.
+    #[test]
+    fn nothing_from_nothing() {
+        let st = crate::newdoc::stackup(4, 62.0);
+        let near = Near {
+            away: 90.0,
+            along: 10.0,
+            fence: 1,
+        };
+        let f = Field::new(&st, &ViaSetup::new(0, 3), Some(&near)).unwrap();
+        for g in [1.0, 5.0, 12.0, 25.0] {
+            let a = f.at(g);
+            let p: f64 = (0..4).map(|i| a.s[i][0].norm_sqr()).sum();
+            assert!(p < 1.0 && (g > 2.0 || p > 0.98), "{g} {p}");
+            assert!((a.s[2][1] - a.s[1][2]).norm() < 1e-9);
+        }
+    }
+}

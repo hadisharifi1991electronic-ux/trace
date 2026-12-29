@@ -1079,6 +1079,9 @@ impl App {
         if item(ui, true, "Load pull…", "", "From a transistor's model: power and efficiency into every load, the matching networks for the best one over a band, whether the amplifier oscillates, and what it does driven into compression") {
             self.pull.open = true;
         }
+        if item(ui, true, "Via design…", "", "A via, or a pair for differential, through this board's layers: the antipad, ground vias and pitch that send back least, how near the next one may stand for the isolation you want; response, 3D view, HFSS script") {
+            self.viafield.open = true;
+        }
         if item(ui, true, "Couplers and reflectionless filter…", "", "A directional coupler over a very wide band (1 to 18 GHz), forward and reverse at once, a branch-line or ring hybrid, or a band-pass that keeps what it rejects instead of sending it back; response, 3D check, HFSS script, board") {
             self.coupler.open = true;
         }

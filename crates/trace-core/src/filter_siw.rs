@@ -77,7 +77,7 @@ fn series(z: c64) -> [c64; 4] {
 }
 
 /// Outgoing waves H(2) of orders 0 to `2 M`.
-fn hankel(z: c64) -> [c64; 2 * M + 1] {
+pub(crate) fn hankel(z: c64) -> [c64; 2 * M + 1] {
     let (h0, h1) = if size(z) < 12.0 {
         let s = series(z);
         (s[2], s[3])

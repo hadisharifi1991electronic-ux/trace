@@ -99,6 +99,7 @@ mod thermwin;
 mod tidywin;
 mod toolbar;
 mod varwin;
+mod viafieldwin;
 mod viawin;
 mod view3d;
 mod zwin;
@@ -351,6 +352,7 @@ pub struct App {
     matching: matchwin::MatchWindow,
     amp: ampwin::AmpWindow,
     pull: pullwin::PullWindow,
+    viafield: viafieldwin::ViaFieldWindow,
     zcheck: zwin::ZWindow,
     pathloss: pathwin::PathWindow,
     rf: rfwin::RfWindow,
@@ -540,6 +542,7 @@ impl App {
             matching: Default::default(),
             amp: Default::default(),
             pull: Default::default(),
+            viafield: Default::default(),
             zcheck: zwin::ZWindow::default(),
             pathloss: pathwin::PathWindow::default(),
             rf: rfwin::RfWindow::default(),
@@ -658,6 +661,9 @@ impl App {
             } else if let Some(spec) = w.strip_prefix("pull:") {
                 // pull:LO/HI/OHM/DRIVE/PATH.net
                 app.pull.open_spec(spec);
+            } else if let Some(spec) = w.strip_prefix("viadesign:") {
+                // viadesign:PITCH|0/GHZ/ISO
+                app.viafield.open_spec(spec);
             } else if let Some(spec) = w.strip_prefix("matching:") {
                 // matching:[LOAD[/lumped|lines|both[/LO/HI]]]
                 app.matching.open_spec(spec);
@@ -5646,6 +5652,8 @@ impl eframe::App for App {
         self.matching.show(ctx);
         self.amp.show(ctx);
         self.pull.show(ctx);
+        let own = self.scene.as_ref().map(|s| &s.board);
+        self.viafield.show(ctx, own, self.imp.stackup());
         // Results that go on the board.
         if let Some(o) = self.emi.overlay.take() {
             self.overlays.set("emi", o);

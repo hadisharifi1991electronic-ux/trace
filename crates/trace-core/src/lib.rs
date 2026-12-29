@@ -158,6 +158,7 @@ pub mod union;
 pub mod units;
 pub mod validate;
 pub mod variant;
+pub mod viafield;
 pub mod viaopt;
 pub mod viasma;
 pub mod view3d;

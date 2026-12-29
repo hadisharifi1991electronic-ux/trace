@@ -18,6 +18,17 @@ is moved to the Recycle Bin.
   matching networks on both sides, tuned together for gain, match and noise.
   Noise data in Touchstone files is read; such files were refused before.
 
+- Design > Via design (also `trace viadesign`): a single via or a
+  differential pair through the board's layers. Finds the antipad, ground
+  vias and pitch that send back least up to a frequency, and shows how near
+  the next via may stand, with or without ground vias between, for the
+  isolation wanted. A few seconds; within 2.5 dB of the 3D solver for what
+  is sent back. 3D view, HFSS script, Touchstone, and a 3D check (`solve=`).
+
+- 3D solver: a via's barrel can no longer fall through a coarse starting
+  mesh, which made good vias look bad; vias into an inner layer were joined
+  to ground at the box's wall.
+
 - Design > Load pull (also `trace pull MODEL`): reads a bipolar transistor's
   model (Gummel and Poon, from an ADS netlist or a SPICE file, with its case),
   finds the power, gain and efficiency into every load by harmonic balance,
@@ -36,6 +47,7 @@ is moved to the Recycle Bin.
 - Wide-band 180 degree hybrid: solved on a grid that is fine by the copper's
   edges. On the coarse one a line across the board read 45 ohm. In 3D over 2
   to 4 GHz: isolation 23.1 dB, sent back -22.1 dB, phase within 6.3 degrees.
+  HFSS on the same copper: 23.0 dB, -20.3 dB, 10.1 degrees.
 
 - Impedance matching and Amplifier: "Keysight ADS..." (also `ads=FILE.bat`)
   writes one file; a double click on a PC with ADS (2023 Update 2 or later)

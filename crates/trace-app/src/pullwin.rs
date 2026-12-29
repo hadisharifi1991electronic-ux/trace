@@ -545,13 +545,19 @@ fn driven(ui: &mut egui::Ui, s: &[Point]) {
     let of = |f: fn(&Point) -> f64| s.iter().map(f).collect::<Vec<f64>>();
     curves(
         ui,
+        "dBm in",
         &x,
         &[
             ("Power out, dBm", COLORS[0], of(|p| p.out)),
             ("Gain, dB", COLORS[1], of(|p| p.gain)),
         ],
     );
-    curves(ui, &x, &[("Efficiency (PAE), %", COLORS[2], of(|p| p.pae))]);
+    curves(
+        ui,
+        "dBm in",
+        &x,
+        &[("Efficiency (PAE), %", COLORS[2], of(|p| p.pae))],
+    );
     if let Some([d, o]) = loadpull::compression(s) {
         ui.label(format!(
             "Its gain is 1 dB less at {d:.1} dBm in, {o:.1} dBm out."
@@ -565,8 +571,8 @@ fn driven(ui: &mut egui::Ui, s: &[Point]) {
     }
 }
 
-/// Curves of one unit over the drive.
-fn curves(ui: &mut egui::Ui, x: &[f64], all: &[(&str, Color32, Vec<f64>)]) {
+/// Curves in one unit over what `x` is, in `unit`.
+pub(crate) fn curves(ui: &mut egui::Ui, unit: &str, x: &[f64], all: &[(&str, Color32, Vec<f64>)]) {
     let (Some(&a), Some(&b)) = (x.first(), x.last()) else {
         return;
     };
@@ -608,7 +614,7 @@ fn curves(ui: &mut egui::Ui, x: &[f64], all: &[(&str, Color32, Vec<f64>)]) {
         (b, egui::Align2::RIGHT_TOP),
     ] {
         let c = egui::pos2(px(q), r.bottom() + 2.0);
-        p.text(c, al, format!("{q:.0} dBm in"), font.clone(), weak);
+        p.text(c, al, format!("{q:.0} {unit}"), font.clone(), weak);
     }
     let mut key = egui::pos2(r.left(), rect.bottom() - 1.0);
     for (n, c, y) in all {
@@ -629,7 +635,7 @@ fn curves(ui: &mut egui::Ui, x: &[f64], all: &[(&str, Color32, Vec<f64>)]) {
             ],
             Stroke::new(1.0_f32, weak),
         );
-        let mut t = format!("{:.0} dBm in", x[k]);
+        let mut t = format!("{:.1} {unit}", x[k]);
         for (n, _, y) in all {
             t += &format!("\n{n}: {:.2}", y[k]);
         }

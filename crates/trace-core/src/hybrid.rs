@@ -812,9 +812,12 @@ impl Made {
         crate::fem3d::Setup {
             start: (unknowns > 0).then(|| match &self.wide {
                 Some(w) => {
-                    // (6.2 unknowns a tetrahedron.)
+                    // (6.2 unknowns a tetrahedron. The 180 degree one takes
+                    // the fine grid whatever it needs, some 600 000: on the
+                    // other its lines across the board read 45 ohm, and it
+                    // sent back -13 dB where HFSS has -22.)
                     let m = w.mesh(a.hi, Block::All, 0.5);
-                    if m.tets.len() * 31 < unknowns * 5 {
+                    if a.kind == Kind::Wide180 || m.tets.len() * 31 < unknowns * 5 {
                         m
                     } else {
                         w.mesh(a.hi, Block::All, 9.0)

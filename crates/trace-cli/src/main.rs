@@ -9,6 +9,7 @@ mod filter;
 mod matching;
 mod pull;
 mod sma;
+mod viadesign;
 mod view;
 
 use std::path::{Path, PathBuf};
@@ -67,6 +68,9 @@ USAGE:
     trace amp <DEVICE.s2p> [lo= hi= key=value ...]
                                                 Stability, gain and noise of a transistor, the resistor
                                                 that steadies it, and an amplifier round it
+    trace viadesign <FILE|LAYERSxMIL> <FROM> <TO> [pair= ghz= iso= key=value ...]
+                                                the antipad, ground vias and pitch of a via or pair
+                                                for least reflection, and how near the next may stand
     trace pull <MODEL> [lo= hi= vcc= ic= drive= key=value ...]
                                                 Load pull of a transistor's model (ADS .net, SPICE), the
                                                 amplifier made from it, driven into compression
@@ -933,6 +937,7 @@ pub fn main() -> ExitCode {
         ["reflectionless", rest @ ..] => coupler::reflectionless(rest).map_err(|e| e.into()),
         ["hybrid", rest @ ..] => coupler::hybrid(rest).map_err(|e| e.into()),
         ["amp", rest @ ..] => amp::run(rest).map_err(|e| e.into()),
+        ["viadesign", rest @ ..] => viadesign::run(rest).map_err(|e| e.into()),
         ["pull", rest @ ..] => pull::run(rest).map_err(|e| e.into()),
         ["matching", rest @ ..] => matching::run(rest).map_err(|e| e.into()),
         ["divider", kind, rest @ ..] => divider::run(kind, rest).map_err(|e| e.into()),

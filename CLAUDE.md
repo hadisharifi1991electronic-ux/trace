@@ -1145,6 +1145,7 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   port drives are split before the first pass; `TRACE_FEM_CONN=1` prints each
   sheet's copper area in the mesh against the model's. CLI/window divider.rs,
   dividerwin.rs.
+  hfss.rs: `full` = a laminate fills the box: no "Region" (stripline).
   hfss.rs (2026-12-27, from two failed HFSS runs): a cut that leaves nothing
   is a null body and stops the solver; a Region cut by dozens of abutting
   solids can fail whole. A mock that only accepts calls shows neither: check

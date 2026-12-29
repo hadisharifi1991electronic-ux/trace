@@ -638,18 +638,30 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
         .filter(|&i| !skip[i])
         .map(|i| names[i].as_str())
         .collect();
-    let _ = writeln!(
-        w,
-        "box(\"Region\", {}, {}, \"{bg}\", True, \"{AIR}\", 0.95)",
-        pt(blo),
-        pt([bhi[0] - blo[0], bhi[1] - blo[1], bhi[2] - blo[2]])
-    );
+    // A laminate that fills the box (a stripline's) leaves no air: two
+    // bodies in one place, and HFSS takes one of them, perhaps the lossless.
+    let full = (0..model.solids.len()).any(|i| {
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        !skip[i]
+            && matches!(model.solids[i].fill, Fill::Dielectric { .. })
+            && matches!(model.solids[i].shape, Shape::Box { lo, hi }
+                if (0..3).all(|k| (lo[k] < blo[k] || near(lo[k], blo[k]))
+                    && (hi[k] > bhi[k] || near(hi[k], bhi[k]))))
+    });
+    if !full {
+        let _ = writeln!(
+            w,
+            "box(\"Region\", {}, {}, \"{bg}\", True, \"{AIR}\", 0.95)",
+            pt(blo),
+            pt([bhi[0] - blo[0], bhi[1] - blo[1], bhi[2] - blo[2]])
+        );
+    }
     // HFSS leaves out of a body whatever lies wholly inside it, so a closed
     // box needs no cut: cutting dozens of abutting solids out at once can
     // fail in its modeler. Open sides are cut, for their faces' sake; if
     // that fails, the box is put back whole.
     let closed = model.walls.iter().all(|x| *x == Wall::Pec);
-    if !kept.is_empty() && (!closed || outside > 0) {
+    if !full && !kept.is_empty() && (!closed || outside > 0) {
         let _ = writeln!(w, "subtract(\"Region\", {kept:?})");
         let _ = writeln!(
             w,
@@ -1805,8 +1817,15 @@ mod tests {
         assert!(e.script.contains("box(\"Substrate2\""));
         // Shut all round: nothing to cut; with a side open, cut.
         assert!(!e.script.contains("subtract(\"Region\""));
+        // The laminate fills the box: no second body in its place.
+        assert!(!e.script.contains("box(\"Region\""));
         m.walls[5] = fem3d::Wall::Radiation;
         let e = script(&m, &fem3d::Setup::default(), "t");
+        assert!(!e.script.contains("box(\"Region\""));
+        // Air above it is a body, and cut.
+        m.hi[2] += 1e-3;
+        let e = script(&m, &fem3d::Setup::default(), "t");
+        assert!(e.script.contains("box(\"Region\""));
         assert!(e.script.contains("subtract(\"Region\", [\"Substrate2\"])"));
     }
 

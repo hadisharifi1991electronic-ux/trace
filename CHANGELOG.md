@@ -29,6 +29,8 @@ is moved to the Recycle Bin.
 - The splitter, balun, filter and hybrid tools start from a mesh with every
   edge of their copper in it, and `s3p=` writes what the 3D solve found. The
   splitter and balun take more unknowns than given where that needs them.
+- HFSS script: no air box where the laminate fills the whole model (a
+  stripline). The two lay in one place, and HFSS could take the lossless one.
 - **Balun with isolated outputs** (`trace divider isolated-balun`, and in its
   window): a splitter with an inverter in each arm. The arm crosses a slot in
   the ground, and the output takes the wave from the slot further along; the

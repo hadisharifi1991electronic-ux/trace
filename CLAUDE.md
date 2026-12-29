@@ -1118,6 +1118,11 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   couplerwin.rs.
   hybrid.rs: branch-line and ring hybrids of microstrip lines, a net of nodes
   solved whole; copper with holes goes to the solver cut into `pieces()`.
+  broadside.rs: the wide ones (`Made.wide`), strips over each other; their
+  impedances by moments on the strips' faces, tuned as impedances first,
+  sizes found after (`settle()`). The 3D model has sheets that act like the
+  thick copper (`thin`), HFSS the real one. It brings its own start grid
+  (`mesh()`): the solver's merges near lines and lost 4% of the copper.
   reflectless.rs: `flat` is Morgan's cell (`CELL`: order, slopes;
   `Cell`: its layout). HFSS's word for series R-L-C is "Serial".
   `Lumped.film`: a chip resistor as a local sheet, as HFSS has it.

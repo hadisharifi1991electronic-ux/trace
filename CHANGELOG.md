@@ -5,6 +5,16 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **Wide-band hybrids, 90 and 180 degrees** (Tools: "Couplers and
+  reflectionless filter...", or `trace hybrid wide-90|wide-180`): strips over
+  each other between two planes, one section for an octave or three for more;
+  the 180 degree one has a folded pair after one half and a longer line after
+  the other. Drawing, response, 3D solve with the sizes corrected from it,
+  four-layer board with its ground vias, HFSS script.
+- All hybrids: the isolation wanted is a goal of the design (`iso=`,
+  "Isolation wanted"; 25 dB by default, where it counted no more than match).
+- HFSS scripts: a port's line met the wrong place where one net crosses the
+  same side of the model twice.
 - Coupler: teeth on the lines' outer edges at their close end (`teeth=`,
   "Teeth, deep" in the window; none by default). Bending apart there delays
   the lines opposite against the lines alike by half a picosecond, and that

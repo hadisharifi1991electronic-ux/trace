@@ -53,8 +53,8 @@ USAGE:
     trace coupler [lo= hi= couple= key=value ...]
                                                 Directional coupler over a very wide band (1 to 18 GHz), forward
                                                 and reverse; solve=N checks it in 3D, rounds=N corrects the gaps
-    trace hybrid <branch-line|ring> [lo= hi= branches= key=value ...]
-                                                Branch-line (halves 90 degrees apart) and rat-race hybrids; solve=N
+    trace hybrid <branch-line|ring|wide-90|wide-180> [lo= hi= key=value ...]
+                                                90 and 180 degree hybrids, narrow and wide; solve=N
                                                 checks them in 3D, rounds=N corrects the sizes
     trace reflectionless [f0= band= key=value ...]
                                                 Band-pass that keeps what it rejects; solve=N solves the copper

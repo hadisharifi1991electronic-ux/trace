@@ -370,14 +370,16 @@ pub fn reflectionless(rest: &[&str]) -> Result<(), String> {
 }
 
 pub const HELP_H: &str =
-    "trace hybrid branch-line|ring [lo= hi= GHz] [branches=2..4] [z0=] [least= feed= mm]
+    "trace hybrid branch-line|ring|wide-90|wide-180 [lo= hi= GHz] [z0=] [iso=dB wanted] [least= feed= mm]
+  branch-line: [branches=2..4]; wide ones, strips over each other between
+  two planes h apart: [sections=1|3] [mid=MM between the strips] [tuned=V,V,..]
   er= tand= h= t= (mm) rough= (um)
   [across=W,W,.. along=W,.. len=L,L: these sizes instead, mm]
   [csv=] [s4p=] [board=FILE.tracepcb|PcbDoc] [html=FILE] [hfss=OUT.py]
   [solve=UNKNOWNS: checks it in 3D] [rounds=N: and corrects it, N times]
   [measured=FILE.s4p: corrects the sizes given by a solve or measurement]";
 
-/// `trace hybrid`: branch-line and ring hybrids.
+/// `trace hybrid`: branch-line and ring hybrids, and the wide-band ones.
 pub fn hybrid(rest: &[&str]) -> Result<(), String> {
     use trace_core::hybrid;
     let Some((kind, rest)) = rest.split_first().filter(|r| *r.0 != "help") else {
@@ -397,14 +399,18 @@ pub fn hybrid(rest: &[&str]) -> Result<(), String> {
         ("z0", &mut a.z0),
         ("least", &mut a.least),
         ("feed", &mut a.feed),
+        ("mid", &mut a.mid),
+        ("iso", &mut a.iso),
     ];
     numbers(&mut kv, &mut to)?;
-    if let Some(n) = whole(&mut kv, "branches")? {
+    let n = if kind.wide() { "sections" } else { "branches" };
+    if let Some(n) = whole(&mut kv, n)? {
         a.branches = n;
     }
     let unknowns = whole(&mut kv, "solve")?;
     let rounds = whole(&mut kv, "rounds")?.unwrap_or(0);
     let mine = ["across", "along", "len"].map(|k| kv.remove(k));
+    let tuned = kv.remove("tuned");
     let measured = kv.remove("measured");
     let files = ["csv", "s4p", "board", "html", "hfss"].map(|k| kv.remove(k));
     let [csv, s4p, pcb, html, py] = files;
@@ -418,6 +424,11 @@ pub fn hybrid(rest: &[&str]) -> Result<(), String> {
     }
     if let Some(v) = mine[2] {
         m.len.copy_from_slice(&list("len", v, 2)?);
+    }
+    if let (Some(v), Some(w)) = (tuned, &mut m.wide) {
+        let v = list("tuned", v, w.values().len())?;
+        w.put(&v.iter().map(|v| v.ln()).collect::<Vec<_>>());
+        m.settle()?;
     }
     if let Some(p) = measured {
         let n = trace_core::touchstone::read(std::path::Path::new(p))?;

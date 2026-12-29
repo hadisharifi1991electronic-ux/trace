@@ -189,6 +189,13 @@ fn signal_point(model: &Model, port: &Port, at: f64, net: u32) -> Option<[f64; 3
                 ts.push(p[it] + f * (q[it] - p[it]));
             }
         }
+        // Of a net that meets the face twice, what is on this port.
+        let (pu, _) = plane_axes(a);
+        let k = usize::from(pu != t_axis);
+        let on = |t: &f64| (port.lo[k] - tol..=port.hi[k] + tol).contains(t);
+        if ts.iter().any(on) {
+            ts.retain(on);
+        }
         if ts.is_empty() {
             continue;
         }

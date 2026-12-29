@@ -1,6 +1,7 @@
 //! Hybrids of microstrip lines: the branch-line one, whose halves are a
 //! quarter turn apart, and the ring (rat race), whose halves are alike from
-//! one port and opposite from another. Copper alone, no parts.
+//! one port and opposite from another. Copper alone, no parts. Each has a
+//! wide-band sister of strips over each other, in `broadside`.
 //!
 //! The lines are a net of nodes solved whole, so S has every reflection
 //! and loss in it; what corners and junctions add comes from a 3D solve,
@@ -24,16 +25,31 @@ pub enum Kind {
     /// A ring one and a half waves long: 1 gives 2 and 3 alike, 4 gives
     /// them opposite, 1 and 4 do not hear each other.
     Ring,
+    /// Strips over each other: as `Branch`, over an octave and more.
+    Wide90,
+    /// The same with a folded pair after it: as `Ring`, wide.
+    Wide180,
 }
 
 impl Kind {
-    pub const ALL: [(&'static str, Kind); 2] =
-        [("branch-line", Kind::Branch), ("ring", Kind::Ring)];
+    pub const ALL: [(&'static str, Kind); 4] = [
+        ("branch-line", Kind::Branch),
+        ("ring", Kind::Ring),
+        ("wide-90", Kind::Wide90),
+        ("wide-180", Kind::Wide180),
+    ];
+
+    /// Of strips over each other?
+    pub fn wide(self) -> bool {
+        matches!(self, Kind::Wide90 | Kind::Wide180)
+    }
 
     pub fn label(self) -> &'static str {
         match self {
-            Kind::Branch => "Branch-line hybrid",
-            Kind::Ring => "Ring hybrid (rat race)",
+            Kind::Branch => "Branch-line hybrid, 90°",
+            Kind::Ring => "Ring hybrid (rat race), 180°",
+            Kind::Wide90 => "Wide-band hybrid, 90°",
+            Kind::Wide180 => "Wide-band hybrid, 180°",
         }
     }
 }
@@ -45,10 +61,16 @@ pub struct Ask {
     pub lo: f64,
     pub hi: f64,
     pub z0: f64,
-    /// Branches of a branch-line one: 2 to 4, the more the wider.
+    /// Branches of a branch-line one: 2 to 4, the more the wider. Of
+    /// strips over each other: 1 section or 3.
     pub branches: usize,
+    /// Isolation wanted, dB: it counts as much as 20 dB of what the ports
+    /// send back.
+    pub iso: f64,
     /// Narrowest line, mm.
     pub least: f64,
+    /// Between strips over each other, mm.
+    pub mid: f64,
     /// Lines from the ports to the hybrid, mm.
     pub feed: f64,
     pub sub: Sub,
@@ -56,6 +78,27 @@ pub struct Ask {
 
 impl Ask {
     pub fn new(kind: Kind) -> Ask {
+        if kind.wide() {
+            return Ask {
+                kind,
+                lo: 2.0,
+                hi: 4.0,
+                z0: 50.0,
+                branches: 1,
+                least: 0.15,
+                iso: 25.0,
+                mid: 0.1,
+                feed: 6.0,
+                sub: Sub {
+                    strip: true,
+                    er: 3.0,
+                    tand: 0.001,
+                    h: 1.624,
+                    t: 0.018,
+                    rough: 0.0,
+                },
+            };
+        }
         Ask {
             kind,
             lo: 2.2,
@@ -63,6 +106,8 @@ impl Ask {
             z0: 50.0,
             branches: 3,
             least: 0.15,
+            iso: 25.0,
+            mid: 0.1,
             feed: 6.0,
             sub: Sub {
                 strip: false,
@@ -93,7 +138,9 @@ pub struct Made {
     /// Branch-line: between two branches, and a branch's own. Ring: from
     /// port 1 to 2 (and 3), and from 3 to 4. Middle to middle, mm.
     pub len: [f64; 2],
-    lines: Widths,
+    /// Strips over each other: all of it is here.
+    pub wide: Option<Box<crate::broadside::Wide>>,
+    lines: Option<Widths>,
 }
 
 /// Copper, and the ports: where, and whether on a side (x) or not (y).
@@ -106,6 +153,23 @@ pub struct Plan {
 pub fn design(ask: &Ask) -> Result<Made, String> {
     if !(ask.lo > 0.0 && ask.hi > ask.lo && ask.hi < 100.0) {
         return Err("The band: from below to above, in GHz.".into());
+    }
+    if ask.kind.wide() {
+        let mut m = Made {
+            ask: *ask,
+            w0: 0.0,
+            across: Vec::new(),
+            along: Vec::new(),
+            len: [0.0; 2],
+            wide: Some(Box::new(crate::broadside::Wide::new(ask)?)),
+            lines: None,
+        };
+        // Its corners' places and losses are known once it has sizes.
+        for _ in 0..2 {
+            m.tune();
+            m.settle()?;
+        }
+        return Ok(m);
     }
     if !(2..=4).contains(&ask.branches) {
         return Err("Branches: 2 to 4.".into());
@@ -137,17 +201,19 @@ pub fn design(ask: &Ask) -> Result<Made, String> {
                 w0,
                 across,
                 along: vec![w(1.0 / r); ask.branches / 2],
+                wide: None,
                 len: [long(ask.z0 / r), long(ask.z0)],
-                lines: lines.clone(),
+                lines: Some(lines.clone()),
             }
         }
-        Kind::Ring => Made {
+        _ => Made {
             ask: *ask,
             w0,
             across: vec![w(r); 3],
             along: Vec::new(),
+            wide: None,
             len: [long(ask.z0 * r); 2],
-            lines: lines.clone(),
+            lines: Some(lines.clone()),
         },
     };
     m.tune();
@@ -172,6 +238,25 @@ fn eliminate(a: &mut [Vec<c64>], b: &mut [Vec<c64>]) {
             b[k].iter_mut().zip(&bi).for_each(|(v, w)| *v -= f * *w);
         }
     }
+}
+
+/// S of a net of places whose first four are the ports.
+pub(crate) fn scattered(mut y: Vec<Vec<c64>>, z0: f64) -> S {
+    let (n, zero) = (y.len(), c(0.0, 0.0));
+    let g = 1.0 / z0;
+    let mut b = vec![vec![zero; 4]; n];
+    for p in 0..4 {
+        y[p][p] += c(g, 0.0);
+        b[p][p] = c(2.0 * g, 0.0);
+    }
+    eliminate(&mut y, &mut b);
+    let mut s = [[zero; 4]; 4];
+    for i in 0..4 {
+        for k in 0..4 {
+            s[i][k] = b[i][k] - c(f64::from(u8::from(i == k)), 0.0);
+        }
+    }
+    s
 }
 
 impl Made {
@@ -204,18 +289,25 @@ impl Made {
                 o.push((6, 7, self.across[1], v));
                 o.push((7, 5, self.across[2], 2.0 * l + v));
             }
+            Kind::Wide90 | Kind::Wide180 => {}
         }
         o
     }
 
     /// S at `f` GHz, the ports' lines included.
     pub fn s(&self, f: f64) -> S {
+        if let Some(w) = &self.wide {
+            return w.s(f);
+        }
         let net = self.net();
         let n = 1 + net.iter().map(|l| l.0.max(l.1)).max().unwrap_or(3);
         let zero = c(0.0, 0.0);
         let mut y = vec![vec![zero; n]; n];
+        let Some(lines) = &self.lines else {
+            return [[zero; 4]; 4];
+        };
         for (a, b, w, len) in net {
-            let way = self.lines.at(&self.lines.single, w);
+            let way = lines.at(&lines.single, w);
             let m = way.line(len, f, self.ask.sub.rough);
             let one = c(1.0, 0.0) / m[1];
             y[a][a] += m[3] * one;
@@ -223,28 +315,21 @@ impl Made {
             y[a][b] -= one;
             y[b][a] -= one;
         }
-        let g = 1.0 / self.ask.z0;
-        let mut b = vec![vec![zero; 4]; n];
-        for p in 0..4 {
-            y[p][p] += c(g, 0.0);
-            b[p][p] = c(2.0 * g, 0.0);
-        }
-        eliminate(&mut y, &mut b);
-        let mut s = [[zero; 4]; 4];
-        for i in 0..4 {
-            for k in 0..4 {
-                s[i][k] = b[i][k] - c(f64::from(u8::from(i == k)), 0.0);
-            }
-        }
-        s
+        scattered(y, self.ask.z0)
     }
 
     fn free(&self) -> Vec<f64> {
+        if let Some(w) = &self.wide {
+            return w.free();
+        }
         let all = self.across.iter().chain(&self.along).chain(&self.len);
         all.map(|v| v.ln()).collect()
     }
 
     fn put(&mut self, x: &[f64]) {
+        if let Some(w) = &mut self.wide {
+            return w.put(x);
+        }
         let a = self.ask;
         let mut v = x.iter().map(|v| v.exp());
         let k = self.across.len() + self.along.len();
@@ -267,15 +352,34 @@ impl Made {
     /// halves are (1 dB of it counts as -18).
     fn poor(&self, s: &S) -> f64 {
         let mut v = (0..4).map(|p| db(s[p][p])).fold(f64::MIN, f64::max);
+        // (Impedances no strips have.)
+        let none = self.wide.as_ref().map_or(0.0, |w| w.beyond());
         let (iso, pairs) = self.roles();
         for (a, b) in iso {
-            v = v.max(db(s[a][b]));
+            v = v.max(db(s[a][b]) + self.ask.iso - 20.0);
         }
         for (p, a, b) in pairs {
             let k = size(s[a][p]) / size(s[b][p]).max(1e-9);
             v = v.max(20.0 * (k.max(1.0 / k) - 1.0).max(1e-6).log10());
+            if self.wide.is_some() {
+                let d = self.astray(s, p, a, b);
+                v = v.max(20.0 * d.max(1e-6).log10());
+            }
         }
-        v
+        v + 300.0 * none
+    }
+
+    /// How far the phases of port `p`'s halves are from where they should
+    /// be, radians.
+    fn astray(&self, s: &S, p: usize, q: usize, r: usize) -> f64 {
+        let (u, v) = (s[q][p], s[r][p]);
+        let turn = match (self.ask.kind, p) {
+            (Kind::Branch | Kind::Wide90, _) => PI / 2.0,
+            (Kind::Ring | Kind::Wide180, 0) => 0.0,
+            _ => PI,
+        };
+        let d = (u.im.atan2(u.re) - v.im.atan2(v.re) - turn).rem_euclid(2.0 * PI);
+        d.min(2.0 * PI - d)
     }
 
     /// Ports that should not hear each other, and each port with its two
@@ -283,8 +387,8 @@ impl Made {
     #[allow(clippy::type_complexity)]
     fn roles(&self) -> ([(usize, usize); 2], Vec<(usize, usize, usize)>) {
         match self.ask.kind {
-            Kind::Branch => ([(0, 3), (1, 2)], vec![(0, 1, 2)]),
-            Kind::Ring => ([(0, 3), (1, 2)], vec![(0, 1, 2), (3, 1, 2)]),
+            Kind::Branch | Kind::Wide90 => ([(0, 3), (1, 2)], vec![(0, 1, 2)]),
+            Kind::Ring | Kind::Wide180 => ([(0, 3), (1, 2)], vec![(0, 1, 2), (3, 1, 2)]),
         }
     }
 
@@ -331,6 +435,15 @@ impl Made {
         };
         let x = self.search(&cost, 0.4);
         self.put(&x);
+    }
+
+    /// Strips over each other: the sizes that give what was tuned.
+    pub fn settle(&mut self) -> Result<(), String> {
+        if let Some(w) = &mut self.wide {
+            w.settle()?;
+            self.w0 = w.real.w0;
+        }
+        Ok(())
     }
 
     fn round(&mut self) {
@@ -398,6 +511,9 @@ impl Made {
         };
         let mut m = self.at(&self.search(&cost, most));
         m.round();
+        if m.settle().is_err() {
+            return self.clone();
+        }
         m
     }
 
@@ -418,13 +534,7 @@ impl Made {
             for (p, q, r) in &pairs {
                 let (u, v) = (s[*q][*p], s[*r][*p]);
                 w[2] = f64::max(w[2], (db(u) - db(v)).abs());
-                let turn = match (a.kind, p) {
-                    (Kind::Branch, _) => PI / 2.0,
-                    (Kind::Ring, 0) => 0.0,
-                    _ => PI,
-                };
-                let d = (u.im.atan2(u.re) - v.im.atan2(v.re) - turn).rem_euclid(2.0 * PI);
-                w[3] = f64::max(w[3], d.min(2.0 * PI - d).to_degrees());
+                w[3] = f64::max(w[3], self.astray(s, *p, *q, *r).to_degrees());
                 let all = size(u).powi(2) + size(v).powi(2);
                 w[4] = f64::max(w[4], -10.0 * all.max(1e-9).log10());
             }
@@ -492,7 +602,8 @@ impl Made {
                     ],
                 }
             }
-            Kind::Ring => {
+            // (Those have a plan of their own: `wide`.)
+            _ => {
                 // Ports 2, 1, 3 along the lower side, 4 over 3; the long
                 // way is the upper side and the left one.
                 let w = [0, 1, 2].map(|i| self.across[i] / 2.0);
@@ -520,6 +631,9 @@ impl Made {
     }
 
     pub fn sizes(&self) -> Vec<(String, String)> {
+        if let Some(w) = &self.wide {
+            return w.sizes();
+        }
         let f = self.plan().frame;
         let mut v: Vec<(String, String)> = Vec::new();
         let mut put = |k: &str, t: String| v.push((k.into(), t));
@@ -542,7 +656,7 @@ impl Made {
                     put(&format!("Lines, branch {} to {}", i + 1, i + 2), t);
                 }
             }
-            Kind::Ring => {
+            _ => {
                 put("Ring, port 1 to 2 and to 3", way(self.across[0], l));
                 put("Ring, port 3 to 4", way(self.across[1], h));
                 put(
@@ -556,6 +670,10 @@ impl Made {
 
     /// The sizes as the command line takes them.
     pub fn keys(&self) -> String {
+        if let Some(w) = &self.wide {
+            let v: Vec<String> = w.values().iter().map(f64::to_string).collect();
+            return format!("tuned={}", v.join(","));
+        }
         let list = |v: &[f64]| {
             let v: Vec<String> = v.iter().map(|v| format!("{v:.2}")).collect();
             v.join(",")
@@ -568,13 +686,16 @@ impl Made {
     }
 
     pub fn warnings(&self) -> Vec<String> {
-        let mut v = Vec::new();
         let a = &self.ask;
+        let mut v = (self.wide.as_ref()).map_or_else(Vec::new, |w| w.warnings(a.least));
         let p = self.poorest(&self.own());
         if p > -17.0 {
             v.push(match a.kind {
                 Kind::Branch if a.branches < 4 => {
                     format!("Only {p:.1} dB over this band: another branch, or a narrower band.")
+                }
+                _ if a.kind.wide() && a.branches == 1 => {
+                    format!("Only {p:.1} dB over this band: three sections, or a narrower band.")
                 }
                 _ => format!("Only {p:.1} dB over this band: a narrower one."),
             });
@@ -589,6 +710,9 @@ impl Made {
     }
 
     pub fn model(&self) -> crate::fem3d::Model {
+        if let Some(w) = &self.wide {
+            return w.model();
+        }
         use crate::antenna::{dbox, sheet};
         use crate::fem3d::{Copper, Lumped, Model, Wall};
         let p = self.plan();
@@ -638,7 +762,10 @@ impl Made {
     pub fn setup(&self, unknowns: usize) -> crate::fem3d::Setup {
         let a = &self.ask;
         crate::fem3d::Setup {
-            start: (unknowns > 0).then(|| self.model().every_edge(a.hi, unknowns)),
+            start: (unknowns > 0).then(|| match &self.wide {
+                Some(w) => w.mesh(a.hi),
+                None => self.model().every_edge(a.hi, unknowns),
+            }),
             f_adapt: a.hi,
             sweep: self.sweep(40),
             max_unknowns: unknowns,
@@ -665,6 +792,13 @@ impl Made {
             ..Default::default()
         };
         let title = format!("Trace: {}", self.ask.kind.label());
+        if let Some(w) = &self.wide {
+            let opt = crate::hfss::Options {
+                copper: self.ask.sub.t,
+                ..opt
+            };
+            return crate::hfss::script_with(&w.made(), &set, &title, &opt);
+        }
         crate::hfss::script_with(&self.model(), &set, &title, &opt)
     }
 
@@ -691,6 +825,9 @@ impl Made {
     /// A board of its own.
     pub fn to_board(&self) -> crate::Board {
         use crate::divider::{area, bare_board};
+        if let Some(w) = &self.wide {
+            return w.to_board(self.ask.hi);
+        }
         let p = self.plan();
         let mut b = bare_board(&self.ask.sub, &p.frame);
         b.nets.push(crate::Net {
@@ -783,7 +920,7 @@ mod tests {
 
     #[test]
     fn its_copper() {
-        for (_, k) in Kind::ALL {
+        for k in [Kind::Branch, Kind::Ring] {
             let m = design(&Ask::new(k)).unwrap();
             let p = m.plan();
             // One piece, holes and all, and no more copper than drawn.
@@ -820,5 +957,25 @@ mod tests {
         let next = m.corrected(&real(&m), 0.15);
         let (was, is) = (m.poorest(&real(&m)), next.poorest(&real(&next)));
         assert!(is < was - 3.0 && is < -17.0, "{was} {is}");
+    }
+
+    #[test]
+    fn wide_ones() {
+        for k in [Kind::Wide90, Kind::Wide180] {
+            let m = design(&Ask::new(k)).unwrap();
+            // Loss aside, over an octave.
+            let w = m.worst(&m.own());
+            assert!(w[0] < -20.0 && w[1] < -20.0, "{k:?} {w:?}");
+            assert!(w[2] < 1.0 && w[3] < 7.0 && w[4] < 0.8, "{k:?} {w:?}");
+            let p = m.wide.as_ref().unwrap().plan(false);
+            // One piece on each layer for each line; with the folded pair
+            // the first goes on below.
+            let n = if k == Kind::Wide90 { 2 } else { 3 };
+            assert_eq!(p.copper.len(), n, "{k:?}");
+            assert_eq!(m.model().ports.len(), 4);
+            let b = m.to_board();
+            assert_eq!(b.nets.len(), 3);
+            assert!(b.geometry.vias.len() > 20);
+        }
     }
 }

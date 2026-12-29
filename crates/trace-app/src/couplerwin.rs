@@ -304,7 +304,7 @@ impl CouplerWindow {
         if std::mem::take(&mut self.go) {
             let (w, c, f) = (self.which, self.coupler, self.filter);
             if let Which::Hybrid(k) = w {
-                self.hybrid.kind = k;
+                self.hybrid_is(k);
             }
             let h = self.hybrid;
             self.work(ctx, "Designing", move |_| {
@@ -336,6 +336,19 @@ impl CouplerWindow {
                     });
             });
         self.open = open;
+    }
+
+    /// Another sort of hybrid: other laminate, other band.
+    fn hybrid_is(&mut self, k: hybrid::Kind) {
+        let was = self.hybrid.kind;
+        self.hybrid = if was.wide() == k.wide() {
+            hybrid::Ask {
+                kind: k,
+                ..self.hybrid
+            }
+        } else {
+            hybrid::Ask::new(k)
+        };
     }
 
     fn asked(&mut self, ui: &mut egui::Ui) {
@@ -387,8 +400,8 @@ impl CouplerWindow {
                 });
                 laminate(ui, &mut a.sub, "Between planes (mm)");
             } else if let Which::Hybrid(k) = self.which {
+                self.hybrid_is(k);
                 let a = &mut self.hybrid;
-                a.kind = k;
                 card(ui, "Hybrid", |ui| {
                     egui::Grid::new("hyb-ask").num_columns(2).show(ui, |ui| {
                         field(ui, "From (GHz)", &mut a.lo, 0.01, [0.05, 50.0]);
@@ -399,16 +412,33 @@ impl CouplerWindow {
                             ui.add(egui::DragValue::new(&mut a.branches).range(2..=4).speed(0.05));
                             ui.end_row();
                         }
+                        field(ui, "Isolation wanted (dB)", &mut a.iso, 0.5, [10.0, 40.0]);
+                        if k.wide() {
+                            ui.label("Sections");
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut a.branches, 1, "1");
+                                ui.selectable_value(&mut a.branches, 3, "3, wider");
+                            });
+                            ui.end_row();
+                            field(ui, "Between strips (mm)", &mut a.mid, 0.001, [0.02, 2.0]);
+                        }
                         field(ui, "Narrowest line (mm)", &mut a.least, 0.01, [0.05, 2.0]);
                         field(ui, "Ports' lines (mm)", &mut a.feed, 0.1, [2.0, 60.0]);
                     });
                     let t = match k {
                         hybrid::Kind::Branch => "Port 1's power leaves at 2 and 3, a quarter turn apart; 4 hears nothing.",
                         hybrid::Kind::Ring => "Port 1 gives 2 and 3 alike, port 4 gives them opposite; 1 and 4 do not hear each other.",
+                        hybrid::Kind::Wide90 => "Strips over each other between two planes: port 1's power leaves at 2 and 3, a quarter turn apart, over an octave and more; 4 hears nothing.",
+                        hybrid::Kind::Wide180 => "The 90° one with a phase shifter after it: port 1 gives 2 and 3 alike, port 4 gives them opposite, over an octave.",
                     };
                     ui.label(egui::RichText::new(t).weak());
                 });
-                laminate(ui, &mut a.sub, "Thickness (mm)");
+                let h = if k.wide() {
+                    "Between planes (mm)"
+                } else {
+                    "Thickness (mm)"
+                };
+                laminate(ui, &mut a.sub, h);
             } else {
                 let a = &mut self.filter;
                 card(ui, "Band-pass", |ui| {
@@ -736,7 +766,10 @@ fn plot(ui: &mut egui::Ui, m: &Made, solved: Option<&Curves>) {
 fn drawing(ui: &mut egui::Ui, m: &Made) {
     let f = match m {
         Made::Coupler(m) => m.frame(),
-        Made::Hybrid(m) => m.plan().frame,
+        Made::Hybrid(m) => match &m.wide {
+            Some(w) => w.plan(false).frame,
+            None => m.plan().frame,
+        },
         Made::Filter(m) => m.plan().frame,
     };
     let (w, h) = (f[2] - f[0], f[3] - f[1]);
@@ -790,6 +823,36 @@ fn drawing(ui: &mut egui::Ui, m: &Made) {
             let y = -m.ask.apart / 2.0 - m.w0 / 2.0 - 20.0 / f64::from(k);
             label(f[0], y, "3 forward");
             label(f[2], y, "4 reverse");
+        }
+        Made::Hybrid(hybrid::Made {
+            wide: Some(w), ask, ..
+        }) => {
+            for v in w.fence(ask.hi) {
+                p.circle_filled(at(v[0], v[1]), (0.15 * k).max(0.8), hole);
+            }
+            let s = w.plan(false);
+            // The lower strips first; both seen where they cross.
+            for on in [1, 0] {
+                let c = if on == 0 { METAL } else { COLORS[0] };
+                for (_, _, q) in s.copper.iter().filter(|q| q.0 == on) {
+                    let pts: Vec<_> = q.iter().map(|q| at(q[0], q[1])).collect();
+                    let mut m = egui::Mesh::default();
+                    for q in &pts {
+                        m.colored_vertex(*q, c.gamma_multiply(0.8));
+                    }
+                    for t in crate::schview::triangulate(&pts) {
+                        m.add_triangle(t[0] as u32, t[1] as u32, t[2] as u32);
+                    }
+                    p.add(egui::Shape::mesh(m));
+                }
+            }
+            if let Some(v) = s.via {
+                p.circle_filled(at(v[0], v[1]), (0.15 * k).max(1.5), hole);
+            }
+            for (i, (right, y, _)) in s.ports.iter().enumerate() {
+                let x = if *right { f[2] } else { f[0] };
+                label(x, y + w.real.w0 / 2.0, &format!("P{}", i + 1));
+            }
         }
         Made::Hybrid(m) => {
             let s = m.plan();

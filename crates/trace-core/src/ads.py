@@ -178,8 +178,8 @@ def compare(got):
         f, *s = got[round(i * (len(got) - 1) / 8)]
         t = between(trace, f)
         say(f"{f:9.4f} " + " ".join(f"{db(s[k]):9.2f} {db(t[k]):7.2f}" for k in (0, 1, 3)))
-    far = max(abs(a - b) for f, *s in got for a, b in zip(s, between(trace, f)))
-    say(f"Farthest apart anywhere: {far:.4f} (S as a number; 0.01 is a very close match)")
+    far = max(abs(a - b) / max(1, abs(b)) for f, *s in got for a, b in zip(s, between(trace, f)))
+    say(f"Farthest apart anywhere: {far:.4f} (S as a number, of its size where above 1; 0.01 is very close)")
     a, b = BAND
     in_band = [(f, s) for f, *s in got if a * 0.9999 <= f <= b * 1.0001] or [
         min(((f, s) for f, *s in got), key=lambda r: abs(r[0] - a))]

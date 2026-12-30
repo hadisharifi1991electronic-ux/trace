@@ -43,6 +43,8 @@ pub struct BackWindow {
     under: Under,
     joined: Option<(Under, Result<Solution, String>)>,
     eye: EyePanel,
+    /// Contacts and ps, for the board's Pin delays.
+    delays: Option<Vec<(String, f64)>>,
 }
 
 impl Default for BackWindow {
@@ -61,6 +63,7 @@ impl Default for BackWindow {
             under: Under::default(),
             joined: None,
             eye: EyePanel::default(),
+            delays: None,
         }
     }
 }
@@ -73,6 +76,10 @@ impl BackWindow {
         if spec == ":go" || self.on_board {
             self.start(ctx);
         }
+    }
+
+    pub fn take_delays(&mut self) -> Option<Vec<(String, f64)>> {
+        self.delays.take()
     }
 
     fn start(&mut self, ctx: &egui::Context) {
@@ -412,6 +419,18 @@ impl BackWindow {
                 .clicked()
             {
                 save = Some((format!("{}.s2p", self.pair), v.touchstone(100.0)));
+            }
+            if (ui.button("Delays to the board…"))
+                .on_hover_text(
+                    "The lower rows are shorter, and in each pair one leg: put every contact's \
+                     delay on the connector's pads, and length and pair tuning evens them out",
+                )
+                .clicked()
+            {
+                match f.of.delays(&f.sol) {
+                    Ok(v) => self.delays = Some(v),
+                    Err(e) => self.note = Some(e),
+                }
             }
             let n = sol.n();
             if (ui.button(format!("All {n} ports…")))

@@ -269,6 +269,46 @@ impl Backplane {
         v
     }
 
+    /// How long each signal contact of a solved piece takes from the board
+    /// to its tip, ps, as a leg of its pair: the two legs differ.
+    pub fn delays(&self, sol: &Solution) -> Result<Vec<(String, f64)>, String> {
+        let ports = self.ports();
+        let n = ports.len();
+        if n != sol.n() {
+            return Err("the solution is of another connector".into());
+        }
+        let mut out = Vec::new();
+        for (_, col, row) in self.pairs() {
+            let at = |row: usize, tip: bool| {
+                let p = |p: &End| p.col == col && p.row == row && p.tip == tip;
+                ports.iter().position(p).ok_or("a contact without its port")
+            };
+            let from = [at(row, false)?, at(row + 1, false)?];
+            for (leg, sign) in [(0, 1.0), (1, -1.0)] {
+                let to = at(row + leg, true)?;
+                // Up to 8 GHz: the slope of the phase, weighted by f.
+                let (mut turned, mut last) = (0.0, 0.0f64);
+                let (mut a, mut b) = (0.0, 0.0);
+                for (f, s) in sol.f.iter().zip(&sol.s) {
+                    if *f <= 0.0 || (*f > 8.0 && b > 0.0) {
+                        continue;
+                    }
+                    let v = (s[to * n + from[0]] - s[to * n + from[1]]) * sign;
+                    let p = v.im.atan2(v.re);
+                    let turn = 2.0 * std::f64::consts::PI;
+                    turned += (p - last) - turn * ((p - last) / turn).round();
+                    last = p;
+                    a -= turned * f;
+                    b += f * f;
+                }
+                let c = (b'A' + (row + leg) as u8) as char;
+                let ps = a / b.max(1e-12) / (2.0 * std::f64::consts::PI) * 1e3;
+                out.push((format!("{c}{col}"), ps));
+            }
+        }
+        Ok(out)
+    }
+
     /// The pair nearest the middle: of them all it hears the most.
     pub fn middle(&self) -> String {
         let p = self.pairs();

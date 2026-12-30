@@ -160,6 +160,11 @@ USAGE:
     trace panel <board> <cols>x<rows> <out.tracepcb> [--gap 2mm] [--rail 5mm] [--tabs N] [--vscore]
                                                 Panel of copies with rails, fiducials, tooling holes, and
                                                 tabs with mouse bites (or V-score lines); then fab or odb it
+    trace pindelay <board> <part> [delays.csv out.tracepcb [columns]]
+                                                How long a signal takes inside a part to each pin, ps: shown, or
+                                                set from a file of pins and ps (`trace fem backplane delays=FILE`
+                                                writes a connector's; columns: every other column is
+                                                alike); it counts in the nets' lengths
     trace match <board> <net|pair,...> [out.tracepcb] [--target L] [--amp L] [--space L]
                 [--style accordion|trombone|sawtooth] [--bend miter|arc] [--miter-angle 45]
                 [--bend-size 50%] [--skew]
@@ -1018,6 +1023,7 @@ pub fn main() -> ExitCode {
         ["field", file] => field_layers(file),
         ["field", file, layer, w, rest @ ..] => field_one(file, layer, w, rest),
         ["panel", file, grid, out, rest @ ..] => panel(file, grid, out, rest),
+        ["pindelay", file, part, rest @ ..] => pin_delay(file, part, rest),
         ["match", file, nets, rest @ ..] => match_nets(file, nets, rest),
         ["sim", file, from, to, rest @ ..] => sim(file, from, to, rest),
         ["ir", file, net, rest @ ..] => ir(file, net, rest),
@@ -2397,6 +2403,14 @@ fn wafers_told(
     out: Option<&str>,
 ) -> Result<(), String> {
     let pair = kv.get("look").map_or(c.middle(), |p| p.to_string());
+    if let Some(p) = kv.get("delays") {
+        let mut t = String::from("pin,ps\n");
+        for (n, ps) in c.delays(&r)? {
+            t += &format!("{n},{ps:.2}\n");
+        }
+        print!("{t}");
+        std::fs::write(p, t).map_err(|e| format!("{p}: {e}"))?;
+    }
     if let Some(u) = board {
         let mut u = u.clone();
         // (best=GHz: the antipad for up to there.)
@@ -2697,7 +2711,7 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
             const GENERIC: &[&str] = &[
                 "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "order", "lambda",
                 "interp", "refine", "fill", "fields", "farfield", "pml", "shrink", "wideband",
-                "ports", "csv", "look", "under", "from", "best",
+                "ports", "csv", "look", "under", "from", "best", "delays",
             ];
             let mut c = trace_core::backplane::Backplane::default();
             let mut u = trace_core::underboard::Under::default();
@@ -4855,6 +4869,47 @@ fn match_nets(file: &str, nets: &str, rest: &[&str]) -> Res {
         trace_core::connectivity::analyse(&mut b);
         trace_core::file::save(&b, Path::new(out))?;
         println!("Saved {out}");
+    }
+    Ok(())
+}
+
+fn pin_delay(file: &str, part: &str, rest: &[&str]) -> Res {
+    use trace_core::pindelay;
+    let mut b = board(file)?;
+    let at = (b.components.iter())
+        .position(|c| c.designator.eq_ignore_ascii_case(part))
+        .ok_or(format!("no part {part}"))?;
+    if let [list, out, more @ ..] = rest {
+        let to = pindelay::read(&std::fs::read_to_string(list)?)?;
+        // (A connector's columns are alike, every other one; a chip's not.)
+        let to = match more {
+            [] => to,
+            ["columns"] => pindelay::every_other(&b, at, &to),
+            _ => return Err("only `columns` can follow".into()),
+        };
+        let (edit, missing) = pindelay::set(&b, at, &to);
+        if missing.len() == to.len() {
+            return Err(format!("{part} has none of the pins in {list}").into());
+        }
+        if !missing.is_empty() {
+            println!("no pin {}", missing.join(", "));
+        }
+        if let Some(e) = edit {
+            e.apply(&mut b);
+        }
+        trace_core::connectivity::analyse(&mut b);
+        trace_core::file::save(&b, Path::new(out))?;
+        println!("{} pins set; saved {out}", to.len() - missing.len());
+    } else if !rest.is_empty() {
+        return Err("a file of delays, and the board to write".into());
+    }
+    for (n, net, ps) in pindelay::of_part(&b, at) {
+        let net = net.and_then(|n| b.nets.get(n as usize));
+        println!(
+            "{n:<6} {ps:>7.2} ps  {:>8.2} mm  {}",
+            net.map_or(0.0, |n| n.total_length().mm()),
+            net.map_or("", |n| n.name.as_str())
+        );
     }
     Ok(())
 }

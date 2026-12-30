@@ -591,6 +591,7 @@ mod board_tests {
                 name: name.into(),
                 routed_length: Length(0),
                 via_length: Length(0),
+                inside_length: Length(0),
                 vias: 0,
                 pads: 0,
                 pieces: 1,

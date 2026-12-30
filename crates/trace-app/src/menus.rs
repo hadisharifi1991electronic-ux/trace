@@ -1095,6 +1095,9 @@ impl App {
             if item(ui, true, "Right-angle backplane connector…", "", "Samtec's EBTM right-angle header (ExaMAX, four pairs a column): what a pair loses from the board to its contact and what the pairs around it hear, solved in 3D; 3D view, HFSS script") {
                 self.wafers.open = true;
             }
+            if item(ui, has, "Pin delays…", "", "How long a signal takes inside a part, pin by pin (a package, a right-angle connector): typed, from a file or from the connector solved. It counts when lengths are matched") {
+                self.pindelay.open = true;
+            }
             if item(ui, true, "Edge launch (SMA)…", "", "An edge-mount SMA on a coplanar line, solved with its connector: AI shapes the matching section to your S11 goal; E field and surface current in 3D") {
                 self.launch.open = true;
             }

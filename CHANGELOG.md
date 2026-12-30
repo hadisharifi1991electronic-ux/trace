@@ -103,6 +103,13 @@ is moved to the Recycle Bin.
   to 4 GHz: isolation 23.1 dB, sent back -22.1 dB, phase within 6.3 degrees.
   HFSS on the same copper: 23.0 dB, -20.3 dB, 10.1 degrees.
 
+- **Pin delays** (Design > Connectors > Pin delays…, `trace pindelay`): how long a
+  signal takes inside a part, pad by pad: typed, from a file, or from the right-angle
+  connector solved ("Delays to the board…"). It counts in every net's length and
+  delay, so length, pair and phase tuning evens it out. In the EBTM the pairs are
+  up to 73 ps apart and the two legs of each pair 5 to 6 ps (HFSS says the same).
+- HFSS scripts of wide lines: more air over them. HFSS takes a port's edges for
+  metal, and a 17 ohm line read 15.9.
 - Design > **Eye diagram and TDR** (also `trace channel FILE.s2p|.s4p`): what a cable,
   connector or trace known by its S-parameters does to 10, 25 or 56 Gb/s data (PAM4
   too), with the best equaliser if asked, and its impedance along the way. The same

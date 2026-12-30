@@ -376,6 +376,10 @@ pub struct Net {
     pub routed_length: Length,
     /// Vertical length through via barrels, between the layers actually used.
     pub via_length: Length,
+    /// The way inside its parts (their pads' `delay_ps`), as so much track
+    /// of this net; nothing while it has none.
+    #[serde(default)]
+    pub inside_length: Length,
     pub vias: usize,
     pub pads: usize,
     /// Separate copper islands joining this net's pads; 1 means fully routed.
@@ -399,9 +403,9 @@ impl Board {
 }
 
 impl Net {
-    /// Track, arc and via barrel length together.
+    /// Track, arc and via barrel length together, and the way inside its parts.
     pub fn total_length(&self) -> Length {
-        Length(self.routed_length.0 + self.via_length.0)
+        Length(self.routed_length.0 + self.via_length.0 + self.inside_length.0)
     }
     /// True when some of the net's pads are still to be joined.
     pub fn is_open(&self) -> bool {

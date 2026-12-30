@@ -174,8 +174,8 @@ impl Islands {
         })
     }
 
-    /// A, B, C, D from one end to the other at `f` GHz; `db` is the loss of
-    /// a wavelength of the line.
+    /// A, B, C, D at `f` GHz from past the last column to before the first,
+    /// which is the one next to the load; `db` is the loss of a wavelength.
     fn chain(&self, k: &Known, f: f64, db: f64) -> [c64; 4] {
         let turn = |mm: f64, n: f64| 2.0 * PI * f * mm * n / C0;
         let mut m = unit();
@@ -191,14 +191,14 @@ impl Islands {
                 let [z, n, end] = k.stub[near];
                 self.sides() * turn(self.reach(*j) + end, n).tan() / z
             };
-            m = times(m, half);
+            m = times(half, m);
             m = times(
-                m,
                 [wave(1.0, 0.0), wave(0.0, 0.0), wave(0.0, b), wave(1.0, 0.0)],
+                m,
             );
-            m = times(m, half);
+            m = times(half, m);
             if i + 1 < self.cols {
-                m = times(m, run(k.z, turn(self.gap, k.n), db));
+                m = times(run(k.z, turn(self.gap, k.n), db), m);
             }
         }
         m
@@ -534,12 +534,13 @@ mod tests {
             };
             let (b, cc) = (c[1] * (1.0 / 50.0), c[2] * 50.0);
             let d = c[0] + b + cc + c[3];
-            let (s11, s21) = ((c[0] + b - cc - c[3]) / d, wave(2.0, 0.0) / d);
+            // (Its port 1 is at the first column: the chain's far end.)
+            let (s11, s21) = ((b + c[3] - c[0] - cc) / d, wave(2.0, 0.0) / d);
             let db = |v: c64| 20.0 * v.norm().log10();
             let a = |v: c64| v.im.atan2(v.re).to_degrees();
             println!(
-                "{f:5.1} GHz  S11 {:6.2} 3D {:6.2} dB   S21 {:6.3} 3D {:6.3} dB   phase {:7.2} 3D {:7.2}",
-                db(s11), db(s[0]), db(s21), db(s[2]), a(s21), a(s[2])
+                "{f:5.1} GHz  S11 {:6.2} 3D {:6.2} dB   phase {:7.2} 3D {:7.2}   S21 {:6.3} 3D {:6.3} dB   phase {:7.2} 3D {:7.2}",
+                db(s11), db(s[0]), a(s11), a(s[0]), db(s21), db(s[2]), a(s21), a(s[2])
             );
         }
     }
@@ -579,6 +580,28 @@ mod tests {
         let (off, b) = (t.worst(true), t.best());
         assert!(b.islands.joined.iter().any(|j| *j > 0));
         assert!(b.worst(true) < off - 3.0, "{off} {}", b.worst(true));
+        // The first column is the one next to the load: far capacitance there
+        // turns the match the other way than at the source.
+        let [mut near, mut far] = [t.open(), t.open()];
+        *near.islands.joined.first_mut().unwrap() = 2;
+        *far.islands.joined.last_mut().unwrap() = 2;
+        let k = &t.known;
+        let z = |c: [c64; 4], zl: c64| (c[0] * zl + c[1]) / (c[2] * zl + c[3]);
+        let zl = wave(8.0, -7.0);
+        let one = Islands {
+            cols: 1,
+            joined: vec![2],
+            ..near.islands.clone()
+        };
+        let rest = Islands {
+            cols: t.islands.cols - 1,
+            joined: vec![0; t.islands.cols - 1],
+            ..near.islands.clone()
+        };
+        let gap = run(k.z, 2.0 * PI * f * t.islands.gap * k.n / C0, 0.0);
+        let by_hand = z(rest.chain(k, f, 0.0), z(gap, z(one.chain(k, f, 0.0), zl)));
+        assert!((z(near.islands.chain(k, f, 0.0), zl) - by_hand).norm() < 1e-9);
+        assert!((z(far.islands.chain(k, f, 0.0), zl) - by_hand).norm() > 0.5);
         t.islands.joined = vec![9; t.islands.cols];
         assert!(Tuned::new(m, part, t.islands).is_err());
     }

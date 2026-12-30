@@ -157,6 +157,10 @@ pub struct Fab {
     /// No paste at all.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_paste: bool,
+    /// How long a signal takes inside the part, from its chip or contact to
+    /// this pad, ps: it counts in the net's length and delay.
+    #[serde(default, skip_serializing_if = "is_zero_f")]
+    pub delay_ps: f64,
     /// The hole is not plated.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unplated: bool,

@@ -9562,7 +9562,9 @@ pub fn line_spec(spec: &LineSpec) -> Model {
     let air = if coplanar {
         (5.0 * h).max(4.0 * (span + 2.0 * gap))
     } else {
-        5.0 * h
+        // (HFSS takes a port's edges for metal: over a wide line a low lid
+        // is felt, 17 ohm at 5 h read 15.9.)
+        (5.0 * h).max(2.0 * span)
     };
     let sub0 = if kind == LineKind::Cpw { air } else { 0.0 };
     let (top, strip_z) = match kind {

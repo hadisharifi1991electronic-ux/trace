@@ -1185,7 +1185,12 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
 - `islands.rs`: loose pads beside a matching line. Loose capacitance, and the
   stub with 0/1/2 joined neighbours (they shield one another), from the field
   solver; `less`: line current spreads into joined copper (0.75, from 3D).
-  `against_3d` (ignored; env J, W, LONG...) prints circuit and `fem3d`.
+  `against_3d` (ignored; env J, W, LONG...) prints circuit and `fem3d`. Look at the
+  phase of S11: its size is the same from both ends, and hid the columns being
+  counted from the wrong one until HFSS showed it.
+- `pindelay.rs`: `Fab::delay_ps` on pads; `connectivity::lengths` turns it into
+  `Net::inside_length` (at the speed of the net's own tracks), part of
+  `total_length`, so all matching sees it. `Backplane::delays` gives a leg's own.
 - `viafield.rs`: vias between planes in milliseconds (`trace viadesign`,
   window `viafieldwin.rs`): plane-pair waves (Hankel functions) between all
   vias, ground vias as unknowns, static capacitance to each plane, coupling

@@ -144,8 +144,10 @@ fn lengths(board: &mut Board) {
             vias[n] += 1;
         }
     }
-    for ((net, mil), v) in board.nets.iter_mut().zip(length_mil).zip(vias) {
+    let inside = crate::pindelay::lengths(board);
+    for (((net, mil), v), way) in (board.nets.iter_mut().zip(length_mil).zip(vias)).zip(inside) {
         net.routed_length = Length::from_mil(mil);
+        net.inside_length = Length::from_mil(if mil > 0.0 { way } else { 0.0 });
         net.vias = v;
     }
 }

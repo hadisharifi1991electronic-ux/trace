@@ -65,6 +65,7 @@ mod partform;
 mod partwin;
 mod pathwin;
 mod pdnwin;
+mod pindelaywin;
 mod pinwin;
 mod placing;
 mod polywin;
@@ -361,6 +362,7 @@ pub struct App {
     pins: pinwin::PinWindow,
     wafers: backwin::BackWindow,
     eyes: eyewin::EyeWindow,
+    pindelay: pindelaywin::PinDelayWindow,
     zcheck: zwin::ZWindow,
     pathloss: pathwin::PathWindow,
     rf: rfwin::RfWindow,
@@ -555,6 +557,7 @@ impl App {
             pins: Default::default(),
             wafers: Default::default(),
             eyes: Default::default(),
+            pindelay: Default::default(),
             zcheck: zwin::ZWindow::default(),
             pathloss: pathwin::PathWindow::default(),
             rf: rfwin::RfWindow::default(),
@@ -679,6 +682,11 @@ impl App {
             } else if let Some(spec) = w.strip_prefix("backplane") {
                 // backplane[:go]
                 app.wafers.open_spec(spec, &cc.egui_ctx);
+            } else if let Some(p) = w.strip_prefix("pindelay:") {
+                // pindelay:PIN=PS,... (as a connector offers them)
+                let v = p.split(',').filter_map(|x| x.split_once('='));
+                let v = v.filter_map(|(n, d)| Some((n.to_string(), d.parse().ok()?)));
+                app.pindelay.offer(v.collect());
             } else if let Some(spec) = w.strip_prefix("eye:") {
                 // eye:[RATE[,pam4]:]FILE
                 app.eyes.open_spec(spec);
@@ -5688,6 +5696,14 @@ impl eframe::App for App {
         if let Some((m, f)) = self.wafers.show(ctx) {
             self.model3d
                 .set_model(m, "Right-angle backplane connector", f);
+        }
+        if let Some(v) = self.wafers.take_delays() {
+            self.pindelay.offer(v);
+        }
+        let own = self.scene.as_ref().map(|s| &s.board);
+        self.pindelay.show(ctx, own, self.generation);
+        if let Some((label, edits)) = self.pindelay.take_apply() {
+            self.apply_edits(&label, edits);
         }
         // Results that go on the board.
         if let Some(o) = self.emi.overlay.take() {

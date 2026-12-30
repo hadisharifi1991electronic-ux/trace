@@ -185,11 +185,12 @@ pub(crate) fn glob(pattern: &str, text: &str) -> bool {
 }
 
 impl Board {
-    /// Signal length of a net: tracks, arcs and via barrels.
+    /// Signal length of a net: tracks, arcs, via barrels and the way inside
+    /// its parts.
     pub fn net_length(&self, net: u32) -> Length {
         self.nets
             .get(net as usize)
-            .map_or(Length(0), |n| Length(n.routed_length.0 + n.via_length.0))
+            .map_or(Length(0), |n| n.total_length())
     }
 
     /// The nets a group covers, with the pair each belongs to.
@@ -307,6 +308,15 @@ impl Board {
         }
         for (i, n) in self.nets.iter().enumerate() {
             d[i] += n.via_length.mil() * inner;
+        }
+        for p in &g.pads {
+            if let Some(d) = p
+                .net
+                .and_then(|n| d.get_mut(n as usize))
+                .filter(|d| **d > 0.0)
+            {
+                *d += p.fab.delay_ps;
+            }
         }
         d
     }

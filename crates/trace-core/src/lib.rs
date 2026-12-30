@@ -103,6 +103,7 @@ pub mod pathloss;
 pub mod pcb_script;
 pub mod pdn;
 pub mod pi;
+pub mod pindelay;
 pub mod pinfield;
 pub mod place;
 pub mod planar;

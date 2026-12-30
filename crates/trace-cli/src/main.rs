@@ -93,7 +93,7 @@ USAGE:
                                                 (farfield=, pml=, hfss=, openems=...); with farfield=, array=NXxNY
                                                 [dx= dy= mm] [steer=THETA:PHI] [taper=uniform|cos|cos2] gives the
                                                 pattern of a planar array of the element
-    trace fem <waveguide|microstrip|stripline|cpw|cpwg|crossover|sma_top|sma_via|pin_field> [key=value ...] [-o out.s2p]
+    trace fem <waveguide|microstrip|stripline|cpw|cpwg|crossover|sma_top|sma_via|pin_field|backplane> [key=value ...] [-o out.s2p]
                                                 3D FEM (HFSS-style): adaptive tetrahedral mesh to dS, wave ports,
                                                 S-parameter sweep. Keys: w h len (mil), er tand, a b (mm, waveguide;
                                                 len in mm too), g (cpw/cpwg gap, mil), s (pair spacing, mil: odd mode,
@@ -2386,6 +2386,7 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
     // The parametric antenna, for hfss= with vary= (HFSS design variables).
     let mut ant_vary: Option<trace_core::antenna::Antenna> = None;
     let mut pins: Option<trace_core::pinfield::PinField> = None;
+    let mut wafers: Option<trace_core::backplane::Backplane> = None;
     let ant_pml = !kv.contains_key("pml") && !kv.contains_key("shrink");
     let mut model = match kind {
         "waveguide" => {
@@ -2623,6 +2624,31 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
                 println!("port {}: {}", i + 1, c.name(p));
             }
             pins = Some(c);
+            m
+        }
+        "backplane" => {
+            // A right-angle backplane header (Samtec EBTM-4, ExaMAX); mm,
+            // keys trace_core::backplane::Backplane::KEYS.
+            const GENERIC: &[&str] = &[
+                "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "order", "lambda",
+                "interp", "refine", "fill", "fields", "farfield", "pml", "shrink", "wideband",
+                "ports", "csv", "look",
+            ];
+            let mut c = trace_core::backplane::Backplane::default();
+            for (k, v) in &kv {
+                let x = || v.parse().map_err(|_| format!("{k}: not a number"));
+                if !GENERIC.contains(k) && !c.set(k, x()?) {
+                    return Err(format!(
+                        "backplane: unknown key {k} (keys: {})",
+                        trace_core::backplane::Backplane::KEYS.join(", ")
+                    ));
+                }
+            }
+            let m = c.model()?;
+            for (i, p) in c.ports().iter().enumerate() {
+                println!("port {}: {}", i + 1, p.name());
+            }
+            wafers = Some(c);
             m
         }
         "edge_launch" => {
@@ -2987,7 +3013,7 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
             }
             None => render_ask(f),
         },
-        start: (pins.as_ref()).map(|c| c.mesh(&model, f)),
+        start: (pins.as_ref().map(|c| c.mesh(&model, f))).or(wafers.as_ref().map(|c| c.mesh())),
         ..fem3d::Setup::default()
     };
     // hfss=OUT.py: the HFSS script of this model and setup, not solved here.
@@ -3191,8 +3217,16 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
             );
         }
     }
-    if let Some(c) = &pins {
-        let v = c.seen(&r)?;
+    let looked = match (&pins, &wafers) {
+        (Some(c), _) => Some(c.seen(&r)?),
+        (_, Some(c)) => {
+            let pair = kv.get("look").map_or(c.middle(), |p| p.to_string());
+            println!("pair {pair}, in 100 ohm:");
+            Some(c.seen(&r, &pair)?)
+        }
+        _ => None,
+    };
+    if let Some(v) = looked {
         println!("delay {:.1} ps at {} GHz", v.delay(), v.f[0]);
         for (n, s, l, fall) in [
             ("3 dB lost", &v.on, -3.0, true),

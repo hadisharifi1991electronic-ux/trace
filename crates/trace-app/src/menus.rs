@@ -1089,6 +1089,9 @@ impl App {
             if item(ui, true, "Pin-field connector…", "", "Samtec's SEAM8 and SEAF8 (0.8 mm) mated between two boards: which contacts carry signals and which ground, and in 3D what a signal or a pair loses and its neighbours hear; 3D view, HFSS script") {
                 self.pins.open = true;
             }
+            if item(ui, true, "Right-angle backplane connector…", "", "Samtec's EBTM right-angle header (ExaMAX, four pairs a column): what a pair loses from the board to its contact and what the pairs around it hear, solved in 3D; 3D view, HFSS script") {
+                self.wafers.open = true;
+            }
             if item(ui, true, "Edge launch (SMA)…", "", "An edge-mount SMA on a coplanar line, solved with its connector: AI shapes the matching section to your S11 goal; E field and surface current in 3D") {
                 self.launch.open = true;
             }

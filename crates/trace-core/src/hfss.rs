@@ -95,6 +95,21 @@ fn bbox(shape: &Shape) -> ([f64; 3], [f64; 3]) {
             h[b] = c[1] + r;
             (l, h)
         }
+        Shape::Prism {
+            axis,
+            ref poly,
+            lo,
+            hi,
+        } => {
+            let (a, b) = plane_axes(axis);
+            let (mut l, mut h) = ([f64::MAX; 3], [f64::MIN; 3]);
+            (l[axis], h[axis]) = (lo.min(hi), lo.max(hi));
+            for p in poly {
+                (l[a], h[a]) = (l[a].min(p[0]), h[a].max(p[0]));
+                (l[b], h[b]) = (l[b].min(p[1]), h[b].max(p[1]));
+            }
+            (l, h)
+        }
     }
 }
 
@@ -105,6 +120,29 @@ fn overlap(a: &([f64; 3], [f64; 3]), b: &([f64; 3], [f64; 3])) -> bool {
 
 fn contains(outer: &([f64; 3], [f64; 3]), inner: &([f64; 3], [f64; 3])) -> bool {
     (0..3).all(|k| outer.0[k] <= inner.0[k] + 1e-12 && outer.1[k] >= inner.1[k] - 1e-12)
+}
+
+/// Whether these boxes together leave nothing of the box `lo` to `hi`.
+fn filled(lo: &[f64; 3], hi: &[f64; 3], by: &[([f64; 3], [f64; 3])]) -> bool {
+    let cuts: Vec<Vec<f64>> = (0..3)
+        .map(|k| {
+            let ends = by.iter().flat_map(|b| [b.0[k], b.1[k]]);
+            let mut v: Vec<f64> = ends.chain([lo[k], hi[k]]).collect();
+            v.retain(|x| *x >= lo[k] - 1e-9 && *x <= hi[k] + 1e-9);
+            v.sort_by(f64::total_cmp);
+            v.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+            v.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect()
+        })
+        .collect();
+    cuts[0].iter().all(|&x| {
+        cuts[1].iter().all(|&y| {
+            cuts[2].iter().all(|&z| {
+                let p = [x, y, z];
+                by.iter()
+                    .any(|b| (0..3).all(|k| p[k] > b.0[k] && p[k] < b.1[k]))
+            })
+        })
+    })
 }
 
 /// Whether solid `a` holds the whole of `b`: cutting `a` out of `b` would
@@ -336,6 +374,15 @@ fn in_the_field(model: &Model, port: &Port, g: [f64; 3], p: [f64; 3]) -> ([f64; 
                 (x[a] - c[0]).hypot(x[b] - c[1]) <= r
                     && x[axis] >= lo.min(hi)
                     && x[axis] <= lo.max(hi)
+            }
+            Shape::Prism {
+                axis,
+                ref poly,
+                lo,
+                hi,
+            } => {
+                let (a, b) = plane_axes(axis);
+                crate::fdtd::point_in(poly, [x[a], x[b]]) && x[axis] >= lo && x[axis] <= hi
             }
         };
         !matches!(
@@ -610,6 +657,23 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
                     mm((a1 - a0).abs())
                 );
             }
+            Shape::Prism {
+                axis,
+                ref poly,
+                lo: a0,
+                hi: a1,
+            } => {
+                let pts: Vec<String> = poly.iter().map(|p| pt(lift(axis, a0, *p))).collect();
+                let mut by = [0.0; 3];
+                by[axis] = a1 - a0;
+                let _ = writeln!(
+                    w,
+                    "prism(\"{}\", [{}], {}, \"{mat}\", {solve}, \"{col}\", {tr})",
+                    names[i],
+                    pts.join(", "),
+                    pt(by)
+                );
+            }
         }
     }
     if outside > 0 {
@@ -651,14 +715,12 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
         .collect();
     // A laminate that fills the box (a stripline's) leaves no air: two
     // bodies in one place, and HFSS takes one of them, perhaps the lossless.
-    let full = (0..model.solids.len()).any(|i| {
-        let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
-        !skip[i]
-            && matches!(model.solids[i].fill, Fill::Dielectric { .. })
-            && matches!(model.solids[i].shape, Shape::Box { lo, hi }
-                if (0..3).all(|k| (lo[k] < blo[k] || near(lo[k], blo[k]))
-                    && (hi[k] > bhi[k] || near(hi[k], bhi[k]))))
-    });
+    let laid: Vec<([f64; 3], [f64; 3])> = (0..model.solids.len())
+        .filter(|&i| !skip[i] && matches!(model.solids[i].fill, Fill::Dielectric { .. }))
+        .filter(|&i| matches!(model.solids[i].shape, Shape::Box { .. }))
+        .map(|i| boxes[i])
+        .collect();
+    let full = filled(&blo, &bhi, &laid);
     if !full {
         let _ = writeln!(
             w,
@@ -1240,7 +1302,7 @@ fn solid_kind(s: &Solid) -> &'static str {
         (Fill::Dielectric { er, tand }, _) if (er - 1.0).abs() < 1e-9 && tand == 0.0 => "Air",
         (Fill::Dielectric { .. }, Shape::Box { .. }) => "Substrate",
         (Fill::Dielectric { er, .. }, Shape::Cyl { .. }) if er < 2.5 => "PTFE",
-        (Fill::Dielectric { .. }, Shape::Cyl { .. }) => "Insulator",
+        (Fill::Dielectric { .. }, _) => "Insulator",
     }
 }
 
@@ -1342,7 +1404,7 @@ def cyl(name, axis, base, r, h, mat, solve, color="(143 175 143)", transp=0.6):
     oEditor.CreateCylinder(["NAME:CylinderParameters", "XCenter:=", base[0], "YCenter:=", base[1], "ZCenter:=", base[2],
                             "Radius:=", r, "Height:=", h, "WhichAxis:=", axis, "NumSides:=", "0"], attrs(name, mat, solve, color, transp))
 
-def poly(name, pts, color="(255 128 0)", transp=0):
+def poly(name, pts, color="(255 128 0)", transp=0, mat="vacuum", solve=True):
     pts = pts + [pts[0]]
     points = ["NAME:PolylinePoints"] + [["NAME:PLPoint", "X:=", p[0], "Y:=", p[1], "Z:=", p[2]] for p in pts]
     segs = ["NAME:PolylineSegments"] + [["NAME:PLSegment", "SegmentType:=", "Line", "StartIndex:=", i, "NoOfPoints:=", 2]
@@ -1352,7 +1414,16 @@ def poly(name, pts, color="(255 128 0)", transp=0):
                             ["NAME:PolylineXSection", "XSectionType:=", "None", "XSectionOrient:=", "Auto",
                              "XSectionWidth:=", "0mm", "XSectionTopWidth:=", "0mm", "XSectionHeight:=", "0mm",
                              "XSectionNumSegments:=", "0", "XSectionBendType:=", "Corner"]],
-                           attrs(name, "vacuum", True, color, transp))
+                           attrs(name, mat, solve, color, transp))
+
+def prism(name, pts, by, mat, solve, color="(143 175 143)", transp=0.6):
+    poly(name, pts, color, transp, mat, solve)
+    if solve:
+        FILLED.append(name)
+    oEditor.SweepAlongVector(["NAME:Selections", "Selections:=", name, "NewPartsModelFlag:=", "Model"],
+                             ["NAME:VectorSweepParameters", "DraftAngle:=", "0deg", "DraftType:=", "Round",
+                              "CheckFaceFaceIntersection:=", False,
+                              "SweepVectorX:=", by[0], "SweepVectorY:=", by[1], "SweepVectorZ:=", by[2]])
 
 def circle(name, axis, c, r, color="(255 128 0)", transp=0):
     oEditor.CreateCircle(["NAME:CircleParameters", "IsCovered:=", True, "XCenter:=", c[0], "YCenter:=", c[1],

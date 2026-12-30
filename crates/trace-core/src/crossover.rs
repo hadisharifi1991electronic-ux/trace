@@ -989,6 +989,7 @@ mod tests {
         for s in &m.solids {
             let (lo, hi) = match s.shape {
                 Shape::Box { lo, hi } => (lo, hi),
+                Shape::Prism { .. } => unreachable!(),
                 Shape::Cyl { c, r, lo, hi, .. } => {
                     ([c[0] - r, c[1] - r, lo], [c[0] + r, c[1] + r, hi])
                 }

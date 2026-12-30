@@ -394,7 +394,27 @@ fn parts(model: &Model) -> Vec<Part> {
                         );
                         p.cylinder(*axis, *c, *r, 0.0, *lo, *hi);
                     }
+                    Shape::Prism { axis, poly, lo, hi } => {
+                        p.name = format!("Dielectric εr {er}");
+                        p.info = format!("εr {er}, tan δ {tand}; {} mm thick", fmt_mm(hi - lo));
+                        p.slab(*axis, *lo, *hi, poly, &[]);
+                    }
                 }
+                out.push(p);
+            }
+            (Fill::Pec { net }, Shape::Prism { axis, poly, lo, hi }) => {
+                let mut p = Part::new(
+                    format!("Lead, {}", net_name(*net)),
+                    "Metal",
+                    format!(
+                        "perfect conductor, {}; {} mm thick",
+                        net_name(*net),
+                        fmt_mm(hi - lo)
+                    ),
+                    copper_colour(*net),
+                    true,
+                );
+                p.slab(*axis, *lo, *hi, poly, &[]);
                 out.push(p);
             }
             (Fill::Pec { net }, Shape::Box { lo, hi }) => {
@@ -1041,7 +1061,14 @@ pub fn html(model: &Model, title: &str) -> String {
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;");
+    // Dozens of port names hide what they name: off, to be ticked.
+    let many = model.ports.len() + model.lumped.len() > 24;
+    let labels = if many { "" } else { " checked" };
     VIEWER
+        .replace(
+            "id=\"optLabels\" checked",
+            &format!("id=\"optLabels\"{labels}"),
+        )
         .replace("__TITLE__", &esc)
         .replace("__GLB__", &data)
         .replace("__THREE_JS__", THREE_JS)

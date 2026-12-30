@@ -1157,6 +1157,20 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   frequency); 8x20 ran out of 14 GB here. All of S for 8x20 was put together from
   patches instead, in K (S turned by the line's own delay, then i(1-S)/(1+S)),
   not in S: added in S the many small couplings give more power out than in.
+- `backplane.rs` (window `backwin.rs`, `trace fem backplane cols= first= look=CD1`):
+  Samtec EBTM-4 right-angle header. Leads are `Shape::Prism`, on a start mesh
+  whose lines run along them (`Way`), so the slanted sides are exact; one pass,
+  as made (a model's own `start` mesh is not refined for thin driven metal). One
+  column in order 2: 311k unknowns, 3.4 GB, 14 s a frequency; two 526k, 10.6 GB.
+  Order 1 reads the pairs 12 ohm low. Samtec's STEP is solid inside: the ground
+  leads' way was read off the windows of the outer wafer, impedance (87.7 ohm)
+  and a row's 22.3 ps off the return loss in the High-Speed Board-to-Board Design
+  Guide. Free choices: `w`, `d`, `er`, the lowest two rows over the board's edge.
+  Whole connectors go together from single columns and pairs of columns (columns
+  are shielded): a column's S = R R, a pair R exp(X) R, and the X add. Within
+  -64 dB of a full solve of three up to 21 GHz, -44 dB at 28 GHz, pairs as
+  two-ports; added in S instead it gives 5 % too much out. Pairs of columns
+  resonate above 16 GHz: a sweep of 20 points was 3 % off at 23 GHz (`interp_max`).
 - `viafield.rs`: vias between planes in milliseconds (`trace viadesign`,
   window `viafieldwin.rs`): plane-pair waves (Hankel functions) between all
   vias, ground vias as unknowns, static capacitance to each plane, coupling

@@ -27,6 +27,19 @@ is moved to the Recycle Bin.
   HFSS script (ports on the nearest contacts, 50 Ω on all others); it is too
   much to solve at once in Trace. Also `trace fem pin_field map=se:8x20 whole=1`.
 - Edge launch (SMA) and Optimise pad moved to Design > Connectors.
+- Design > Connectors > Right-angle backplane connector (also `trace fem
+  backplane`): Samtec's EBTM right-angle header (ExaMAX, 4 pairs a column), any
+  of its columns. Each pair from the board to its contact: loss, reflection,
+  delay and what the pairs around it hear, in 3D. The contacts, their places and
+  the leads' way are Samtec's; the leads' width and shield inside a wafer are not
+  published and were chosen to give the impedance and the time a row adds in
+  Samtec's own curves (87.7 Ω, 22.3 ps). 3D model, HFSS script, CSV, Touchstone.
+- The 3D solver with many ports: a sweep of 54 ports needed over 14 GB and 35 s a
+  point; now 1.4 GB and 4.5 s, the same numbers.
+- The 3D solver says when a sweep ran out of points before the curve between them
+  was settled (it used to stop at 20 a band and say nothing).
+- 3D pages with more than 24 ports open with the port names off (tick Port labels).
+- HFSS scripts: no air box where the plastic around a part already fills it.
 
 ## 0.124.22 (2026-12-29)
 

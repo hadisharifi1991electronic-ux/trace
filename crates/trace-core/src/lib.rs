@@ -15,6 +15,7 @@ pub mod aside;
 pub mod autoroute;
 pub mod backannot;
 pub mod backdrill;
+pub mod backplane;
 pub mod bench;
 pub mod board;
 pub mod body;

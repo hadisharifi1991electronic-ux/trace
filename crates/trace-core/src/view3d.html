@@ -215,7 +215,7 @@ function load() {
       if (ud.group === 'Dielectric') for (const m of mats) { m.transparent = true; m.depthWrite = false; }
       if (ud.label) {
         const d = document.createElement('div'); d.className = 'lbl'; d.textContent = (ud.name || node.name).replace(/^(Wave|Lumped) port /, '');
-        const l = new CSS2DObject(d); l.position.set(...ud.label); scene.add(l); p.label = l;
+        const l = new CSS2DObject(d); l.position.set(...ud.label); scene.add(l); l.visible = optLabels.checked; p.label = l;
       }
       o.userData.part = p; parts.push(p);
       if (ud.group !== 'Box') focus.expandByObject(o);

@@ -1015,7 +1015,7 @@ pub fn mesh(model: &crate::fem3d::Model, ghz: f64) -> crate::fem3d::Mesh {
                     v[2].extend([lo[2].max(model.lo[2]), hi[2].min(model.hi[2])]);
                 }
             }
-            Shape::Cyl { lo, hi, .. } => v[2].extend([*lo, *hi]),
+            Shape::Cyl { lo, hi, .. } | Shape::Prism { lo, hi, .. } => v[2].extend([*lo, *hi]),
         }
     }
     let er = (model.solids.iter())

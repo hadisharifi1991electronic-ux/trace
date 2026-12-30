@@ -260,6 +260,13 @@ impl Scene {
                     *hi *= k;
                 }
                 Shape::Cyl { c, .. } => c[1] *= k,
+                Shape::Prism {
+                    axis: 2, lo, hi, ..
+                } => {
+                    *lo *= k;
+                    *hi *= k;
+                }
+                Shape::Prism { poly, .. } => poly.iter_mut().for_each(|p| p[1] *= k),
             }
         }
         for s in &mut m.sheets {
@@ -685,6 +692,30 @@ impl Scene {
                             ri,
                             lo: m(*lo),
                             hi: m(*hi),
+                        },
+                        lo: blo,
+                        hi: bhi,
+                        net,
+                    });
+                }
+                (Shape::Prism { axis, poly, lo, hi }, Fill::Pec { net }) => {
+                    let (u, v) = across(*axis);
+                    let (mut blo, mut bhi) = ([f64::MAX; 3], [f64::MIN; 3]);
+                    (blo[*axis], bhi[*axis]) = (m(*lo), m(*hi));
+                    let poly: Vec<[f64; 2]> = poly.iter().map(|p| [m(p[0]), m(p[1])]).collect();
+                    for p in &poly {
+                        for (k, a) in [u, v].into_iter().enumerate() {
+                            (blo[a], bhi[a]) = (blo[a].min(p[k]), bhi[a].max(p[k]));
+                        }
+                    }
+                    items.push(Item {
+                        prim: Prim::Slab {
+                            axis: *axis,
+                            z0: m(*lo),
+                            z1: m(*hi),
+                            poly,
+                            holes: Vec::new(),
+                            disc: None,
                         },
                         lo: blo,
                         hi: bhi,

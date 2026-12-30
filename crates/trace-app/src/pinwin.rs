@@ -49,6 +49,55 @@ impl Default for PinWindow {
     }
 }
 
+fn db(c: &[fem3d::c64]) -> Vec<f64> {
+    (c.iter().map(|s| 20.0 * s.norm().max(1e-4).log10())).collect()
+}
+
+/// Where a contact or pair is still good, and its delay.
+pub fn numbers(ui: &mut egui::Ui, v: &Seen, title: &str) {
+    let at = |f: Option<f64>| match f {
+        Some(f) => format!("{f:.1} GHz"),
+        None => "not in the sweep".into(),
+    };
+    card(ui, title, |ui| {
+        egui::Grid::new("pinf-out").num_columns(2).show(ui, |ui| {
+            for (k, t) in [
+                ("3 dB lost from", at(v.past(&v.on, -3.0, true))),
+                ("10 dB sent back from", at(v.past(&v.back, -10.0, false))),
+                ("Delay", format!("{:.0} ps", v.delay())),
+            ] {
+                ui.label(k);
+                ui.strong(t);
+                ui.end_row();
+            }
+        });
+    });
+}
+
+/// Its curves, and its neighbours'.
+pub fn response(ui: &mut egui::Ui, v: &Seen) {
+    ui.strong("Sent back and passed on, dB");
+    let two = [
+        ("Sent back, S11", COLORS[0], db(&v.back)),
+        ("Passed on, S21", COLORS[1], db(&v.on)),
+    ];
+    curves(ui, "GHz", &v.f, &two);
+    for (n, far) in [("near", false), ("far", true)] {
+        ui.strong(format!("Heard at the {n} end, dB"));
+        let all: Vec<_> = (v.heard.iter().take(COLORS.len()).enumerate())
+            .map(|(k, h)| {
+                let y: Vec<f64> = db(if far { &h.2 } else { &h.1 });
+                (
+                    h.0.as_str(),
+                    COLORS[k],
+                    y.iter().map(|d| d.max(-80.0)).collect(),
+                )
+            })
+            .collect();
+        curves(ui, "GHz", &v.f, &all);
+    }
+}
+
 impl PinWindow {
     /// The sizes sold: too much to solve at once here.
     fn whole(&self) -> bool {
@@ -346,52 +395,14 @@ impl PinWindow {
         if *of != self.of {
             ui.label(egui::RichText::new("Changed since: solve again.").weak());
         }
-        let db = |c: &[fem3d::c64]| -> Vec<f64> {
-            (c.iter().map(|s| 20.0 * s.norm().max(1e-4).log10())).collect()
-        };
-        let at = |f: Option<f64>| match f {
-            Some(f) => format!("{f:.1} GHz"),
-            None => "not in the sweep".into(),
-        };
-        card(ui, "The contact", |ui| {
-            egui::Grid::new("pinf-out").num_columns(2).show(ui, |ui| {
-                for (k, t) in [
-                    ("3 dB lost from", at(v.past(&v.on, -3.0, true))),
-                    ("10 dB sent back from", at(v.past(&v.back, -10.0, false))),
-                    ("Delay", format!("{:.0} ps", v.delay())),
-                ] {
-                    ui.label(k);
-                    ui.strong(t);
-                    ui.end_row();
-                }
-            });
-        });
+        numbers(ui, v, "The contact");
         if !*fine {
             let t = "Quick elements: the loss is good to 0.3 dB up to 12 GHz and up to 1 dB \
                      too much above; reflection reads up to 6 dB high. Second-order ones agree \
                      with HFSS within 0.1 and 1 dB.";
             ui.add(egui::Label::new(egui::RichText::new(t).weak()).wrap());
         }
-        ui.strong("Sent back and passed on, dB");
-        let two = [
-            ("Sent back, S11", COLORS[0], db(&v.back)),
-            ("Passed on, S21", COLORS[1], db(&v.on)),
-        ];
-        curves(ui, "GHz", &v.f, &two);
-        for (n, far) in [("near", false), ("far", true)] {
-            ui.strong(format!("Heard at the {n} end, dB"));
-            let all: Vec<_> = (v.heard.iter().take(COLORS.len()).enumerate())
-                .map(|(k, h)| {
-                    let y: Vec<f64> = db(if far { &h.2 } else { &h.1 });
-                    (
-                        h.0.as_str(),
-                        COLORS[k],
-                        y.iter().map(|d| d.max(-80.0)).collect(),
-                    )
-                })
-                .collect();
-            curves(ui, "GHz", &v.f, &all);
-        }
+        response(ui, v);
         let mut save = None;
         ui.horizontal(|ui| {
             if ui.button("Curves (CSV)…").clicked() {

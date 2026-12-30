@@ -10,6 +10,7 @@ mod ampwin;
 mod antwin;
 mod asideview;
 mod autowin;
+mod backwin;
 mod bomwin;
 mod buswin;
 mod canvas;
@@ -357,6 +358,7 @@ pub struct App {
     pull: pullwin::PullWindow,
     viafield: viafieldwin::ViaFieldWindow,
     pins: pinwin::PinWindow,
+    wafers: backwin::BackWindow,
     zcheck: zwin::ZWindow,
     pathloss: pathwin::PathWindow,
     rf: rfwin::RfWindow,
@@ -549,6 +551,7 @@ impl App {
             pull: Default::default(),
             viafield: Default::default(),
             pins: Default::default(),
+            wafers: Default::default(),
             zcheck: zwin::ZWindow::default(),
             pathloss: pathwin::PathWindow::default(),
             rf: rfwin::RfWindow::default(),
@@ -670,6 +673,9 @@ impl App {
             } else if let Some(spec) = w.strip_prefix("viadesign:") {
                 // viadesign:PITCH|0/GHZ/ISO
                 app.viafield.open_spec(spec);
+            } else if let Some(spec) = w.strip_prefix("backplane") {
+                // backplane[:go]
+                app.wafers.open_spec(spec, &cc.egui_ctx);
             } else if let Some(spec) = w.strip_prefix("pins:") {
                 // pins:se|pair|whole
                 app.pins.open_spec(spec, &cc.egui_ctx);
@@ -5671,6 +5677,10 @@ impl eframe::App for App {
             let start = c.mesh(&m, f);
             self.model3d.set_model(m, "Pin-field connector", f);
             self.model3d.set_start(start);
+        }
+        if let Some((m, f)) = self.wafers.show(ctx) {
+            self.model3d
+                .set_model(m, "Right-angle backplane connector", f);
         }
         // Results that go on the board.
         if let Some(o) = self.emi.overlay.take() {

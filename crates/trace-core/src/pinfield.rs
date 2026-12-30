@@ -610,7 +610,7 @@ impl Seen {
     /// The contact or pair looked at as a two-port, against `z` ohms (50,
     /// or a pair's 100).
     pub fn touchstone(&self, z: f64) -> String {
-        let mut t = format!("! Mated pin-field connector, from Trace\n# GHz S RI R {z}\n");
+        let mut t = format!("! Connector, from Trace\n# GHz S RI R {z}\n");
         for k in 0..self.f.len() {
             let (a, b, c) = (self.back[k], self.on[k], self.back2[k]);
             t += &format!("{:.6}", self.f[k]);

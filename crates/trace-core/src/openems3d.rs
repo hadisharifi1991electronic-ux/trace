@@ -219,6 +219,36 @@ pub fn script(model: &Model, setup: &Setup, title: &str, stem: &str) -> Result<E
                     ),
                 );
             }
+            Shape::Prism {
+                axis,
+                ref poly,
+                lo,
+                hi,
+            } => {
+                let (u, v) = others(axis);
+                lines[axis].push(lo.clamp(model.lo[axis], model.hi[axis]));
+                lines[axis].push(hi.clamp(model.lo[axis], model.hi[axis]));
+                for p in poly {
+                    lines[u].push(p[0].clamp(model.lo[u], model.hi[u]));
+                    lines[v].push(p[1].clamp(model.lo[v], model.hi[v]));
+                }
+                // (openEMS takes the two axes in cyclic order.)
+                let k = usize::from(axis == 1);
+                let list = |k: usize| {
+                    let v: Vec<String> = poly.iter().map(|p| m(p[k])).collect();
+                    format!("[{}]", v.join(", "))
+                };
+                push(
+                    &mut body,
+                    format!(
+                        "{prop}.AddLinPoly([{}, {}], {axis}, {}, {}, priority={pri})",
+                        list(k),
+                        list(1 - k),
+                        m(lo),
+                        m(hi - lo)
+                    ),
+                );
+            }
         }
     }
     // Sheets: zero-thickness polygons; lines on their outlines, and either

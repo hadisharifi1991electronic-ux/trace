@@ -234,6 +234,29 @@ pub enum Shape {
         lo: f64,
         hi: f64,
     },
+    /// An outline in the other two axes (in increasing order), from `lo` to
+    /// `hi` along `axis`: a lead cut from sheet metal. The mesh takes its
+    /// slanted sides as they are only where the nodes are on them
+    /// (`grid_warped`).
+    Prism {
+        axis: usize,
+        poly: Vec<[f64; 2]>,
+        lo: f64,
+        hi: f64,
+    },
+}
+
+/// The box an outline fits in.
+fn outline(poly: &[[f64; 2]]) -> [[f64; 2]; 2] {
+    let f = |k: usize| {
+        let v = poly.iter().map(|p| p[k]);
+        [
+            v.clone().fold(f64::MAX, f64::min),
+            v.fold(f64::MIN, f64::max),
+        ]
+    };
+    let (a, b) = (f(0), f(1));
+    [[a[0], b[0]], [a[1], b[1]]]
 }
 
 /// A solid; later solids win where they overlap earlier ones.
@@ -411,6 +434,31 @@ impl Model {
                             c2[k] = far(c[k]);
                             on(c[k])
                         } else {
+                            false
+                        }
+                    }
+                    (
+                        Shape::Prism {
+                            axis, poly, lo, hi, ..
+                        },
+                        Shape::Prism {
+                            poly: p2,
+                            lo: l2,
+                            hi: h2,
+                            ..
+                        },
+                    ) => {
+                        if *axis == a {
+                            (*l2, *h2) = (far(*hi), far(*lo));
+                            let touch = on(*lo) || on(*hi);
+                            if touch {
+                                (*lo, *hi) = (lo.min(*l2), hi.max(*h2));
+                            }
+                            touch
+                        } else {
+                            if let Some(k) = own(*axis) {
+                                (p2.iter_mut().zip(&*poly)).for_each(|(q, p)| q[k] = far(p[k]));
+                            }
                             false
                         }
                     }
@@ -1590,6 +1638,17 @@ impl Model {
                         lo: lo + d[axis],
                         hi: hi + d[axis],
                     },
+                    Shape::Prism {
+                        axis,
+                        ref poly,
+                        lo,
+                        hi,
+                    } => Shape::Prism {
+                        axis,
+                        poly: poly.iter().map(|p| shift2(axis, *p, d)).collect(),
+                        lo: lo + d[axis],
+                        hi: hi + d[axis],
+                    },
                 };
                 m.solids.push(Solid {
                     shape,
@@ -1888,6 +1947,15 @@ impl Model {
                         // (or, when that grid is too big, local
                         // refinement about it keeps it).
                         capl[a].push(clamp(a, c[k]));
+                    }
+                }
+                Shape::Prism { axis, poly, lo, hi } => {
+                    br[*axis].push(clamp(*axis, *lo));
+                    br[*axis].push(clamp(*axis, *hi));
+                    let (u, v) = others(*axis);
+                    for p in poly {
+                        br[u].push(clamp(u, p[0]));
+                        br[v].push(clamp(v, p[1]));
                     }
                 }
             }
@@ -2614,6 +2682,10 @@ impl Model {
                     b[v] = c[1] + r;
                     (a, b, 2.0 * r)
                 }
+                Shape::Prism { lo, hi, .. } => {
+                    let (a, b) = bounds(&s.shape);
+                    (a, b, hi - lo)
+                }
             })
             .filter(|(lo, hi, _)| {
                 self.lumped.iter().any(|l| {
@@ -3002,6 +3074,19 @@ fn bounds(s: &Shape) -> ([f64; 3], [f64; 3]) {
             (a[v], b[v]) = (c[1] - r, c[1] + r);
             (a, b)
         }
+        Shape::Prism {
+            axis,
+            ref poly,
+            lo,
+            hi,
+        } => {
+            let (u, v) = others(axis);
+            let [l, h] = outline(poly);
+            let (mut a, mut b) = ([0.0; 3], [0.0; 3]);
+            (a[axis], b[axis]) = (lo, hi);
+            (a[u], b[u], a[v], b[v]) = (l[0], h[0], l[1], h[1]);
+            (a, b)
+        }
     }
 }
 
@@ -3012,6 +3097,10 @@ fn inside(s: &Shape, p: [f64; 3], tol: f64) -> bool {
             let (u, v) = others(*axis);
             let d = (p[u] - c[0]).hypot(p[v] - c[1]);
             p[*axis] >= lo - tol && p[*axis] <= hi + tol && d <= r + tol
+        }
+        Shape::Prism { axis, poly, lo, hi } => {
+            let (u, v) = others(*axis);
+            p[*axis] >= lo - tol && p[*axis] <= hi + tol && point_in_poly(poly, [p[u], p[v]], tol)
         }
     }
 }
@@ -3029,6 +3118,14 @@ fn within_across(s: &Shape, p: [f64; 3], tol: f64, normal: usize) -> bool {
             let d = (p[u] - c[0]).hypot(p[v] - c[1]);
             let t = if *axis == normal { -tol } else { tol };
             p[*axis] >= lo + t && p[*axis] <= hi - t && d < r - tol
+        }
+        Shape::Prism { axis, poly, lo, hi } => {
+            let (u, v) = others(*axis);
+            let q = [p[u], p[v]];
+            let t = if *axis == normal { -tol } else { tol };
+            let rim = (0..poly.len())
+                .any(|i| crate::fdtd::seg_dist(q, poly[i], poly[(i + 1) % poly.len()]) <= tol);
+            p[*axis] >= lo + t && p[*axis] <= hi - t && !rim && crate::fdtd::point_in(poly, q)
         }
     }
 }
@@ -3241,6 +3338,11 @@ impl Model {
                                 && p[*axis] >= lo - tol
                                 && p[*axis] <= hi + tol
                             {
+                                return false;
+                            }
+                        }
+                        Shape::Prism { .. } => {
+                            if inside(&o.shape, p, tol) {
                                 return false;
                             }
                         }
@@ -4028,21 +4130,7 @@ fn port_run(model: &Model, port: &Port) -> (f64, f64) {
         if !nets.contains(&net) {
             continue;
         }
-        let (mn, mx) = match so.shape {
-            Shape::Box { lo, hi } => (lo, hi),
-            Shape::Cyl { axis, c, r, lo, hi } => {
-                let (cu, cw) = others(axis);
-                let mut a = [0.0; 3];
-                let mut b = [0.0; 3];
-                a[axis] = lo;
-                b[axis] = hi;
-                a[cu] = c[0] - r;
-                b[cu] = c[0] + r;
-                a[cw] = c[1] - r;
-                b[cw] = c[1] + r;
-                (a, b)
-            }
-        };
+        let (mn, mx) = bounds(&so.shape);
         if lateral([mn[u], mn[w]], [mx[u], mx[w]]) {
             take(mn[ax], mx[ax]);
         }
@@ -4362,7 +4450,7 @@ fn assemble_mesh(
                     Fill::Dielectric { .. } => {
                         let along = match s.shape {
                             Shape::Cyl { axis, .. } => axis,
-                            Shape::Box { .. } => usize::MAX,
+                            _ => usize::MAX,
                         };
                         if net.is_some() && within_across(&s.shape, p, tol, along) {
                             net = None;
@@ -5838,9 +5926,12 @@ fn solve_at(
     };
     // What the fields solved so far make of this frequency: the answer
     // itself, or the place to start from.
+    // (With a direct solve only an answer counts, and with many ports the
+    // basis has no room for the few frequencies one takes.)
+    let guess = iter || Past::BYTES / (16 * n.max(1)) >= 4 * cols.ncols();
     let (first, near) = match &past {
-        Some(p) => p.predict(&trip, &cols),
-        None => (Vec::new(), false),
+        Some(p) if guess => p.predict(&trip, &cols),
+        _ => (Vec::new(), false),
     };
     tlog("prediction");
     let y = if near {
@@ -5898,7 +5989,7 @@ fn solve_at(
     } else {
         sym_solve(n, trip, &cols)?
     };
-    if let (Some(p), false) = (past.as_mut(), near) {
+    if let (Some(p), false) = (past.as_mut(), near || !guess) {
         p.add(&y);
     }
     tlog("solve");
@@ -5940,43 +6031,31 @@ fn solve_at(
         }
     };
     // S = C⁻¹ + Uᵀ A0⁻¹ U.
+    // (A port's u is nearly all zeros: only where it is not. 54 ports
+    // spent as long here as in the solve.)
+    let at = |u: &[f64]| -> Vec<(usize, f64)> {
+        let some = u.iter().enumerate().filter(|(_, v)| **v != 0.0);
+        some.map(|(r, v)| (r, *v)).collect()
+    };
+    let us: Vec<Vec<(usize, f64)>> = (0..m3).map(|i| at(ucol(i))).collect();
+    let over = |u: &[(usize, f64)], x: &[c64]| -> c64 { u.iter().map(|&(r, v)| x[r] * v).sum() };
     let mut sm = vec![czero(); m3 * m3];
     for i in 0..m3 {
-        let u = ucol(i);
         for j in 0..m3 {
-            let yj = ycol(j);
-            let mut acc = czero();
-            for r in 0..n {
-                if u[r] != 0.0 {
-                    acc += yj[r] * u[r];
-                }
-            }
-            sm[i * m3 + j] = acc;
+            sm[i * m3 + j] = over(&us[i], ycol(j));
         }
         sm[i * m3 + i] += cinv_d[i];
     }
     let sinv = cinv(&sm, m3);
     // Excitation p: r = 2jβ b0_p, so A0⁻¹ r = 2jβ y[p]; x = z − Y S⁻¹ Uᵀ z.
-    let mut sols = Vec::with_capacity(np + nl);
-    for p in 0..np + nl {
+    let sol = |p: usize| -> Vec<c64> {
         let z: Vec<c64> = if p < np {
             let k2 = c64::new(0.0, 2.0 * asm.ports[p].info.beta);
             y[p].iter().map(|v| *v * k2).collect()
         } else {
             y[m2 + p - np].clone()
         };
-        let utz: Vec<c64> = (0..m3)
-            .map(|i| {
-                let u = ucol(i);
-                let mut acc = czero();
-                for r in 0..n {
-                    if u[r] != 0.0 {
-                        acc += z[r] * u[r];
-                    }
-                }
-                acc
-            })
-            .collect();
+        let utz: Vec<c64> = us.iter().map(|u| over(u, &z)).collect();
         let mut coef = vec![czero(); m3];
         for i in 0..m3 {
             for j in 0..m3 {
@@ -5992,8 +6071,9 @@ fn solve_at(
                 }
             }
         }
-        sols.push(x);
-    }
+        x
+    };
+    let sols: Vec<Vec<c64>> = (0..np + nl).into_par_iter().map(sol).collect();
     // S over the wave ports then the lumped ones, as power waves (peak
     // phasors, power ½|a|²): a wave port's incident amplitude is norm for
     // a unit mode, a lumped port's √R I0 / 2 (I0 = 1), its outgoing
@@ -6007,16 +6087,12 @@ fn solve_at(
         }
     };
     let mut s = vec![czero(); nt * nt];
+    let bs: Vec<Vec<(usize, f64)>> = b0.iter().map(|b| at(b)).collect();
+    let vs: Vec<Vec<(usize, f64)>> = lvolt.iter().map(|v| at(v)).collect();
     for pe in 0..nt {
         for (pq, pm) in asm.ports.iter().enumerate() {
             let port = dr[pq];
-            let mut g = czero();
-            for r in 0..n {
-                if b0[pq][r] != 0.0 {
-                    g += sols[pe][r] * b0[pq][r];
-                }
-            }
-            let mut v = g / pm.ee0;
+            let mut v = over(&bs[pq], &sols[pe]) / pm.ee0;
             if pq == pe {
                 v -= c64::new(1.0, 0.0);
             }
@@ -6030,12 +6106,7 @@ fn solve_at(
             s[pq * nt + pe] = v;
         }
         for (k, lp) in model.lumped.iter().enumerate() {
-            let vk: c64 = lvolt[k]
-                .iter()
-                .zip(&sols[pe])
-                .filter(|(w, _)| **w != 0.0)
-                .map(|(w, x)| x * *w)
-                .sum();
+            let vk = over(&vs[k], &sols[pe]);
             let src = if pe == np + k { lp.r } else { 0.0 };
             let mut b = (vk * 2.0 - src) / (2.0 * lp.r.sqrt());
             if pe < np {
@@ -7423,7 +7494,8 @@ impl Interp {
                     let (i, k) = (rest[r / m], r % m);
                     (out.y[i][k] - out.y[sup[c]][k]) / (out.x[i] - out.x[sup[c]])
                 });
-                let Ok(svd) = l.svd() else { break };
+                // (Thin: all of U is entries squared, 9 GB for 54 ports.)
+                let Ok(svd) = l.thin_svd() else { break };
                 let v = svd.V();
                 out.w = (0..sup.len()).map(|c| v[(c, sup.len() - 1)]).collect();
             }
@@ -8584,8 +8656,9 @@ pub fn solve(
     // Metal a lumped port drives, thinner than the start mesh (a 0.5 mm
     // dipole rod in a coarse start: no tetrahedron inside it, the port
     // saw an open, S11 0 dB everywhere): refine about it first.
+    // (Not a start mesh the model made itself: its cells are the leads'.)
     let mut thin_left = false;
-    for _ in 0..16 {
+    for _ in 0..if setup.start.is_some() { 0 } else { 16 } {
         let marked = model.thin_driven_metal(&mesh);
         thin_left = marked.iter().any(|&m| m);
         if !thin_left || mesh.tets.len() > 2 * max_tets {
@@ -9149,6 +9222,7 @@ pub fn solve(
                 solve_f(f, &mut solved, &mut progress)?;
             }
             let mut good = 0;
+            let mut miss = 0.0;
             let mut last_f = 0.5 * (f0 + f1);
             while (good < 2 || band_points(&solved, f0, f1) < INTERP_MIN)
                 && band_points(&solved, f0, f1) < setup.interp_max
@@ -9189,6 +9263,15 @@ pub fn solve(
                     .map(|(a, b)| (a - b).norm())
                     .fold(0.0, f64::max);
                 good = if err < setup.interp_tol { good + 1 } else { 0 };
+                miss = err;
+            }
+            // Out of points, not out of error: say so.
+            if good < 2 && miss > setup.interp_tol {
+                progress(&format!(
+                    "sweep: {f0:.4} to {f1:.4} GHz is still up to {:.0} dB off between its {} solved points: solve more of them",
+                    20.0 * miss.log10(),
+                    band_points(&solved, f0, f1)
+                ));
             }
         }
     } else {

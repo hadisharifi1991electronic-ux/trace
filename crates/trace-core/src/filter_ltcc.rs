@@ -323,7 +323,8 @@ impl Ltcc {
         let tan = if loss { self.tape.tand } else { 0.0 };
         for (s, q) in self.stages.iter().zip(&self.coils) {
             let cap = |pf: f64| c(w * pf * 1e-12 * tan, w * pf * 1e-12);
-            let r = if loss { q.ohm * f.sqrt() } else { 0.0 };
+            // (Never nothing: at its notch a trap without loss is a short.)
+            let r = if loss { q.ohm * f.sqrt() } else { 0.0 }.max(1e-6);
             let mut z = c(r, w * s.nh * 1e-9);
             if s.under > 0.0 {
                 z += one / cap(s.under);
@@ -453,6 +454,11 @@ mod tests {
         }
         assert!(p.s(3.0, false)[1].norm() < 0.01);
         assert!(p.s(0.6, false)[1].norm() < 0.01);
+        // At each trap's own notch, wherever rounding puts it.
+        for k in -40..=40 {
+            let f = 0.6 * (1.0 + f64::from(k) * f64::EPSILON);
+            assert!(p.s(f, false)[1].norm() < 0.01);
+        }
     }
 
     /// `LO= HI= N= RIPPLE= NOTCH=`

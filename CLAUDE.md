@@ -1146,7 +1146,9 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   `half` the ports on the cut are 100 ohm and hear sqrt(2) more: `seen()` puts
   that and the socket ports' sign right. 6x5 contacts say what 4x3 do. Samtec's
   own dips at 10 and 17.5 GHz are there but shallower; series inductance at the
-  boards (0.6 nH an end) does not explain both signals and pairs.
+  boards (0.6 nH an end) does not explain both signals and pairs. Nor do ground
+  holes beside the pads, more air round it (6 mm) or a pair in order 2 (61.2 ps to
+  59, -10.8 dB back at 10 GHz to -7.8): all tried 2026-12-30.
 - `viafield.rs`: vias between planes in milliseconds (`trace viadesign`,
   window `viafieldwin.rs`): plane-pair waves (Hankel functions) between all
   vias, ground vias as unknowns, static capacitance to each plane, coupling

@@ -288,6 +288,40 @@ pub fn matching(m: &Made, name: &str, z0: f64) -> String {
     script(name, z0, m, [m.ask.lo, m.ask.hi], &p, None, &rows)
 }
 
+/// Any RF circuit: simulated, and compared with Trace at every port.
+pub fn circuit(c: &crate::circuit::Circuit, name: &str) -> Result<String, String> {
+    let r = c.ads_rows()?;
+    let p = c.swept()?;
+    let n = p.first().map_or(0, |p| p.n);
+    let text = |t: &str| t.replace('\\', "\\\\");
+    let mut d = format!(
+        "NAME = \"{}\"\nPORTS = {n}\nSWEEP = ({:.9}, {:.9}, {:.9})  # GHz, GHz, MHz\n",
+        plain(name),
+        c.lo,
+        c.hi,
+        ((c.hi - c.lo) * 1e3 / (p.len() - 1).max(1) as f64).max(1e-3),
+    );
+    d += &laminate(&c.sub);
+    let _ = writeln!(d, "LAID = {}", if r.laid { "True" } else { "False" });
+    let _ = writeln!(d, "ROWS = r\"\"\"\n{}\n\"\"\"", r.rows.join("\n"));
+    d += "FILES = {\n";
+    for (n, t) in &r.files {
+        let _ = writeln!(d, "    \"{n}\": \"\"\"{}\"\"\",", text(t));
+    }
+    let _ = writeln!(d, "}}\nTRACE = r\"\"\"\n{}\"\"\"", {
+        let mut t = String::new();
+        for p in &p {
+            let _ = write!(t, "{:.9}", p.f);
+            for v in &p.s {
+                let _ = write!(t, " {:.7} {:.7}", v.re, v.im);
+            }
+            t.push('\n');
+        }
+        t
+    });
+    Ok(file(include_str!("ads_circuit.py"), &d))
+}
+
 /// An amplifier: both networks and the transistor's own file between them,
 /// with the resistor that steadies it, if it has one, already in that.
 pub fn amplifier(m: &amp::Made, name: &str) -> String {

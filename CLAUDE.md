@@ -1296,3 +1296,12 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   `Options::{layers, tall, gap}`; `stack()` takes the options and every height
   comes from it, so what reads a height for the user goes through
   `Stack::real`. `TRACE_OPEN=3d:layers,tall=3,gap=6` for screenshots.
+
+## RF circuits
+
+`trace_core::circuit` solves a circuit of any shape by nodes (Y), and gives S at its ports; `rfcktwin.rs`
+draws it, `trace circuit` runs its text (`.tracerf`, one line a part). The drawing is the truth where parts
+have places: `join()` names the nodes from pins, wires and labels. Strips come from `field.rs` through
+`Laminate`, a kept table: a single strip's is filled once, coupled ones only where they are asked for (a
+second each). Checked against ngspice and, by `ads::circuit` (`ads_circuit.py`), against ADS. While the
+pointer is on the sheet it holds the keyboard focus, so that Delete and undo do not reach a board behind.

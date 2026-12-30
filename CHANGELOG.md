@@ -5,6 +5,14 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **RF circuit** (Design > RF circuit…, `trace circuit`): an S-parameter circuit
+  simulator. Draw resistors, inductors, capacitors, ideal and copper lines, stubs,
+  vias, coupled strips, transformers, amplifiers and Touchstone files, joined by
+  wires; every port's S follows the sliders. Goals (loss, isolation, phase, delay,
+  VSWR, stability) and a search that meets them with the most to spare; how many of
+  those made keep every goal, and which part costs most; E24 values; Touchstone out;
+  and a Keysight ADS check of the same circuit.
+
 - Design > Connectors > Pin-field connector (also `trace fem pin_field`): Samtec's SEAM8
   and SEAF8 (0.8 mm) mated between two boards 7 or 10 mm apart, solved in 3D
   for one signal or a differential pair. Click the contacts to say which are

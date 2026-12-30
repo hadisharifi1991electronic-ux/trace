@@ -73,6 +73,7 @@ mod returnlist;
 mod returnview;
 mod reusewin;
 mod review;
+mod rfcktwin;
 mod rfwin;
 mod routecard;
 mod router;
@@ -351,6 +352,7 @@ pub struct App {
     via: viawin::ViaWindow,
     smith: smithwin::SmithWindow,
     matching: matchwin::MatchWindow,
+    rfckt: rfcktwin::RfCircuitWindow,
     amp: ampwin::AmpWindow,
     pull: pullwin::PullWindow,
     viafield: viafieldwin::ViaFieldWindow,
@@ -542,6 +544,7 @@ impl App {
             via: viawin::ViaWindow::default(),
             smith: smithwin::SmithWindow::default(),
             matching: Default::default(),
+            rfckt: Default::default(),
             amp: Default::default(),
             pull: Default::default(),
             viafield: Default::default(),
@@ -670,6 +673,9 @@ impl App {
             } else if let Some(spec) = w.strip_prefix("pins:") {
                 // pins:se|pair|whole
                 app.pins.open_spec(spec, &cc.egui_ctx);
+            } else if let Some(spec) = w.strip_prefix("rfcircuit:") {
+                // rfcircuit:N[:go]
+                app.rfckt.open_spec(spec);
             } else if let Some(spec) = w.strip_prefix("matching:") {
                 // matching:[LOAD[/lumped|lines|both[/LO/HI]]]
                 app.matching.open_spec(spec);
@@ -5656,6 +5662,7 @@ impl eframe::App for App {
         let via_curve = self.via.smith_curve();
         self.smith.show(ctx, via_curve);
         self.matching.show(ctx);
+        self.rfckt.show(ctx);
         self.amp.show(ctx);
         self.pull.show(ctx);
         let own = self.scene.as_ref().map(|s| &s.board);

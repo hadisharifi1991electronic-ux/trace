@@ -3,6 +3,7 @@
 
 mod amp;
 mod cavity;
+mod circuit;
 mod coupler;
 mod divider;
 mod filter;
@@ -63,6 +64,9 @@ USAGE:
     trace reflectionless [f0= band= key=value ...]
                                                 Band-pass that keeps what it rejects; solve=N solves the copper
                                                 in 3D and fits the parts to it. (trace coupler help: all keys)
+    trace circuit [FILE.tracerf key=value ...]
+                                                An RF circuit of any shape: S at every port, tuned to
+                                                goals, how many made keep them, an ADS check
     trace matching [lo= hi= load= key=value ...]
                                                 Matching networks for a load over a band
     trace amp <DEVICE.s2p> [lo= hi= key=value ...]
@@ -939,6 +943,7 @@ pub fn main() -> ExitCode {
         ["amp", rest @ ..] => amp::run(rest).map_err(|e| e.into()),
         ["viadesign", rest @ ..] => viadesign::run(rest).map_err(|e| e.into()),
         ["pull", rest @ ..] => pull::run(rest).map_err(|e| e.into()),
+        ["circuit", rest @ ..] => circuit::run(rest).map_err(|e| e.into()),
         ["matching", rest @ ..] => matching::run(rest).map_err(|e| e.into()),
         ["divider", kind, rest @ ..] => divider::run(kind, rest).map_err(|e| e.into()),
         ["filter", "cavity-box", rest @ ..] => cavity::run(rest),

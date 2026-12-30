@@ -24,6 +24,7 @@ pub mod broadside;
 pub mod bus;
 pub mod bussim;
 pub mod cancel;
+pub mod circuit;
 pub mod clear3d;
 pub mod compare;
 pub mod connectivity;

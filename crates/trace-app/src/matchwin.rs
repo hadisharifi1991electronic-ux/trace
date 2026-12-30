@@ -5,6 +5,7 @@
 use crate::antwin::card;
 use eframe::egui::{self, Color32, Pos2, Stroke};
 use std::sync::mpsc;
+use trace_core::islands::{Islands, Tuned};
 use trace_core::matching::{self, Ask, End, Made, Style};
 use trace_core::smith;
 
@@ -39,6 +40,25 @@ pub struct MatchWindow {
     /// An ADS file on its way: what became of it.
     writing: Option<std::sync::mpsc::Receiver<String>>,
     go: bool,
+    isl: Isl,
+}
+
+/// Loose copper beside the network's longest line.
+#[derive(Default)]
+struct Isl {
+    on: bool,
+    /// The sizes asked for; none yet: those that suit the line.
+    ask: Option<Islands>,
+    /// The load as it turned out, typed; empty: as designed for.
+    load: String,
+    now: Option<Result<Tuned, String>>,
+    /// For which network that is, and which one is on its way.
+    of: Option<(Made, usize, Option<Islands>)>,
+    /// Beside this part; none: the longest line.
+    part: Option<usize>,
+    job: Option<mpsc::Receiver<Result<Tuned, String>>>,
+    /// Join the best ones as soon as they are there. (For screenshots.)
+    best: bool,
 }
 
 impl Default for MatchWindow {
@@ -60,6 +80,7 @@ impl Default for MatchWindow {
             note: None,
             writing: None,
             go: false,
+            isl: Isl::default(),
         }
     }
 }
@@ -82,6 +103,14 @@ impl MatchWindow {
         }
         if let Some(v) = s.next().and_then(|v| v.parse().ok()) {
             self.ask.hi = v;
+        }
+        // `/islands[/LOAD[/LEAST Ω]]` after the band: with them, joined for that load.
+        if s.next() == Some("islands") {
+            (self.isl.on, self.isl.best) = (true, true);
+            self.isl.load = s.next().unwrap_or("").into();
+            if let Some(z) = s.next().and_then(|v| v.parse().ok()) {
+                self.ask.z[0] = z;
+            }
         }
         self.go = true;
     }
@@ -352,6 +381,7 @@ impl MatchWindow {
         }
         self.spread(ui, &m);
         self.copper(ui, ctx, &m);
+        self.islands(ui, ctx, &m);
         ui.horizontal(|ui| {
             use crate::dividerwin::{file, put};
             if ui
@@ -420,6 +450,190 @@ impl MatchWindow {
         });
     }
 
+    /// Loose copper beside the longest line, joined by a click.
+    fn islands(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, m: &Made) {
+        let Some(place) = Tuned::place(m).filter(|_| !m.ask.sub.strip) else {
+            return;
+        };
+        let isl = &mut self.isl;
+        let is_line = |i: &usize| (m.parts.get(*i)).is_some_and(|p| p.kind == matching::Kind::Line);
+        let part = isl.part.filter(is_line).unwrap_or(place);
+        let note = &mut self.note;
+        card(ui, "Tuning islands", |ui| {
+            ui.checkbox(&mut isl.on, "Loose copper beside a line")
+                .on_hover_text(
+                    "Small pads to solder onto the line on the bench: each one joined is a \
+                     little capacitor there. For a transistor that is not quite what its data \
+                     sheet says",
+                );
+            if !isl.on {
+                return;
+            }
+            if let Some(r) = isl.job.as_ref().and_then(|j| j.try_recv().ok()) {
+                // (What was joined stays so where it still fits.)
+                let old = match isl.now.take() {
+                    Some(Ok(t)) => t.islands.joined,
+                    _ => Vec::new(),
+                };
+                let mut r = r;
+                if let Ok(t) = &mut r {
+                    if old.len() == t.islands.cols && old.iter().all(|j| *j <= t.islands.rows) {
+                        t.islands.joined = old;
+                    }
+                    if isl.ask.is_none() {
+                        isl.ask = Some(t.open().islands);
+                        if let Some(o) = &mut isl.of {
+                            o.2.clone_from(&isl.ask);
+                        }
+                    }
+                }
+                (isl.now, isl.job) = (Some(r), None);
+            }
+            let lines: Vec<usize> = (0..m.parts.len()).rev().filter(is_line).collect();
+            if lines.len() > 1 {
+                ui.horizontal(|ui| {
+                    ui.label("Beside");
+                    for i in lines {
+                        let p = &m.parts[i];
+                        let t = format!("{:.0} Ω, {:.0}°", p.z, p.v);
+                        if ui.selectable_label(i == part, t).clicked() && i != part {
+                            // (Sizes that suit that one.)
+                            (isl.part, isl.ask, isl.now) = (Some(i), None, None);
+                        }
+                    }
+                });
+            }
+            let want = (m.clone(), part, isl.ask.clone());
+            let idle = isl.job.is_none() && !ctx.input(|i| i.pointer.any_down());
+            if idle && isl.of.as_ref() != Some(&want) {
+                let (tx, rx) = mpsc::channel();
+                let (q, c) = (want.clone(), ctx.clone());
+                std::thread::spawn(move || {
+                    let suit = || {
+                        let [w, l] = (q.0.copper(&q.0.parts[part]))
+                            .ok_or("This laminate gives no such line.")?;
+                        Ok(Islands::suiting(w, l))
+                    };
+                    let i = q.2.map_or_else(suit, Ok);
+                    let _ = tx.send(i.and_then(|i| Tuned::new(&q.0, part, i)));
+                    c.request_repaint();
+                });
+                (isl.of, isl.job) = (Some(want), Some(rx));
+            }
+            if let Some(a) = &mut isl.ask {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Along the line");
+                    ui.add(egui::DragValue::new(&mut a.cols).range(1..=12));
+                    ui.label("rows");
+                    ui.add(egui::DragValue::new(&mut a.rows).range(1..=6));
+                    ui.checkbox(&mut a.both, "on both sides");
+                    for (n, v, lo) in [
+                        ("long", &mut a.long, 0.2),
+                        ("wide", &mut a.wide, 0.2),
+                        ("gap", &mut a.gap, 0.05),
+                    ] {
+                        ui.label(n);
+                        ui.add(
+                            egui::DragValue::new(v)
+                                .range(lo..=10.0)
+                                .speed(0.01)
+                                .suffix(" mm"),
+                        );
+                    }
+                    a.joined = vec![0; a.cols];
+                });
+                ui.horizontal(|ui| {
+                    ui.label("The load turned out as").on_hover_text(
+                        "As measured, or as you fear it: 5-j1. Empty: the one designed for",
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut isl.load)
+                            .desired_width(110.0)
+                            .hint_text("as designed"),
+                    );
+                });
+            }
+            let t = match &mut isl.now {
+                Some(Ok(t)) => t,
+                Some(Err(e)) => {
+                    ui.colored_label(ui.visuals().warn_fg_color, e.as_str());
+                    return;
+                }
+                None => {
+                    ui.label(egui::RichText::new("Solving the copper…").weak());
+                    return;
+                }
+            };
+            t.load = t.made.ask.load.clone();
+            if !isl.load.trim().is_empty() {
+                match End::parse(&isl.load) {
+                    Ok(e) => t.load = e,
+                    Err(e) => {
+                        ui.colored_label(ui.visuals().warn_fg_color, e);
+                    }
+                }
+            }
+            if std::mem::take(&mut isl.best) {
+                *t = t.best();
+            }
+            ui.label(
+                egui::RichText::new(
+                    "Click an island to solder it, with those between it and the line; again \
+                     to take it off. Load on the left.",
+                )
+                .weak(),
+            );
+            draw_islands(ui, t);
+            let open = t.open();
+            egui::Grid::new("mat-isl").num_columns(2).show(ui, |ui| {
+                for (k, (n, v)) in [
+                    ("No islands", t.worst(false)),
+                    ("All of them loose", open.worst(true)),
+                    ("Soldered as drawn", t.worst(true)),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    ui.colored_label(ISLAND_COLORS[k], n);
+                    ui.strong(format!("reflects {v:.1} dB at worst"));
+                    ui.end_row();
+                }
+            });
+            island_plot(ui, t);
+            ui.horizontal(|ui| {
+                if ui
+                    .button("Which to solder")
+                    .on_hover_text("Tries them all for the least reflection over the band")
+                    .clicked()
+                {
+                    *t = t.best();
+                }
+                if ui.button("None").clicked() {
+                    *t = t.open();
+                }
+                if ui
+                    .button("HFSS script…")
+                    .on_hover_text("That line alone with its islands as drawn")
+                    .clicked()
+                {
+                    if let Some(p) = crate::dividerwin::file("HFSS script", "py", "islands.py") {
+                        *note = Some(match t.script("islands") {
+                            Ok(s) => crate::dividerwin::put(&p, &s),
+                            Err(e) => e,
+                        });
+                    }
+                }
+            });
+            ui.label(
+                egui::RichText::new(
+                    "A circuit fitted to the 3D solver: within about 1 dB and 4° of it up to \
+                     6 GHz.",
+                )
+                .weak(),
+            );
+        });
+    }
+
     fn spread(&mut self, ui: &mut egui::Ui, m: &Made) {
         card(ui, "When the values are off", |ui| {
             ui.horizontal(|ui| {
@@ -480,6 +694,79 @@ impl MatchWindow {
                 });
         });
     }
+}
+
+const ISLAND_COLORS: [Color32; 3] = [
+    Color32::from_rgb(150, 150, 150),
+    Color32::from_rgb(60, 140, 230),
+    Color32::from_rgb(235, 110, 50),
+];
+
+/// The line and its islands to scale, to click.
+fn draw_islands(ui: &mut egui::Ui, t: &mut Tuned) {
+    let [w, l] = t.line;
+    let i = &mut t.islands;
+    let out = i.reach(i.rows);
+    let tall = w + 2.0 * out + 1.0;
+    let wide = ui.available_width().clamp(260.0, 760.0);
+    let k = (f64::from(wide) / (l + 2.0)).min(240.0 / tall);
+    let (rect, at) =
+        ui.allocate_exact_size(egui::vec2(wide, (tall * k) as f32), egui::Sense::click());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 4.0, Color32::from_rgb(35, 70, 55));
+    let left = f64::from(rect.center().x) - l * k / 2.0;
+    let mid = f64::from(rect.center().y);
+    let bar = |a: [f64; 2], b: [f64; 2]| {
+        egui::Rect::from_two_pos(
+            egui::pos2((left + a[0] * k) as f32, (mid + a[1] * k) as f32),
+            egui::pos2((left + b[0] * k) as f32, (mid + b[1] * k) as f32),
+        )
+    };
+    let copper = Color32::from_rgb(215, 175, 75);
+    let solder = Color32::from_rgb(205, 210, 215);
+    p.rect_filled(bar([-1.0, -w / 2.0], [l + 1.0, w / 2.0]), 0.0, copper);
+    let mut hit = None;
+    for c in 0..i.cols {
+        let x = t.from + c as f64 * (i.long + i.gap);
+        for side in [1.0, -1.0].into_iter().take(if i.both { 2 } else { 1 }) {
+            for r in 0..i.rows {
+                let y = |d: f64| side * (w / 2.0 + d);
+                let b = bar([x, y(i.reach(r) + i.gap)], [x + i.long, y(i.reach(r + 1))]);
+                if r < i.joined[c] {
+                    // (The solder over the gap, a little onto both.)
+                    let (a, z) = (y(i.reach(r) - 0.1), y(i.reach(r) + i.gap + 0.1));
+                    p.rect_filled(b, 1.0, copper);
+                    p.rect_filled(bar([x, a], [x + i.long, z]), 1.0, solder);
+                } else {
+                    p.rect_filled(b, 1.0, copper.gamma_multiply(0.75));
+                }
+                if at.hover_pos().is_some_and(|q| b.contains(q)) {
+                    p.rect_stroke(b, 1.0, Stroke::new(1.5_f32, Color32::WHITE));
+                    hit = Some((c, r));
+                }
+            }
+        }
+    }
+    if let (true, Some((c, r))) = (at.clicked(), hit) {
+        i.joined[c] = if i.joined[c] > r { r } else { r + 1 };
+    }
+}
+
+/// What comes back without islands, with loose ones, with some joined.
+fn island_plot(ui: &mut egui::Ui, t: &Tuned) {
+    let s = t.swept();
+    let f: Vec<f64> = s.iter().map(|v| v[0]).collect();
+    let of = |k: usize| s.iter().map(|v| v[k].max(-40.0)).collect::<Vec<f64>>();
+    crate::pullwin::curves(
+        ui,
+        "GHz",
+        &f,
+        &[
+            ("No islands, dB", ISLAND_COLORS[0], of(1)),
+            ("All loose", ISLAND_COLORS[1], of(2)),
+            ("Soldered as drawn", ISLAND_COLORS[2], of(3)),
+        ],
+    );
 }
 
 /// An empty Smith chart: to paint on, its middle and radius.

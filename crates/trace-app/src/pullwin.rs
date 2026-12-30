@@ -578,7 +578,15 @@ pub(crate) fn curves(ui: &mut egui::Ui, unit: &str, x: &[f64], all: &[(&str, Col
     };
     let v = || all.iter().flat_map(|c| &c.2);
     let low = (v().copied().fold(0.0, f64::min) / 5.0).floor() * 5.0;
-    let top = (v().copied().fold(5.0, f64::max) / 5.0).ceil() * 5.0;
+    let top = v().copied().fold(f64::MIN, f64::max);
+    // (All below nought, decibels lost or sent back: nought is the top.)
+    let top = if top <= 0.0 {
+        0.0
+    } else {
+        (top.max(5.0) / 5.0).ceil() * 5.0
+    };
+    // (As many places as tell the ends apart.)
+    let places = (1.0 - (b - a).max(1e-9).log10()).ceil().clamp(0.0, 4.0) as usize;
     let w = ui.available_width().clamp(260.0, 700.0);
     let (rect, at) = ui.allocate_exact_size(egui::vec2(w, 165.0), egui::Sense::hover());
     let r = egui::Rect::from_min_max(
@@ -614,7 +622,7 @@ pub(crate) fn curves(ui: &mut egui::Ui, unit: &str, x: &[f64], all: &[(&str, Col
         (b, egui::Align2::RIGHT_TOP),
     ] {
         let c = egui::pos2(px(q), r.bottom() + 2.0);
-        p.text(c, al, format!("{q:.0} {unit}"), font.clone(), weak);
+        p.text(c, al, format!("{q:.places$} {unit}"), font.clone(), weak);
     }
     let mut key = egui::pos2(r.left(), rect.bottom() - 1.0);
     for (n, c, y) in all {
@@ -635,7 +643,7 @@ pub(crate) fn curves(ui: &mut egui::Ui, unit: &str, x: &[f64], all: &[(&str, Col
             ],
             Stroke::new(1.0_f32, weak),
         );
-        let mut t = format!("{:.1} {unit}", x[k]);
+        let mut t = format!("{:.*} {unit}", places.max(1), x[k]);
         for (n, _, y) in all {
             t += &format!("\n{n}: {:.2}", y[k]);
         }

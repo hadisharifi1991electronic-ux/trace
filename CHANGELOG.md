@@ -11,7 +11,8 @@ is moved to the Recycle Bin.
   wires; every port's S follows the sliders. Goals (loss, isolation, phase, delay,
   VSWR, stability) and a search that meets them with the most to spare; how many of
   those made keep every goal, and which part costs most; E24 values; Touchstone out;
-  and a Keysight ADS check of the same circuit.
+  and a Keysight ADS check of the same circuit. ADS agrees: a low-pass and a
+  splitter to four places, a hybrid and a stub of copper lines within 0.02 in S.
 
 - Design > Connectors > Pin-field connector (also `trace fem pin_field`): Samtec's SEAM8
   and SEAF8 (0.8 mm) mated between two boards 7 or 10 mm apart, solved in 3D
@@ -102,6 +103,12 @@ is moved to the Recycle Bin.
   to 4 GHz: isolation 23.1 dB, sent back -22.1 dB, phase within 6.3 degrees.
   HFSS on the same copper: 23.0 dB, -20.3 dB, 10.1 degrees.
 
+- Impedance matching: **tuning islands**, loose copper beside a line to solder on
+  at the bench (also `trace matching … islands=auto real=6-j5`). Drawn to scale;
+  a click solders one. It shows the reflection with no islands, with all loose and
+  as soldered, for the load as it turned out; "Which to solder" tries them all.
+  They add capacitance only, so they help some loads and not others. Within 1 dB
+  and 4 degrees of the 3D solver up to 6 GHz; HFSS script of the line for a check.
 - Impedance matching and Amplifier: "Keysight ADS..." (also `ads=FILE.bat`)
   writes one file; a double click on a PC with ADS (2023 Update 2 or later)
   simulates the network there, says how it compares with Trace, writes the

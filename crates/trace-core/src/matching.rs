@@ -371,7 +371,7 @@ impl Ask {
 
 impl Made {
     /// The part's own two-port at `f`: A, B, C, D.
-    fn abcd(&self, p: &Part, f: f64) -> [c64; 4] {
+    pub(crate) fn abcd(&self, p: &Part, f: f64) -> [c64; 4] {
         let (o, n) = (wave(1.0, 0.0), wave(0.0, 0.0));
         let w = 2.0 * PI * f;
         let a = &self.ask;
@@ -433,8 +433,12 @@ impl Made {
     }
 
     pub fn at(&self, f: f64) -> At {
-        let (zs, zl) = (self.ask.source.z(f), self.ask.load.z(f));
-        let [a, b, c, d] = self.chain(f);
+        self.seen(f, self.chain(f), self.ask.load.z(f))
+    }
+
+    /// What the source sees of a load `zl` through a chain.
+    pub(crate) fn seen(&self, f: f64, [a, b, c, d]: [c64; 4], zl: c64) -> At {
+        let zs = self.ask.source.z(f);
         let (v, i) = (a * zl + b, c * zl + d);
         let z = v / i;
         let g = (v - zs.conj() * i) / (v + zs * i);

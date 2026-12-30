@@ -1177,6 +1177,12 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   (by what comes back it likes a stub's narrow notch). `against_3d` there: a port
   flat on a layer among round pads needs a straight tab, and its sides on the
   trace's own mesh lines, or it is cut off and all is sent back.
+  HFSS 2024 on the same (HFSS39, one column): loss within 0.1 dB to 28 GHz, delay
+  0.2 ps, crosstalk above -60 dB 2 dB rms; two columns (HFSS40) loss 0.3 dB.
+- `islands.rs`: loose pads beside a matching line. Loose capacitance, and the
+  stub with 0/1/2 joined neighbours (they shield one another), from the field
+  solver; `less`: line current spreads into joined copper (0.75, from 3D).
+  `against_3d` (ignored; env J, W, LONG...) prints circuit and `fem3d`.
 - `viafield.rs`: vias between planes in milliseconds (`trace viadesign`,
   window `viafieldwin.rs`): plane-pair waves (Hankel functions) between all
   vias, ground vias as unknowns, static capacitance to each plane, coupling

@@ -78,6 +78,7 @@ pub mod hier;
 pub mod hybrid;
 pub mod ibis;
 pub mod impedance;
+pub mod islands;
 pub(crate) mod keepout;
 pub mod launch;
 pub mod lcparts;

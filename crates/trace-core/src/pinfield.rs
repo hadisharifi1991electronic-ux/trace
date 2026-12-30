@@ -45,6 +45,9 @@ pub struct PinField {
     pub air: f64,
     /// Half the field, cut down the middle of the middle column.
     pub half: f64,
+    /// All of a connector: its bodies go on to their real ends, and its
+    /// contacts are counted from 1.
+    pub whole: f64,
 }
 
 /// Along a row, and between the middles of the back-to-back rows.
@@ -58,6 +61,9 @@ const PAD: [f64; 2] = [0.343, 0.84];
 const FACE: f64 = 0.47;
 const LEAD: [f64; 2] = [0.535, 0.665];
 const SIDE: f64 = 1.15;
+/// How far the bodies, the socket's well and the terminal's walls go on past
+/// the last contact's cell.
+const ENDS: [f64; 3] = [2.92, 1.24, 1.14];
 /// Half the pad and the tail along the row.
 const HALF: f64 = 0.28;
 const SOLDER: f64 = 0.15;
@@ -80,6 +86,7 @@ impl Default for PinField {
             tand_b: 0.02,
             air: 2.0,
             half: 0.0,
+            whole: 0.0,
         }
     }
 }
@@ -93,8 +100,9 @@ pub struct PinPort {
 }
 
 impl PinField {
-    pub const KEYS: [&'static str; 12] = [
+    pub const KEYS: [&'static str; 13] = [
         "stack", "tip", "beam", "leg", "t", "er", "tand", "h", "er_b", "tand_b", "air", "half",
+        "whole",
     ];
 
     /// Set a dimension by name (mm); false if unknown.
@@ -112,6 +120,7 @@ impl PinField {
             "tand_b" => &mut self.tand_b,
             "air" => &mut self.air,
             "half" => &mut self.half,
+            "whole" => &mut self.whole,
             _ => return false,
         } = v;
         true
@@ -123,7 +132,11 @@ impl PinField {
     pub fn pattern(name: &str, rows: usize, cols: usize) -> Option<Vec<Vec<char>>> {
         let mid = cols / 2;
         // The driven row: C of four or more, in the middle of the field.
-        let deep = if rows >= 4 { 2 } else { 0 };
+        let deep = match rows {
+            0..=3 => 0,
+            4..=7 => 2,
+            _ => rows / 4 * 2,
+        };
         let at = |r: usize, c: usize| match name {
             "se" if (r, c) == (deep, mid) => Some('D'),
             "se" if (r + c + deep + mid).is_multiple_of(2) => Some('S'),
@@ -216,6 +229,25 @@ impl PinField {
                 }
             }
         }
+        // Of a whole connector the nearest come first.
+        if self.whole > 0.5 && !v.is_empty() {
+            let of = |p: &PinPort| self.middle(p.row, p.col);
+            let away = |p: &PinPort| {
+                let s = if p.row.is_multiple_of(2) { -1.0 } else { 1.0 };
+                [of(p)[0], of(p)[1] + s * 0.6]
+            };
+            let first = away(&v[0]);
+            let far = |p: &PinPort| {
+                let q = away(p);
+                (q[0] - first[0]).hypot(q[1] - first[1])
+            };
+            let n = if self.map.iter().flatten().any(|c| *c == 'P') {
+                4
+            } else {
+                2
+            };
+            v[n..].sort_by(|a, b| far(a).total_cmp(&far(b)));
+        }
         v
     }
 
@@ -224,7 +256,10 @@ impl PinField {
     pub fn name(&self, p: &PinPort) -> String {
         let mid = self.map.first().map_or(0, Vec::len) / 2;
         let row = (b'A' + p.row as u8) as char;
-        let n = (16 + p.col).saturating_sub(mid);
+        let n = match self.whole > 0.5 {
+            true => p.col + 1,
+            false => (16 + p.col).saturating_sub(mid),
+        };
         format!("{}_{row}{n}", if p.socket { "SEAF8" } else { "SEAM8" })
     }
 
@@ -244,7 +279,9 @@ impl PinField {
         // terminal's end, the socket's floor.
         let floor = top - 4.7;
         let (rim, touch, end, well) = (top - 4.57, top - 3.86, top - 2.79, top - 2.2);
-        let x1 = (cols as f64 - 1.0) / 2.0 * PITCH + PITCH / 2.0;
+        // (Past the last contacts: the body, the socket's well, the walls.)
+        let past = if self.whole > 0.5 { ENDS } else { [0.0; 3] };
+        let [x1, xw, xr] = past.map(|e| cols as f64 / 2.0 * PITCH + e);
         let y1 = (rows as f64 / 2.0 - 1.0) / 2.0 * PAIR + SIDE;
         let (wx, wy) = (x1 + self.air, y1 + self.air);
         let cut = if self.half > 0.5 { 0.0 } else { -wx };
@@ -275,8 +312,8 @@ impl PinField {
             // Between the walls the well is open; the terminal's wall and
             // the ribs beside its blades stand in it.
             let q = LEAD[0];
-            add([-x1, yc - q, rim], [x1, yc + q, well], none);
-            add([-x1, yc - WALL, floor], [x1, yc + WALL, end], lcp);
+            add([-xw, yc - q, rim], [xw, yc + q, well], none);
+            add([-xr, yc - WALL, floor], [xr, yc + WALL, end], lcp);
             for col in 0..cols {
                 let xc = self.middle(0, col)[0];
                 let wide = PITCH / 2.0;
@@ -463,6 +500,27 @@ impl PinField {
         }
     }
 
+    /// Its HFSS script; of a whole connector with ports on the first `near`
+    /// contacts alone, the other signals ending in 50 ohm.
+    pub fn script(&self, ghz: f64, near: usize, name: &str) -> Result<String, String> {
+        let m = self.model()?;
+        let parts = match self.whole > 0.5 {
+            true => m.lumped.len().saturating_sub(2 * near.max(1)),
+            false => 0,
+        };
+        let opt = crate::hfss::Options {
+            parts,
+            name: name.into(),
+            ..Default::default()
+        };
+        let title = format!(
+            "Pin-field connector, {} x {}",
+            self.map.len(),
+            self.map[0].len()
+        );
+        Ok(crate::hfss::script_with(&m, &self.hfss(ghz), &title, &opt).script)
+    }
+
     /// S between ports `i` and `j` of the whole connector, read from a
     /// solution of the whole or of half of it. A lumped port counts its
     /// volts upwards: the socket's from its pad to its plane, turned here.
@@ -609,6 +667,29 @@ mod tests {
         assert_eq!((p.len(), c.name(&p[0])), (12, "SEAM8_C16".into()));
         let m = c.model().unwrap();
         assert!(crate::fem3d::path_breaks(&m, &c.mesh(&m, 20.0)).is_empty());
+    }
+
+    /// The whole of a SEAM8-20: its own names, bodies as long as the print's,
+    /// ports on the nearest and 50 Ω on the rest.
+    #[test]
+    fn a_whole_connector() {
+        let c = PinField {
+            map: PinField::pattern("se", 8, 20).unwrap(),
+            whole: 1.0,
+            ..PinField::default()
+        };
+        let p = c.ports();
+        assert_eq!(p.len(), 160);
+        let mut names: Vec<_> = p.iter().map(|p| c.name(p)).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), 160);
+        assert!(names.contains(&"SEAF8_H20".to_string()));
+        let s = c.script(10.0, 6, "whole").unwrap();
+        let n = |t: &str| s.lines().filter(|l| l.starts_with(t)).count();
+        assert_eq!(n("step(\"LumpedRLC "), 148);
+        assert!(s.contains("10.92mm"));
+        assert!(s.contains("whole.s%dp\" % 12"));
     }
 
     /// Half the field says what all of it does, and a contact is a line of

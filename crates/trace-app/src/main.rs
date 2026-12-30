@@ -668,7 +668,7 @@ impl App {
                 // viadesign:PITCH|0/GHZ/ISO
                 app.viafield.open_spec(spec);
             } else if let Some(spec) = w.strip_prefix("pins:") {
-                // pins:se|pair
+                // pins:se|pair|whole
                 app.pins.open_spec(spec, &cc.egui_ctx);
             } else if let Some(spec) = w.strip_prefix("matching:") {
                 // matching:[LOAD[/lumped|lines|both[/LO/HI]]]

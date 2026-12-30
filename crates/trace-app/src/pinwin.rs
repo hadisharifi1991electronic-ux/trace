@@ -50,8 +50,14 @@ impl Default for PinWindow {
 }
 
 impl PinWindow {
+    /// The sizes sold: too much to solve at once here.
+    fn whole(&self) -> bool {
+        self.size[1] >= 10
+    }
+
     fn again(&mut self) {
         let [r, c] = self.size;
+        self.of.whole = f64::from(u8::from(self.whole()));
         if let Some(m) = PinField::pattern(self.pattern, r, c) {
             self.of.map = m;
         }
@@ -61,8 +67,13 @@ impl PinWindow {
     pub fn open_spec(&mut self, spec: &str, ctx: &egui::Context) {
         self.open = true;
         self.pattern = if spec == "pair" { "pair" } else { "se" };
+        if spec == "whole" {
+            self.size = [8, 20];
+        }
         self.again();
-        self.start(ctx);
+        if !self.whole() {
+            self.start(ctx);
+        }
     }
 
     fn start(&mut self, ctx: &egui::Context) {
@@ -164,19 +175,28 @@ impl PinWindow {
                     ui.selectable_value(&mut self.of.stack, 10.0, "10 mm");
                 });
                 ui.end_row();
-                ui.label("Rows solved");
+                ui.label("Rows");
                 ui.horizontal(|ui| {
-                    for n in [2, 4, 6] {
+                    for n in [2, 4, 6, 8, 10] {
                         let l = n.to_string();
                         new |= (ui.selectable_value(&mut self.size[0], n, l)).changed();
                     }
                 });
                 ui.end_row();
-                ui.label("Contacts a row").on_hover_text(
-                    "Of the connector's 10 to 50: those around the one looked at are enough",
-                );
+                ui.label("Contacts a row")
+                    .on_hover_text("Those around the one looked at are enough for its response");
                 ui.horizontal(|ui| {
                     for n in [3, 5, 7] {
+                        let l = n.to_string();
+                        new |= (ui.selectable_value(&mut self.size[1], n, l)).changed();
+                    }
+                });
+                ui.end_row();
+                ui.label("or all of it").on_hover_text(
+                    "The whole connector: its 3D model and HFSS script, too much to solve here",
+                );
+                ui.horizontal(|ui| {
+                    for n in [10, 20, 30, 40, 50] {
                         let l = n.to_string();
                         new |= (ui.selectable_value(&mut self.size[1], n, l)).changed();
                     }
@@ -206,58 +226,26 @@ impl PinWindow {
             if new {
                 self.again();
             }
-            ui.separator();
-            ui.label("Click a contact to change it.");
-            // Rows as on the board: A at the top, the pairs back to back.
-            egui::Grid::new("pinf-map")
-                .spacing([3.0, 3.0])
-                .show(ui, |ui| {
-                    let mut hit = None;
-                    for (r, row) in self.of.map.iter().enumerate() {
-                        ui.label(((b'A' + r as u8) as char).to_string());
-                        for (c, k) in row.iter().enumerate() {
-                            let col = match k {
-                                'D' | 'P' | 'N' => COLORS[1],
-                                'S' => COLORS[0],
-                                _ => ui.visuals().weak_text_color(),
-                            };
-                            let t = egui::RichText::new(k.to_string()).monospace().color(col);
-                            if ui.add_sized([26.0, 20.0], egui::Button::new(t)).clicked() {
-                                hit = Some((r, c));
-                            }
-                        }
-                        ui.end_row();
-                    }
-                    if let Some((r, c)) = hit {
-                        let k = &mut self.of.map[r][c];
-                        *k = match *k {
-                            'G' => 'S',
-                            'S' => '.',
-                            '.' => 'G',
-                            k => k,
-                        };
-                    }
-                });
-            ui.label(
-                egui::RichText::new(if self.pattern == "se" {
-                    "D looked at, S other signals, G ground, . open"
-                } else {
-                    "P and N looked at, S other signals, G ground, . open"
-                })
-                .weak(),
-            );
+            if !self.whole() {
+                ui.separator();
+                self.contacts(ui);
+            }
         });
-        ui.checkbox(&mut self.fine, "Second-order elements")
-            .on_hover_text(
-                "Closer, and some thirty times slower: from a few minutes to over an hour",
-            );
+        ui.add_enabled(
+            !self.whole(),
+            egui::Checkbox::new(&mut self.fine, "Second-order elements"),
+        )
+        .on_hover_text("Closer, and some thirty times slower: from a few minutes to over an hour");
         ui.horizontal(|ui| {
             if let Some(j) = &self.job {
                 ui.spinner();
                 if ui.button("Stop").clicked() {
                     j.run.store(false, Ordering::Relaxed);
                 }
-            } else if ui.button("Solve in 3D").clicked() {
+            } else if (ui.add_enabled(!self.whole(), egui::Button::new("Solve in 3D")))
+                .on_disabled_hover_text("Choose 3 to 7 contacts a row to solve")
+                .clicked()
+            {
                 let c = ui.ctx().clone();
                 self.start(&c);
             }
@@ -276,10 +264,8 @@ impl PinWindow {
     }
 
     fn script(&mut self) {
-        let made = self.of.model().map(|m| {
-            let s = self.of.hfss(self.ghz);
-            trace_core::hfss::script(&m, &s, "Pin-field connector").script
-        });
+        // (Of a whole one: ports on the five nearest, resistors on the rest.)
+        let made = self.of.script(self.ghz, 6, "connector_hfss");
         let ask = rfd::FileDialog::new().set_file_name("connector_hfss.py");
         self.write(ask, made);
     }
@@ -295,7 +281,64 @@ impl PinWindow {
         }
     }
 
+    /// The contacts, to click. Rows as on the board: A at the top, the pairs
+    /// back to back.
+    fn contacts(&mut self, ui: &mut egui::Ui) {
+        ui.label("Click a contact to change it.");
+        let (whole, map) = (self.whole(), &mut self.of.map);
+        // (All 50 of a row side by side: small ones.)
+        let size = [if whole { 21.0 } else { 26.0 }, 20.0];
+        egui::ScrollArea::horizontal()
+            .id_salt("pinf-wide")
+            .show(ui, |ui| {
+                let grid = egui::Grid::new(("pinf-map", whole)).spacing([3.0, 3.0]);
+                grid.min_col_width(14.0).show(ui, |ui| {
+                    if whole {
+                        ui.label("");
+                        for c in 1..=map[0].len() {
+                            ui.vertical_centered(|ui| ui.weak(c.to_string()));
+                        }
+                        ui.end_row();
+                    }
+                    for (r, row) in map.iter_mut().enumerate() {
+                        ui.label(((b'A' + r as u8) as char).to_string());
+                        for k in row.iter_mut() {
+                            let col = match k {
+                                'D' | 'P' | 'N' => COLORS[1],
+                                'S' => COLORS[0],
+                                _ => ui.visuals().weak_text_color(),
+                            };
+                            let t = egui::RichText::new(k.to_string()).monospace().color(col);
+                            if ui.add_sized(size, egui::Button::new(t)).clicked() {
+                                *k = match *k {
+                                    'G' => 'S',
+                                    'S' => '.',
+                                    '.' => 'G',
+                                    k => k,
+                                };
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+            });
+        ui.weak(if self.pattern == "se" {
+            "D looked at, S other signals, G ground, . open"
+        } else {
+            "P and N looked at, S other signals, G ground, . open"
+        });
+    }
+
     fn answer(&mut self, ui: &mut egui::Ui) {
+        if self.whole() {
+            self.contacts(ui);
+            let t = "The whole connector, too much to solve at once here: see it in 3D, or take \
+                     it to HFSS (ports on the six signals nearest the one looked at, itself \
+                     included, 50 ohm on all the others). For its response choose 3 to 7 \
+                     contacts a row: the ones further off hardly change it.";
+            ui.add(egui::Label::new(egui::RichText::new(t).weak()).wrap());
+            return;
+        }
         let Some((v, of, fine)) = &self.found else {
             ui.label("Press Solve in 3D.");
             return;

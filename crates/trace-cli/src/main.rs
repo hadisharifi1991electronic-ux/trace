@@ -2595,7 +2595,7 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
             const GENERIC: &[&str] = &[
                 "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "order", "lambda",
                 "interp", "refine", "fill", "fields", "farfield", "pml", "shrink", "wideband",
-                "csv", "map",
+                "ports", "csv", "map",
             ];
             let mut c = trace_core::pinfield::PinField::default();
             if let Some(m) = kv.get("map") {
@@ -2989,6 +2989,15 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
     if let Some(path) = kv.get("hfss") {
         let title = format!("Trace {kind} model");
         let mut e = trace_core::hfss::script(&model, &setup, &title);
+        if let Some(c) = pins.as_ref().filter(|c| c.whole > 0.5) {
+            // ports=N: on the N nearest contacts; the rest end in 50 ohm.
+            let near = kv.get("ports").and_then(|v| v.parse().ok()).unwrap_or(4);
+            let stem = std::path::Path::new(path)
+                .file_stem()
+                .and_then(|s| s.to_str());
+            let ghz = setup.sweep.last().copied().unwrap_or(f);
+            e.script = c.script(ghz, near, stem.unwrap_or("connector"))?;
+        }
         // vary=KEY:LO:HI,...: those dimensions as HFSS design variables,
         // with an Optimetrics optimisation of S11 over band=LO:HI GHz
         // (f±5% by default) to goal=DB (-15).

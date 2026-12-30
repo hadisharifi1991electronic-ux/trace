@@ -1168,8 +1168,10 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
     let _ = writeln!(w, "        here = os.path.expanduser(\"~\")");
     let _ = writeln!(
         w,
-        "    out = os.path.join(here, \"{}.s%dp\" % {idx})",
-        py_name(&opt.name)
+        "    out = os.path.join(here, \"{}.s%dp\" % {})",
+        py_name(&opt.name),
+        // (The parts that became resistors are no ports.)
+        model.ports.len() + ports
     );
     let _ = writeln!(
         w,

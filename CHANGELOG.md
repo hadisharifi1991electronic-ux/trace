@@ -14,6 +14,10 @@ is moved to the Recycle Bin.
   6 GHz (second-order elements); above 8 GHz the measured loss is 1 to 4 dB
   more. HFSS gives the same as Trace: loss within 0.1 dB, reflection within
   1 dB, both for a signal and a pair.
+- The pin-field connector as a whole: 10 to 50 contacts a row, 4 to 10 rows, with
+  the real length of its bodies and every contact by its name. 3D model and
+  HFSS script (ports on the nearest contacts, 50 Ω on all others); it is too
+  much to solve at once in Trace. Also `trace fem pin_field map=se:8x20 whole=1`.
 - Edge launch (SMA) and Optimise pad moved to Design > Connectors.
 
 ## 0.124.22 (2026-12-29)

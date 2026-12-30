@@ -1152,6 +1152,11 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   HFSS (his, same model) against order 2: S21 within 0.08 dB, S11 0.9 dB, crosstalk
   0.5 dB, delay 62.1 to 62.5 ps; against order 1: S21 up to 1.1 dB off at 16.5 GHz,
   S11 6 dB off at 2.5 GHz. So the extra measured loss is not the solver's.
+  `whole`: bodies to their real ends (`ENDS`), names from contact 1, for the 3D
+  model and `script()`. 4x10 whole is 564k unknowns in order 1 (~2 min a
+  frequency); 8x20 ran out of 14 GB here. All of S for 8x20 was put together from
+  patches instead, in K (S turned by the line's own delay, then i(1-S)/(1+S)),
+  not in S: added in S the many small couplings give more power out than in.
 - `viafield.rs`: vias between planes in milliseconds (`trace viadesign`,
   window `viafieldwin.rs`): plane-pair waves (Hankel functions) between all
   vias, ground vias as unknowns, static capacitance to each plane, coupling

@@ -567,7 +567,7 @@ impl Lumped {
     }
 
     /// Is `p` on the port's rectangle?
-    fn holds(&self, p: [f64; 3], tol: f64) -> bool {
+    pub(crate) fn holds(&self, p: [f64; 3], tol: f64) -> bool {
         let (u, w) = others(self.axis);
         (p[self.axis] - self.z).abs() < tol
             && p[u] >= self.lo[0] - tol
@@ -1209,6 +1209,28 @@ pub struct Solution {
     pub map: Option<crate::emfield::FieldMap>,
     /// Each port's own far field, when asked (`FieldAsk::each`).
     pub embedded: Vec<crate::farfield::FarField>,
+}
+
+impl Solution {
+    /// S-parameters from elsewhere (a file), as a solution without its mesh.
+    pub fn from_s(ports: Vec<String>, f: Vec<f64>, s: Vec<Vec<c64>>) -> Solution {
+        Solution {
+            ports,
+            solved: f.clone(),
+            f,
+            s,
+            converged: true,
+            missed: 0,
+            passes: Vec::new(),
+            info: Vec::new(),
+            z_ref: Some(50.0),
+            tets: 0,
+            unknowns: 0,
+            fields: None,
+            map: None,
+            embedded: Vec::new(),
+        }
+    }
 }
 
 /// A resonance as a port sees it.

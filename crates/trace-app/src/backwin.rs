@@ -1,6 +1,6 @@
 //! The Right-angle backplane connector window (`trace_core::backplane`):
 //! columns of Samtec's EBTM header, solved in 3D for one of its pairs and
-//! what the pairs around it hear.
+//! what the pairs around it hear; on a board of one's own, if asked.
 
 use crate::antwin::card;
 use crate::pinwin::{numbers, response};
@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use trace_core::backplane::Backplane;
 use trace_core::fem3d::{self, Model, Solution};
+use trace_core::underboard::Under;
 
 struct Job {
     rx: mpsc::Receiver<Result<Solution, String>>,
@@ -35,6 +36,10 @@ pub struct BackWindow {
     job: Option<Job>,
     found: Option<Found>,
     note: Option<String>,
+    /// The board under it: shown with it or not, and the two joined.
+    on_board: bool,
+    under: Under,
+    joined: Option<(Under, Result<Solution, String>)>,
 }
 
 impl Default for BackWindow {
@@ -49,6 +54,9 @@ impl Default for BackWindow {
             job: None,
             found: None,
             note: None,
+            on_board: false,
+            under: Under::default(),
+            joined: None,
         }
     }
 }
@@ -57,7 +65,8 @@ impl BackWindow {
     /// `:go`: solved at once. (For screenshots.)
     pub fn open_spec(&mut self, spec: &str, ctx: &egui::Context) {
         self.open = true;
-        if spec == ":go" {
+        self.on_board = spec == ":board";
+        if spec == ":go" || self.on_board {
             self.start(ctx);
         }
     }
@@ -115,6 +124,7 @@ impl BackWindow {
         if let Some((r, j)) = done {
             match r {
                 Ok(sol) => {
+                    self.joined = None;
                     self.found = Some(Found {
                         sol,
                         of: j.of,
@@ -203,6 +213,7 @@ impl BackWindow {
                 }
             });
         });
+        card(ui, "The board under it", |ui| self.board(ui));
         ui.checkbox(&mut self.fine, "Second-order elements")
             .on_hover_text(
                 "Closer (the quick ones read the pairs 12 ohm low), and slower: a column takes \
@@ -240,6 +251,83 @@ impl BackWindow {
         look
     }
 
+    /// The board's own numbers. They need no new solving in 3D.
+    fn board(&mut self, ui: &mut egui::Ui) {
+        ui.checkbox(&mut self.on_board, "Show the pair from its trace")
+            .on_hover_text(
+                "With the press-fit holes of Samtec's footprint between the connector and the \
+                 layer the traces leave on. Without: from the board's surface. A quick model: \
+                 back-drilled vias send some 2 dB more back at 12 GHz in 3D, 4 at 20",
+            );
+        if !self.on_board {
+            return;
+        }
+        let u = &mut self.under;
+        let mut n = u.layers as usize;
+        let mut on = u.on as usize;
+        let mut drilled = u.stub >= 0.0;
+        let row = |ui: &mut egui::Ui, n: &str, h: &str, v: &mut f64, r: [f64; 2]| {
+            ui.label(n).on_hover_text(h);
+            ui.add(egui::DragValue::new(v).range(r[0]..=r[1]).speed(0.01));
+            ui.end_row();
+        };
+        egui::Grid::new("back-board").num_columns(2).show(ui, |ui| {
+            ui.label("Copper layers").on_hover_text(
+                "Ground on top, at the bottom and on every other one; the same dielectric \
+                 between them all",
+            );
+            ui.add(egui::DragValue::new(&mut n).range(4..=32));
+            ui.end_row();
+            row(ui, "Thickness (mm)", "", &mut u.thick, [0.8, 8.0]);
+            ui.label("Traces on layer");
+            egui::ComboBox::from_id_salt("back-on")
+                .selected_text(on.to_string())
+                .show_ui(ui, |ui| {
+                    for k in (2..n).step_by(2) {
+                        ui.selectable_value(&mut on, k, k.to_string());
+                    }
+                });
+            ui.end_row();
+            ui.label("Back-drilled").on_hover_text(
+                "The barrel under the traces drilled out again: it hangs there as a stub that \
+                 stops the signal where it is a quarter wave long",
+            );
+            ui.checkbox(&mut drilled, "");
+            ui.end_row();
+            if drilled {
+                u.stub = if u.stub < 0.0 { 0.25 } else { u.stub };
+                let h = "What the drill leaves under the traces' layer (to the nearest layer)";
+                row(ui, "Stub left (mm)", h, &mut u.stub, [0.0, 3.0]);
+            } else {
+                u.stub = -1.0;
+            }
+            let h = "The hole in every plane, across. Between two columns the traces need what \
+                     it leaves of the 2 mm";
+            row(ui, "Antipad (mm)", h, &mut u.antipad, [0.8, 1.5]);
+            ui.label("One for a pair");
+            ui.checkbox(&mut u.oval, "");
+            ui.end_row();
+            row(ui, "Permittivity", "", &mut u.er, [1.5, 12.0]);
+            row(ui, "Loss tangent", "", &mut u.tand, [0.0, 0.1]);
+        });
+        u.layers = n as f64;
+        // (Fewer layers: the lowest one there is.)
+        u.on = on.min((n - 1) / 2 * 2) as f64;
+        let f = self.found.as_ref().filter(|f| f.of == self.of);
+        let go = ui.add_enabled(f.is_some(), egui::Button::new("Best antipad"));
+        let go = go.on_hover_text(format!(
+            "Passes the most on up to {} GHz over all pairs, and leaves 0.7 mm between the \
+             columns for the traces",
+            self.ghz
+        ));
+        if let (true, Some(f)) = (go.clicked(), f) {
+            match self.under.best(&f.of, &f.sol, self.ghz, 0.7) {
+                Ok((b, _)) => self.under = b,
+                Err(e) => self.note = Some(e),
+            }
+        }
+    }
+
     fn write(&mut self, name: &str, made: Result<String, String>) {
         if let Some(p) = rfd::FileDialog::new().set_file_name(name).save_file() {
             let done = made
@@ -274,7 +362,26 @@ impl BackWindow {
                 ui.selectable_value(&mut self.pair, n.clone(), n);
             }
         });
-        let v = match f.of.seen(&f.sol, &self.pair) {
+        if self.on_board && self.joined.as_ref().is_none_or(|j| j.0 != self.under) {
+            self.joined = Some((self.under.clone(), self.under.join(&f.of, &f.sol)));
+        }
+        let sol = match &self.joined {
+            Some((u, Ok(s))) if self.on_board => {
+                let t = format!(
+                    "From its trace on layer {}: {:.2} mm of barrel hang under it.",
+                    u.on,
+                    u.hangs()
+                );
+                ui.label(egui::RichText::new(t).weak());
+                s
+            }
+            Some((_, Err(e))) if self.on_board => {
+                ui.colored_label(ui.visuals().warn_fg_color, e);
+                return;
+            }
+            _ => &f.sol,
+        };
+        let v = match f.of.seen(sol, &self.pair) {
             Ok(v) => v,
             Err(e) => {
                 ui.label(e);
@@ -299,12 +406,12 @@ impl BackWindow {
             {
                 save = Some((format!("{}.s2p", self.pair), v.touchstone(100.0)));
             }
-            let n = f.sol.n();
+            let n = sol.n();
             if (ui.button(format!("All {n} ports…")))
                 .on_hover_text("Every signal at the board and at its contact, in 50 ohm")
                 .clicked()
             {
-                save = Some((format!("backplane.s{n}p"), f.sol.touchstone()));
+                save = Some((format!("backplane.s{n}p"), sol.touchstone()));
             }
         });
         if let Some((name, t)) = save {
@@ -338,5 +445,19 @@ mod tests {
         }
         assert!(w.found.is_some(), "{:?}", w.note);
         assert_eq!(w.pair, "CD1");
+        // On its board it is another one, drilled yet another.
+        let mut back = Vec::new();
+        for (on, stub) in [(false, -1.0), (true, -1.0), (true, 0.2)] {
+            (w.on_board, w.under.stub) = (on, stub);
+            let _ = ctx.run(Default::default(), |c| {
+                w.show(c);
+            });
+            let s = match &w.joined {
+                Some((_, s)) if on => s.as_ref().unwrap(),
+                _ => &w.found.as_ref().unwrap().sol,
+            };
+            back.push(s.s[79][0].norm());
+        }
+        assert!(back[0] != back[1] && back[1] != back[2], "{back:?}");
     }
 }

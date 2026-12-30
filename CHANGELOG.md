@@ -34,6 +34,16 @@ is moved to the Recycle Bin.
   the leads' way are Samtec's; the leads' width and shield inside a wafer are not
   published and were chosen to give the impedance and the time a row adds in
   Samtec's own curves (87.7 Ω, 22.3 ps). 3D model, HFSS script, CSV, Touchstone.
+- The backplane connector on its board: the press-fit holes under it (Samtec's
+  footprint) down to the layer the traces leave on, joined to the solved
+  connector in a second. Layers, thickness, the traces' layer, back-drill and
+  antipad are yours; Best antipad finds the one that passes the most on over all
+  pairs. Also `trace fem backplane from=solved.s18p under=1 on=4 stub=0.25 best=14`.
+  Against the 3D solver: with full barrels within 1 dB to 16 GHz; back-drilled, 3D
+  sends 2 dB more back at 12 GHz and 4 dB more at 20.
+- Via model: pads and planes of big holes are now right against the 3D solver
+  (its mesh joined a trace to the plane beside it under holes over 20 mil).
+  Back-drilled vias no longer count a pad on the bottom layer.
 - The 3D solver with many ports: a sweep of 54 ports needed over 14 GB and 35 s a
   point; now 1.4 GB and 4.5 s, the same numbers.
 - The 3D solver says when a sweep ran out of points before the curve between them

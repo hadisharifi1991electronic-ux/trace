@@ -2364,6 +2364,65 @@ fn fem(kind: &str, rest: &[&str]) -> Res {
     fem_run(kind, rest).map_err(|e| e.into())
 }
 
+/// What a connector's signal or pair sends back and passes on.
+fn seen_told(v: &trace_core::pinfield::Seen, csv: Option<&str>) -> Result<(), String> {
+    println!("delay {:.1} ps at {} GHz", v.delay(), v.f[0]);
+    for (n, s, l, fall) in [
+        ("3 dB lost", &v.on, -3.0, true),
+        ("10 dB sent back", &v.back, -10.0, false),
+    ] {
+        match v.past(s, l, fall) {
+            Some(f) => println!("{n} from {f:.2} GHz"),
+            None => println!("{n}: nowhere in the sweep"),
+        }
+    }
+    if let Some(p) = csv {
+        std::fs::write(p, v.csv()).map_err(|e| format!("{p}: {e}"))?;
+        println!("wrote {p}");
+    }
+    Ok(())
+}
+
+/// A backplane header's solution, on its board if there is one.
+fn wafers_told(
+    c: &trace_core::backplane::Backplane,
+    board: Option<&trace_core::underboard::Under>,
+    mut r: trace_core::fem3d::Solution,
+    kv: &std::collections::HashMap<&str, &str>,
+    out: Option<&str>,
+) -> Result<(), String> {
+    let pair = kv.get("look").map_or(c.middle(), |p| p.to_string());
+    if let Some(u) = board {
+        let mut u = u.clone();
+        // (best=GHz: the antipad for up to there.)
+        if let Some(g) = kv.get("best") {
+            let g = g.parse().map_err(|_| "best: not a frequency in GHz")?;
+            let (b, tried) = u.best(c, &r, g, 0.7)?;
+            for (a, v) in tried {
+                println!("antipad {a:.2} mm: {v:.2} dB passed on in the mean");
+            }
+            u = b;
+        }
+        println!(
+            "board: {} layers, {} mm; traces on layer {}, {:.2} mm of barrel under them; antipad {} mm{}",
+            u.layers,
+            u.thick,
+            u.on,
+            u.hangs(),
+            u.antipad,
+            if u.oval { ", one a pair" } else { "" }
+        );
+        r = u.join(c, &r)?;
+    }
+    println!("pair {pair}, in 100 ohm:");
+    seen_told(&c.seen(&r, &pair)?, kv.get("csv").copied())?;
+    if let Some(o) = out {
+        std::fs::write(o, r.touchstone()).map_err(|e| format!("{o}: {e}"))?;
+        println!("wrote {o}");
+    }
+    Ok(())
+}
+
 fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
     use trace_core::fem3d;
     let mut kv: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
@@ -2387,6 +2446,7 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
     let mut ant_vary: Option<trace_core::antenna::Antenna> = None;
     let mut pins: Option<trace_core::pinfield::PinField> = None;
     let mut wafers: Option<trace_core::backplane::Backplane> = None;
+    let mut board: Option<trace_core::underboard::Under> = None;
     let ant_pml = !kv.contains_key("pml") && !kv.contains_key("shrink");
     let mut model = match kind {
         "waveguide" => {
@@ -2632,17 +2692,38 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
             const GENERIC: &[&str] = &[
                 "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "order", "lambda",
                 "interp", "refine", "fill", "fields", "farfield", "pml", "shrink", "wideband",
-                "ports", "csv", "look",
+                "ports", "csv", "look", "under", "from", "best",
             ];
             let mut c = trace_core::backplane::Backplane::default();
+            let mut u = trace_core::underboard::Under::default();
             for (k, v) in &kv {
                 let x = || v.parse().map_err(|_| format!("{k}: not a number"));
-                if !GENERIC.contains(k) && !c.set(k, x()?) {
+                if !GENERIC.contains(k) && !c.set(k, x()?) && !u.set(k, x()?) {
                     return Err(format!(
-                        "backplane: unknown key {k} (keys: {})",
-                        trace_core::backplane::Backplane::KEYS.join(", ")
+                        "backplane: unknown key {k} (keys: {}; of the board under it: {})",
+                        trace_core::backplane::Backplane::KEYS.join(", "),
+                        trace_core::underboard::Under::KEYS.join(", ")
                     ));
                 }
+            }
+            if kv.get("under").is_some_and(|v| *v != "0") {
+                board = Some(u);
+            }
+            // Solved before: no need to again.
+            if let Some(p) = kv.get("from") {
+                let t = trace_core::touchstone::read(std::path::Path::new(p))?;
+                let r = trace_core::fem3d::Solution::from_s(
+                    c.ports().iter().map(|p| p.name()).collect(),
+                    t.f.clone(),
+                    (t.s.iter())
+                        .map(|s| {
+                            s.iter()
+                                .map(|v| trace_core::fem3d::c64::new(v.re, v.im))
+                                .collect()
+                        })
+                        .collect(),
+                );
+                return wafers_told(&c, board.as_ref(), r, &kv, out);
             }
             let m = c.model()?;
             for (i, p) in c.ports().iter().enumerate() {
@@ -3217,30 +3298,11 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
             );
         }
     }
-    let looked = match (&pins, &wafers) {
-        (Some(c), _) => Some(c.seen(&r)?),
-        (_, Some(c)) => {
-            let pair = kv.get("look").map_or(c.middle(), |p| p.to_string());
-            println!("pair {pair}, in 100 ohm:");
-            Some(c.seen(&r, &pair)?)
-        }
-        _ => None,
-    };
-    if let Some(v) = looked {
-        println!("delay {:.1} ps at {} GHz", v.delay(), v.f[0]);
-        for (n, s, l, fall) in [
-            ("3 dB lost", &v.on, -3.0, true),
-            ("10 dB sent back", &v.back, -10.0, false),
-        ] {
-            match v.past(s, l, fall) {
-                Some(f) => println!("{n} from {f:.2} GHz"),
-                None => println!("{n}: nowhere in the sweep"),
-            }
-        }
-        if let Some(p) = kv.get("csv") {
-            std::fs::write(p, v.csv()).map_err(|e| format!("{p}: {e}"))?;
-            println!("wrote {p}");
-        }
+    if let Some(c) = &wafers {
+        wafers_told(c, board.as_ref(), r.clone(), &kv, out.take())?;
+    }
+    if let Some(c) = &pins {
+        seen_told(&c.seen(&r)?, kv.get("csv").copied())?;
     }
     if crossover {
         crossover_report(&r, kv.get("ref").copied())?;

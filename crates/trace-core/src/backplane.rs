@@ -223,13 +223,13 @@ impl Backplane {
         ok("rows", self.rows, 4.0, 14.0)
     }
 
-    fn columns(&self) -> Vec<(usize, f64)> {
+    pub(crate) fn columns(&self) -> Vec<(usize, f64)> {
         (0..self.cols as usize)
             .map(|i| (self.first as usize + i, i as f64 * PITCH))
             .collect()
     }
 
-    fn rows(&self, col: usize) -> Vec<Lead> {
+    pub(crate) fn rows(&self, col: usize) -> Vec<Lead> {
         let mut v = leads(col % 2 == 1);
         v.truncate(self.rows as usize);
         v

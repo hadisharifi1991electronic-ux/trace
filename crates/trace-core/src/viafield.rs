@@ -144,6 +144,8 @@ struct Cavity {
 pub struct Field {
     site: Site,
     rd: f64,
+    /// A ground via's radius.
+    rg: f64,
     cavities: Vec<Cavity>,
     /// Outer pieces: inductance between two nodes, H.
     outer: Vec<(usize, usize, f64)>,
@@ -190,8 +192,11 @@ fn statics(m: &fdtd::Model, share: f64) -> (Vec<f64>, [f64; 2]) {
             .map_or(1.0, |s| s.2)
     };
     let near = |a: f64, b: f64| (a - b).abs() < 1e-3;
-    let mut pads = vec![m.via_top, m.via_bot, m.from, m.to];
-    pads.dedup();
+    let mut pads = vec![m.via_top, m.from, m.to];
+    // (A back-drilled barrel's stub ends in no pad.)
+    if m.via_bot + 1 == m.nl {
+        pads.push(m.via_bot);
+    }
     // What holds a node: the via (nr of planes), a plane, or nothing.
     let held: Vec<Option<usize>> = (0..nr * nz)
         .map(|k| {
@@ -349,19 +354,72 @@ impl Field {
         let st = fdtd::materials(stackup, setup.er, setup.df);
         let m = fdtd::model(&st, setup)?;
         let site = sited(&m, near)?;
-        let z = &m.st.sheet;
-        let planes: Vec<usize> = (0..m.nl).filter(|l| m.planes[*l]).collect();
-        let (Some(&first), Some(&last)) = (planes.first(), planes.last()) else {
-            return Err("the stack-up has no plane".into());
-        };
         // An oval antipad has no edge towards the other via.
         let share = match (setup.antipad_oval, setup.pair) {
             (true, Some(p)) => 1.0 - (p / 2.0 / m.ra).clamp(-1.0, 1.0).acos() / PI,
             _ => 1.0,
         };
-        let (cap, ends) = statics(&m, share);
+        let along = beside(&st, &m, &site, near);
+        let shares = vec![share; site.signal.len()];
+        let mut f = Field::of(&m, site, &shares, m.rd, false, setup)?;
+        f.along = along;
+        Ok(f)
+    }
+
+    /// The vias of a connector in its board: any pattern of signals and
+    /// grounds, each kind with its own hole. They are entered from the top,
+    /// where a contact's tail ends, and left on layer `setup.to`: a signal's
+    /// first port is there between barrel and top plane, its second on the
+    /// trace. `planes`: which layers are; `last`: the layer the barrels reach
+    /// down to; `lone`: signals without a partner in their antipad.
+    pub(crate) fn connector(
+        stackup: &Stackup,
+        setup: &ViaSetup,
+        planes: &[bool],
+        last: usize,
+        signal: &[(P, bool)],
+        ground: &[P],
+        rg: f64,
+    ) -> Result<Field, String> {
+        let st = fdtd::materials(stackup, setup.er, setup.df);
+        let mut m = fdtd::model(&st, setup)?;
+        m.planes = planes.to_vec();
+        (m.via_top, m.via_bot) = (0, last);
+        let oval = match (setup.antipad_oval, setup.pair) {
+            (true, Some(p)) => 1.0 - (p / 2.0 / m.ra).clamp(-1.0, 1.0).acos() / PI,
+            _ => 1.0,
+        };
+        let shares: Vec<f64> = (signal.iter())
+            .map(|s| if s.1 { 1.0 } else { oval })
+            .collect();
+        let site = Site {
+            signal: signal.iter().map(|s| s.0).collect(),
+            ground: ground.to_vec(),
+            each: 1,
+            fence: 0,
+        };
+        Field::of(&m, site, &shares, rg, true, setup)
+    }
+
+    /// `rg`: a ground via's radius; `tail`: entered at the top without a
+    /// trace.
+    fn of(
+        m: &fdtd::Model,
+        site: Site,
+        shares: &[f64],
+        rg: f64,
+        tail: bool,
+        setup: &ViaSetup,
+    ) -> Result<Field, String> {
+        let z = &m.st.sheet;
+        let planes: Vec<usize> = (0..m.nl).filter(|l| m.planes[*l]).collect();
+        let (Some(&first), Some(&last)) = (planes.first(), planes.last()) else {
+            return Err("the stack-up has no plane".into());
+        };
+        let one = statics(m, 1.0);
         let mut f = Field {
             rd: m.rd,
+            rg,
             cavities: (planes.windows(2))
                 .map(|w| {
                     let (a, b) = (z[w[0]], z[w[1]]);
@@ -386,14 +444,16 @@ impl Field {
             ports: Vec::new(),
             nodes: 1,
             rough: setup.rough_um * 1e-6,
-            along: beside(&st, &m, &site, near),
+            along: Vec::new(),
             site,
         };
         if !(setup.lossy || setup.metal_loss) {
             f.cavities.iter_mut().for_each(|c| c.tand = 0.0);
             f.rough = -1.0;
         }
-        for via in 0..f.site.signal.len() {
+        for (via, share) in shares.iter().enumerate() {
+            let cap: Vec<f64> = one.0.iter().map(|c| c * share).collect();
+            let ends = one.1.map(|c| c * share);
             // Its nodes from the top down: where it passes a plane or
             // meets a trace.
             let mut at: Vec<(usize, usize)> = Vec::new();
@@ -442,6 +502,10 @@ impl Field {
             // 22 to 44 mil, pads of 18 and 24, 4 to 8 layers.)
             for (t, l) in [m.from, m.to].into_iter().enumerate() {
                 let node = at.iter().find(|p| p.0 == l).map_or(0, |p| p.1);
+                if tail && t == 0 {
+                    f.ports.push(node);
+                    continue;
+                }
                 let (pad, over) = (m.rp * MIL, (m.ra - m.rp) * MIL);
                 let line = m.eeff[t].sqrt() / 299_792_458.0 / m.z0[t];
                 f.caps.push((node, -line * (1.25 * pad + 0.29 * over)));
@@ -471,7 +535,7 @@ impl Field {
 
     /// S between the vias' ends, single-ended on 50 ohm: of each signal via
     /// its first trace, then its second.
-    fn single(&self, ghz: f64) -> Vec<Vec<c64>> {
+    pub(crate) fn single(&self, ghz: f64) -> Vec<Vec<c64>> {
         let w = 2.0 * PI * ghz * 1e9;
         let np = self.ports.len();
         let zero = c(0.0, 0.0);
@@ -511,26 +575,40 @@ impl Field {
             };
             let k = w * (v.er * EPS0 * MU0).sqrt();
             let k = c(k, -k * (v.tand + metal) / 2.0);
-            let r = self.rd * MIL;
-            let ka = k * c(r, 0.0);
-            let at = hankel(ka);
-            let lead = c(0.0, w * MU0 * v.h / (2.0 * PI)) / (ka * at[1]);
-            let mut seen: Vec<(f64, c64)> = Vec::new();
+            // Signals and grounds: what a via's own wave is at its barrel, and
+            // how strong one it sends out.
+            let signals = self.site.signal.len();
+            let [(own, lead), (own_g, lead_g)] = [self.rd, self.rg].map(|r| {
+                let ka = k * c(r * MIL, 0.0);
+                let at = hankel(ka);
+                let lead = c(0.0, w * MU0 * v.h / (2.0 * PI)) / (ka * at[1]);
+                (at[0], lead)
+            });
+            // (Both ways the same: the mean of the two.)
+            let mixed = (lead + lead_g) * c(0.5, 0.0);
+            let mut seen: Vec<(f64, usize, c64)> = Vec::new();
             for (i, p) in v.pieces.iter().enumerate() {
                 join(&mut a, row + i, p.a, p.b);
                 for (j, q) in v.pieces.iter().enumerate() {
                     let (s, t) = (spots[p.via], spots[q.via]);
                     let d = (s[0] - t[0]).hypot(s[1] - t[1]);
-                    let z = match seen.iter().find(|e| (e.0 - d).abs() < 1e-6) {
-                        Some(e) => e.1,
+                    let grounds = [p, q].iter().filter(|p| p.via >= signals).count();
+                    let known = |e: &&(f64, usize, c64)| (e.0 - d).abs() < 1e-6 && e.1 == grounds;
+                    let z = match seen.iter().find(known) {
+                        Some(e) => e.2,
                         None => {
+                            let (own, lead) = match grounds {
+                                0 => (own, lead),
+                                1 => (own, mixed),
+                                _ => (own_g, lead_g),
+                            };
                             let z = lead
                                 * if p.via == q.via {
-                                    at[0]
+                                    own
                                 } else {
                                     hankel(k * c(d * MIL, 0.0))[0]
                                 };
-                            seen.push((d, z));
+                            seen.push((d, grounds, z));
                             z
                         }
                     };
@@ -544,11 +622,14 @@ impl Field {
             a[row][row] -= c(0.0, w * l);
             row += 1;
         }
-        solve(&mut a, n);
+        use faer::linalg::solvers::Solve;
+        let left = faer::Mat::from_fn(n, n, |i, j| a[i][j]);
+        let right = faer::Mat::from_fn(n, np, |i, j| a[i][n + j]);
+        let x = left.partial_piv_lu().solve(&right);
         (0..np)
             .map(|i| {
                 (0..np)
-                    .map(|k| a[self.ports[i] - 1][n + k] - if i == k { one } else { zero })
+                    .map(|k| x[(self.ports[i] - 1, k)] - if i == k { one } else { zero })
                     .collect()
             })
             .collect()
@@ -1005,6 +1086,12 @@ pub fn mesh(model: &crate::fem3d::Model, ghz: f64) -> crate::fem3d::Mesh {
         // (A trace's sides; its end is under the pad.)
         v[1].extend(s.poly.iter().map(|p| p[1]));
     }
+    // (Ports flat on a layer: cut out whole, or they do not touch.)
+    for l in model.lumped.iter().filter(|l| l.axis == 2) {
+        for (v, (lo, hi)) in v.iter_mut().zip(l.lo.iter().zip(&l.hi)) {
+            v.extend([*lo, *hi]);
+        }
+    }
     for s in &model.solids {
         match &s.shape {
             Shape::Box { lo, hi } => {
@@ -1064,9 +1151,15 @@ pub fn mesh(model: &crate::fem3d::Model, ghz: f64) -> crate::fem3d::Mesh {
     let (x, y, z) = (
         lines(x, 0.2 * small, &[model.lo[0], model.hi[0]]),
         lines(y, 0.2 * small, &sides),
-        lines(z, 0.2 * small, &[model.lo[2], model.hi[2]]),
+        // (By the layers, not the hole: a wide one's fifth is more than the
+        // copper is thick, and a trace met the plane beside it.)
+        lines(z, 0.2 * small.min(4.0 * MIL), &[model.lo[2], model.hi[2]]),
     );
     crate::fem3d::grid_warped(&x, &y, &z, |p| {
+        // A port keeps its straight sides.
+        if (model.lumped.iter()).any(|l| l.axis == 2 && l.holds(p, 1e-9)) {
+            return p;
+        }
         let on_plane = planes.iter().any(|z| (z - p[2]).abs() < 1e-9);
         for (c, [barrel, pad, anti]) in &vias {
             let d = [p[0] - c[0], p[1] - c[1]];
@@ -1093,24 +1186,6 @@ pub fn mesh(model: &crate::fem3d::Model, ghz: f64) -> crate::fem3d::Mesh {
         }
         p
     })
-}
-
-/// Gauss's elimination, the right sides behind the first `n` columns.
-fn solve(a: &mut [Vec<c64>], n: usize) {
-    for i in 0..n {
-        let big = (i..n).max_by(|p, q| a[*p][i].norm_sqr().total_cmp(&a[*q][i].norm_sqr()));
-        a.swap(i, big.unwrap_or(i));
-        let d = a[i][i].inv();
-        let top: Vec<c64> = a[i].iter().map(|v| *v * d).collect();
-        for (k, r) in a.iter_mut().enumerate() {
-            let m = r[i];
-            if k == i || m.norm_sqr() == 0.0 {
-                continue;
-            }
-            (r.iter_mut().zip(&top).skip(i + 1)).for_each(|(v, t)| *v -= m * *t);
-        }
-        a[i] = top;
-    }
 }
 
 #[cfg(test)]

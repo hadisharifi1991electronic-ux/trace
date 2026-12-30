@@ -1138,6 +1138,15 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   `draw` runs in ADS's Python (de, subst, emtools), `solve` in RFPro's
   (empro), both through `multi_python`, so not from the .bat itself. Coupler at
   18 GHz loses 0.44 dB in Trace, 0.52 HFSS, 0.68 Momentum (0.55 by formula).
+- `pinfield.rs` (window `pinwin.rs`, `trace fem pin_field map=se:4x3 half=1`):
+  Samtec SEAM8/SEAF8 mated, sizes from the prints and STEP; LCP's permittivity
+  (3.5) and the leads' width in the plastic are guesses. Its own start mesh, one
+  pass, order 1 (~2 s a frequency; order 2: 509k
+  unknowns, ~5 GB, a minute each; order 1 reads ~3 ohm low, 66 ps for 62.5). With
+  `half` the ports on the cut are 100 ohm and hear sqrt(2) more: `seen()` puts
+  that and the socket ports' sign right. 6x5 contacts say what 4x3 do. Samtec's
+  own dips at 10 and 17.5 GHz are there but shallower; series inductance at the
+  boards (0.6 nH an end) does not explain both signals and pairs.
 - `viafield.rs`: vias between planes in milliseconds (`trace viadesign`,
   window `viafieldwin.rs`): plane-pair waves (Hankel functions) between all
   vias, ground vias as unknowns, static capacitance to each plane, coupling

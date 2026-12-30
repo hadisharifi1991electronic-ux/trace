@@ -1,0 +1,360 @@
+//! The Pin-field connector window (`trace_core::pinfield`): Samtec's SEAM8
+//! and SEAF8 mated between two boards, solved in 3D for a signal contact or
+//! a pair and what its neighbours hear.
+
+use crate::antwin::card;
+use crate::matchwin::COLORS;
+use crate::pullwin::curves;
+use eframe::egui;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use trace_core::fem3d::{self, Model};
+use trace_core::pinfield::{PinField, Seen};
+
+struct Job {
+    rx: mpsc::Receiver<Result<Seen, String>>,
+    line: Arc<Mutex<String>>,
+    run: Arc<AtomicBool>,
+}
+
+pub struct PinWindow {
+    pub open: bool,
+    of: PinField,
+    pattern: &'static str,
+    size: [usize; 2],
+    ghz: f64,
+    /// Second-order elements: slower, and right.
+    fine: bool,
+    job: Option<Job>,
+    asked_for: PinField,
+    found: Option<(Seen, PinField)>,
+    note: Option<String>,
+}
+
+impl Default for PinWindow {
+    fn default() -> Self {
+        PinWindow {
+            open: false,
+            of: PinField::default(),
+            pattern: "se",
+            size: [4, 3],
+            ghz: 20.0,
+            fine: false,
+            job: None,
+            asked_for: PinField::default(),
+            found: None,
+            note: None,
+        }
+    }
+}
+
+impl PinWindow {
+    fn again(&mut self) {
+        let [r, c] = self.size;
+        if let Some(m) = PinField::pattern(self.pattern, r, c) {
+            self.of.map = m;
+        }
+    }
+
+    /// `se|pair`: solved at once. (For screenshots.)
+    pub fn open_spec(&mut self, spec: &str, ctx: &egui::Context) {
+        self.open = true;
+        self.pattern = if spec == "pair" { "pair" } else { "se" };
+        self.again();
+        self.start(ctx);
+    }
+
+    fn start(&mut self, ctx: &egui::Context) {
+        // Half of it where the map is the same both ways round.
+        let mut c = self.of.clone();
+        c.half = 1.0;
+        if c.check().is_err() {
+            c.half = 0.0;
+        }
+        let model = match c.model() {
+            Ok(m) => m,
+            Err(e) => {
+                self.note = Some(e);
+                return;
+            }
+        };
+        let setup = fem3d::Setup {
+            order: if self.fine { 2 } else { 1 },
+            ..c.setup(&model, self.ghz, 100)
+        };
+        self.asked_for = self.of.clone();
+        let (tx, rx) = mpsc::channel();
+        let line = Arc::new(Mutex::new("meshing".to_string()));
+        let run = Arc::new(AtomicBool::new(true));
+        let (l, on, g) = (line.clone(), run.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let r = fem3d::solve(&model, &setup, |m| {
+                if let Ok(mut l) = l.lock() {
+                    *l = m.to_string();
+                }
+                g.request_repaint();
+                on.load(Ordering::Relaxed)
+            });
+            let _ = tx.send(r.and_then(|s| c.seen(&s)));
+            g.request_repaint();
+        });
+        (self.job, self.note) = (Some(Job { rx, line, run }), None);
+    }
+
+    /// Shows it; a model to look at in the 3D model window comes back.
+    pub fn show(&mut self, ctx: &egui::Context) -> Option<(Model, PinField, f64)> {
+        if !self.open {
+            return None;
+        }
+        let back = self.job.as_ref().and_then(|j| match j.rx.try_recv() {
+            Ok(r) => Some(r),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(_) => Some(Err("The work stopped unexpectedly.".into())),
+        });
+        if let Some(r) = back {
+            self.job = None;
+            match r {
+                Ok(v) => self.found = Some((v, self.asked_for.clone())),
+                Err(e) => self.note = Some(e),
+            }
+        }
+        let (mut open, mut look) = (self.open, false);
+        egui::Window::new("Pin-field connector")
+            .open(&mut open)
+            .default_size([1060.0, 800.0])
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.horizontal_top(|ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(320.0);
+                                look = self.asked(ui);
+                            });
+                            ui.vertical(|ui| self.answer(ui));
+                        });
+                    });
+            });
+        self.open = open;
+        if look {
+            match self.of.model() {
+                Ok(m) => return Some((m, self.of.clone(), self.ghz / 2.0)),
+                Err(e) => self.note = Some(e),
+            }
+        }
+        None
+    }
+
+    fn asked(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut look = false;
+        card(ui, "Samtec SEAM8 with SEAF8, 0.8 mm", |ui| {
+            let mut new = false;
+            ui.horizontal(|ui| {
+                new |= (ui.radio_value(&mut self.pattern, "se", "Single signals")).changed();
+                new |= (ui.radio_value(&mut self.pattern, "pair", "Differential pairs")).changed();
+            });
+            egui::Grid::new("pinf-in").num_columns(2).show(ui, |ui| {
+                ui.label("Boards apart");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.of.stack, 7.0, "7 mm");
+                    ui.selectable_value(&mut self.of.stack, 10.0, "10 mm");
+                });
+                ui.end_row();
+                ui.label("Rows solved");
+                ui.horizontal(|ui| {
+                    for n in [2, 4, 6] {
+                        let l = n.to_string();
+                        new |= (ui.selectable_value(&mut self.size[0], n, l)).changed();
+                    }
+                });
+                ui.end_row();
+                ui.label("Contacts a row").on_hover_text(
+                    "Of the connector's 10 to 50: those around the one looked at are enough",
+                );
+                ui.horizontal(|ui| {
+                    for n in [3, 5, 7] {
+                        let l = n.to_string();
+                        new |= (ui.selectable_value(&mut self.size[1], n, l)).changed();
+                    }
+                });
+                ui.end_row();
+                for (n, h, v, r) in [
+                    ("Up to (GHz)", "", &mut self.ghz, [1.0, 40.0]),
+                    (
+                        "Plastic's permittivity",
+                        "Samtec prints LCP, not its permittivity",
+                        &mut self.of.er,
+                        [2.0, 5.0],
+                    ),
+                    (
+                        "Pad to its plane (mm)",
+                        "On both boards; the ports stand here",
+                        &mut self.of.h,
+                        [0.05, 1.6],
+                    ),
+                    ("Boards' permittivity", "", &mut self.of.er_b, [2.0, 12.0]),
+                ] {
+                    ui.label(n).on_hover_text(h);
+                    ui.add(egui::DragValue::new(v).range(r[0]..=r[1]).speed(0.01));
+                    ui.end_row();
+                }
+            });
+            if new {
+                self.again();
+            }
+            ui.separator();
+            ui.label("Click a contact to change it.");
+            // Rows as on the board: A at the top, the pairs back to back.
+            egui::Grid::new("pinf-map")
+                .spacing([3.0, 3.0])
+                .show(ui, |ui| {
+                    let mut hit = None;
+                    for (r, row) in self.of.map.iter().enumerate() {
+                        ui.label(((b'A' + r as u8) as char).to_string());
+                        for (c, k) in row.iter().enumerate() {
+                            let col = match k {
+                                'D' | 'P' | 'N' => COLORS[1],
+                                'S' => COLORS[0],
+                                _ => ui.visuals().weak_text_color(),
+                            };
+                            let t = egui::RichText::new(k.to_string()).monospace().color(col);
+                            if ui.add_sized([26.0, 20.0], egui::Button::new(t)).clicked() {
+                                hit = Some((r, c));
+                            }
+                        }
+                        ui.end_row();
+                    }
+                    if let Some((r, c)) = hit {
+                        let k = &mut self.of.map[r][c];
+                        *k = match *k {
+                            'G' => 'S',
+                            'S' => '.',
+                            '.' => 'G',
+                            k => k,
+                        };
+                    }
+                });
+            ui.label(
+                egui::RichText::new(if self.pattern == "se" {
+                    "D looked at, S other signals, G ground, . open"
+                } else {
+                    "P and N looked at, S other signals, G ground, . open"
+                })
+                .weak(),
+            );
+        });
+        ui.checkbox(&mut self.fine, "Second-order elements")
+            .on_hover_text(
+                "Closer, and some thirty times slower: from a few minutes to over an hour",
+            );
+        ui.horizontal(|ui| {
+            if let Some(j) = &self.job {
+                ui.spinner();
+                if ui.button("Stop").clicked() {
+                    j.run.store(false, Ordering::Relaxed);
+                }
+            } else if ui.button("Solve in 3D").clicked() {
+                let c = ui.ctx().clone();
+                self.start(&c);
+            }
+            look = ui.button("3D model").clicked();
+            if ui.button("HFSS script…").clicked() {
+                self.script();
+            }
+        });
+        if let Some(Ok(l)) = self.job.as_ref().map(|j| j.line.lock()) {
+            ui.add(egui::Label::new(egui::RichText::new(l.as_str()).weak()).wrap());
+        }
+        if let Some(n) = &self.note {
+            ui.colored_label(ui.visuals().warn_fg_color, n);
+        }
+        look
+    }
+
+    fn script(&mut self) {
+        let made = self.of.model().map(|m| {
+            let s = self.of.hfss(self.ghz);
+            trace_core::hfss::script(&m, &s, "Pin-field connector").script
+        });
+        let ask = rfd::FileDialog::new().set_file_name("connector_hfss.py");
+        self.write(ask, made);
+    }
+
+    fn write(&mut self, ask: rfd::FileDialog, made: Result<String, String>) {
+        if let Some(p) = ask.save_file() {
+            let done = made
+                .and_then(|t| std::fs::write(&p, t).map_err(|e| format!("{}: {e}", p.display())));
+            self.note = Some(match done {
+                Ok(()) => format!("Written: {}", p.display()),
+                Err(e) => e,
+            });
+        }
+    }
+
+    fn answer(&mut self, ui: &mut egui::Ui) {
+        let Some((v, of)) = &self.found else {
+            ui.label("Press Solve in 3D.");
+            return;
+        };
+        if *of != self.of {
+            ui.label(egui::RichText::new("Changed since: solve again.").weak());
+        }
+        let db = |c: &[fem3d::c64]| -> Vec<f64> {
+            (c.iter().map(|s| 20.0 * s.norm().max(1e-4).log10())).collect()
+        };
+        let at = |f: Option<f64>| match f {
+            Some(f) => format!("{f:.1} GHz"),
+            None => "not in the sweep".into(),
+        };
+        card(ui, "The contact", |ui| {
+            egui::Grid::new("pinf-out").num_columns(2).show(ui, |ui| {
+                for (k, t) in [
+                    ("3 dB lost from", at(v.past(&v.on, -3.0, true))),
+                    ("10 dB sent back from", at(v.past(&v.back, -10.0, false))),
+                    ("Delay", format!("{:.0} ps", v.delay())),
+                ] {
+                    ui.label(k);
+                    ui.strong(t);
+                    ui.end_row();
+                }
+            });
+        });
+        ui.strong("Sent back and passed on, dB");
+        let two = [
+            ("Sent back, S11", COLORS[0], db(&v.back)),
+            ("Passed on, S21", COLORS[1], db(&v.on)),
+        ];
+        curves(ui, "GHz", &v.f, &two);
+        for (n, far) in [("near", false), ("far", true)] {
+            ui.strong(format!("Heard at the {n} end, dB"));
+            let all: Vec<_> = (v.heard.iter().take(COLORS.len()).enumerate())
+                .map(|(k, h)| {
+                    let y: Vec<f64> = db(if far { &h.2 } else { &h.1 });
+                    (
+                        h.0.as_str(),
+                        COLORS[k],
+                        y.iter().map(|d| d.max(-80.0)).collect(),
+                    )
+                })
+                .collect();
+            curves(ui, "GHz", &v.f, &all);
+        }
+        let mut save = None;
+        ui.horizontal(|ui| {
+            if ui.button("Curves (CSV)…").clicked() {
+                save = Some(("connector.csv".to_string(), v.csv()));
+            }
+            let pair = of.map.iter().flatten().any(|c| *c == 'P');
+            if (ui.button("Touchstone…"))
+                .on_hover_text("The contact or pair as a two-port")
+                .clicked()
+            {
+                let z = if pair { 100.0 } else { 50.0 };
+                save = Some(("connector.s2p".to_string(), v.touchstone(z)));
+            }
+        });
+        if let Some((name, t)) = save {
+            self.write(rfd::FileDialog::new().set_file_name(name), Ok(t));
+        }
+    }
+}

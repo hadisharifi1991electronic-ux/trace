@@ -63,6 +63,7 @@ mod partform;
 mod partwin;
 mod pathwin;
 mod pdnwin;
+mod pinwin;
 mod placing;
 mod polywin;
 mod power;
@@ -353,6 +354,7 @@ pub struct App {
     amp: ampwin::AmpWindow,
     pull: pullwin::PullWindow,
     viafield: viafieldwin::ViaFieldWindow,
+    pins: pinwin::PinWindow,
     zcheck: zwin::ZWindow,
     pathloss: pathwin::PathWindow,
     rf: rfwin::RfWindow,
@@ -543,6 +545,7 @@ impl App {
             amp: Default::default(),
             pull: Default::default(),
             viafield: Default::default(),
+            pins: Default::default(),
             zcheck: zwin::ZWindow::default(),
             pathloss: pathwin::PathWindow::default(),
             rf: rfwin::RfWindow::default(),
@@ -664,6 +667,9 @@ impl App {
             } else if let Some(spec) = w.strip_prefix("viadesign:") {
                 // viadesign:PITCH|0/GHZ/ISO
                 app.viafield.open_spec(spec);
+            } else if let Some(spec) = w.strip_prefix("pins:") {
+                // pins:se|pair
+                app.pins.open_spec(spec, &cc.egui_ctx);
             } else if let Some(spec) = w.strip_prefix("matching:") {
                 // matching:[LOAD[/lumped|lines|both[/LO/HI]]]
                 app.matching.open_spec(spec);
@@ -5654,6 +5660,11 @@ impl eframe::App for App {
         self.pull.show(ctx);
         let own = self.scene.as_ref().map(|s| &s.board);
         self.viafield.show(ctx, own, self.imp.stackup());
+        if let Some((m, c, f)) = self.pins.show(ctx) {
+            let start = c.mesh(&m, f);
+            self.model3d.set_model(m, "Pin-field connector", f);
+            self.model3d.set_start(start);
+        }
         // Results that go on the board.
         if let Some(o) = self.emi.overlay.take() {
             self.overlays.set("emi", o);

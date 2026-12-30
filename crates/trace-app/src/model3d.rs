@@ -59,6 +59,8 @@ pub struct Model3dWindow {
     pattern_db: f64,
     /// Heights are drawn this many times too tall.
     tall: f64,
+    /// The mesh to start from, where the model comes with its own.
+    start: Option<fem3d::Mesh>,
 }
 
 impl Default for Model3dWindow {
@@ -91,6 +93,7 @@ impl Default for Model3dWindow {
             pattern: None,
             show_pattern: true,
             tall: 1.0,
+            start: None,
             pattern_db: 30.0,
         }
     }
@@ -107,6 +110,7 @@ impl Model3dWindow {
         self.cut_on = !sc.airy();
         self.view.air = !sc.airy();
         self.tall = 1.0;
+        self.start = None;
         self.show_pattern = true;
         self.cut_axis = ax;
         self.cut_at = at;
@@ -122,6 +126,13 @@ impl Model3dWindow {
         self.note = None;
         self.pattern = None;
         self.open = true;
+    }
+
+    /// Its own starting mesh, already fine: solved on it, in first order.
+    pub fn set_start(&mut self, mesh: fem3d::Mesh) {
+        (self.start, self.order) = (Some(mesh), 1);
+        self.dof = self.dof.max(400_000);
+        self.cut_on = false;
     }
 
     /// Fields solved elsewhere for this very model.
@@ -664,6 +675,7 @@ impl Model3dWindow {
             sweep: vec![f],
             max_unknowns: self.dof,
             order: self.order,
+            start: self.start.clone(),
             fields: Some(fem3d::FieldAsk {
                 f_ghz: f,
                 port: self.port,

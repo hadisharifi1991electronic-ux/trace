@@ -5,6 +5,16 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Design > Connectors > Pin-field connector (also `trace fem pin_field`): Samtec's SEAM8
+  and SEAF8 (0.8 mm) mated between two boards 7 or 10 mm apart, solved in 3D
+  for one signal or a differential pair. Click the contacts to say which are
+  signals, ground or open; it shows what is sent back, passed on and heard by
+  the neighbours. 3D model, HFSS script, CSV and Touchstone. Against Samtec's
+  measured report: delay 62.5 ps to 62, near-end crosstalk within 2 dB up to
+  6 GHz (second-order elements); above 8 GHz the measured loss is 1 to 4 dB
+  more.
+- Edge launch (SMA) and Optimise pad moved to Design > Connectors.
+
 ## 0.124.22 (2026-12-29)
 
 - Design > Impedance matching (also `trace matching`): joins a source and a

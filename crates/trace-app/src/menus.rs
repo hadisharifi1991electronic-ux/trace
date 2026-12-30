@@ -1082,6 +1082,17 @@ impl App {
         if item(ui, true, "Via design…", "", "A via, or a pair for differential, through this board's layers: the antipad, ground vias and pitch that send back least, how near the next one may stand for the isolation you want; response, 3D view, HFSS script") {
             self.viafield.open = true;
         }
+        sub(ui, "Connectors", |ui| {
+            if item(ui, true, "Pin-field connector…", "", "Samtec's SEAM8 and SEAF8 (0.8 mm) mated between two boards: which contacts carry signals and which ground, and in 3D what a signal or a pair loses and its neighbours hear; 3D view, HFSS script") {
+                self.pins.open = true;
+            }
+            if item(ui, true, "Edge launch (SMA)…", "", "An edge-mount SMA on a coplanar line, solved with its connector: AI shapes the matching section to your S11 goal; E field and surface current in 3D") {
+                self.launch.open = true;
+            }
+            if item(ui, has, "Optimise pad…", "", "A connector's signal pad: its size, the ground cut-out under it and its ground vias, solved in 3D against an S11 goal. Right-click the pad on the board to start") {
+                self.padopt.open = true;
+            }
+        });
         if item(ui, true, "Couplers and reflectionless filter…", "", "A directional coupler over a very wide band (1 to 18 GHz), forward and reverse at once, a branch-line or ring hybrid, or a band-pass that keeps what it rejects instead of sending it back; response, 3D check, HFSS script, board") {
             self.coupler.open = true;
         }
@@ -1114,12 +1125,6 @@ impl App {
                 }
                 if item(ui, true, "Antenna…", "", "A patch, stacked patch, dipole or monopole from its starting dimensions, solved with the 3D FEM: S11, gain, pattern cuts, arrays, HFSS and openEMS scripts") {
                     self.antenna.open = true;
-                }
-                if item(ui, true, "Edge launch (SMA)…", "", "An edge-mount SMA on a coplanar line, solved with its connector: AI shapes the matching section to your S11 goal; E field and surface current in 3D") {
-                    self.launch.open = true;
-                }
-                if item(ui, true, "Optimise pad…", "", "A connector's signal pad: its size, the ground cut-out under it and its ground vias, solved in 3D against an S11 goal. Right-click the pad on the board to start") {
-                    self.padopt.open = true;
                 }
                 if item(ui, true, "Pair cross-sections…", "", "Track widths and gaps on a layer that give the target Zdiff, ranked by loss") {
                     self.pairs.open = true;

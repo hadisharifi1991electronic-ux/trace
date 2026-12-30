@@ -89,7 +89,7 @@ USAGE:
                                                 (farfield=, pml=, hfss=, openems=...); with farfield=, array=NXxNY
                                                 [dx= dy= mm] [steer=THETA:PHI] [taper=uniform|cos|cos2] gives the
                                                 pattern of a planar array of the element
-    trace fem <waveguide|microstrip|stripline|cpw|cpwg|crossover|sma_top|sma_via> [key=value ...] [-o out.s2p]
+    trace fem <waveguide|microstrip|stripline|cpw|cpwg|crossover|sma_top|sma_via|pin_field> [key=value ...] [-o out.s2p]
                                                 3D FEM (HFSS-style): adaptive tetrahedral mesh to dS, wave ports,
                                                 S-parameter sweep. Keys: w h len (mil), er tand, a b (mm, waveguide;
                                                 len in mm too), g (cpw/cpwg gap, mil), s (pair spacing, mil: odd mode,
@@ -2380,6 +2380,7 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
     };
     // The parametric antenna, for hfss= with vary= (HFSS design variables).
     let mut ant_vary: Option<trace_core::antenna::Antenna> = None;
+    let mut pins: Option<trace_core::pinfield::PinField> = None;
     let ant_pml = !kv.contains_key("pml") && !kv.contains_key("shrink");
     let mut model = match kind {
         "waveguide" => {
@@ -2587,6 +2588,37 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
                 }
             }
             c.model()?
+        }
+        "pin_field" => {
+            // A mated pin-field connector (Samtec SEAM8 with SEAF8); mm,
+            // keys trace_core::pinfield::PinField::KEYS and map=se:4x3.
+            const GENERIC: &[&str] = &[
+                "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "order", "lambda",
+                "interp", "refine", "fill", "fields", "farfield", "pml", "shrink", "wideband",
+                "csv", "map",
+            ];
+            let mut c = trace_core::pinfield::PinField::default();
+            if let Some(m) = kv.get("map") {
+                c.read_map(m)?;
+            }
+            for (k, v) in &kv {
+                if GENERIC.contains(k) {
+                    continue;
+                }
+                let x: f64 = v.parse().map_err(|_| format!("{k}: not a number"))?;
+                if !c.set(k, x) {
+                    return Err(format!(
+                        "pin_field: unknown key {k} (keys: map, {})",
+                        trace_core::pinfield::PinField::KEYS.join(", ")
+                    ));
+                }
+            }
+            let m = c.model()?;
+            for (i, p) in c.ports().iter().enumerate() {
+                println!("port {}: {}", i + 1, c.name(p));
+            }
+            pins = Some(c);
+            m
         }
         "edge_launch" => {
             // An edge SMA on CPWG with a stepped matching section; keys
@@ -2887,7 +2919,10 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
     // some lengths), so it keeps its own wave impedance unless asked.
     // An antenna's is against its own port.
     let own = ant_vary.as_ref().map_or(50.0, |a| a.z_port());
-    let zref = num("zref", if kind == "waveguide" { 0.0 } else { own })?;
+    // (Half a connector's middle ports have twice the others' ohms.)
+    let half_pins = pins.as_ref().is_some_and(|c| c.half > 0.5);
+    let own_z = kind == "waveguide" || half_pins;
+    let zref = num("zref", if own_z { 0.0 } else { own })?;
     let hfss_fields = match kv.get("fields_hfss") {
         Some(p) => Some(trace_export::fields::open(Path::new(p), num("ff_f", f)?)?),
         None => None,
@@ -2947,6 +2982,7 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
             }
             None => render_ask(f),
         },
+        start: (pins.as_ref()).map(|c| c.mesh(&model, f)),
         ..fem3d::Setup::default()
     };
     // hfss=OUT.py: the HFSS script of this model and setup, not solved here.
@@ -3139,6 +3175,23 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
                 j + 1,
                 20.0 * r.s[k][i * n + j].norm().max(1e-12).log10()
             );
+        }
+    }
+    if let Some(c) = &pins {
+        let v = c.seen(&r)?;
+        println!("delay {:.1} ps at {} GHz", v.delay(), v.f[0]);
+        for (n, s, l, fall) in [
+            ("3 dB lost", &v.on, -3.0, true),
+            ("10 dB sent back", &v.back, -10.0, false),
+        ] {
+            match v.past(s, l, fall) {
+                Some(f) => println!("{n} from {f:.2} GHz"),
+                None => println!("{n}: nowhere in the sweep"),
+            }
+        }
+        if let Some(p) = kv.get("csv") {
+            std::fs::write(p, v.csv()).map_err(|e| format!("{p}: {e}"))?;
+            println!("wrote {p}");
         }
     }
     if crossover {

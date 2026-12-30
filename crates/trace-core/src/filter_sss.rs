@@ -421,6 +421,12 @@ fn across(m: &Modes, len: f64, f: f64, loss: bool) -> M {
     from_y(n[0] - cut(p, p), t[1] - cut(p, q), n[3] - cut(q, q))
 }
 
+/// The impedance from one port to the other of S11, S21, S22.
+pub(crate) fn to_z(s: [c64; 3], z0: f64) -> c64 {
+    let one = c(1.0, 0.0);
+    ((one + s[0]) * (one + s[2]) - s[1] * s[1]) / (s[1] * c(2.0, 0.0)) * c(z0, 0.0)
+}
+
 pub(crate) fn to_s(m: M, z0: f64) -> [c64; 2] {
     let (b, cc) = (m[1] / c(z0, 0.0), m[2] * c(z0, 0.0));
     let d = m[0] + b + cc + m[3];

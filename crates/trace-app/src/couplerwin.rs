@@ -11,7 +11,8 @@ use trace_core::divider::CHIPS;
 use trace_core::fem3d;
 use trace_core::filter_line::Sub;
 use trace_core::hybrid;
-use trace_core::reflectless;
+use trace_core::realparts::Kit;
+use trace_core::reflectless::{self, What};
 
 const COLORS: [Color32; 5] = [
     Color32::from_rgb(235, 110, 50),
@@ -64,6 +65,10 @@ pub struct CouplerWindow {
     coupler: coupler::Ask,
     hybrid: hybrid::Ask,
     filter: reflectless::Ask,
+    /// The makers' parts it is to be made of, and the size they were read
+    /// for; their ends and solder in the 3D solve too.
+    kit: Option<(Arc<Kit>, usize)>,
+    solder: bool,
     made: Option<Made>,
     solved: Option<Arc<Solved>>,
     job: Option<Job>,
@@ -81,6 +86,8 @@ impl Default for CouplerWindow {
             coupler: Default::default(),
             hybrid: hybrid::Ask::new(hybrid::Kind::Branch),
             filter: Default::default(),
+            kit: None,
+            solder: true,
             made: None,
             solved: None,
             job: None,
@@ -307,11 +314,17 @@ impl CouplerWindow {
                 self.hybrid_is(k);
             }
             let h = self.hybrid;
+            let (kit, solder) = (self.kit.as_ref().map(|k| k.0.clone()), self.solder);
             self.work(ctx, "Designing", move |_| {
                 Said::Made(Box::new(match w {
                     Which::Coupler => coupler::design(&c).map(Made::Coupler),
                     Which::Hybrid(_) => hybrid::design(&h).map(Made::Hybrid),
-                    Which::Filter => reflectless::design(&f).map(Made::Filter),
+                    Which::Filter => reflectless::design_of(&f, kit).map(|m| {
+                        Made::Filter(reflectless::Made {
+                            soldered: solder,
+                            ..m
+                        })
+                    }),
                 }))
             });
         }
@@ -473,6 +486,40 @@ impl CouplerWindow {
                         field(ui, "Their C (pF)", &mut a.cp, 0.005, [0.0, 5.0]);
                         field(ui, "Their L (nH)", &mut a.esl, 0.01, [0.0, 5.0]);
                     });
+                    ui.separator();
+                    if self.kit.as_ref().is_some_and(|k| k.1 != a.chip) {
+                        self.kit = None;
+                    }
+                    ui.horizontal(|ui| {
+                        let t = "Add real parts…";
+                        let tip = "A folder of a maker's .s2p files, one a value: coils, capacitors and resistors, one series after the other";
+                        if ui.button(t).on_hover_text(tip).clicked() {
+                            if let Some(d) = rfd::FileDialog::new().pick_folder() {
+                                let mut k = (self.kit.as_ref())
+                                    .map_or(Kit::default(), |k| (*k.0).clone());
+                                match k.add(&d, CHIPS[a.chip].name) {
+                                    Ok(_) => {
+                                        self.kit = Some((Arc::new(k), a.chip));
+                                        self.note = None;
+                                    }
+                                    Err(e) => self.note = Some(e),
+                                }
+                            }
+                        }
+                        if self.kit.is_some() && ui.button("Ideal parts").clicked() {
+                            self.kit = None;
+                        }
+                    });
+                    if let Some((k, _)) = &self.kit {
+                        let n = |w| k.parts.iter().filter(|p| p.what == w).count();
+                        ui.label(format!(
+                            "{} coils, {} capacitors, {} resistors: they take the place of the figures above",
+                            n(What::L),
+                            n(What::C),
+                            n(What::R)
+                        ));
+                        ui.checkbox(&mut self.solder, "Their ends and solder in 3D");
+                    }
                 });
                 laminate(ui, &mut a.sub, "Thickness (mm)");
             }
@@ -514,7 +561,14 @@ impl CouplerWindow {
         let same = match &m {
             Made::Coupler(m) => m.ask == self.coupler,
             Made::Hybrid(m) => m.ask == self.hybrid,
-            Made::Filter(m) => m.ask == self.filter,
+            Made::Filter(m) => {
+                let k = self.kit.as_ref().map(|k| &k.0);
+                let kit = match (&m.kit, k) {
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    (a, b) => a.is_none() && b.is_none(),
+                };
+                m.ask == self.filter && kit && (m.soldered == self.solder || k.is_none())
+            }
         };
         if !same {
             let t = "The fields have changed: Design again to see it.";

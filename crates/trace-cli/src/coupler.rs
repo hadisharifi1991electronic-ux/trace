@@ -20,6 +20,9 @@ pub const HELP: &str = "trace coupler [lo= hi= GHz] [couple=dB down] [z0=] [len=
 pub const HELP_R: &str =
     "trace reflectionless [f0= band= GHz] [top=flat|round] [sections=N] [z0=] [chip=0402|0603|...]
   [ql= qc= quality of the inductors, capacitors]
+  [real=DIR,DIR,DIR: folders of makers' .s2p files, one a value: it is made
+  of those parts] [esr= ohm of their capacitors at 1 GHz, from a data sheet]
+  [solder=yes: the 3D solve has their ends' metal and solder too]
   [esl= nH a capacitor has, cp= pF an inductor has] er= tand= h= t= (mm)
   rough= (um) [feed=mm] [parts=V,V,...: these values instead (ohm, nH, pF)]
   [csv=] [s2p=] [board=FILE.tracepcb|PcbDoc] [html=FILE] [hfss=OUT.py]
@@ -298,10 +301,24 @@ pub fn reflectionless(rest: &[&str]) -> Result<(), String> {
     let unknowns = whole(&mut kv, "solve")?;
     let given = kv.remove("parts");
     let kept = kv.remove("copper");
+    let real = kv.remove("real");
+    let solder = kv.remove("solder").is_some_and(|v| v != "no");
+    let mut esr = 0.0;
+    numbers(&mut kv, &mut [("esr", &mut esr)])?;
     let files = ["csv", "s2p", "board", "html", "hfss"].map(|k| kv.remove(k));
     let [csv, s2p, pcb, html, py] = files;
     spent(&kv, HELP_R)?;
-    let mut m = reflectless::design(&a)?;
+    let mut kit = trace_core::realparts::Kit {
+        esr,
+        ..Default::default()
+    };
+    for d in real.map_or(Vec::new(), |r| r.split(',').collect()) {
+        let n = kit.add(std::path::Path::new(d), CHIPS[a.chip].name)?;
+        println!("{d}: {n} parts");
+    }
+    let kit = (!kit.parts.is_empty()).then(|| std::sync::Arc::new(kit));
+    let mut m = reflectless::design_of(&a, kit)?;
+    m.soldered = solder;
     if let Some(v) = given {
         let v = list("parts", v, m.parts.len())?;
         (m.parts.iter_mut().zip(v)).for_each(|(p, v)| p.value = v);
@@ -356,7 +373,7 @@ pub fn reflectionless(rest: &[&str]) -> Result<(), String> {
     if let Some(p) = html {
         write(
             p,
-            trace_core::view3d::html(&m.real(), "Reflectionless band-pass"),
+            trace_core::view3d::html(&m.shown(), "Reflectionless band-pass"),
         )?;
     }
     if let Some(p) = py {

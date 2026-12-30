@@ -336,6 +336,53 @@ fn point_in(poly: &[[f64; 2]], q: [f64; 2]) -> bool {
     inside
 }
 
+/// Sheets of one plane, those that touch together.
+fn apart(sheets: &[Sheet], of: &[usize]) -> Vec<Vec<usize>> {
+    const NEAR: f64 = 1e-8;
+    let ring = |s: &Sheet| match s.disc {
+        Some((c, r)) => (0..32)
+            .map(|k| {
+                let (y, x) = (f64::from(k) * std::f64::consts::PI / 16.0).sin_cos();
+                [c[0] + r * x, c[1] + r * y]
+            })
+            .collect(),
+        None => s.poly.clone(),
+    };
+    let rings: Vec<Vec<[f64; 2]>> = of.iter().map(|&i| ring(&sheets[i])).collect();
+    let side = |a: [f64; 2], b: [f64; 2], q: [f64; 2]| {
+        (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0])
+    };
+    let edges = |r: &[[f64; 2]]| -> Vec<([f64; 2], [f64; 2])> {
+        (0..r.len()).map(|i| (r[i], r[(i + 1) % r.len()])).collect()
+    };
+    let on = |r: &[[f64; 2]], q: [f64; 2]| {
+        point_in(r, q) || edges(r).iter().any(|(a, b)| seg_dist(q, *a, *b) < NEAR)
+    };
+    let touch = |p: &[[f64; 2]], q: &[[f64; 2]]| {
+        let cross = |(a, b): &([f64; 2], [f64; 2]), (c, d): &([f64; 2], [f64; 2])| {
+            side(*a, *b, *c) * side(*a, *b, *d) < 0.0 && side(*c, *d, *a) * side(*c, *d, *b) < 0.0
+        };
+        p.iter().any(|v| on(q, *v))
+            || q.iter().any(|v| on(p, *v))
+            || (edges(p).iter()).any(|e| edges(q).iter().any(|g| cross(e, g)))
+    };
+    let mut left: Vec<usize> = (0..of.len()).collect();
+    let mut out = Vec::new();
+    while !left.is_empty() {
+        let mut one = vec![left.remove(0)];
+        let mut k = 0;
+        while k < one.len() {
+            let (with, rest) = (left.iter()).partition(|&&j| touch(&rings[one[k]], &rings[j]));
+            left = rest;
+            one.extend::<Vec<usize>>(with);
+            k += 1;
+        }
+        one.sort_unstable();
+        out.push(one.into_iter().map(|j| of[j]).collect());
+    }
+    out
+}
+
 fn seg_dist(q: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let l2 = dx * dx + dy * dy;
@@ -761,7 +808,8 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
     }
     let mut by_net: BTreeMap<u32, Vec<String>> = BTreeMap::new();
     // And by the plane they lie in.
-    let mut planes: BTreeMap<(u32, usize, i64), Vec<String>> = BTreeMap::new();
+    let mut planes: BTreeMap<(u32, usize, i64), Vec<usize>> = BTreeMap::new();
+    let mut sheet_names = Vec::new();
     for (i, s) in model.sheets.iter().enumerate() {
         let name = if s.net == 0 {
             format!("Ground{}", i + 1)
@@ -772,15 +820,20 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
         planes
             .entry((s.net, s.axis, (s.at * 1e9).round() as i64))
             .or_default()
-            .push(name.clone());
+            .push(i);
+        sheet_names.push(name.clone());
         by_net.entry(s.net).or_default().push(name);
     }
     for (net, objs) in &by_net {
         match model.copper {
             Some(c) if thick => {
-                for (k, ((_, axis, at), objs)) in
-                    planes.iter().filter(|(p, _)| p.0 == *net).enumerate()
-                {
+                // One body each: HFSS gives no thickness to sheets that are
+                // united and lie apart.
+                let bodies = (planes.iter())
+                    .filter(|(p, _)| p.0 == *net)
+                    .flat_map(|(p, of)| apart(&model.sheets, of).into_iter().map(move |o| (p, o)));
+                for (k, ((_, axis, at), of)) in bodies.enumerate() {
+                    let objs: Vec<&str> = of.iter().map(|&i| sheet_names[i].as_str()).collect();
                     // Up, out of the laminate below. On the box's own face it
                     // stays a sheet: thickness would eat the laminate.
                     let on_wall = [blo[*axis], bhi[*axis]]
@@ -792,12 +845,8 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
                     let at = *at as f64 * 1e-9;
                     let slab = |sign: i32| -> Vec<_> {
                         let end = at + f64::from(sign) * opt.copper * 1e-3;
-                        model
-                            .sheets
-                            .iter()
-                            .filter(|s| {
-                                s.net == *net && s.axis == *axis && (s.at - at).abs() < 1e-9
-                            })
+                        of.iter()
+                            .map(|&i| &model.sheets[i])
                             .map(|s| {
                                 let pts = match s.disc {
                                     Some((c, r)) => {
@@ -1181,7 +1230,8 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
         let interp = setup.interp_tol > 0.0;
         // An interpolating sweep costs HFSS little per point: a fine one.
         let count = if interp && n > 2 { n.max(1001) } else { n };
-        let range = if even || n <= 2 {
+        // (Which takes no list of points.)
+        let range = if even || n <= 2 || interp {
             format!(
                 "\"RangeType:=\", \"LinearCount\", \"RangeStart:=\", \"{}GHz\", \"RangeEnd:=\", \"{}GHz\", \"RangeCount:=\", {count}",
                 sweep[0],
@@ -1922,6 +1972,30 @@ mod tests {
         );
         assert!(s.contains(&want), "{want}\n{s}");
         assert!(e.notes.is_empty(), "{:?}", e.notes);
+    }
+
+    #[test]
+    fn sheets_apart_stay_apart() {
+        let sq = |x: f64, y: f64, a: f64, b: f64| Sheet {
+            axis: 2,
+            at: 0.0,
+            poly: vec![[x, y], [x + a, y], [x + a, y + b], [x, y + b]],
+            holes: Vec::new(),
+            disc: None,
+            net: 0,
+        };
+        let mm = 1e-3;
+        // Two that share an edge, one that lies apart, a cross on it.
+        let s = [
+            sq(0.0, 0.0, mm, mm),
+            sq(3.0 * mm, 0.0, mm, 5.0 * mm),
+            sq(mm, 0.2 * mm, mm, mm),
+            sq(2.5 * mm, 2.0 * mm, 2.0 * mm, mm),
+        ];
+        assert_eq!(
+            super::apart(&s, &[0, 1, 2, 3]),
+            vec![vec![0, 2], vec![1, 3]]
+        );
     }
 
     #[test]

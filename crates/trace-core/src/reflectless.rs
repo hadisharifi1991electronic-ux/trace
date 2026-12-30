@@ -20,8 +20,10 @@ use crate::divider::{c, corners, islands, outlines, simplex, CHIPS};
 use crate::fem3d::terminate;
 use crate::filter_copper::Rect;
 use crate::filter_line::Sub;
+use crate::realparts::Kit;
 use faer::c64;
 use std::f64::consts::PI;
+use std::sync::Arc;
 
 const MM: f64 = 1e-3;
 const HOLE: f64 = 0.3;
@@ -95,6 +97,16 @@ pub enum What {
     C,
 }
 
+impl What {
+    pub fn word(self) -> &'static str {
+        match self {
+            What::R => "resistor",
+            What::L => "coil",
+            What::C => "capacitor",
+        }
+    }
+}
+
 /// A part: its value, and its place between two pads.
 #[derive(Clone, Debug)]
 pub struct Part {
@@ -125,6 +137,10 @@ pub struct Made {
     pub parts: Vec<Part>,
     /// Width of the ports' lines, mm.
     pub w0: f64,
+    /// The makers' parts it is made of, where they are given.
+    pub kit: Option<Arc<Kit>>,
+    /// The 3D solver has their ends' metal and the solder too.
+    pub soldered: bool,
 }
 
 /// A flat cell's parts: the kind, and how many times the unit's slope. In order: port to
@@ -227,12 +243,40 @@ pub struct Plan {
     pub ports: [[f64; 2]; 2],
 }
 
-/// The nearest value of the E24 row.
-fn near(v: f64) -> f64 {
-    crate::divider::e24(v)
+/// `f` of each, on as many cores as there are.
+fn at_once<T: Sync, O: Send>(of: &[T], f: &(dyn Fn(&T) -> O + Sync)) -> Vec<O> {
+    let n = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let each = of.len().div_ceil(n).max(1);
+    std::thread::scope(|s| {
+        let runs: Vec<_> = (of.chunks(each))
+            .map(|c| s.spawn(move || c.iter().map(f).collect::<Vec<O>>()))
+            .collect();
+        (runs.into_iter().filter_map(|r| r.join().ok()).flatten()).collect()
+    })
+}
+
+/// The nearest value there is: of the kit, or of the E24 row. (A series of
+/// resistors has all of that row, though files of a few alone.)
+fn nearest(kit: Option<&Kit>, w: What, v: f64) -> f64 {
+    kit.filter(|_| w != What::R)
+        .and_then(|k| k.near(w, v))
+        .map_or_else(|| crate::divider::e24(v), |r| r.value)
 }
 
 pub fn design(ask: &Ask) -> Result<Made, String> {
+    design_of(ask, None)
+}
+
+/// The design from a kit of real parts.
+pub fn design_of(ask: &Ask, kit: Option<Arc<Kit>>) -> Result<Made, String> {
+    if let Some(k) = &kit {
+        for w in [What::R, What::L, What::C] {
+            if !k.parts.iter().any(|p| p.what == w) {
+                return Err(format!("The real parts lack every {}.", w.word()));
+            }
+        }
+    }
+    let near = |w: What, v: f64| nearest(kit.as_deref(), w, v);
     let a = ask;
     if !(a.f0 > 0.0 && a.band > 0.0 && a.band < 1.5 * a.f0 && a.f0 < 20.0) {
         return Err(
@@ -273,7 +317,7 @@ pub fn design(ask: &Ask) -> Result<Made, String> {
                 parts.push(Part {
                     name: format!("{what:?}{}", parts.len() + 1),
                     what,
-                    value: near(v),
+                    value: near(what, v),
                     gap,
                     upright,
                 });
@@ -283,6 +327,8 @@ pub fn design(ask: &Ask) -> Result<Made, String> {
             ask: *a,
             parts,
             w0: (w0 * 100.0).round() / 100.0,
+            kit: kit.clone(),
+            soldered: false,
         };
         // For the parts' own losses and strays.
         let at: Vec<f64> = (2..=60)
@@ -311,19 +357,25 @@ pub fn design(ask: &Ask) -> Result<Made, String> {
                 y + ch.wide / 2.0,
             ]
         };
-        put("R", What::R, near(a.z0), across(x, 0.0), false);
-        put("R", What::R, near(a.z0), across(x + pitch, 0.0), false);
+        put("R", What::R, near(What::R, a.z0), across(x, 0.0), false);
+        put(
+            "R",
+            What::R,
+            near(What::R, a.z0),
+            across(x + pitch, 0.0),
+            false,
+        );
         put(
             "L",
             What::L,
-            near(a.z0 * q / w * 1e9),
+            near(What::L, a.z0 * q / w * 1e9),
             across(x, row),
             false,
         );
         put(
             "C",
             What::C,
-            near(1e12 / (w * a.z0 * q)),
+            near(What::C, 1e12 / (w * a.z0 * q)),
             across(x + pitch, row),
             false,
         );
@@ -335,19 +387,24 @@ pub fn design(ask: &Ask) -> Result<Made, String> {
         ] {
             let m = mid + s * aside(ch);
             let gap = [m - ch.wide / 2.0, top - ch.gap, m + ch.wide / 2.0, top];
-            put(k, what, near(v), gap, true);
+            put(k, what, near(what, v), gap, true);
         }
     }
     Ok(Made {
         ask: *a,
         parts,
         w0: (w0 * 100.0).round() / 100.0,
+        kit: kit.clone(),
+        soldered: false,
     })
 }
 
 impl Part {
     /// Impedance at `f` GHz, with the losses of its kind.
-    fn z(&self, f: f64, a: &Ask) -> c64 {
+    fn z(&self, f: f64, a: &Ask, kit: Option<&Kit>) -> c64 {
+        if let Some(z) = kit.and_then(|k| k.z(self.what, self.value, f)) {
+            return z;
+        }
         let w = 2.0 * PI * f * 1e9;
         match self.what {
             What::R => c(self.value, 0.0),
@@ -417,7 +474,7 @@ impl Made {
         let one = c(1.0, 0.0);
         let mut m = [one, c(0.0, 0.0), c(0.0, 0.0), one];
         for p in self.parts.chunks(self.per()) {
-            let z: Vec<c64> = p.iter().map(|p| p.z(f, a)).collect();
+            let z: Vec<c64> = p.iter().map(|p| p.z(f, a, self.kit.as_deref())).collect();
             let y = |k: usize| one / z[k];
             let (y11, y21, y22) = if a.flat {
                 let top = one / (z[10] + z[11]);
@@ -484,7 +541,7 @@ impl Made {
         let r = c(self.ask.z0, 0.0);
         (self.parts.iter().enumerate())
             .map(|(i, p)| {
-                let z = p.z(f, &self.ask);
+                let z = p.z(f, &self.ask, self.kit.as_deref());
                 (2 + i, (z - r) / (z + r))
             })
             .collect()
@@ -514,15 +571,6 @@ impl Made {
                 at.map_or(0.0, |s| (db(s.1[1]) - pass + 3.0).abs())
             })
             .sum();
-        if a.flat {
-            let [ripple, far] = self.flatness(of);
-            let n = a.sections as f64;
-            return 12.0 * ripple
-                + 4.0 * edges
-                + 3.0 * (worst + 22.0).max(0.0)
-                + 1.5 * (far + 14.5 * n).max(0.0)
-                + 3.0 * (-pass - 0.6 * n).max(0.0);
-        }
         worst - 4.0 * pass + 3.0 * edges
     }
 
@@ -545,7 +593,7 @@ impl Made {
             .collect();
         let mean = top.iter().sum::<f64>() / top.len() as f64;
         let mut o: Vec<f64> = top.iter().map(|v| 6.0 * (v - mean)).collect();
-        o.extend([1.0 / e, e].map(|x| 0.7 * (at(x) - mid + 3.0)));
+        o.extend([1.0 / e, e].map(|x| 2.5 * (at(x) - mid + 3.0)));
         o.push((mid + 0.45 * n).min(0.0));
         for (f, s) in of {
             let x = f / a.f0;
@@ -553,7 +601,7 @@ impl Made {
                 o.push(1.6 * (v.norm_sqr().sqrt() / 0.09).powi(3));
             }
             if (x - 1.0 / x).abs() >= 2.9 * a.band / a.f0 {
-                o.push(0.3 * (db(s[1]) + 14.8 * n).max(0.0));
+                o.push(0.7 * (db(s[1]) + 14.0 * n).max(0.0));
             }
         }
         o
@@ -584,7 +632,7 @@ impl Made {
         self.tuned(&|m| m.filled(&raw))
     }
 
-    fn tuned(&self, solve: &dyn Fn(&Made) -> Vec<(f64, S)>) -> Made {
+    fn tuned(&self, solve: &(dyn Fn(&Made) -> Vec<(f64, S)> + Sync)) -> Made {
         let a = &self.ask;
         // Sections mirror each other: one value for a part and its image.
         let n = a.sections;
@@ -614,73 +662,123 @@ impl Made {
         let from: Vec<f64> = (groups.iter())
             .map(|g| self.parts[g.0 * self.per() + g.1].value)
             .collect();
-        let pull = |k: usize| {
-            let g = groups[k];
-            let r = self.parts[g.0 * self.per() + g.1].what == What::R;
-            if r {
-                3.0
-            } else {
-                1.0
-            }
-        };
+        let kind = |k: usize| self.parts[groups[k].0 * self.per() + groups[k].1].what;
+        let near = |k: usize, v: f64| nearest(self.kit.as_deref(), kind(k), v);
+        // Kept near where they start: resistors far from the ports'
+        // impedance gain 1 dB on paper and lose 2 to tolerances.
+        let pull = |k: usize| if kind(k) == What::R { 8.0 } else { 1.5 };
         let cost = |v: &[f64]| {
             let m = put(v);
-            let far = |k: usize| (pull(k) * (v[k] / from[k]).ln()).powi(2);
-            let far: f64 = if a.flat {
-                (0..v.len()).map(far).sum()
-            } else {
-                0.0
-            };
-            m.miss(&solve(&m)) + far
+            let of = solve(&m);
+            if !a.flat {
+                return m.miss(&of);
+            }
+            let far = (0..v.len()).map(|k| (pull(k) * (v[k] / from[k]).ln()).powi(2));
+            m.off(&of).iter().map(|v| v * v).sum::<f64>() + far.sum::<f64>()
         };
         let exp = |x: &[f64]| x.iter().map(|v| v.exp()).collect::<Vec<f64>>();
         let mut x: Vec<f64> = from.iter().map(|v| v.ln()).collect();
+        let mut found = Vec::new();
         if a.flat {
-            // Kept near where they start: resistors far from the ports'
-            // impedance gain 1 dB on paper and lose 2 to tolerances.
             let start = x.clone();
             let off = |x: &[f64]| {
                 let mut r = self.off(&solve(&put(&exp(x))));
                 r.extend((0..x.len()).map(|k| pull(k) * (x[k] - start[k])));
                 r
             };
-            x = least_squares(&off, x, 60);
+            // The least is not the only low place: from where it starts and
+            // from two dozen places about it.
+            let mut seed = 1u64;
+            let mut any = || {
+                seed = seed
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                (seed >> 33) as f64 / f64::from(1u32 << 31) - 0.5
+            };
+            let starts: Vec<Vec<f64>> = (0..24)
+                .map(|n| {
+                    let wide = if n == 0 { 0.0 } else { 0.5 };
+                    let by = |k: usize| if kind(k) == What::R { 0.0 } else { wide };
+                    (0..x.len()).map(|k| x[k] + by(k) * any()).collect()
+                })
+                .collect();
+            let off = &off;
+            let sum = |x: &[f64]| off(x).iter().map(|v| v * v).sum::<f64>();
+            let mut ends = at_once(&starts, &|x| least_squares(off, x.clone(), 25));
+            ends.sort_by(|a, b| sum(a).total_cmp(&sum(b)));
+            ends.truncate(4);
+            // Taken to values there are a few at a time, the nearest to one
+            // first, and the others gone over again.
+            found = at_once(&ends, &|x| {
+                let mut x = least_squares(off, x.clone(), 30);
+                let mut free: Vec<usize> = (0..x.len()).collect();
+                while !free.is_empty() {
+                    let to = |k: usize| near(k, x[k].exp()).ln();
+                    free.sort_by(|a, b| (to(*b) - x[*b]).abs().total_cmp(&(to(*a) - x[*a]).abs()));
+                    let set = free.split_off(free.len().saturating_sub(4));
+                    for k in set {
+                        x[k] = near(k, x[k].exp()).ln();
+                    }
+                    if !free.is_empty() {
+                        let all = |q: &[f64]| {
+                            let mut v = x.clone();
+                            free.iter().zip(q).for_each(|(k, q)| v[*k] = *q);
+                            v
+                        };
+                        let q = free.iter().map(|k| x[*k]).collect();
+                        x = all(&least_squares(&|q| off(&all(q)), q, 10));
+                    }
+                }
+                x
+            });
         } else {
             for step in [0.3, -0.2, 0.15, -0.1, 0.05, 0.03] {
                 x = simplex(&|x: &[f64]| cost(&exp(x)), x, step, 1500);
             }
         }
-        let mut v: Vec<f64> = exp(&x).into_iter().map(near).collect();
-        let mut best = cost(&v);
-        for _ in 0..4 {
-            let was = best;
-            for i in 0..v.len() {
-                for k in [0.91, 1.1, 0.83, 1.2, 0.7, 1.4] {
-                    let mut t = v.clone();
-                    t[i] = near(t[i] * k);
-                    let c = cost(&t);
-                    if c < best {
-                        (best, v) = (c, t);
-                    }
-                }
-            }
-            // Then two at once.
-            for i in 0..v.len() {
-                for j in 0..i {
-                    for (k, l) in [(0.91, 0.91), (0.91, 1.1), (1.1, 0.91), (1.1, 1.1)] {
+        if found.is_empty() {
+            found.push(x);
+        }
+        let settle = |x: &[f64]| {
+            let mut v: Vec<f64> = (exp(x).into_iter().enumerate())
+                .map(|(k, v)| near(k, v))
+                .collect();
+            let mut best = cost(&v);
+            for _ in 0..4 {
+                let was = best;
+                for i in 0..v.len() {
+                    for k in [0.91, 1.1, 0.83, 1.2, 0.7, 1.4] {
                         let mut t = v.clone();
-                        (t[i], t[j]) = (near(t[i] * k), near(t[j] * l));
+                        t[i] = near(i, t[i] * k);
                         let c = cost(&t);
                         if c < best {
                             (best, v) = (c, t);
                         }
                     }
                 }
+                // Then two at once.
+                for i in 0..v.len() {
+                    for j in 0..i {
+                        for (k, l) in [(0.91, 0.91), (0.91, 1.1), (1.1, 0.91), (1.1, 1.1)] {
+                            let mut t = v.clone();
+                            (t[i], t[j]) = (near(i, t[i] * k), near(j, t[j] * l));
+                            let c = cost(&t);
+                            if c < best {
+                                (best, v) = (c, t);
+                            }
+                        }
+                    }
+                }
+                if best >= was {
+                    break;
+                }
             }
-            if best >= was {
-                break;
-            }
-        }
+            (best, v)
+        };
+        let all = at_once(&found, &|x| settle(x));
+        let v = (all.into_iter())
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map_or(from.clone(), |b| b.1);
         put(&v)
     }
 
@@ -720,10 +818,20 @@ impl Made {
         for p in &self.parts {
             v.push((
                 format!("{} ({})", p.name, CHIPS[self.ask.chip].name),
-                format!("{} {}", p.value, p.unit()),
+                self.real_name(p).map_or_else(
+                    || format!("{} {}", p.value, p.unit()),
+                    |n| format!("{} {}, {n}", p.value, p.unit()),
+                ),
             ));
         }
         v
+    }
+
+    /// The maker's file of a part, where it is a real one.
+    pub fn real_name(&self, p: &Part) -> Option<String> {
+        let r = self.kit.as_ref()?.near(p.what, p.value)?;
+        let near = (r.value / p.value - 1.0).abs() < 1e-6;
+        Some(format!("{}{}", r.name, if near { "" } else { ", scaled" }))
     }
 
     pub fn warnings(&self) -> Vec<String> {
@@ -835,12 +943,98 @@ impl Made {
     /// For the 3D solver: the two ports, then a port in every part's place.
     /// Its vias are ribbons twice as wide.
     pub fn model(&self) -> crate::fem3d::Model {
-        self.build(true)
+        let mut m = self.build(true);
+        if self.soldered {
+            m.solids.extend(self.mounted(self.ask.sub.h, true, false));
+        }
+        m
     }
 
     /// As it is made, its vias round.
     pub fn real(&self) -> crate::fem3d::Model {
-        self.build(false)
+        self.with_parts(false)
+    }
+
+    /// To look at: the parts' bodies on it too.
+    pub fn shown(&self) -> crate::fem3d::Model {
+        self.with_parts(true)
+    }
+
+    fn with_parts(&self, bodies: bool) -> crate::fem3d::Model {
+        let mut m = self.build(false);
+        // (HFSS gives the copper its thickness.)
+        let up = self.ask.sub.h + if bodies { 0.0 } else { 0.035 };
+        m.solids.extend(self.mounted(up, false, bodies));
+        m
+    }
+
+    /// The parts' ends and their solder, standing at height `at`; `coarse`:
+    /// the solder in a step, for the mesh. The bodies between are drawn
+    /// only: what their ceramic does is in the makers' figures.
+    fn mounted(&self, at: f64, coarse: bool, bodies: bool) -> Vec<crate::fem3d::Solid> {
+        use crate::antenna::dbox;
+        use crate::fem3d::{Fill, Shape, Solid};
+        let ch = &CHIPS[self.ask.chip];
+        let mut o = Vec::new();
+        let metal = Fill::Pec { net: 500 };
+        for p in &self.parts {
+            let body = (self.kit.as_ref()).and_then(|k| k.body(p.what, p.value));
+            let Some(([l, w, t, end], er)) = body else {
+                continue;
+            };
+            let g = p.gap;
+            let mid = [(g[0] + g[2]) / 2.0, (g[1] + g[3]) / 2.0];
+            let k = usize::from(p.upright);
+            // From along and across the part to the board's.
+            let block = |a: [f64; 2], b: f64, z: [f64; 2]| {
+                let (mut lo, mut hi) = ([0.0, 0.0, at + z[0]], [0.0, 0.0, at + z[1]]);
+                (lo[k], hi[k]) = (mid[k] + a[0].min(a[1]), mid[k] + a[0].max(a[1]));
+                (lo[1 - k], hi[1 - k]) = (mid[1 - k] - b / 2.0, mid[1 - k] + b / 2.0);
+                (lo, hi)
+            };
+            let solid = |(lo, hi): ([f64; 3], [f64; 3])| Solid {
+                shape: Shape::Box {
+                    lo: lo.map(|v| v * MM),
+                    hi: hi.map(|v| v * MM),
+                },
+                fill: metal,
+            };
+            // Solder: from the pad's outer edge up two thirds of the end.
+            let foot = ch.gap / 2.0 + ch.pad - 0.03;
+            let (up, wide) = (0.66 * t, w.min(ch.wide));
+            for s in [-1.0, 1.0] {
+                let (a, b) = (s * l / 2.0, s * foot);
+                o.push(solid(block([a, a - s * end], w, [0.0, t])));
+                if foot <= l / 2.0 + 0.03 {
+                    continue;
+                }
+                if coarse {
+                    let half = (a + b) / 2.0;
+                    o.push(solid(block([a, half], wide, [0.0, up / 2.0])));
+                    continue;
+                }
+                let poly = [[a, at], [b, at], [a, at + up]];
+                let m = mid[1 - k];
+                o.push(Solid {
+                    shape: Shape::Prism {
+                        axis: 1 - k,
+                        poly: poly
+                            .iter()
+                            .map(|q| [(mid[k] + q[0]) * MM, q[1] * MM])
+                            .collect(),
+                        lo: (m - wide / 2.0) * MM,
+                        hi: (m + wide / 2.0) * MM,
+                    },
+                    fill: metal,
+                });
+            }
+            if bodies {
+                let q = l / 2.0 - end;
+                let (lo, hi) = block([-q, q], w, [0.0, t]);
+                o.push(dbox(lo, hi, er, 0.0));
+            }
+        }
+        o
     }
 
     fn build(&self, ribbons: bool) -> crate::fem3d::Model {
@@ -972,7 +1166,14 @@ impl Made {
             .map(|i| 0.01 * f64::from(i) * self.ask.f0)
             .collect();
         let rlc = (self.parts.iter())
-            .map(|p| match p.what {
+            .map(|p| {
+                let real = (self.kit.as_ref())
+                    .and_then(|k| k.rlc(p.what, p.value, self.ask.f0))
+                    .map(|v| v.map(round));
+                (p, real)
+            })
+            .map(|(p, real)| match p.what {
+                w if real.is_some() => (real.unwrap_or_default(), w != What::C),
                 What::R => ([p.value, 0.0, 0.0], true),
                 What::L => ([round(p.loss(&self.ask)), p.value, self.ask.cp], true),
                 What::C => ([round(p.loss(&self.ask)), self.ask.esl, p.value], false),

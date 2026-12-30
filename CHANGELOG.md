@@ -13,6 +13,16 @@ is moved to the Recycle Bin.
   with loss, Touchstone; the first two also as a board, in 3D and as an HFSS
   script, corrected from 3D solves. The kinds are now listed by technology, the
   reflectionless ones among them.
+- **Reflectionless filter of real parts** (Design > Couplers…, `trace reflectionless
+  real=DIR,DIR,DIR`): point it at the makers' folders of .s2p files, one a value,
+  and it is designed and fitted with those very coils and capacitors. What the
+  maker's own fixture adds is taken off first where it is known (Coilcraft 0603HP,
+  Kyocera AVX 600S, Vishay FC 0603), or the board would count it twice. The parts'
+  ends and their solder are in the 3D solve and in the HFSS script, the bodies in
+  the 3D view. The fit itself starts from many places and takes the parts to values
+  there are a few at a time: far better filters, ideal parts or real.
+- HFSS scripts: sheets of ground that lie apart are thickened one by one, and an
+  interpolating sweep is always linear; HFSS refused both.
 - HFSS scripts give each filter's metal its own thickness, and gold where it is
   gold; a port's line under a board's lower strip no longer ends inside it.
 

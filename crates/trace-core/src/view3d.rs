@@ -368,6 +368,11 @@ fn parts(model: &Model) -> Vec<Part> {
                 let teflon = matches!(shape, Shape::Cyl { .. });
                 let colour = if teflon {
                     [0.93, 0.93, 0.90, 0.45]
+                } else if *er > 20.0 {
+                    // Ceramic: a capacitor's, or alumina.
+                    [0.72, 0.55, 0.38, 1.0]
+                } else if *er > 8.5 {
+                    [0.95, 0.95, 0.93, 1.0]
                 } else {
                     [0.20, 0.55, 0.25, 0.55]
                 };

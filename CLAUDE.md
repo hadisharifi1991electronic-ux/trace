@@ -1149,6 +1149,9 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   boards (0.6 nH an end) does not explain both signals and pairs. Nor do ground
   holes beside the pads, more air round it (6 mm) or a pair in order 2 (61.2 ps to
   59, -10.8 dB back at 10 GHz to -7.8): all tried 2026-12-30.
+  HFSS (his, same model) against order 2: S21 within 0.08 dB, S11 0.9 dB, crosstalk
+  0.5 dB, delay 62.1 to 62.5 ps; against order 1: S21 up to 1.1 dB off at 16.5 GHz,
+  S11 6 dB off at 2.5 GHz. So the extra measured loss is not the solver's.
 - `viafield.rs`: vias between planes in milliseconds (`trace viadesign`,
   window `viafieldwin.rs`): plane-pair waves (Hankel functions) between all
   vias, ground vias as unknowns, static capacitance to each plane, coupling

@@ -26,8 +26,9 @@ pub struct PinWindow {
     /// Second-order elements: slower, and right.
     fine: bool,
     job: Option<Job>,
-    asked_for: PinField,
-    found: Option<(Seen, PinField)>,
+    /// What is being solved, and whether in second order.
+    asked_for: (PinField, bool),
+    found: Option<(Seen, PinField, bool)>,
     note: Option<String>,
 }
 
@@ -41,7 +42,7 @@ impl Default for PinWindow {
             ghz: 20.0,
             fine: false,
             job: None,
-            asked_for: PinField::default(),
+            asked_for: Default::default(),
             found: None,
             note: None,
         }
@@ -82,7 +83,7 @@ impl PinWindow {
             order: if self.fine { 2 } else { 1 },
             ..c.setup(&model, self.ghz, 100)
         };
-        self.asked_for = self.of.clone();
+        self.asked_for = (self.of.clone(), self.fine);
         let (tx, rx) = mpsc::channel();
         let line = Arc::new(Mutex::new("meshing".to_string()));
         let run = Arc::new(AtomicBool::new(true));
@@ -114,7 +115,10 @@ impl PinWindow {
         if let Some(r) = back {
             self.job = None;
             match r {
-                Ok(v) => self.found = Some((v, self.asked_for.clone())),
+                Ok(v) => {
+                    let (of, fine) = self.asked_for.clone();
+                    self.found = Some((v, of, fine));
+                }
                 Err(e) => self.note = Some(e),
             }
         }
@@ -292,7 +296,7 @@ impl PinWindow {
     }
 
     fn answer(&mut self, ui: &mut egui::Ui) {
-        let Some((v, of)) = &self.found else {
+        let Some((v, of, fine)) = &self.found else {
             ui.label("Press Solve in 3D.");
             return;
         };
@@ -319,6 +323,12 @@ impl PinWindow {
                 }
             });
         });
+        if !*fine {
+            let t = "Quick elements: the loss is good to 0.3 dB up to 12 GHz and up to 1 dB \
+                     too much above; reflection reads up to 6 dB high. Second-order ones agree \
+                     with HFSS within 0.1 and 1 dB.";
+            ui.add(egui::Label::new(egui::RichText::new(t).weak()).wrap());
+        }
         ui.strong("Sent back and passed on, dB");
         let two = [
             ("Sent back, S11", COLORS[0], db(&v.back)),

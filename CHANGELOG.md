@@ -12,7 +12,8 @@ is moved to the Recycle Bin.
   the neighbours. 3D model, HFSS script, CSV and Touchstone. Against Samtec's
   measured report: delay 62.5 ps to 62, near-end crosstalk within 2 dB up to
   6 GHz (second-order elements); above 8 GHz the measured loss is 1 to 4 dB
-  more.
+  more. HFSS gives the same as Trace: loss within 0.1 dB, reflection within
+  1 dB, both for a signal and a pair.
 - Edge launch (SMA) and Optimise pad moved to Design > Connectors.
 
 ## 0.124.22 (2026-12-29)

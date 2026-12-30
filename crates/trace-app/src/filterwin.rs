@@ -11,7 +11,7 @@ use trace_core::filter_any::{design, lift, run_of, unsettled, Ask, Family, Made,
 use trace_core::filter_ladder::{Branch, Ladder, Part};
 use trace_core::filter_rods::Cavity;
 use trace_core::select::Clip;
-use trace_core::{fem3d, hfss, Board, LayerKind};
+use trace_core::{fem3d, Board, LayerKind};
 
 const S11: Color32 = Color32::from_rgb(235, 110, 50);
 const S21: Color32 = Color32::from_rgb(60, 140, 230);
@@ -49,6 +49,8 @@ pub struct FilterWindow {
     place: Option<Clip>,
     go: bool,
     then_solve: bool,
+    /// Asked for the window of those that keep what they reject.
+    pub reflectionless: bool,
 }
 
 impl Default for FilterWindow {
@@ -71,6 +73,7 @@ impl Default for FilterWindow {
             place: None,
             go: false,
             then_solve: false,
+            reflectionless: false,
         }
     }
 }
@@ -245,18 +248,30 @@ impl FilterWindow {
                 let was = self.ask.family;
                 let mut now = was;
                 type Own = fn(Family) -> bool;
-                let rows: [(&str, Own); 4] = [
-                    ("On the board", |f| {
-                        matches!(f, Family::Printed(_) | Family::Siw)
+                let rows: [(&str, Own); 10] = [
+                    ("Microstrip and stripline", |f| {
+                        matches!(f, Family::Printed(_))
                     }),
-                    ("Cavities", |f| {
+                    ("SIW", |f| f == Family::Siw),
+                    ("Suspended substrate", |f| f == Family::Suspended),
+                    ("Thin film", |f| matches!(f, Family::Film(_))),
+                    ("LTCC", |f| f == Family::Ltcc),
+                    ("Lumped LC", |f| matches!(f, Family::Lc(_))),
+                    ("Ceramic resonator", |f| f == Family::Ceramic),
+                    ("Cavity", |f| {
                         matches!(f, Family::Cavity(_) | Family::Waveguide | Family::Helical)
                     }),
-                    ("Crystals", |f| f == Family::Crystal),
-                    ("Coils and capacitors", |f| matches!(f, Family::Lc(_))),
+                    ("Crystal", |f| f == Family::Crystal),
+                    ("Reflectionless", |_| false),
                 ];
                 for (title, own) in rows {
                     ui.label(egui::RichText::new(title).weak());
+                    if title == "Reflectionless" {
+                        if ui.button("In its own window…").clicked() {
+                            self.reflectionless = true;
+                        }
+                        continue;
+                    }
                     ui.horizontal_wrapped(|ui| {
                         for (_, f) in Family::all().into_iter().filter(|f| own(f.1)) {
                             ui.selectable_value(&mut now, f, f.label());
@@ -268,9 +283,11 @@ impl FilterWindow {
                     let old = self.ask;
                     self.ask = Ask::new(now);
                     self.ask.rough = old.rough;
-                    self.ask.sub = old.sub;
+                    if old.same_board(now) {
+                        self.ask.sub = old.sub;
+                    }
                     self.ask.z0 = old.z0;
-                    let printed = |f: Family| matches!(f, Family::Printed(_));
+                    let printed = |f: Family| matches!(f, Family::Printed(_) | Family::Film(_));
                     if printed(was) && printed(now) && now.low_pass() == was.low_pass() {
                         self.ask.band = old.band;
                     }
@@ -308,13 +325,35 @@ impl FilterWindow {
                         if a.band.shape != Shape::Butterworth {
                             field(ui, "Ripple (dB)", &mut self.ripple, 0.005, 0.001..=3.0);
                         }
-                        ui.label("Order");
+                        let sss = a.family == Family::Suspended;
+                        ui.label(if sss { "High-pass's order" } else { "Order" });
                         ui.add(
                             egui::DragValue::new(&mut a.band.order)
-                                .range(2..=11)
+                                .range(if sss { 0..=17 } else { 2..=11 })
                                 .speed(0.05),
                         );
                         ui.end_row();
+                        if sss {
+                            ui.label("Low-pass's order").on_hover_text("0: none");
+                            ui.add(egui::DragValue::new(&mut a.low).range(0..=17).speed(0.05));
+                            ui.end_row();
+                        }
+                        if a.family == Family::Ltcc {
+                            field(
+                                ui,
+                                "Notch under it (GHz)",
+                                &mut a.notch[0],
+                                0.005,
+                                0.0..=100.0,
+                            );
+                            field(
+                                ui,
+                                "Notch over it (GHz)",
+                                &mut a.notch[1],
+                                0.005,
+                                0.0..=100.0,
+                            );
+                        }
                         if a.family != Family::Crystal {
                             field(ui, "Ports (Ω)", &mut a.z0, 0.5, 5.0..=300.0);
                         }
@@ -351,7 +390,51 @@ impl FilterWindow {
     fn parts(&mut self, ui: &mut egui::Ui, board: Option<&Board>) {
         let a = &mut self.ask;
         match a.family {
-            Family::Printed(k) => card(ui, "Board (mm)", |ui| {
+            Family::Suspended => card(ui, "Board and housing (mm)", |ui| {
+                egui::Grid::new("filter-sss").num_columns(2).show(ui, |ui| {
+                    field(ui, "Dielectric constant", &mut a.sub.er, 0.01, 1.0..=15.0);
+                    field(ui, "Loss tangent", &mut a.sub.tand, 0.0001, 0.0..=0.2);
+                    field(ui, "Board", &mut a.sub.h, 0.002, 0.02..=2.0);
+                    field(ui, "Height inside", &mut a.housing[1], 0.05, 0.3..=50.0);
+                    field(
+                        ui,
+                        "Width inside (0: choose)",
+                        &mut a.housing[0],
+                        0.1,
+                        0.0..=100.0,
+                    );
+                    field(ui, "Narrow strips", &mut a.thin, 0.005, 0.05..=3.0);
+                });
+            }),
+            Family::Ltcc => card(ui, "Tape (mm)", |ui| {
+                egui::Grid::new("filter-ltcc")
+                    .num_columns(2)
+                    .show(ui, |ui| {
+                        field(ui, "Dielectric constant", &mut a.sub.er, 0.01, 3.0..=100.0);
+                        field(ui, "Loss tangent", &mut a.sub.tand, 0.0001, 0.0..=0.1);
+                        field(ui, "Between plates", &mut a.sub.h, 0.001, 0.005..=0.2);
+                        field(
+                            ui,
+                            "Room for a part, across",
+                            &mut a.room[0],
+                            0.01,
+                            0.2..=10.0,
+                        );
+                        field(ui, "Along", &mut a.room[1], 0.01, 0.2..=10.0);
+                    });
+            }),
+            Family::Ceramic => card(ui, "Blocks (mm)", |ui| {
+                egui::Grid::new("filter-coax")
+                    .num_columns(2)
+                    .show(ui, |ui| {
+                        field(ui, "Side (0: choose)", &mut a.side, 0.05, 0.0..=20.0);
+                    });
+                ui.label(
+                    egui::RichText::new("The ceramic is chosen for the band: dielectric constant 90, 37, 21 or 10.5.")
+                        .weak(),
+                );
+            }),
+            Family::Printed(k) | Family::Film(k) => card(ui, "Board (mm)", |ui| {
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut a.sub.strip, false, "Microstrip");
                     ui.selectable_value(&mut a.sub.strip, true, "Stripline");
@@ -510,7 +593,7 @@ impl FilterWindow {
                 ui.radio_value(&mut a.coil, true, "Starts with a branch in line");
             }),
         }
-        if !matches!(a.family, Family::Crystal | Family::Lc(_)) {
+        if !matches!(a.family, Family::Crystal | Family::Lc(_) | Family::Ltcc) {
             card(ui, "Metal", |ui| {
                 egui::Grid::new("filter-metal")
                     .num_columns(2)
@@ -602,6 +685,9 @@ impl FilterWindow {
             let title = match &m {
                 Made::Printed(p) if p.spec.cavity.is_some() => "Box, seen from its broad side",
                 Made::Printed(_) | Made::Siw(_) => "Copper",
+                Made::Suspended(_) => "Copper: upper face, and lower face darker",
+                Made::Ltcc(_) => "Parts, laid out one by one: coils over their plates",
+                Made::Ceramic(_) => "Blocks, grounded at the lower end",
                 Made::Waveguide(_) => "Guide, seen from its broad side",
                 _ => "Cans, cut through the coils",
             };
@@ -644,7 +730,7 @@ impl FilterWindow {
                     {
                         self.solve(ctx);
                     }
-                    if own && matches!(m, Made::Printed(_) | Made::Siw(_)) {
+                    if own && matches!(m, Made::Printed(_) | Made::Siw(_) | Made::Suspended(_)) {
                         let b = ui
                             .add_enabled(!busy, egui::Button::new("Correct the dimensions"))
                             .on_hover_text("Moves the dimensions by what the 3D solve showed them to be off, then solves again");
@@ -655,7 +741,7 @@ impl FilterWindow {
                             }
                         }
                     }
-                    if matches!(m, Made::Printed(_) | Made::Siw(_))
+                    if matches!(m, Made::Printed(_) | Made::Siw(_) | Made::Suspended(_))
                         && ui
                             .add_enabled(!busy, egui::Button::new("Load S from a file…"))
                             .on_hover_text("A Touchstone file of this same filter, from HFSS or a network analyser: shown beside the design, and the dimensions can be corrected from it")
@@ -742,14 +828,16 @@ impl FilterWindow {
                     self.note = save_board(&m).or(self.note.take());
                 }
             }
-            if let Ok(model) = &model {
-                if ui.button("HFSS script…").clicked() {
-                    if let Some(p) = file("HFSS script", "py", "filter_hfss.py") {
-                        let model = m.model_whole().unwrap_or_else(|_| model.clone());
-                        let t = hfss::script(&model, &m.setup(self.unknowns), "Trace filter").script;
-                        self.note = Some(put(&p, &t));
+            if matches!(m, Made::Suspended(_)) && ui.button("Save as a board…").clicked() {
+                self.note = save_board(&m).or(self.note.take());
+            }
+            if model.is_ok() && ui.button("HFSS script…").clicked() {
+                if let Some(p) = file("HFSS script", "py", "filter_hfss.py") {
+                        match m.hfss(self.unknowns, "Trace filter") {
+                            Ok(e) => self.note = Some(put(&p, &e.script)),
+                            Err(e) => self.note = Some(e),
+                        }
                     }
-                }
             }
             if let Some(l) = m.ladder() {
                 if ui.button("SPICE deck…").clicked() {
@@ -779,6 +867,15 @@ fn skirt(a: &Ask, ripple: f64) -> String {
     let one = a.family.low_pass() || a.family == Family::Lc(trace_core::filter_ladder::Pass::High);
     if one {
         return format!("{:.0} dB an octave past the edge.", shape.loss_db(n, 2.0));
+    }
+    if a.family == Family::Suspended {
+        return format!(
+            "{:.0} dB down at {:.3} GHz, {:.0} dB at {:.3} GHz.",
+            shape.loss_db(n, 1.25),
+            a.band.lo / 1.25,
+            shape.loss_db(a.low, 1.25),
+            a.band.hi * 1.25
+        );
     }
     let b = Band { shape, ..a.band };
     if !(b.lo > 0.0 && b.hi > b.lo) {
@@ -971,6 +1068,13 @@ fn drawing(ui: &mut egui::Ui, s: &trace_core::filter_any::Sketch) {
         ui.visuals().extreme_bg_color,
         Stroke::new(1.5_f32, ui.visuals().weak_text_color()),
     );
+    for m in &s.under {
+        p.rect_filled(
+            egui::Rect::from_two_pos(at(m[0], m[1]), at(m[2], m[3])),
+            0.0,
+            METAL.gamma_multiply(0.5),
+        );
+    }
     for m in &s.metal {
         p.rect_filled(
             egui::Rect::from_two_pos(at(m[0], m[1]), at(m[2], m[3])),

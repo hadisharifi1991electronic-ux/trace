@@ -1096,6 +1096,14 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   helical (handbook formulas only, never checked in 3D). filter_any.rs is
   the one door to all of them (`Ask` -> `Made`) for the CLI (filter.rs) and
   the window (filterwin.rs; `TRACE_OPEN=filter:hairpin:3.8/4.2:3`).
+  2026-12-30: filter_sss.rs (suspended substrate: own 2D section solver,
+  `Suspended::ends` = what 3D adds at narrow/wide joints, at the strips to
+  the wall, at overlaps, and the bridges under the patches; without them both
+  edges came out 23% low, with them 4-7%, then `corrected` learns them from
+  the solve), filter_ltcc.rs (lumped, each part sized alone: no 3D layout),
+  filter_coax.rs (ceramic blocks). `Family::Film(kind)` = printed kinds on
+  alumina in gold; `Ask::own_board` gives each kind its material. Compared
+  with measured Mini-Circuits parts, which are never committed.
   filter_box.rs (2026-12-27): posts in a milled box, port tuning (Y of the
   box with a port over every post, three frequencies). Learned: S between
   posts is ~1 %, so delta_s 0.0002; a capacitor (dielectric slab) near

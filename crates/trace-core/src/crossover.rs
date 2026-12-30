@@ -573,6 +573,7 @@ impl Crossover {
             ],
             copper: c.rough_um.map(|r| Copper {
                 rough_um: r,
+                sigma: crate::filter_line::COPPER,
                 // The bottom of the box is the board's ground plane.
                 walls: [false, false, false, false, true, false],
             }),
@@ -893,6 +894,7 @@ impl Crossover {
             ],
             copper: c.rough_um.map(|r| Copper {
                 rough_um: r,
+                sigma: crate::filter_line::COPPER,
                 walls: [false, false, false, false, true, false],
             }),
             lumped: Vec::new(),

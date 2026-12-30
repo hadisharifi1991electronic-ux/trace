@@ -27,9 +27,20 @@ pub struct Sub {
     pub t: f64,
     /// The copper's roughness, RMS, µm.
     pub rough: f64,
+    /// The metal's conductivity, S/m.
+    pub sigma: f64,
 }
 
+/// Conductivities, S/m.
+pub const COPPER: f64 = 5.8e7;
+pub const GOLD: f64 = 4.1e7;
+
 impl Sub {
+    /// How much more its metal loses than copper.
+    fn skin(&self) -> f64 {
+        (COPPER / self.sigma).sqrt()
+    }
+
     pub fn geometry(&self) -> LayerGeometry {
         let gap = if self.strip {
             (self.h - self.t) / 2.0
@@ -74,7 +85,14 @@ impl Sub {
     pub fn single(&self, w: f64) -> Option<(field::Line, Arc<Modes>)> {
         let l = self.line(w)?;
         let [c, a] = caps(l.z0, l.eeff);
-        let m = Modes::new(1, &[c], &[a], l.tan_eff, l.r_ghz / (2.0 * l.z0), self.rough);
+        let m = Modes::new(
+            1,
+            &[c],
+            &[a],
+            l.tan_eff,
+            self.skin() * l.r_ghz / (2.0 * l.z0),
+            self.rough,
+        );
         Some((l, Arc::new(m)))
     }
 
@@ -278,7 +296,7 @@ impl Strips {
             &fill(0),
             &fill(1),
             self.line.tan_eff,
-            self.line.r_ghz / (2.0 * self.line.z0),
+            self.sub.skin() * self.line.r_ghz / (2.0 * self.line.z0),
             self.sub.rough,
         ))
     }
@@ -362,7 +380,7 @@ impl Modes {
 
     /// The admittance seen at one end (diagonal block) and through to the
     /// other, for a length in mm at `f` GHz.
-    fn y(&self, len: f64, f: f64, loss: bool) -> (Vec<c64>, Vec<c64>) {
+    pub(crate) fn y(&self, len: f64, f: f64, loss: bool) -> (Vec<c64>, Vec<c64>) {
         let n = self.n;
         let (mut near, mut far) = (
             vec![c64::new(0.0, 0.0); n * n],
@@ -593,6 +611,7 @@ pub(crate) mod tests {
         h: 0.508,
         t: 0.017,
         rough: 0.0,
+        sigma: crate::filter_line::COPPER,
     };
 
     /// Ratio K(k')/K(k) by the arithmetic-geometric mean.
@@ -616,6 +635,7 @@ pub(crate) mod tests {
             h: 3.18,
             t: 0.001,
             rough: 0.0,
+            sigma: crate::filter_line::COPPER,
         };
         let w = 2.0;
         let st = Strips::new(sub, w).unwrap();
@@ -685,6 +705,7 @@ pub(crate) mod tests {
             h: 0.508,
             t: 0.035,
             rough: 0.0,
+            sigma: crate::filter_line::COPPER,
         };
         let thin = Sub { t: 5e-4, ..s };
         for w in [0.15, 0.49, 1.06, 1.86] {

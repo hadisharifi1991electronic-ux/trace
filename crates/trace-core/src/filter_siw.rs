@@ -1139,6 +1139,7 @@ impl SiwFilter {
             ports: Vec::new(),
             copper: Some(Copper {
                 rough_um: s.sub.rough,
+                sigma: crate::filter_line::COPPER,
                 walls: [false, false, false, false, true, false],
             }),
             lumped: vec![port("P1", 0.0), port("P2", x1)],
@@ -1351,6 +1352,7 @@ mod tests {
             h: 0.508,
             t: 0.035,
             rough: 0.0,
+            sigma: crate::filter_line::COPPER,
         };
         SiwSpec::new(band, sub, 0.5)
     }
@@ -1674,6 +1676,7 @@ mod line_loss {
             h: 0.508,
             t: 0.035,
             rough: 0.0,
+            sigma: crate::filter_line::COPPER,
         };
         let w = sub.width(50.0).unwrap();
         let (l, _) = sub.single(w).unwrap();
@@ -1721,6 +1724,7 @@ mod line_loss {
             ports: vec![port(false), port(true)],
             copper: Some(Copper {
                 rough_um: 0.0,
+                sigma: crate::filter_line::COPPER,
                 walls: [false, false, false, false, true, false],
             }),
             lumped: Vec::new(),

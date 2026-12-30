@@ -937,8 +937,20 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
                 // From above it ends on the copper, not inside it.
                 if let Some((from, to)) = l.as_mut().filter(|_| thick) {
                     for k in 0..3 {
-                        if from[k] > to[k] + opt.copper * 1e-3 {
-                            to[k] += opt.copper * 1e-3;
+                        let t = opt.copper * 1e-3;
+                        // Is there laminate just past the copper, that way?
+                        let laminate = |d: f64| {
+                            let mut q = *to;
+                            q[k] += d;
+                            boxes.iter().any(|(lo, hi)| {
+                                (0..3).all(|i| q[i] >= lo[i] - 1e-9 && q[i] <= hi[i] + 1e-9)
+                            })
+                        };
+                        if from[k] > to[k] + t {
+                            to[k] += t;
+                        } else if from[k] < to[k] - t && laminate(t) && !laminate(-t) {
+                            // On the board's lower face it grows down.
+                            to[k] -= t;
                         }
                     }
                 }
@@ -1251,6 +1263,11 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
         w,
         "    step(\"convergence\", lambda: oDesign.ExportConvergence(\"Setup1\", \"\", out.rsplit(\".\", 1)[0] + \"_passes.txt\"))"
     );
+    // (Gold is in HFSS's own library too.)
+    if model.copper.is_some_and(|c| c.sigma < 5e7) {
+        o = (o.replace("\"Material:=\", \"copper\"", "\"Material:=\", \"gold\""))
+            .replace("\"\\\"copper\\\"\"", "\"\\\"gold\\\"\"");
+    }
     Export {
         script: guard_steps(&o),
         notes,

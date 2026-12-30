@@ -2,19 +2,30 @@
 //! dimensions, drawing, response, and its 3D model.
 
 use crate::filter::{Band, Shape};
+use crate::filter_coax::{Block, CoaxFilter};
 use crate::filter_copper::{size, Kind, Printed, Rect, Solve, Spec};
 use crate::filter_helix::Helix;
 use crate::filter_iris::{IrisFilter, IrisSpec};
 use crate::filter_ladder::{l_match, lc, si, Crystal, CrystalFilter, Ladder, Pass};
-use crate::filter_line::Sub;
+use crate::filter_line::{Sub, COPPER, GOLD};
+use crate::filter_ltcc::{Ltcc, Tape};
 use crate::filter_rods::Cavity;
 use crate::filter_siw::{SiwFilter, SiwSolve, SiwSpec};
+use crate::filter_sss::{self, Channel, Suspended};
 use faer::c64;
 use std::fmt::Write;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
     Printed(Kind),
+    /// The same strips of gold on polished alumina, much finer.
+    Film(Kind),
+    /// Strips on a thin board held in air: high-pass and low-pass in a row.
+    Suspended,
+    /// Coils and plates inside a fired chip.
+    Ltcc,
+    /// Quarter-wave blocks of dense ceramic.
+    Ceramic,
     /// Cavities in the board itself, between vias.
     Siw,
     /// Rods in a metal box: interdigital or combline.
@@ -36,6 +47,12 @@ impl Family {
             ("combline", Family::Printed(Kind::Combline)),
             ("stepped", Family::Printed(Kind::Stepped)),
             ("stubs", Family::Printed(Kind::OpenStub)),
+            ("film-interdigital", Family::Film(Kind::Interdigital)),
+            ("film-hairpin", Family::Film(Kind::Hairpin)),
+            ("film-edge", Family::Film(Kind::EdgeCoupled)),
+            ("suspended", Family::Suspended),
+            ("ltcc", Family::Ltcc),
+            ("ceramic", Family::Ceramic),
             ("siw", Family::Siw),
             ("cavity-combline", Family::Cavity(Kind::Combline)),
             ("cavity-interdigital", Family::Cavity(Kind::Interdigital)),
@@ -52,6 +69,10 @@ impl Family {
     pub fn label(self) -> String {
         match self {
             Family::Printed(k) => k.label().into(),
+            Family::Film(k) => format!("{}, thin film", k.label()),
+            Family::Suspended => "Suspended substrate".into(),
+            Family::Ltcc => "LTCC chip".into(),
+            Family::Ceramic => "Ceramic resonators".into(),
             Family::Cavity(k) => format!("{} cavity", k.label()),
             Family::Siw => "SIW (guide of vias)".into(),
             Family::Waveguide => "Waveguide, irises".into(),
@@ -100,6 +121,16 @@ pub struct Ask {
     pub width_hz: f64,
     /// An LC ladder that starts with its inductor.
     pub coil: bool,
+    /// Suspended: the low-pass's order (`band.order` is the high-pass's),
+    /// the housing inside (width, 0 to choose, and height) and the narrow
+    /// strips, mm. The board is `sub`.
+    pub low: usize,
+    pub housing: [f64; 2],
+    pub thin: f64,
+    /// LTCC: notches under and over the band, GHz (0: none), and the room
+    /// for each part, mm. The tape is `sub`, `h` between plates.
+    pub notch: [f64; 2],
+    pub room: [f64; 2],
 }
 
 impl Ask {
@@ -107,6 +138,10 @@ impl Ask {
         let (lo, hi) = match family {
             Family::Printed(k) if k.low_pass() => (0.0, 4.0),
             Family::Printed(_) => (3.8, 4.2),
+            Family::Film(_) => (3.0, 3.6),
+            Family::Suspended => (1.8, 4.2),
+            Family::Ltcc => (0.9, 2.35),
+            Family::Ceramic => (0.645, 0.695),
             Family::Cavity(_) => (1.71, 1.79),
             Family::Siw => (9.7, 10.3),
             Family::Waveguide => (9.85, 10.15),
@@ -118,7 +153,12 @@ impl Ask {
             family,
             band: Band {
                 shape: Shape::Chebyshev(0.1),
-                order: if family == Family::Crystal { 6 } else { 3 },
+                order: match family {
+                    Family::Crystal => 6,
+                    Family::Film(_) | Family::Ltcc | Family::Ceramic => 5,
+                    Family::Suspended => 13,
+                    _ => 3,
+                },
                 lo,
                 hi,
             },
@@ -130,9 +170,13 @@ impl Ask {
                 h: 0.508,
                 t: 0.035,
                 rough: 0.0,
+                sigma: crate::filter_line::COPPER,
             },
             rough: 0.0,
-            zr: if family == Family::Printed(Kind::Hairpin) {
+            zr: if matches!(
+                family,
+                Family::Printed(Kind::Hairpin) | Family::Film(Kind::Hairpin)
+            ) {
                 60.0
             } else {
                 50.0
@@ -152,7 +196,42 @@ impl Ask {
             },
             width_hz: 2400.0,
             coil: false,
+            low: 11,
+            housing: [0.0, 3.0],
+            thin: 0.2,
+            notch: [0.0; 2],
+            room: Tape::default().room,
         }
+        .own_board()
+    }
+}
+
+impl Ask {
+    /// With the material its kind is made on.
+    pub fn own_board(mut self) -> Ask {
+        let s = &mut self.sub;
+        (s.er, s.tand, s.h, s.t, s.sigma) = match self.family {
+            Family::Film(_) => (9.9, 2e-4, 0.635, 0.005, GOLD),
+            Family::Suspended => (2.2, 9e-4, 0.127, 0.0175, COPPER),
+            Family::Ltcc => (7.8, 0.003, 0.025, 0.01, COPPER),
+            _ => (3.66, 0.0037, 0.508, 0.035, COPPER),
+        };
+        s.strip = false;
+        if matches!(self.family, Family::Film(_)) {
+            self.via = 0.25;
+        }
+        self
+    }
+
+    /// Is the laminate the same sort for this kind as for `f`?
+    pub fn same_board(&self, f: Family) -> bool {
+        let sort = |f: Family| match f {
+            Family::Film(_) => 1,
+            Family::Suspended => 2,
+            Family::Ltcc => 3,
+            _ => 0,
+        };
+        sort(self.family) == sort(f)
     }
 }
 
@@ -165,6 +244,9 @@ pub enum Made {
     Helical(Helix),
     Crystal(CrystalFilter),
     Lc(Pass, Band, Ladder),
+    Suspended(Box<Suspended>),
+    Ltcc(Box<Ltcc>),
+    Ceramic(CoaxFilter),
 }
 
 /// A word of care when a 3D solve's mesh was still changing the answer.
@@ -246,11 +328,18 @@ pub struct Sketch {
     /// Metal of other (convex) shapes.
     pub shapes: Vec<Vec<[f64; 2]>>,
     pub rounds: Vec<[f64; 3]>,
+    /// Metal on the other face.
+    pub under: Vec<Rect>,
 }
 
 pub fn design(a: &Ask) -> Result<Made, String> {
-    if !(1..=11).contains(&a.band.order) {
-        return Err("The order must be from 1 to 11.".into());
+    let most = if a.family == Family::Suspended {
+        17
+    } else {
+        11
+    };
+    if a.band.order > most || (a.band.order < 1 && a.family != Family::Suspended) || a.low > 17 {
+        return Err(format!("The order must be from 1 to {most}."));
     }
     if let Shape::Chebyshev(r) = a.band.shape {
         if !(0.001..=3.0).contains(&r) {
@@ -265,14 +354,16 @@ pub fn design(a: &Ask) -> Result<Made, String> {
         ..a.sub
     };
     Ok(match a.family {
-        Family::Printed(kind) => Made::Printed(Box::new(Printed::design(Spec {
-            z0: a.z0,
-            zr: a.zr,
-            z_hi: a.z_hi,
-            z_lo: a.z_lo,
-            via: a.via,
-            ..Spec::new(kind, sub, a.band)
-        })?)),
+        Family::Printed(kind) | Family::Film(kind) => {
+            Made::Printed(Box::new(Printed::design(Spec {
+                z0: a.z0,
+                zr: a.zr,
+                z_hi: a.z_hi,
+                z_lo: a.z_lo,
+                via: a.via,
+                ..Spec::new(kind, sub, a.band)
+            })?))
+        }
         Family::Cavity(kind) => {
             if !(a.band.lo > 0.0 && a.band.hi > a.band.lo) {
                 return Err("The band's upper edge must lie over its lower one.".into());
@@ -321,6 +412,39 @@ pub fn design(a: &Ask) -> Result<Made, String> {
             a.width_hz,
         )?),
         Family::Lc(p) => Made::Lc(p, a.band, lc(p, a.band, a.z0, a.coil)?),
+        Family::Suspended => Made::Suspended(Box::new(Suspended::design(filter_sss::Spec {
+            band: a.band,
+            low: a.low,
+            z0: a.z0,
+            channel: Channel {
+                a: a.housing[0],
+                b: a.housing[1],
+                d: sub.h,
+                er: sub.er,
+                tand: sub.tand,
+                rough: a.rough,
+            },
+            thin: a.thin,
+        })?)),
+        Family::Ltcc => Made::Ltcc(Box::new(Ltcc::design(
+            a.band,
+            a.z0,
+            Tape {
+                er: sub.er,
+                tand: sub.tand,
+                thin: sub.h,
+                room: a.room,
+                ..Tape::default()
+            },
+            a.notch,
+        )?)),
+        Family::Ceramic => {
+            let mut b = Block::new(a.band.f0().max(1e-3));
+            if a.side > 0.0 {
+                (b.side, b.hole) = (a.side, a.side / 3.6);
+            }
+            Made::Ceramic(CoaxFilter::design(a.band, a.z0, b, a.rough)?)
+        }
     })
 }
 
@@ -335,6 +459,9 @@ impl Made {
             Made::Helical(_) => None,
             Made::Crystal(p) => Some(p.ladder.s(f * 1e9, true)),
             Made::Lc(_, _, l) => Some(l.s(f * 1e9, true)),
+            Made::Suspended(p) => Some(p.s(f, true)),
+            Made::Ltcc(p) => Some(p.s(f, true)),
+            Made::Ceramic(p) => Some(p.s(f, true)),
         }
     }
 
@@ -347,6 +474,9 @@ impl Made {
             Made::Helical(p) => p.response(f),
             Made::Crystal(p) => p.ladder.response(&hz(f)),
             Made::Lc(_, _, l) => l.response(&hz(f)),
+            Made::Suspended(p) => p.response(f),
+            Made::Ltcc(p) => p.response(f),
+            Made::Ceramic(p) => p.response(f),
         }
     }
 
@@ -362,6 +492,13 @@ impl Made {
             Made::Lc(Pass::Low, b, _) => [0.0, b.hi],
             Made::Lc(Pass::High, b, _) => [b.lo, 3.0 * b.lo],
             Made::Lc(_, b, _) => [b.lo, b.hi],
+            Made::Suspended(p) => {
+                let (b, h) = (p.spec.band, !p.over.is_empty());
+                let lo = if h { b.lo } else { 0.0 };
+                [lo, if p.low.is_empty() { 2.0 * lo } else { b.hi }]
+            }
+            Made::Ltcc(p) => [p.band.lo, p.band.hi],
+            Made::Ceramic(p) => [p.band.lo, p.band.hi],
         }
     }
 
@@ -551,6 +688,90 @@ impl Made {
                 }
                 v.extend(p.ladder.list());
             }
+            Made::Suspended(p) => {
+                let h = &p.channel;
+                let long = p.copper().1;
+                put(
+                    "Housing inside".into(),
+                    format!("{long:.1} × {:.1} × {:.1} mm", h.a, h.b),
+                );
+                put("Ports' lines".into(), mm(p.port));
+                if !p.over.is_empty() {
+                    put("Overlapping strips' width".into(), mm(p.wide));
+                    put("Between the overlaps".into(), mm(p.gap));
+                }
+                for (i, l) in p.over.iter().enumerate() {
+                    put(format!("Overlap {}", i + 1), mm(*l));
+                    if let Some(s) = p.stubs.get(i) {
+                        put(format!("Strip to the wall {}", i + 1), mm(*s));
+                    }
+                }
+                put("Narrow strips' width".into(), mm(p.spec.thin));
+                if !p.low.is_empty() {
+                    put("Patches' width".into(), mm(p.patch));
+                }
+                for (i, l) in p.low.iter().enumerate() {
+                    let what = if i % 2 == 0 { "Narrow strip" } else { "Patch" };
+                    put(format!("{what} {}", i / 2 + 1), mm(*l));
+                }
+            }
+            Made::Ltcc(p) => {
+                let plates = |q: &crate::filter_ltcc::Plates| {
+                    format!(
+                        "{:.2} pF: {} plates {:.2} × {:.2} mm",
+                        q.pf, q.plates, q.size[0], q.size[1]
+                    )
+                };
+                for (i, s) in p.stages.iter().enumerate() {
+                    let (q, n) = (&p.coils[i], i + 1);
+                    let at = if s.ground { "to ground" } else { "in line" };
+                    put(
+                        format!("Coil {n}, {at}"),
+                        format!(
+                            "{:.2} nH: {:.0} turns over {:.2} × {:.2} mm, Q {:.0}",
+                            q.nh,
+                            q.turns,
+                            q.size[0],
+                            q.size[1],
+                            2.0 * std::f64::consts::PI * p.band.f0().sqrt() * q.nh / q.ohm
+                        ),
+                    );
+                    put(format!("Capacitor {n}, {at}"), plates(&p.plates[i]));
+                    if let Some(m) = &p.more[i] {
+                        let t = if s.ground {
+                            "under coil"
+                        } else {
+                            "across coil"
+                        };
+                        put(format!("Capacitor {t} {n}"), plates(m));
+                    }
+                }
+                put("Strips".into(), format!("{} mm wide", p.tape.strip));
+                put(
+                    "Between plates, turns".into(),
+                    format!("{}, {} mm", p.tape.thin, p.tape.thick),
+                );
+            }
+            Made::Ceramic(p) => {
+                let b = &p.block;
+                put(
+                    "Blocks".into(),
+                    format!("{0} × {0} mm, hole Ø {1:.2} mm", b.side, b.hole),
+                );
+                put("Ceramic".into(), format!("dielectric constant {}", b.er));
+                for (i, l) in p.len.iter().enumerate() {
+                    put(format!("Block {}", i + 1), format!("{l:.3} mm long"));
+                }
+                for (i, c) in p.pf.iter().enumerate() {
+                    put(format!("Capacitor {}", i + 1), format!("{c:.3} pF"));
+                }
+                put(
+                    "Impedance, Q of a block".into(),
+                    format!("{:.1} Ω, {:.0}", b.impedance(), b.q(p.band.f0(), p.rough)),
+                );
+                let s = p.size();
+                put("Size".into(), format!("{:.1} × {:.1} mm", s[0], s[1]));
+            }
             Made::Lc(_, _, l) => {
                 put("Ports".into(), format!("{} Ω", l.r));
                 v.extend(l.list());
@@ -595,6 +816,18 @@ impl Made {
                 }
                 v
             }
+            Made::Suspended(p) => p.warnings(),
+            Made::Ltcc(p) => p.warnings(),
+            Made::Ceramic(p) => {
+                let mut v = vec![format!(
+                    "The blocks pass a band again near {:.2} GHz, three times the middle or a little less.",
+                    2.85 * p.band.f0()
+                )];
+                if p.miss > 0.05 {
+                    v.push("The best values still miss the ideal response.".into());
+                }
+                v
+            }
             _ => Vec::new(),
         }
     }
@@ -615,17 +848,16 @@ impl Made {
                     }
                     return Some(Sketch {
                         frame: [0.0, 0.0, s[0], s[2]],
-                        shapes: Vec::new(),
                         metal,
-                        rounds: Vec::new(),
+                        ..Default::default()
                     });
                 }
                 let (metal, rounds) = p.copper();
                 Some(Sketch {
                     frame: p.board(),
-                    shapes: Vec::new(),
                     metal,
                     rounds,
+                    ..Default::default()
                 })
             }
             Made::Siw(p) => Some(Sketch {
@@ -633,6 +865,7 @@ impl Made {
                 metal: p.flats().0,
                 shapes: p.flats().1,
                 rounds: p.holes(),
+                ..Default::default()
             }),
             Made::Waveguide(p) => {
                 let (a, t) = (p.spec.a, p.spec.t);
@@ -646,9 +879,8 @@ impl Made {
                 }
                 Some(Sketch {
                     frame: [0.0, 0.0, x, a],
-                    shapes: Vec::new(),
                     metal,
-                    rounds: Vec::new(),
+                    ..Default::default()
                 })
             }
             Made::Helical(h) => {
@@ -679,9 +911,54 @@ impl Made {
                 }
                 Some(Sketch {
                     frame: [0.0, 0.0, n * step - wall, h.high],
-                    shapes: Vec::new(),
                     metal,
                     rounds,
+                    ..Default::default()
+                })
+            }
+            Made::Suspended(p) => {
+                let (c, long) = p.copper();
+                let one = |up: bool| c.iter().filter(move |q| q.1 == up).map(|q| q.0);
+                Some(Sketch {
+                    frame: [0.0, 0.0, long, p.channel.a],
+                    metal: one(true).collect(),
+                    under: one(false).collect(),
+                    ..Default::default()
+                })
+            }
+            Made::Ceramic(p) => {
+                let (s, d) = (p.block.side, p.apart());
+                let size = p.size();
+                let x = |i: usize| i as f64 * (s + d);
+                Some(Sketch {
+                    frame: [0.0, 0.0, size[0], size[1]],
+                    metal: (p.len.iter().enumerate())
+                        .map(|(i, l)| [x(i), 0.0, x(i) + s, *l])
+                        .collect(),
+                    ..Default::default()
+                })
+            }
+            Made::Ltcc(p) => {
+                // Not a layout: each stage's coil, and its largest plates
+                // under it.
+                let ([w, h], d) = (p.tape.room, 0.15);
+                let mut metal = Vec::new();
+                for (i, (q, c)) in p.coils.iter().zip(&p.plates).enumerate() {
+                    let x = d + i as f64 * (w + d);
+                    let (a, b, t) = (q.size[0], q.size[1], p.tape.strip);
+                    let (x1, y1) = (x + a + t, h + 2.0 * d + b + t);
+                    let y = h + 2.0 * d;
+                    metal.push([x, y, x + t, y1]);
+                    metal.push([x1 - t, y, x1, y1]);
+                    metal.push([x, y, x1, y + t]);
+                    metal.push([x, y1 - t, x1, y1]);
+                    metal.push([x, d, x + c.size[0], d + c.size[1]]);
+                }
+                let n = p.stages.len() as f64;
+                Some(Sketch {
+                    frame: [0.0, 0.0, d + n * (w + d), 2.0 * h + 3.0 * d],
+                    metal,
+                    ..Default::default()
                 })
             }
             Made::Crystal(_) | Made::Lc(..) => None,
@@ -712,7 +989,8 @@ impl Made {
         match self {
             Made::Printed(p) => p.to_board(),
             Made::Siw(p) => Ok(p.to_board()),
-            _ => Err("Only a printed or an SIW filter is a board.".into()),
+            Made::Suspended(p) => Ok(p.to_board()),
+            _ => Err("Only a printed, suspended or SIW filter is a board.".into()),
         }
     }
 
@@ -730,6 +1008,7 @@ impl Made {
             Made::Printed(p) => p.model(),
             Made::Siw(p) => Ok(p.model(false)),
             Made::Waveguide(p) => Ok(p.model()),
+            Made::Suspended(p) => Ok(p.model()),
             Made::Helical(_) => {
                 Err("A helical filter has no 3D model yet: it stands on handbook curves.".into())
             }
@@ -745,17 +1024,41 @@ impl Made {
         }
     }
 
+    /// The HFSS script, the metal with its own thickness.
+    pub fn hfss(&self, unknowns: usize, title: &str) -> Result<crate::hfss::Export, String> {
+        let copper = match self {
+            Made::Printed(p) if p.spec.cavity.is_none() => p.spec.sub.t,
+            Made::Siw(p) => p.spec.sub.t,
+            Made::Suspended(_) => 0.0175,
+            _ => crate::hfss::Options::default().copper,
+        };
+        Ok(crate::hfss::script_with(
+            &self.model_whole()?,
+            &self.setup(unknowns),
+            title,
+            &crate::hfss::Options {
+                copper,
+                ..Default::default()
+            },
+        ))
+    }
+
     /// How to solve that model: over the band and its skirts.
     pub fn setup(&self, unknowns: usize) -> crate::fem3d::Setup {
         let [lo, hi] = self.edges();
         let z = match self {
             Made::Printed(p) => Some(p.spec.z0),
+            Made::Suspended(p) => Some(p.spec.z0),
             // Half the filter, half the line.
             Made::Siw(p) => Some(2.0 * p.spec.z0),
             _ => None,
         };
         let sweep = if lo <= 0.0 {
             (1..=36).map(|i| hi * 0.05 * f64::from(i)).collect()
+        } else if hi > 1.4 * lo {
+            (0..=48)
+                .map(|i| 0.6 * lo * (1.4 * hi / (0.6 * lo)).powf(f64::from(i) / 48.0))
+                .collect()
         } else {
             (-24..=24)
                 .map(|i| (lo + hi) / 2.0 + f64::from(i) * (hi - lo) / 16.0)
@@ -804,6 +1107,15 @@ impl Made {
                 .collect();
             return Some(Made::Siw(Box::new(p.corrected(&runs))));
         }
+        if let Made::Suspended(p) = self {
+            let runs: Vec<_> = (runs.iter())
+                .filter_map(|(m, f, s)| match m {
+                    Made::Suspended(q) => Some((&**q, &f[..], &s[..])),
+                    _ => None,
+                })
+                .collect();
+            return Some(Made::Suspended(Box::new(p.corrected(&runs))));
+        }
         let Made::Printed(p) = self else {
             return None;
         };
@@ -828,6 +1140,9 @@ impl Made {
             Made::Waveguide(_) => (50.0, true),
             Made::Crystal(p) => (p.ladder.r, false),
             Made::Lc(_, _, l) => (l.r, false),
+            Made::Suspended(p) => (p.spec.z0, false),
+            Made::Ltcc(p) => (p.z0, false),
+            Made::Ceramic(p) => (p.z0, false),
             Made::Helical(_) => {
                 return Err("Only the sizes of a helical filter's S are known.".into())
             }
@@ -862,6 +1177,29 @@ pub fn sizes_of(sol: &crate::fem3d::Solution) -> Vec<[f64; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The newer kinds, as the window first has them.
+    #[test]
+    fn each_new_kind_comes_out() {
+        for f in [
+            Family::Film(Kind::Interdigital),
+            Family::Suspended,
+            Family::Ltcc,
+            Family::Ceramic,
+        ] {
+            let m = design(&Ask::new(f)).unwrap();
+            let [lo, hi] = m.edges();
+            let q = m.response(&[lo, (lo * hi).sqrt(), hi, 0.7 * lo, 1.4 * hi]);
+            assert!(q[..3].iter().all(|r| r[1] > -4.0), "{f:?} {q:?}");
+            assert!(q[3..].iter().all(|r| r[1] < -15.0), "{f:?} {q:?}");
+            assert!(!m.sizes().is_empty() && m.touchstone().is_ok());
+            if let Ok(b) = m.to_board() {
+                assert!(!b.geometry.polygons.is_empty() || !b.geometry.tracks.is_empty());
+                let e = m.hfss(100_000, "x").unwrap().script;
+                assert_eq!(e.contains("gold"), matches!(f, Family::Film(_)));
+            }
+        }
+    }
 
     /// The same hairpin with its copper as sheets and as solid metal
     /// 0.035 mm thick (TRACE_N unknowns).
@@ -980,8 +1318,10 @@ mod tests {
     #[test]
     fn rough_metal_loses_more_in_every_kind() {
         for (word, family) in Family::all() {
-            if matches!(family, Family::Crystal | Family::Lc(_))
-                || matches!(family, Family::Printed(k) if !k.low_pass())
+            if matches!(
+                family,
+                Family::Crystal | Family::Lc(_) | Family::Ltcc | Family::Film(_)
+            ) || matches!(family, Family::Printed(k) if !k.low_pass())
             {
                 continue; // parts, and the slow ones that share the lines
             }

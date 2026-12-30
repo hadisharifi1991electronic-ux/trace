@@ -5655,6 +5655,9 @@ impl eframe::App for App {
             self.model3d.whole();
         }
         self.filter.show(ctx, self.scene.as_ref().map(|s| &s.board));
+        if std::mem::take(&mut self.filter.reflectionless) {
+            self.coupler.open_spec("filter");
+        }
         if let Some((m, title, f)) = self.filter.take_3d() {
             self.model3d.set_model(m, &title, f);
         }

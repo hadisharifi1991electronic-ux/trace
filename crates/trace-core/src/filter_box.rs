@@ -619,6 +619,7 @@ impl BoxFilter {
             ports,
             copper: (view == View::Made).then_some(Copper {
                 rough_um: s.rough,
+                sigma: crate::filter_line::COPPER,
                 walls: if s.hole > 0.0 {
                     // The others are metal blocks' far sides.
                     [false, false, true, true, false, true]

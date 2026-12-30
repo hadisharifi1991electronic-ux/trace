@@ -5,6 +5,17 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **Filters, four more technologies** (Design > Filter…, `trace filter`):
+  suspended substrate (a high-pass and a low-pass in a row on a thin board in
+  air: `suspended`), thin film (gold on alumina: `film-interdigital`,
+  `film-hairpin`, `film-edge`), LTCC chips (`ltcc`, with a notch on either side
+  of the band) and ceramic coaxial resonators (`ceramic`). Dimensions, response
+  with loss, Touchstone; the first two also as a board, in 3D and as an HFSS
+  script, corrected from 3D solves. The kinds are now listed by technology, the
+  reflectionless ones among them.
+- HFSS scripts give each filter's metal its own thickness, and gold where it is
+  gold; a port's line under a board's lower strip no longer ends inside it.
+
 - **RF circuit** (Design > RF circuit…, `trace circuit`): an S-parameter circuit
   simulator. Draw resistors, inductors, capacitors, ideal and copper lines, stubs,
   vias, coupled strips, transformers, amplifiers and Touchstone files, joined by

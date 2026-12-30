@@ -583,6 +583,8 @@ impl Lumped {
 pub struct Copper {
     /// RMS roughness, µm (Hammerstad); 0 smooth.
     pub rough_um: f64,
+    /// Conductivity, S/m.
+    pub sigma: f64,
     /// Which PEC walls are real copper (a plane the box sits on), by face
     /// as `walls`.
     pub walls: [bool; 6],
@@ -6418,11 +6420,10 @@ fn copper_loss(
     let Some(cu) = model.copper else {
         return vec![0.0; sols.len()];
     };
-    const RHO: f64 = 1.72e-8;
     const MU0: f64 = 4.0e-7 * std::f64::consts::PI;
     let f = f_ghz * 1e9;
     let w = 2.0 * std::f64::consts::PI * f;
-    let rs = (w * MU0 * RHO / 2.0).sqrt() * crate::sim::loss::rough(f, cu.rough_um);
+    let rs = (w * MU0 / cu.sigma / 2.0).sqrt() * crate::sim::loss::rough(f, cu.rough_um);
     let edge_ix = |i: usize, j: usize| LOCAL_EDGES.iter().position(|&e| e == (i, j)).unwrap();
     let mut out = vec![0.0; sols.len()];
     let mut b = Vec::new();
@@ -9892,6 +9893,7 @@ pub fn via_near(
             .collect(),
         copper: (setup.lossy || setup.metal_loss).then_some(Copper {
             rough_um: setup.rough_um,
+            sigma: crate::filter_line::COPPER,
             walls: [false, false, false, false, air_bot <= 0.0, air_top <= 0.0],
         }),
         lumped: Vec::new(),
@@ -10448,6 +10450,7 @@ mod tests {
         let mut m = line(LineKind::Microstrip, 20.0, 5.0, 4.0, 0.0, 400.0);
         m.copper = Some(Copper {
             rough_um: 0.0,
+            sigma: crate::filter_line::COPPER,
             walls: [false, false, false, false, true, false],
         });
         let setup = Setup {
@@ -10462,6 +10465,7 @@ mod tests {
         // Rough copper loses more.
         m.copper = Some(Copper {
             rough_um: 2.0,
+            sigma: crate::filter_line::COPPER,
             walls: [false, false, false, false, true, false],
         });
         let r = solve(&m, &setup, |_| true).unwrap();

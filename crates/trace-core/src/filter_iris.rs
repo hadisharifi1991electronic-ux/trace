@@ -436,6 +436,7 @@ impl IrisFilter {
             ports: vec![port(false), port(true)],
             copper: Some(Copper {
                 rough_um: s.rough,
+                sigma: crate::filter_line::COPPER,
                 walls: [true, true, true, true, false, false],
             }),
             lumped: Vec::new(),

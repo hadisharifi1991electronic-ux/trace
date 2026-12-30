@@ -100,6 +100,7 @@ impl Spec {
             h: 1.0,
             t: 0.0,
             rough: 0.0,
+            sigma: crate::filter_line::COPPER,
         };
         let c = Cavity::new(band.f0());
         Spec {
@@ -881,6 +882,7 @@ impl Printed {
             ports: Vec::new(),
             copper: Some(Copper {
                 rough_um: self.spec.sub.rough,
+                sigma: s.sigma,
                 walls: [false, false, false, false, true, s.strip],
             }),
             lumped: vec![port("P1", b[0]), port("P2", b[2])],
@@ -969,6 +971,7 @@ impl Printed {
             ports: Vec::new(),
             copper: Some(Copper {
                 rough_um: c.rough,
+                sigma: crate::filter_line::COPPER,
                 walls: [true; 6],
             }),
             lumped,

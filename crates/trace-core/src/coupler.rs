@@ -70,6 +70,7 @@ impl Default for Ask {
                 h: 1.524,
                 t: 0.017,
                 rough: 0.0,
+                sigma: crate::filter_line::COPPER,
             },
             len: 0.0,
             apart: 14.0,
@@ -775,6 +776,7 @@ impl Made {
             ports,
             copper: Some(Copper {
                 rough_um: s.rough,
+                sigma: crate::filter_line::COPPER,
                 walls: [false, false, false, false, true, true],
             }),
             lumped: Vec::new(),

@@ -587,6 +587,7 @@ impl Backplane {
             ports: Vec::new(),
             copper: Some(Copper {
                 rough_um: 0.0,
+                sigma: crate::filter_line::COPPER,
                 walls: [false; 6],
             }),
             lumped,

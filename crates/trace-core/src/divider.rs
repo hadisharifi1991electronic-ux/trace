@@ -148,6 +148,7 @@ impl Ask {
                 h: 0.508,
                 t: 0.035,
                 rough: 0.0,
+                sigma: crate::filter_line::COPPER,
             },
             sections: if kind.splits() { 3 } else { 2 },
             chip: 1,
@@ -1348,6 +1349,7 @@ impl Made {
             ports: Vec::new(),
             copper: Some(Copper {
                 rough_um: s.rough,
+                sigma: crate::filter_line::COPPER,
                 walls: [false, false, false, false, !open, false],
             }),
             lumped,

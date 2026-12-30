@@ -1086,6 +1086,7 @@ pub fn model(
         ports,
         copper: lossy.then_some(Copper {
             rough_um,
+            sigma: crate::filter_line::COPPER,
             walls: [false; 6],
         }),
         lumped,

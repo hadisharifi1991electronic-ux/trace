@@ -575,6 +575,7 @@ impl Default for Circuit {
                 h: 0.508,
                 t: 0.035,
                 rough: 0.0,
+                sigma: crate::filter_line::COPPER,
             },
             spread: Spread::default(),
             lo: 1.0,

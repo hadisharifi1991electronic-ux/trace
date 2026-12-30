@@ -2,14 +2,18 @@
 //! and checks and corrects it in 3D.
 
 use std::collections::HashMap;
+use trace_core::fem3d;
 use trace_core::filter::Shape;
 use trace_core::filter_any::{design, lift, run_from_file, run_of, unsettled, Ask, Family, Made};
-use trace_core::{fem3d, hfss};
 
 pub const HELP: &str = "trace filter KIND [lo= hi= GHz] [order=N] [ripple=dB | butterworth=1] [z0=]
   printed: er= tand= h= t= (mm) [strip=1: h between its two grounds] zr= zhi= zlo= via=
   siw: er= tand= h= t= via= [wide= between the rows of vias] [pitch=]
   waveguide: guide=W,H,IRIS (mm); helical: side=MM
+  film-*: strips of gold on alumina, as printed; ceramic: side= of the blocks (mm)
+  suspended: order= of the high-pass, low= of the low-pass (0: none), er= tand=
+    h= the board, housing=WIDTH,HEIGHT inside (width 0: chosen) thin= narrow strips
+  ltcc: er= tand= h= (between plates) notch=UNDER,OVER (GHz, 0: none) room=X,Y (mm)
   crystal: fs= (Hz) lm= (H) rm= c0= (F) width= (Hz); LC: coil=1 starts with the inductor
   any of copper: rough=RMS roughness in um
   [csv=FILE] [s2p=FILE] [cir=FILE] [board=FILE.tracepcb|PcbDoc] [hfss=OUT.py]
@@ -57,6 +61,10 @@ pub fn run(kind: &str, rest: &[&str]) -> Result<(), String> {
         num("rm", &mut a.crystal.rm)?;
         num("c0", &mut a.crystal.c0)?;
         num("width", &mut a.width_hz)?;
+        num("thin", &mut a.thin)?;
+        let mut low = a.low as f64;
+        num("low", &mut low)?;
+        a.low = low as usize;
         let mut order = a.band.order as f64;
         num("order", &mut order)?;
         a.band.order = order as usize;
@@ -72,6 +80,16 @@ pub fn run(kind: &str, rest: &[&str]) -> Result<(), String> {
     if let Some(g) = take("guide") {
         let v: Vec<f64> = g.split(',').filter_map(|x| x.parse().ok()).collect();
         a.guide = Some(v.try_into().map_err(|_| "guide=W,H,IRIS in mm")?);
+    }
+    for (k, to) in [
+        ("housing", &mut a.housing),
+        ("notch", &mut a.notch),
+        ("room", &mut a.room),
+    ] {
+        if let Some(g) = take(k) {
+            let v: Vec<f64> = g.split(',').filter_map(|x| x.parse().ok()).collect();
+            *to = v.try_into().map_err(|_| format!("{k}={g}: two numbers"))?;
+        }
     }
     let csv = take("csv");
     let s2p = take("s2p");
@@ -92,7 +110,7 @@ pub fn run(kind: &str, rest: &[&str]) -> Result<(), String> {
         let run = run_from_file(&m, &text).map_err(|e| format!("{p}: {e}"))?;
         m = m
             .corrected(&[run])
-            .ok_or("measured=: only printed and siw filters are corrected")?;
+            .ok_or("measured=: only printed, suspended and siw filters are corrected")?;
         println!("corrected from {p}:");
         show(&m);
     }
@@ -187,7 +205,7 @@ pub fn run(kind: &str, rest: &[&str]) -> Result<(), String> {
     }
     if let Some(p) = script {
         let title = format!("Trace: {} filter", family.label());
-        let e = hfss::script(&m.model_whole()?, &m.setup(unknowns), &title);
+        let e = m.hfss(unknowns, &title)?;
         write(p, e.script)?;
         for n in e.notes {
             println!("  note: {n}");

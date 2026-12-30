@@ -926,6 +926,7 @@ impl Wide {
             ports,
             copper: Some(Copper {
                 rough_um: s.rough,
+                sigma: crate::filter_line::COPPER,
                 walls: [false, false, false, false, true, true],
             }),
             lumped: Vec::new(),

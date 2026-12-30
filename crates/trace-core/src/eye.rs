@@ -24,7 +24,7 @@ const MAX_TRACES: usize = 400;
 /// The signal driven into the path.
 #[derive(Clone, Debug)]
 pub struct EyeSetup {
-    /// Bit rate, Gbit/s.
+    /// Bit rate, Gbit/s; with `pam4` the symbols', half of it.
     pub gbps: f64,
     /// Swing the driver puts into a matched load, volts peak to peak
     /// (differential for a pair).
@@ -43,6 +43,8 @@ pub struct EyeSetup {
     /// Send a clock (1010...) instead of the PRBS: a strobe or clock
     /// line. The aggressors still send their PRBS.
     pub clock: bool,
+    /// Four levels, two bits a symbol, instead of two (not with `clock`).
+    pub pam4: bool,
 }
 
 /// A net (or pair) running beside the path, and how it couples in.
@@ -191,6 +193,41 @@ impl Equaliser {
     }
 }
 
+impl EyeSetup {
+    /// From one level to the next, of the swing.
+    fn share(&self) -> f64 {
+        if self.four() {
+            1.0 / 3.0
+        } else {
+            1.0
+        }
+    }
+
+    fn four(&self) -> bool {
+        self.pam4 && !self.clock
+    }
+
+    /// The symbols the bits make, -1 to 1. Two bits a level, one of them
+    /// different from a level to the next (Gray).
+    fn symbols(&self, bits: &[bool]) -> Vec<f64> {
+        let n = bits.len();
+        (0..n)
+            .map(|k| {
+                if !self.four() {
+                    return if bits[k] { 1.0 } else { -1.0 };
+                }
+                // (Round the odd number of bits twice: every pair once.)
+                match (bits[2 * k % n], bits[(2 * k + 1) % n]) {
+                    (false, false) => -1.0,
+                    (false, true) => -1.0 / 3.0,
+                    (true, true) => 1.0 / 3.0,
+                    (true, false) => 1.0,
+                }
+            })
+            .collect()
+    }
+}
+
 impl Default for EyeSetup {
     fn default() -> Self {
         EyeSetup {
@@ -202,6 +239,7 @@ impl Default for EyeSetup {
             eq: Equaliser::default(),
             aggressors: Vec::new(),
             clock: false,
+            pam4: false,
         }
     }
 }
@@ -258,9 +296,18 @@ pub struct EyeResult {
     /// The inner edge of the eye over the 2 UI window: lowest one and
     /// highest zero at each sample, volts.
     pub inner: Vec<(f32, f32)>,
+    /// Each eye at the centre, its low and high edge, volts: one, or three
+    /// of four levels (`height`, `low`, `high` and `width_ps` are then the
+    /// smallest one's).
+    pub eyes: Vec<[f64; 2]>,
 }
 
 impl EyeResult {
+    /// Bits a second, 1e9: twice the symbols of four levels.
+    pub fn rate(&self) -> f64 {
+        self.gbps * if self.eyes.len() == 3 { 2.0 } else { 1.0 }
+    }
+
     /// Opening as a share of the swing.
     pub fn height_share(&self) -> f64 {
         if self.amplitude > 0.0 {
@@ -284,8 +331,9 @@ impl EyeResult {
         let mut o = String::new();
         let _ = writeln!(
             o,
-            "Eye at {} Gbit/s (bit {:.1} ps), PRBS{} over {} bits, swing {:.3} V, edge {:.1} ps (20-80 %)",
-            trim(self.gbps),
+            "Eye at {} Gbit/s{} {:.1} ps), PRBS{} over {} bits, swing {:.3} V, edge {:.1} ps (20-80 %)",
+            trim(self.rate()),
+            if self.eyes.len() == 3 { ", four levels (symbol" } else { " (bit" },
             self.ui_ps,
             self.prbs,
             self.bits,
@@ -614,20 +662,21 @@ pub struct EqChoice {
 }
 
 /// Worst case height (peak distortion) when sampling a pulse at `c`;
-/// `q` holds `per` points a bit over one period.
-fn pd_at(q: &[f64], per: usize, c: usize) -> f64 {
+/// `q` holds `per` points a bit over one period, `share` is how far one
+/// level is from the next (1, of four 1/3).
+fn pd_at(q: &[f64], per: usize, c: usize, share: f64) -> f64 {
     let n = q.len();
     let mut isi = 0.0;
     for k in 1..n / per {
         isi += q[(c + k * per) % n].abs();
     }
-    q[c] - isi
+    share * q[c] - isi
 }
 
 /// Worst case eye area: the opening summed over the sampling phases of
 /// one bit around the pulse's peak (closed eyes compare by their least
 /// closed phase, below every open one).
-fn pd_area(q: &[f64], per: usize) -> f64 {
+fn pd_area(q: &[f64], per: usize, share: f64) -> f64 {
     let n = q.len() / per * per;
     let q = &q[..n];
     let Some((imax, _)) = q.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)) else {
@@ -637,7 +686,7 @@ fn pd_area(q: &[f64], per: usize) -> f64 {
     let mut most = f64::MIN;
     for o in -(per as isize)..=(per as isize) {
         let c = (imax as isize + o).rem_euclid(n as isize) as usize;
-        let h = pd_at(q, per, c);
+        let h = pd_at(q, per, c, share);
         area += h.max(0.0);
         most = most.max(h);
     }
@@ -651,7 +700,7 @@ fn pd_area(q: &[f64], per: usize) -> f64 {
 /// The sampling point near the pulse's peak whose worst case opening
 /// holds best over a quarter bit either side (an eye open in both
 /// directions), with that score and the opening at the point itself.
-fn best_phase(q: &[f64], per: usize) -> (usize, f64, f64) {
+fn best_phase(q: &[f64], per: usize, share: f64) -> (usize, f64, f64) {
     let n = q.len() / per * per;
     let q = &q[..n];
     let Some((imax, _)) = q.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)) else {
@@ -662,10 +711,11 @@ fn best_phase(q: &[f64], per: usize) -> (usize, f64, f64) {
     let mut best = (imax, f64::MIN, 0.0);
     for o in -(per as isize / 2)..=(per as isize / 2) {
         let c = imax as isize + o;
-        let centre = pd_at(q, per, at(c));
-        let score = centre
-            .min(pd_at(q, per, at(c - side)))
-            .min(pd_at(q, per, at(c + side)));
+        let centre = pd_at(q, per, at(c), share);
+        let score =
+            centre
+                .min(pd_at(q, per, at(c - side), share))
+                .min(pd_at(q, per, at(c + side), share));
         if score > best.1 {
             best = (at(c), score, centre);
         }
@@ -729,8 +779,8 @@ pub fn optimise(
             for (i, v) in q.iter_mut().enumerate() {
                 *v = main * p[i] + pre * p[(i + PER) % n] + post * p[(i + n - PER) % n];
             }
-            let (_, _, centre) = best_phase(&q, PER);
-            let score = pd_area(&q, PER);
+            let (_, _, centre) = best_phase(&q, PER, setup.share());
+            let score = pd_area(&q, PER, setup.share());
             tries += 1;
             if db == 0.0 && pre == 0.0 && post == 0.0 {
                 before = centre * setup.amplitude;
@@ -1146,7 +1196,7 @@ pub fn eye(rep: &Report, setup: &EyeSetup) -> Result<EyeResult, String> {
     // opening (an equalised pulse overshoots, so its peak is not always
     // the best place).
     let _ = ipk;
-    let ipk = best_phase(&coarse, PER_UI).0;
+    let ipk = best_phase(&coarse, PER_UI, setup.share()).0;
     let t_peak = ipk as f64 * dt;
     // Cursors: one per bit over the period, a few before the main one.
     let n_cur = total / PER_UI;
@@ -1200,7 +1250,7 @@ pub fn eye(rep: &Report, setup: &EyeSetup) -> Result<EyeResult, String> {
         .filter(|(i, _)| *i != main)
         .map(|(_, v)| v.abs())
         .sum();
-    let worst_height = (p0 - isi).max(0.0);
+    let worst_height = (setup.share() * p0 - isi).max(0.0);
     // Crosstalk: each aggressor at its worst phase on the sampling point.
     let fmax = rep.f.last().copied().unwrap_or(0.0) * 1e9;
     let noises: Vec<Noise> = setup
@@ -1219,7 +1269,7 @@ pub fn eye(rep: &Report, setup: &EyeSetup) -> Result<EyeResult, String> {
     }
     // The pattern by superposition, periodic over its length.
     let random = prbs(setup.prbs, setup.bits);
-    let asym: Vec<f64> = random.iter().map(|&b| if b { 1.0 } else { -1.0 }).collect();
+    let asym = setup.symbols(&random);
     let na = asym.len() as isize;
     let bits = if setup.clock {
         (0..(random.len() / 2 * 2).max(128))
@@ -1229,10 +1279,16 @@ pub fn eye(rep: &Report, setup: &EyeSetup) -> Result<EyeResult, String> {
         random
     };
     let nb = bits.len() as isize;
-    let sym: Vec<f64> = bits.iter().map(|&b| if b { 1.0 } else { -1.0 }).collect();
+    let sym = setup.symbols(&bits);
+    // The levels sent, from the lowest: 0 to 3, or 0 and 1.
+    let top = if setup.four() { 3 } else { 1 };
+    let level = |n: isize| {
+        let s = sym[n.rem_euclid(nb) as usize];
+        ((s + 1.0) / 2.0 * top as f64).round() as usize
+    };
     let half = amp / 2.0;
-    let mut ones_min = vec![f64::MAX; SAMPLES];
-    let mut zeros_max = vec![f64::MIN; SAMPLES];
+    // Of each level the lowest and the highest at each sample.
+    let mut span = vec![vec![[f64::MAX, f64::MIN]; SAMPLES]; top + 1];
     let mut traces = Vec::new();
     let mut crossings: Vec<f64> = Vec::new();
     let every = (bits.len() / MAX_TRACES).max(1);
@@ -1256,17 +1312,12 @@ pub fn eye(rep: &Report, setup: &EyeSetup) -> Result<EyeResult, String> {
                 }
             }
         }
-        let one = bits[n as usize];
-        for (s, v) in wave.iter().enumerate() {
-            if one {
-                ones_min[s] = ones_min[s].min(*v);
-            } else {
-                zeros_max[s] = zeros_max[s].max(*v);
-            }
+        let one = level(n);
+        for (r, v) in span[one].iter_mut().zip(&wave) {
+            *r = [r[0].min(*v), r[1].max(*v)];
         }
         // Crossing towards the next bit (second half of the window).
-        let next = bits[((n + 1) % nb) as usize];
-        if next != one {
+        if level(n + 1) != one {
             for s in PER_UI..SAMPLES - 1 {
                 let (a, b) = (wave[s], wave[s + 1]);
                 if (a >= 0.0) != (b >= 0.0) {
@@ -1280,9 +1331,29 @@ pub fn eye(rep: &Report, setup: &EyeSetup) -> Result<EyeResult, String> {
             traces.push(wave.iter().map(|&v| v as f32).collect());
         }
     }
-    let high = ones_min[PER_UI];
-    let low = zeros_max[PER_UI];
+    let eyes: Vec<[f64; 2]> = (span.windows(2))
+        .map(|w| [w[0][PER_UI][1], w[1][PER_UI][0]])
+        .collect();
+    let small = (0..eyes.len())
+        .min_by(|a, b| (eyes[*a][1] - eyes[*a][0]).total_cmp(&(eyes[*b][1] - eyes[*b][0])))
+        .unwrap_or(0);
+    let [low, high] = eyes[small];
     let height = (high - low).max(0.0);
+    if setup.four() {
+        // Not every step crosses the middle of every eye at one time: how
+        // long each one stays open round the centre, the shortest.
+        let open = |e: usize| {
+            let mid = (eyes[e][0] + eyes[e][1]) / 2.0;
+            let clear = |s: usize| span[e][s][1] < mid && span[e + 1][s][0] > mid;
+            let to = (PER_UI..SAMPLES).take_while(|s| clear(*s)).count();
+            let from = (0..=PER_UI).rev().take_while(|s| clear(*s)).count();
+            [from, to].map(|n| n.saturating_sub(1) as f64 * dt)
+        };
+        let all: Vec<[f64; 2]> = (0..eyes.len()).map(open).collect();
+        let from = all.iter().map(|a| a[0]).fold(ui, f64::min);
+        let to = all.iter().map(|a| a[1]).fold(ui, f64::min);
+        crossings = vec![to, ui - from];
+    }
     let cross_ps = if crossings.is_empty() {
         [ui * 0.5e12; 3]
     } else {
@@ -1291,10 +1362,9 @@ pub fn eye(rep: &Report, setup: &EyeSetup) -> Result<EyeResult, String> {
         let mean = crossings.iter().sum::<f64>() / crossings.len() as f64;
         [lo * 1e12, mean * 1e12, hi * 1e12]
     };
-    let inner: Vec<(f32, f32)> = ones_min
-        .iter()
-        .zip(&zeros_max)
-        .map(|(&a, &b)| (a as f32, b as f32))
+    let inner: Vec<(f32, f32)> = (span[small + 1].iter())
+        .zip(&span[small])
+        .map(|(a, b)| (a[0] as f32, b[1] as f32))
         .collect();
     let jitter = if crossings.len() > 1 {
         let lo = crossings.iter().copied().fold(f64::MAX, f64::min);
@@ -1366,6 +1436,7 @@ pub fn eye(rep: &Report, setup: &EyeSetup) -> Result<EyeResult, String> {
         sample_ns: t_peak * 1e9,
         cross_ps,
         inner,
+        eyes,
         xtalk: {
             let mut x: Vec<XtalkHit> = noises.into_iter().map(|n| n.hit).collect();
             x.sort_by(|a, b| b.closure.total_cmp(&a.closure));

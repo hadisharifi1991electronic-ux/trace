@@ -890,7 +890,7 @@ fn plot(ui: &mut egui::Ui, r: &Report) {
 }
 
 /// The eye: every trace over two bits, the opening marked at the centre.
-fn eye_plot(ui: &mut egui::Ui, e: &EyeResult) {
+pub(crate) fn eye_plot(ui: &mut egui::Ui, e: &EyeResult) {
     let w = ui.available_width().max(320.0);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 300.0), egui::Sense::hover());
     let p = ui.painter_at(rect);
@@ -957,10 +957,10 @@ fn eye_plot(ui: &mut egui::Ui, e: &EyeResult) {
             .collect();
         p.add(egui::Shape::line(pts, Stroke::new(1.0_f32, col)));
     }
-    if e.height > 0.0 {
-        let xc = x((n - 1) as f64 / 2.0);
+    let xc = x((n - 1) as f64 / 2.0);
+    for [low, high] in e.eyes.iter().filter(|v| v[1] > v[0]) {
         p.line_segment(
-            [egui::pos2(xc, y(e.high)), egui::pos2(xc, y(e.low))],
+            [egui::pos2(xc, y(*high)), egui::pos2(xc, y(*low))],
             Stroke::new(2.0_f32, Color32::from_rgb(235, 110, 50)),
         );
     }

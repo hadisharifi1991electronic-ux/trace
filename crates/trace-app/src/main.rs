@@ -26,6 +26,7 @@ mod dropping;
 mod dxfwin;
 mod editing;
 mod emiwin;
+mod eyewin;
 mod fabwin;
 mod fanwin;
 mod fieldview;
@@ -359,6 +360,7 @@ pub struct App {
     viafield: viafieldwin::ViaFieldWindow,
     pins: pinwin::PinWindow,
     wafers: backwin::BackWindow,
+    eyes: eyewin::EyeWindow,
     zcheck: zwin::ZWindow,
     pathloss: pathwin::PathWindow,
     rf: rfwin::RfWindow,
@@ -552,6 +554,7 @@ impl App {
             viafield: Default::default(),
             pins: Default::default(),
             wafers: Default::default(),
+            eyes: Default::default(),
             zcheck: zwin::ZWindow::default(),
             pathloss: pathwin::PathWindow::default(),
             rf: rfwin::RfWindow::default(),
@@ -676,6 +679,9 @@ impl App {
             } else if let Some(spec) = w.strip_prefix("backplane") {
                 // backplane[:go]
                 app.wafers.open_spec(spec, &cc.egui_ctx);
+            } else if let Some(spec) = w.strip_prefix("eye:") {
+                // eye:[RATE[,pam4]:]FILE
+                app.eyes.open_spec(spec);
             } else if let Some(spec) = w.strip_prefix("pins:") {
                 // pins:se|pair|whole
                 app.pins.open_spec(spec, &cc.egui_ctx);
@@ -5668,6 +5674,7 @@ impl eframe::App for App {
         let via_curve = self.via.smith_curve();
         self.smith.show(ctx, via_curve);
         self.matching.show(ctx);
+        self.eyes.show(ctx);
         self.rfckt.show(ctx);
         self.amp.show(ctx);
         self.pull.show(ctx);

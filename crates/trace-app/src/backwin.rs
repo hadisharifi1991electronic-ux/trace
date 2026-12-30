@@ -3,11 +3,13 @@
 //! what the pairs around it hear; on a board of one's own, if asked.
 
 use crate::antwin::card;
+use crate::eyewin::EyePanel;
 use crate::pinwin::{numbers, response};
 use eframe::egui;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use trace_core::backplane::Backplane;
+use trace_core::channel::Channel;
 use trace_core::fem3d::{self, Model, Solution};
 use trace_core::underboard::Under;
 
@@ -40,6 +42,7 @@ pub struct BackWindow {
     on_board: bool,
     under: Under,
     joined: Option<(Under, Result<Solution, String>)>,
+    eye: EyePanel,
 }
 
 impl Default for BackWindow {
@@ -57,6 +60,7 @@ impl Default for BackWindow {
             on_board: false,
             under: Under::default(),
             joined: None,
+            eye: EyePanel::default(),
         }
     }
 }
@@ -395,6 +399,9 @@ impl BackWindow {
             ui.add(egui::Label::new(egui::RichText::new(t).weak()).wrap());
         }
         response(ui, &v);
+        if let Ok(c) = Channel::of(&v, &self.pair, 100.0) {
+            self.eye.show(ui, &c);
+        }
         let mut save = None;
         ui.horizontal(|ui| {
             if ui.button("Curves (CSV)…").clicked() {

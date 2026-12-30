@@ -103,6 +103,11 @@ is moved to the Recycle Bin.
   to 4 GHz: isolation 23.1 dB, sent back -22.1 dB, phase within 6.3 degrees.
   HFSS on the same copper: 23.0 dB, -20.3 dB, 10.1 degrees.
 
+- Design > **Eye diagram and TDR** (also `trace channel FILE.s2p|.s4p`): what a cable,
+  connector or trace known by its S-parameters does to 10, 25 or 56 Gb/s data (PAM4
+  too), with the best equaliser if asked, and its impedance along the way. The same
+  stands under the answers of both connector windows, there with the neighbours
+  sending as well.
 - Impedance matching: **tuning islands**, loose copper beside a line to solder on
   at the bench (also `trace matching … islands=auto real=6-j5`). Drawn to scale;
   a click solders one. It shows the reflection with no islands, with all loose and

@@ -1085,6 +1085,9 @@ impl App {
         if item(ui, true, "Via design…", "", "A via, or a pair for differential, through this board's layers: the antipad, ground vias and pitch that send back least, how near the next one may stand for the isolation you want; response, 3D view, HFSS script") {
             self.viafield.open = true;
         }
+        if item(ui, true, "Eye diagram and TDR…", "", "What a cable, connector or trace known by its S-parameters (.s2p, .s4p) does to 10, 25 or 56 Gb/s data, with the best equaliser if asked, and its impedance along the way") {
+            self.eyes.open = true;
+        }
         sub(ui, "Connectors", |ui| {
             if item(ui, true, "Pin-field connector…", "", "Samtec's SEAM8 and SEAF8 (0.8 mm) mated between two boards: which contacts carry signals and which ground, and in 3D what a signal or a pair loses and its neighbours hear; 3D view, HFSS script") {
                 self.pins.open = true;

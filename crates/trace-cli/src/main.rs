@@ -3,6 +3,7 @@
 
 mod amp;
 mod cavity;
+mod channel;
 mod circuit;
 mod coupler;
 mod divider;
@@ -67,6 +68,9 @@ USAGE:
     trace circuit [FILE.tracerf key=value ...]
                                                 An RF circuit of any shape: S at every port, tuned to
                                                 goals, how many made keep them, an ADS check
+    trace channel FILE.s2p|.s4p [gbps= pam4=yes eq=best svg= tdr=]
+                                                the eye and the TDR of a part known by its
+                                                S-parameters
     trace matching [lo= hi= load= key=value ...]
                                                 Matching networks for a load over a band
     trace amp <DEVICE.s2p> [lo= hi= key=value ...]
@@ -944,6 +948,7 @@ pub fn main() -> ExitCode {
         ["viadesign", rest @ ..] => viadesign::run(rest).map_err(|e| e.into()),
         ["pull", rest @ ..] => pull::run(rest).map_err(|e| e.into()),
         ["circuit", rest @ ..] => circuit::run(rest).map_err(|e| e.into()),
+        ["channel", rest @ ..] => channel::run(rest).map_err(|e| e.into()),
         ["matching", rest @ ..] => matching::run(rest).map_err(|e| e.into()),
         ["divider", kind, rest @ ..] => divider::run(kind, rest).map_err(|e| e.into()),
         ["filter", "cavity-box", rest @ ..] => cavity::run(rest),

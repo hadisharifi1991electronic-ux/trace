@@ -1179,6 +1179,9 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   trace's own mesh lines, or it is cut off and all is sent back.
   HFSS 2024 on the same (HFSS39, one column): loss within 0.1 dB to 28 GHz, delay
   0.2 ps, crosstalk above -60 dB 2 dB rms; two columns (HFSS40) loss 0.3 dB.
+- `channel.rs`: eye (`eye.rs`, PAM4 too) and TDR of S-parameters; data goes to the
+  first end. Panel `eyewin.rs` (`EyePanel`, in the connector windows and one of its
+  own, `TRACE_OPEN=eye:56,pam4:FILE`); `trace channel`.
 - `islands.rs`: loose pads beside a matching line. Loose capacitance, and the
   stub with 0/1/2 joined neighbours (they shield one another), from the field
   solver; `less`: line current spreads into joined copper (0.75, from 3D).

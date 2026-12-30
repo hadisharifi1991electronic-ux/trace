@@ -3,11 +3,13 @@
 //! a pair and what its neighbours hear.
 
 use crate::antwin::card;
+use crate::eyewin::EyePanel;
 use crate::matchwin::COLORS;
 use crate::pullwin::curves;
 use eframe::egui;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
+use trace_core::channel::Channel;
 use trace_core::fem3d::{self, Model};
 use trace_core::pinfield::{PinField, Seen};
 
@@ -30,6 +32,7 @@ pub struct PinWindow {
     asked_for: (PinField, bool),
     found: Option<(Seen, PinField, bool)>,
     note: Option<String>,
+    eye: EyePanel,
 }
 
 impl Default for PinWindow {
@@ -45,6 +48,7 @@ impl Default for PinWindow {
             asked_for: Default::default(),
             found: None,
             note: None,
+            eye: EyePanel::default(),
         }
     }
 }
@@ -403,17 +407,21 @@ impl PinWindow {
             ui.add(egui::Label::new(egui::RichText::new(t).weak()).wrap());
         }
         response(ui, v);
+        let pair = of.map.iter().flatten().any(|c| *c == 'P');
+        let z = if pair { 100.0 } else { 50.0 };
+        if let Ok(mut c) = Channel::of(v, "contact", z) {
+            c.ends = ["the terminal's board".into(), "the socket's board".into()];
+            self.eye.show(ui, &c);
+        }
         let mut save = None;
         ui.horizontal(|ui| {
             if ui.button("Curves (CSV)…").clicked() {
                 save = Some(("connector.csv".to_string(), v.csv()));
             }
-            let pair = of.map.iter().flatten().any(|c| *c == 'P');
             if (ui.button("Touchstone…"))
                 .on_hover_text("The contact or pair as a two-port")
                 .clicked()
             {
-                let z = if pair { 100.0 } else { 50.0 };
                 save = Some(("connector.s2p".to_string(), v.touchstone(z)));
             }
         });

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use trace_core::fem3d;
-use trace_core::mux::{from_network, Ask, Channel, Made, S};
+use trace_core::mux::{from_network, Ask, Channel, Made, Run, S};
 
 pub const HELP: &str = "trace mux [bands=0/1.9,2.4/4 GHz: two or three, the lowest first]
   [order=5,5: stubs of each] [apart=dB: into the others' bands] [over=dB:
@@ -10,7 +10,8 @@ pub const HELP: &str = "trace mux [bands=0/1.9,2.4/4 GHz: two or three, the lowe
   [thin= wide= gap=: narrowest and widest strip, finest gap, mm] [via=mm]
   [dims=A,B,...: these dimensions, as `dims=` prints them]
   [solve=UNKNOWNS: checks it in 3D, each band's filter alone and joined
-  [rounds=N: and corrects it, N times] [keep=NAME: writes each one's .s2p]
+  [rounds=N: and corrects it, N times] [keep=NAME: writes each one's
+  NAME_ROUND_BAND.s2p] [kept=NAME_ROUND: corrects dims= by those, unsolved]
   [whole=1: all in one model instead]]
   [arm=N: that band's filter alone on the junction]
   [measured=FILE.sNp: corrects the dimensions given by a solve (HFSS) or a
@@ -76,6 +77,7 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
     let whole = kv.contains_key("whole");
     kv.remove("whole");
     let keep = kv.remove("keep");
+    let known = kv.remove("kept");
     let keys = [
         "dims", "measured", "solve", "csv", "snp", "board", "html", "hfss", "arm",
     ];
@@ -106,6 +108,20 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
         }
         m = m.alone(k - 1);
     }
+    if let Some(name) = known {
+        // Solves kept before, of these very dimensions.
+        let mut runs = Vec::new();
+        for k in 0..m.arms.len() {
+            let p = format!("{name}_{}.s2p", k + 1);
+            let n = trace_core::touchstone::read(std::path::Path::new(&p))?;
+            let s = from_network(&n, 2)?;
+            let of = (m.alone(k).as_sheets()).ok_or("The field solver gave no answer.")?;
+            runs.push((of, n.f, s));
+        }
+        seen(&m, &runs)?;
+        m = m.corrected_by_arms(&[runs]);
+        println!("corrected by {name}, within {:.3} of it", m.miss);
+    }
     let mut last: Option<(Vec<f64>, Vec<S>)> = None;
     if let Some(v) = solve {
         let unknowns: usize = v.parse().map_err(|_| "solve=UNKNOWNS")?;
@@ -116,6 +132,8 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
         if whole {
             show(&m);
             let sol = fem3d::solve(&m.model(), &m.setup(unknowns.max(m.enough())), &mut say)?;
+            table(&m, &sol.f, &sol.s);
+            bands(&m, "in 3D", &sol.f, &sol.s);
             last = Some((sol.f, sol.s));
         } else {
             let mut runs = Vec::new();
@@ -125,22 +143,17 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
                     println!("round {i}: corrected, within {:.3} of the solves", m.miss);
                 }
                 show(&m);
-                let r = m.solve_arms(unknowns, &mut say)?;
-                for (k, r) in r.iter().enumerate() {
-                    if let Some(p) = &keep {
-                        let p = format!("{p}_{i}_{}.s2p", k + 1);
-                        std::fs::write(&p, r.0.touchstone(&r.1, &r.2))
-                            .map_err(|e| format!("{p}: {e}"))?;
-                    }
-                }
-                let (f, s) = m.joined(&r);
-                bands(&m, "in 3D", &f, &s);
+                let r = m.solve_arms(unknowns, &mut say, &mut |k, r| {
+                    let Some(p) = &keep else {
+                        return Ok(());
+                    };
+                    let p = format!("{p}_{i}_{}.s2p", k + 1);
+                    std::fs::write(&p, r.0.touchstone(&r.1, &r.2)).map_err(|e| format!("{p}: {e}"))
+                })?;
+                let (f, s) = seen(&m, &r)?;
                 runs.push(r);
                 last = Some((f, s));
             }
-        }
-        if let Some((f, s)) = &last {
-            table(&m, f, s);
         }
     } else {
         show(&m);
@@ -237,7 +250,7 @@ fn table(m: &Made, f: &[f64], s: &[S]) {
     let n = m.arms.len() + 1;
     let own = m.sweep(f, true);
     println!("  GHz: S11 S21 S31 ... in 3D (calculated), dB");
-    for ((f, s), o) in f.iter().zip(s).zip(&own).step_by(3) {
+    for ((f, s), o) in f.iter().zip(s).zip(&own) {
         print!("  {f:6.3}");
         for i in 0..n {
             let d = |v: &S| db(v[i * n].re, v[i * n].im);
@@ -245,5 +258,21 @@ fn table(m: &Made, f: &[f64], s: &[S]) {
         }
         println!();
     }
-    bands(m, "in 3D", f, s);
+}
+
+/// Each arm's solve beside its calculation, and what they make together.
+fn seen(m: &Made, runs: &[Run]) -> Result<(Vec<f64>, Vec<S>), String> {
+    for r in runs {
+        let b = &r.0.ask.bands[0];
+        println!("  band {:.3} to {:.3} GHz alone:", b.lo, b.hi);
+        table(&r.0, &r.1, &r.2);
+    }
+    let far = m.setup(0).sweep.last().copied().unwrap_or(1.0);
+    let f: Vec<f64> = (1..=1000).map(|i| far * f64::from(i) / 1000.0).collect();
+    let (s, miss) = m
+        .as_solved(runs, &f)
+        .ok_or("The field solver gave no answer.")?;
+    bands(m, "as the 3D solves show it", &f, &s);
+    println!("  (the solves are explained within {miss:.3}, S as a size, rms)");
+    Ok((f, s))
 }

@@ -752,41 +752,57 @@ impl Made {
         &self,
         unknowns: usize,
         say: &mut dyn FnMut(&str) -> bool,
+        done: &mut dyn FnMut(usize, &Run) -> Result<(), String>,
     ) -> Result<Vec<Run>, String> {
         let mut out = Vec::new();
         for k in 0..self.arms.len() {
             let m = self.alone(k);
             let n = unknowns.max(m.enough());
             say(&format!("band {} alone, up to {n} unknowns", k + 1));
-            let sol = crate::fem3d::solve(&m.model(), &m.setup(n), |l| {
-                say(&format!("band {}: {l}", k + 1))
-            })?;
+            // Each point solved, none drawn between two others: a filter's
+            // edge comes out wrong there, and would be learnt as such.
+            let mut setup = m.setup(n);
+            (setup.sweep, setup.interp_tol) = (m.points(), 0.0);
+            setup.iterative = Some(false);
+            let sol =
+                crate::fem3d::solve(&m.model(), &setup, |l| say(&format!("band {}: {l}", k + 1)))?;
             let of = m.as_sheets().ok_or("The field solver gave no answer.")?;
             out.push((of, sol.f, sol.s));
+            done(k, &out[k])?;
         }
         Ok(out)
     }
 
-    /// The whole of its arms' own solves, joined at the junction.
-    pub fn joined(&self, runs: &[Run]) -> (Vec<f64>, Vec<S>) {
-        let z = c(self.ask.z0, 0.0);
-        let Some((first, f, _)) = runs.first() else {
-            return (vec![], vec![]);
+    /// Where one arm is solved, GHz: closest in its band and at its edges.
+    fn points(&self) -> Vec<f64> {
+        let Some(b) = self.ask.bands.first() else {
+            return vec![];
         };
-        let own = first.ready();
-        let long = self.common();
-        let s = (f.iter().enumerate())
-            .map(|(i, f)| {
-                let arms: Vec<M> = (runs.iter())
-                    .map(|(of, _, s)| {
-                        let r = of.ready();
-                        times(back(&along(&r.lead, r.long, *f, true)), chain(&s[i], z))
-                    })
-                    .collect();
-                star(&along(&own.lead, long, *f, true), &arms, z)
-            })
+        let some = |lo: f64, hi: f64, n: usize| {
+            (0..n).map(move |i| lo + (hi - lo) * (i as f64 + 0.5) / n as f64)
+        };
+        let (from, to) = (
+            if b.lo > 0.0 { 0.9 * b.lo } else { 0.05 * b.hi },
+            1.12 * b.hi,
+        );
+        some(0.45 * from, from, if b.lo > 0.0 { 2 } else { 0 })
+            .chain(some(from, to, 13))
+            .chain(some(to, self.far.max(1.2 * to), 2))
+            .collect()
+    }
+
+    /// The response its arms' own solves stand for: the calculation of this
+    /// copper as the solver had it, each arm's dimensions counting as its
+    /// solve shows, joined at the junction. And what that leaves unexplained
+    /// of the solves (S as a size, rms).
+    pub fn as_solved(&self, runs: &[Run], f: &[f64]) -> Option<(Vec<S>, f64)> {
+        let mut m = self.as_sheets()?;
+        let got: Vec<(Vec<f64>, f64)> = (runs.iter().enumerate())
+            .map(|(k, r)| self.alone(k).learn(&[r]))
             .collect();
-        (f.clone(), s)
+        let miss = got.iter().map(|g| g.1).fold(0.0, f64::max);
+        m.known = got.into_iter().flat_map(|g| g.0).collect();
+        Some((m.sweep(f, true), miss))
     }
 
     /// What `runs` of this very set of ports show each dimension to count
@@ -1109,25 +1125,6 @@ pub fn from_network(n: &crate::touchstone::Network, ports: usize) -> Result<Vec<
     Ok(n.s.iter().map(one).collect())
 }
 
-/// A two-port's chain matrix the other way about: what undoes it.
-fn back(m: &M) -> M {
-    let d = m[0] * m[3] - m[1] * m[2];
-    [m[3] / d, -m[1] / d, -m[2] / d, m[0] / d]
-}
-
-/// S11, S12, S21, S22 as a chain matrix.
-fn chain(s: &[c64], z: c64) -> M {
-    let (a, b) = (one() + s[0], one() - s[0]);
-    let (p, q) = (one() + s[3], one() - s[3]);
-    let (t, k) = (s[1] * s[2], one() / (s[2] * c(2.0, 0.0)));
-    [
-        (a * q + t) * k,
-        (a * p - t) * k * z,
-        (b * q - t) * k / z,
-        (b * p + t) * k,
-    ]
-}
-
 fn shunt(y: c64) -> M {
     [one(), c(0.0, 0.0), y, one()]
 }
@@ -1198,12 +1195,11 @@ mod tests {
         }
         let mut off = m.clone();
         off.known.iter_mut().for_each(|v| *v = 0.02);
-        let (_, seen) = m.joined(&run);
-        for (a, b) in seen.iter().zip(off.sweep(&f, true)) {
-            for (a, b) in a.iter().zip(&b) {
-                assert!((a - b).norm() < 1e-4, "{a:?} {b:?}");
-            }
-        }
+        let (seen, miss) = m.as_solved(&run, &f).unwrap();
+        assert!(miss < 0.02, "{miss}");
+        let far = |s: &[S]| (m.worst(&f, s).iter()).fold(-99.0, |a: f64, w| a.max(w[0]));
+        let (a, b) = (far(&seen), far(&off.sweep(&f, true)));
+        assert!((a - b).abs() < 2.0, "{a} {b}");
         let mut better = m.corrected_by_arms(&[run]);
         assert!(better.miss < 0.02, "{}", better.miss);
         better.known = off.known.clone();

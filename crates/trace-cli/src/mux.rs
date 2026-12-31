@@ -12,7 +12,8 @@ pub const HELP: &str = "trace mux [bands=0/1.9,2.4/4 GHz: two or three, the lowe
   [solve=UNKNOWNS: checks it in 3D, each band's filter alone and joined
   [rounds=N: and corrects it, N times] [keep=NAME: writes each one's
   NAME_ROUND_BAND.s2p, .slopes and NAME_ROUND.dims] [kept=NAME_ROUND,...: corrects
-  dims= by those, unsolved, the last of them its own]
+  dims= by those, unsolved, the last of them its own] [near=%: and keeps each
+  dimension about so close to the last solved]
   [whole=1: all in one model instead]]
   [best=STARTS: searches from so many starts for the best worst case against
   [refl=15] [loss=1,1.6: each band's] [isolation=40] dB [slack=0.4: bands

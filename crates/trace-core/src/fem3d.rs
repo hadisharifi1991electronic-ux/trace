@@ -717,6 +717,22 @@ pub struct Setup {
     /// The mesh to start from, made for the model by whoever knows its
     /// shape (`grid_warped`): every edge of copper on its nodes.
     pub start: Option<Mesh>,
+    /// Also how S moves with every node of the mesh, at each point solved
+    /// (`Solution::slopes`; models of lumped ports alone).
+    pub slopes: bool,
+}
+
+/// How S moves as the mesh's nodes do: from the fields already solved, for
+/// any number of dimensions at once (S is symmetric, so the fields driven
+/// from the ports are their own adjoints). Loss in the copper is not in it.
+#[derive(Clone, Debug, Default)]
+pub struct Slopes {
+    /// The last mesh's nodes, metres.
+    pub nodes: Vec<[f64; 3]>,
+    pub tets: Vec<[u32; 4]>,
+    /// GHz, and for each pair of ports q <= p (0 0, 0 1, 1 1, 0 2 ...) the
+    /// change of S per metre of each node along x, y and z.
+    pub at: Vec<(f64, Vec<Vec<[c64; 3]>>)>,
 }
 
 /// Which fields to keep after the solve.
@@ -1244,6 +1260,7 @@ impl Default for Setup {
             loads: Vec::new(),
             also: Vec::new(),
             start: None,
+            slopes: false,
         }
     }
 }
@@ -1292,6 +1309,8 @@ pub struct Solution {
     pub map: Option<crate::emfield::FieldMap>,
     /// Each port's own far field, when asked (`FieldAsk::each`).
     pub embedded: Vec<crate::farfield::FarField>,
+    /// When asked (`Setup::slopes`).
+    pub slopes: Option<Slopes>,
 }
 
 impl Solution {
@@ -1312,6 +1331,7 @@ impl Solution {
             fields: None,
             map: None,
             embedded: Vec::new(),
+            slopes: None,
         }
     }
 }
@@ -6601,6 +6621,146 @@ fn copper_loss(
     out
 }
 
+/// `Slopes::at` for one frequency. A matrix entry is an integral over the
+/// element of fields that go with its shape: with G the gradient of the
+/// nodes' motion, curl·curl changes by c(G + Gᵀ - tr G)c and E·E by
+/// e(tr G - G - Gᵀ)e. The ports must move as they are.
+fn node_slopes(
+    model: &Model,
+    mesh: &Mesh,
+    asm: &Assembled,
+    sols: &[Vec<c64>],
+    f_ghz: f64,
+) -> Option<Vec<Vec<[c64; 3]>>> {
+    if !asm.ports.is_empty() || model.lumped.is_empty() || asm.pml.contains(&true) {
+        return None;
+    }
+    let k0 = 2.0 * std::f64::consts::PI * f_ghz * 1e9 / C0;
+    let np = sols.len();
+    let pairs: Vec<(usize, usize)> = (0..np).flat_map(|p| (0..=p).map(move |q| (q, p))).collect();
+    let quad: Vec<([f64; 4], f64)> = if asm.order >= 2 {
+        q_tet4()
+    } else {
+        Q_TET2.to_vec()
+    };
+    type V = [c64; 3];
+    let zero = || vec![vec![[czero(); 3]; mesh.nodes.len()]; pairs.len()];
+    let dotc = |a: &V, b: &V| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    // Onto the nodes: V's gradient is the sum of node motions by the
+    // barycentrics' gradients.
+    let give = |out: &mut Vec<V>, s: &[u32; 4], g: &[[f64; 3]; 4], t: &[V; 3]| {
+        for (n, g) in s.iter().zip(g) {
+            for i in 0..3 {
+                out[*n as usize][i] += t[i][0] * g[0] + t[i][1] * g[1] + t[i][2] * g[2];
+            }
+        }
+    };
+    let each = asm
+        .tets
+        .len()
+        .div_ceil(rayon::current_num_threads().max(1))
+        .max(1);
+    let parts: Vec<Vec<Vec<V>>> = (0..asm.tets.len())
+        .into_par_iter()
+        .step_by(each)
+        .map(|from| {
+            let mut out = zero();
+            let mut b = Vec::new();
+            for ti in from..(from + each).min(asm.tets.len()) {
+                let s = &asm.tets[ti];
+                let geo = tet_geo(tet_nodes(mesh, s));
+                let d = &asm.dof[ti];
+                let ke = asm.eps[ti] * (k0 * k0);
+                let mut t = vec![[[czero(); 3]; 3]; pairs.len()];
+                for (l, wq) in &quad {
+                    basis(&geo.g, l, asm.order, &mut b);
+                    let field: Vec<(V, V)> = (sols.iter())
+                        .map(|x| {
+                            let mut f = ([czero(); 3], [czero(); 3]);
+                            for (d, (e, c)) in d.iter().zip(&b) {
+                                let Some(d) = d else { continue };
+                                let v = x[*d as usize];
+                                for i in 0..3 {
+                                    f.0[i] += v * e[i];
+                                    f.1[i] += v * c[i];
+                                }
+                            }
+                            f
+                        })
+                        .collect();
+                    let w = wq * geo.vol;
+                    for ((q, p), t) in pairs.iter().zip(&mut t) {
+                        let ((e, c), (eb, cb)) = (&field[*q], &field[*p]);
+                        let all = -dotc(c, cb) - ke * dotc(e, eb);
+                        for i in 0..3 {
+                            for j in 0..3 {
+                                let v = c[i] * cb[j]
+                                    + c[j] * cb[i]
+                                    + ke * (e[i] * eb[j] + e[j] * eb[i]);
+                                t[i][j] += v * w;
+                            }
+                            t[i][i] += all * w;
+                        }
+                    }
+                }
+                for (t, out) in t.iter().zip(&mut out) {
+                    give(out, s, &geo.g, t);
+                }
+            }
+            out
+        })
+        .collect();
+    let mut sum = zero();
+    for part in parts {
+        for (s, p) in sum.iter_mut().zip(part) {
+            for (s, p) in s.iter_mut().zip(p) {
+                (0..3).for_each(|i| s[i] += p[i]);
+            }
+        }
+    }
+    // The radiation walls: j k times E·E along the face.
+    for (bf, k) in &asm.rad {
+        let s = &asm.tets[bf.tet];
+        let geo = tet_geo(tet_nodes(mesh, s));
+        let (n, _, _) = tri_geo(face_nodes(mesh, &bf.f));
+        let (area, tr) = face_traces(mesh, asm, bf);
+        let d = &asm.dof[bf.tet];
+        for (tr, (_, wq)) in tr.iter().zip(&Q_TRI4) {
+            let field: Vec<V> = (sols.iter())
+                .map(|x| {
+                    let mut f = [czero(); 3];
+                    for (i, e) in tr {
+                        let Some(d) = d[*i] else { continue };
+                        (0..3).for_each(|a| f[a] += x[d as usize] * e[a]);
+                    }
+                    f
+                })
+                .collect();
+            let w = c64::new(0.0, k * area * wq);
+            for ((q, p), out) in pairs.iter().zip(&mut sum) {
+                let (e, eb) = (&field[*q], &field[*p]);
+                let all = dotc(e, eb);
+                let mut t = [[czero(); 3]; 3];
+                for i in 0..3 {
+                    for j in 0..3 {
+                        t[i][j] = (-all * (n[i] * n[j]) - e[i] * eb[j] - e[j] * eb[i]) * w;
+                    }
+                    t[i][i] += all * w;
+                }
+                give(out, s, &geo.g, &t);
+            }
+        }
+    }
+    // From the matrix to S: a port's drive is jk0η0 times what reads its
+    // voltage.
+    for ((q, p), v) in pairs.iter().zip(&mut sum) {
+        let r = (model.lumped[*q].r * model.lumped[*p].r).sqrt();
+        let k = c64::new(-2.0 / r, 0.0) / c64::new(0.0, k0 * ETA0);
+        v.iter_mut().flatten().for_each(|v| *v *= k);
+    }
+    Some(sum)
+}
+
 /// The factor's number type: f64, or f32 for half the memory (then
 /// polished by GMRES).
 /// The factor of a symmetric matrix by rows (both triangles), each value
@@ -9246,6 +9406,7 @@ pub fn solve(
     // failures cost more than the factors.
     // And once one has failed on its own, single precision will not do.
     let (mut own, mut sure) = (false, false);
+    let mut moved = Vec::new();
     let mut solve_f = |f: f64,
                        solved: &mut Vec<(f64, Vec<c64>, Vec<PortInfo>)>,
                        progress: &mut dyn FnMut(&str) -> bool|
@@ -9266,7 +9427,7 @@ pub fn solve(
                 Some((fa, &mut cache)),
             ),
         };
-        let (asm, _, s) = match first {
+        let (asm, sols, s) = match first {
             Ok(x) => x,
             // A factor from another frequency can fail to precondition
             // a point (the iteration stalls or blows up): factor there.
@@ -9333,6 +9494,12 @@ pub fn solve(
             }
             Err(e) => return Err(e),
         };
+        if setup.slopes {
+            if let Some(v) = node_slopes(&model.at_freq(f), &mesh, &asm, &sols, f) {
+                moved.push((f, v));
+            }
+        }
+        drop(sols);
         // A passive model cannot give out more power than it takes in. A
         // point that does (a sweep once read 6.7 dB of gain at 0.59 GHz) is
         // solved again directly, in double precision; if it still is not
@@ -9478,6 +9645,14 @@ pub fn solve(
             solve_f(f, &mut solved, &mut progress)?;
         }
     }
+    let slopes = setup.slopes.then(|| {
+        moved.sort_by(|a: &(f64, _), b| a.0.total_cmp(&b.0));
+        Slopes {
+            nodes: mesh.nodes.clone(),
+            tets: mesh.tets.clone(),
+            at: std::mem::take(&mut moved),
+        }
+    });
     let curve = Interp::new(&solved);
     let out_s: Vec<Vec<c64>> = sweep.iter().map(|&f| curve.at(f)).collect();
     let info: Vec<Vec<PortInfo>> = sweep.iter().map(|&f| interp_info(&solved, f)).collect();
@@ -9593,6 +9768,7 @@ pub fn solve(
         fields,
         map,
         embedded,
+        slopes,
     })
 }
 
@@ -10115,6 +10291,7 @@ mod tests {
             fields: None,
             map: None,
             embedded: Vec::new(),
+            slopes: None,
         };
         let (fd, db) = r.dip(0).unwrap();
         assert!((fd - 2.55).abs() < 0.002 && db < -30.0, "{fd} {db}");
@@ -10150,6 +10327,7 @@ mod tests {
                 fields: None,
                 map: None,
                 embedded: Vec::new(),
+                slopes: None,
             };
             let k = sol.resonance(0).unwrap();
             assert!((k.f - 2.48).abs() < 0.006, "{k:?}");

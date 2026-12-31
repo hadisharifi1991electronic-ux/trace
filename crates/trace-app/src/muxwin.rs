@@ -8,7 +8,7 @@ use eframe::egui::{self, Color32, Stroke};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use trace_core::fem3d;
-use trace_core::mux::{Ask, Channel, Made, Run, S};
+use trace_core::mux::{Ask, Channel, Limits, Made, Run, S};
 
 const METAL: Color32 = Color32::from_rgb(214, 150, 70);
 const GREY: Color32 = Color32::from_rgb(138, 143, 152);
@@ -65,6 +65,8 @@ pub struct MuxWindow {
     solved: Option<Solved>,
     job: Option<Job>,
     unknowns: usize,
+    lim: Limits,
+    starts: usize,
     note: Option<String>,
     to_3d: Option<(fem3d::Model, String, f64)>,
     go: bool,
@@ -79,6 +81,8 @@ impl Default for MuxWindow {
             solved: None,
             job: None,
             unknowns: 700_000,
+            lim: Limits::default(),
+            starts: 16,
             note: None,
             to_3d: None,
             go: false,
@@ -276,7 +280,7 @@ impl MuxWindow {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(j.what);
-                if j.what == "Solving in 3D" && ui.button("Stop").clicked() {
+                if j.what != "Designing" && ui.button("Stop").clicked() {
                     j.stop.store(true, Ordering::Relaxed);
                 }
             });
@@ -292,6 +296,75 @@ impl MuxWindow {
         }
         if let Some(n) = &self.note {
             ui.colored_label(ui.visuals().warn_fg_color, n);
+        }
+        self.best(ui);
+    }
+
+    /// The limits to hold, and the search for the best worst case.
+    fn best(&mut self, ui: &mut egui::Ui) {
+        let mut go = false;
+        let ready = self.job.is_none();
+        let made = self.made.as_ref().filter(|m| m.made.ask == self.ask);
+        let shares = made.map(|m| {
+            m.made
+                .share(&Limits {
+                    etch: 0.0,
+                    er: 0.0,
+                    ..self.lim.clone()
+                })
+                .0
+        });
+        let bands = self.ask.bands.len();
+        let l = &mut self.lim;
+        let last = l.loss.last().copied().unwrap_or(1.6);
+        l.loss.resize(bands, last);
+        card(ui, "Worst case", |ui| {
+            ui.add_enabled_ui(ready, |ui| {
+                egui::Grid::new("mx-best").num_columns(2).show(ui, |ui| {
+                    let mut field = |t: &str, v: &mut f64, by: f64, to: [f64; 2]| {
+                        ui.label(t);
+                        let d = egui::DragValue::new(v).speed(by).range(to[0]..=to[1]);
+                        ui.add(d.max_decimals(3));
+                        ui.end_row();
+                    };
+                    field("Return loss, least (dB)", &mut l.refl, 0.2, [3.0, 40.0]);
+                    for (i, v) in l.loss.iter_mut().enumerate() {
+                        field(
+                            &format!("Loss to port {}, most (dB)", i + 2),
+                            v,
+                            0.02,
+                            [0.05, 10.0],
+                        );
+                    }
+                    field("Isolation, least (dB)", &mut l.apart, 0.5, [5.0, 80.0]);
+                    let (mut slack, mut er) = (100.0 * l.slack, 100.0 * l.er);
+                    field("Bands wider by (%)", &mut slack, 0.05, [0.0, 5.0]);
+                    field("Strips' width ± (mm)", &mut l.etch, 0.001, [0.0, 0.1]);
+                    field("Permittivity ± (%)", &mut er, 0.05, [0.0, 10.0]);
+                    (l.slack, l.er) = (slack / 100.0, er / 100.0);
+                    ui.label("Starts");
+                    ui.add(egui::DragValue::new(&mut self.starts).range(1..=200));
+                    ui.end_row();
+                });
+                if let Some(u) = shares {
+                    let t = format!(
+                        "This design's worst demand: {:.0} % of its limit.",
+                        100.0 * u
+                    );
+                    ui.label(t);
+                }
+                let b = egui::Button::new("Search for the best worst case");
+                go = ui.add_enabled(shares.is_some(), b).clicked();
+            });
+            let t = "Many starts, each pressed at its worst frequency and at every corner of the tolerances. Under 100 % every limit is held.";
+            ui.label(egui::RichText::new(t).weak());
+        });
+        if let (true, Some(m)) = (go, &self.made) {
+            let (m, lim, n) = (m.made.clone(), self.lim.clone(), self.starts);
+            let ctx = ui.ctx().clone();
+            self.work(&ctx, "Searching", move |p| {
+                Said::Made(m.search(&lim, n, p).map(Box::new))
+            });
         }
     }
 

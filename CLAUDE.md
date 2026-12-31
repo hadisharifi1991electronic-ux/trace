@@ -1373,6 +1373,23 @@ arm alone (`solve_arms`, `joined`) on no fewer than `enough` unknowns; the upper
 610 k it passed. A band's correction is learnt from its own solve,
 at solved points only (`points`; no interpolation at a steep edge); compare with `as_sheets`, not the plain copper. The design is not confirmed by HFSS yet.
 
+Worst case (`Made::search`, `press`, `share`): every demand as a share of its
+`Limits`, pressed by a rising p-norm through `descend`; `Corner`s are the drawn
+sizes, then ±er × ±etch. Random starts come first, the best four go through all
+corners. No `etch`/`er`: about 35 s for 8 starts.
+
+3D gradients (`Setup::slopes`, `fem3d::node_slopes`): S is symmetric, so the
+solved fields are their own adjoints; dS per metre of every mesh node comes from
+one integral over the elements. Lumped ports only, no PML, no copper loss in
+it, and the ports' faces must move rigidly. `Made::motion` turns a dimension into a motion of the
+nodes: copper edges, vias, ports and box walls go as the plan does, the rest
+smoothly (`Net::smooth`). `mux::by_dial` sums them; `learn` fits them beside S
+(weight `MOVE`). Kept as `NAME_ROUND_BAND.slopes`. Test
+`the_solver_knows_where_each_dimension_goes` (ignored, 35 s) compares with the
+mesh really moved: equal to four digits. The copper's outline is rounded to a
+nanometre (`divider::outlines`), coarser than the solver's tolerance, so a moved
+mesh needs its outline moved with it, not remade.
+
 ## Quad-ridged horns
 
 HFSS scripts: `sharp` setups ask for a mesh length in all FILLED solids, the air too; not above `MESH_MOST` cells

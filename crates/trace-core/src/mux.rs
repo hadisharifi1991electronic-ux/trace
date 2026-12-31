@@ -162,8 +162,51 @@ pub struct Made {
     pub known: Vec<f64>,
     /// What the calculation, so corrected, still misses the files by.
     pub miss: f64,
+    /// How a field solver found this very copper's S to move: GHz, then by
+    /// dial the change of S11, S21 ... per share of the dimension.
+    pub slopes: Vec<(f64, Vec<Vec<c64>>)>,
     /// Up to where it is looked at, GHz.
     far: f64,
+    widths: Arc<Widths>,
+    pairs: Option<Arc<Strips>>,
+}
+
+/// What a design has to hold at its worst frequency.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Limits {
+    /// Return loss at the common port, at least, dB.
+    pub refl: f64,
+    /// Loss in each band, at most, dB (the last one for any band after it).
+    pub loss: Vec<f64>,
+    /// Every output from the others' bands, at least, dB.
+    pub apart: f64,
+    /// Each band wider by this share of its ends, for a shift.
+    pub slack: f64,
+    /// Etching and laminate, of which every corner counts: a strip's width
+    /// off by so much, mm, and the permittivity by this share. 0: as drawn.
+    pub etch: f64,
+    pub er: f64,
+}
+
+impl Default for Limits {
+    fn default() -> Limits {
+        Limits {
+            refl: 15.0,
+            loss: vec![1.0, 1.6],
+            apart: 40.0,
+            slack: 0.004,
+            etch: 0.0,
+            er: 0.0,
+        }
+    }
+}
+
+/// One corner of the tolerances.
+#[derive(Clone)]
+struct Corner {
+    etch: f64,
+    er: f64,
+    sub: Sub,
     widths: Arc<Widths>,
     pairs: Option<Arc<Strips>>,
 }
@@ -292,6 +335,7 @@ impl Made {
             port,
             known: Vec::new(),
             miss: 0.0,
+            slopes: Vec::new(),
             far: 1.4 * b[b.len() - 1].hi,
             widths: Arc::new(widths),
             pairs,
@@ -311,6 +355,7 @@ impl Made {
         m.arms = vec![self.arms[k].clone()];
         m.ask.bands = vec![self.ask.bands[k].clone()];
         m.known = self.known[from..from + count(&self.arms[k])].to_vec();
+        m.slopes.clear();
         m
     }
 
@@ -764,9 +809,14 @@ impl Made {
             let mut setup = m.setup(n);
             (setup.sweep, setup.interp_tol) = (m.points(), 0.0);
             setup.iterative = Some(false);
+            setup.slopes = true;
             let sol =
                 crate::fem3d::solve(&m.model(), &setup, |l| say(&format!("band {}: {l}", k + 1)))?;
-            let of = m.as_sheets().ok_or("The field solver gave no answer.")?;
+            let mut of = m.as_sheets().ok_or("The field solver gave no answer.")?;
+            if let Some(s) = &sol.slopes {
+                say(&format!("band {}: how each dimension moves it", k + 1));
+                of.slopes = m.by_dial(s);
+            }
             // Only what was solved.
             let (f, s) = (sol.f.into_iter().zip(sol.s))
                 .filter(|(f, _)| sol.solved.iter().any(|g| (g - f).abs() < 1e-9))
@@ -775,6 +825,106 @@ impl Made {
             done(k, &out[k])?;
         }
         Ok(out)
+    }
+
+    /// The solver's slopes by node as slopes by dial: each edge of copper,
+    /// each via and the board's sides go where the dial takes them, the
+    /// mesh between them smoothly along.
+    fn by_dial(&self, s: &crate::fem3d::Slopes) -> Vec<(f64, Vec<Vec<c64>>)> {
+        let net = Net::new(&s.nodes, &s.tets);
+        let dials: Vec<usize> = (0..self.dials().len()).collect();
+        let n = self.arms.len() + 1;
+        // (S j1: the pair 0 j of the upper triangle by columns.)
+        let pair = |j: usize| j * (j + 1) / 2;
+        let got = crate::reflectless::at_once(&dials, &|k| {
+            let v = self.motion(*k, &s.nodes, &net);
+            (s.at.iter())
+                .map(|(_, g)| {
+                    (0..n)
+                        .map(|j| {
+                            (g[pair(j)].iter().zip(&v))
+                                .map(|(g, v)| g[0] * v[0] + g[1] * v[1])
+                                .sum()
+                        })
+                        .collect()
+                })
+                .collect::<Vec<Vec<c64>>>()
+        });
+        (s.at.iter().enumerate())
+            .map(|(i, (f, _))| (*f, got.iter().map(|g| g[i].clone()).collect()))
+            .collect()
+    }
+
+    /// Where the nodes of a mesh of `model` go along x and y, metres per
+    /// share of the dial.
+    fn motion(&self, dial: usize, nodes: &[[f64; 3]], net: &Net) -> Vec<[f64; 2]> {
+        const STEP: f64 = 1e-4;
+        let mut x = self.dials();
+        x[dial] *= 1.0 + STEP;
+        let (a, b) = (self.plan(), self.with(&x).plan());
+        let (h, tol) = (self.ask.sub.h, 1e-5);
+        let by = |to: f64, from: f64| (to - from) / STEP * 1e-3;
+        let half = 0.425 * self.ask.via;
+        let p = self.port / 2.0;
+        let fixed: Vec<[Option<f64>; 2]> = (nodes.iter())
+            .map(|q| {
+                let q = q.map(|v| v * 1e3);
+                let on = |v: f64, at: f64| (v - at).abs() < tol;
+                // A via, or a port's face: as a whole.
+                for (v, w) in a.vias.iter().zip(&b.vias) {
+                    let near = |i: usize| (q[i] - v[i]).abs() < half + tol;
+                    if near(0) && near(1) && q[2] < h + tol {
+                        return [0, 1].map(|i| Some(by(w[i], v[i])));
+                    }
+                }
+                for ((v, side), (w, _)) in a.ports.iter().zip(&b.ports) {
+                    let (i, j) = if *side { (0, 1) } else { (1, 0) };
+                    if on(q[i], v[i]) && (q[j] - v[j]).abs() < p + tol && q[2] < h + tol {
+                        return [0, 1].map(|i| Some(by(w[i], v[i])));
+                    }
+                }
+                let mut out = [None; 2];
+                // The board's sides, and the walls of the air beyond.
+                for i in 0..2 {
+                    if q[i] < a.frame[i] + tol {
+                        out[i] = Some(by(b.frame[i], a.frame[i]));
+                    } else if q[i] > a.frame[i + 2] - tol {
+                        out[i] = Some(by(b.frame[i + 2], a.frame[i + 2]));
+                    }
+                }
+                if !on(q[2], h) {
+                    return out;
+                }
+                // The copper's outline: an edge that is not inside another
+                // of its pieces.
+                let lost = (a.top.iter())
+                    .any(|r| (0..2).all(|i| q[i] > r[i] + tol && q[i] < r[i + 2] - tol));
+                if lost {
+                    return out;
+                }
+                for i in 0..2 {
+                    let o = 1 - i;
+                    let (mut sum, mut n) = (0.0, 0.0);
+                    for (r, s) in a.top.iter().zip(&b.top) {
+                        if q[o] < r[o] - tol || q[o] > r[o + 2] + tol {
+                            continue;
+                        }
+                        for e in [i, i + 2] {
+                            if on(q[i], r[e]) {
+                                sum += by(s[e], r[e]);
+                                n += 1.0;
+                            }
+                        }
+                    }
+                    if n > 0.0 && out[i].is_none() {
+                        out[i] = Some(sum / n);
+                    }
+                }
+                out
+            })
+            .collect();
+        let v = [0, 1].map(|i| net.smooth(&fixed.iter().map(|f| f[i]).collect::<Vec<_>>()));
+        (0..nodes.len()).map(|k| [v[0][k], v[1][k]]).collect()
     }
 
     /// Where one arm is solved, GHz: closest in its band and at its edges.
@@ -830,6 +980,25 @@ impl Made {
             }
             let k = (out.len() as f64).sqrt();
             out.iter_mut().for_each(|v| *v /= k);
+            // And how each dimension moves it, where the solver said.
+            let mut more = Vec::new();
+            for (of, _, _) in runs.iter().filter(|r| !r.0.slopes.is_empty()) {
+                let f: Vec<f64> = (of.slopes.iter().map(|s| s.0))
+                    .filter(|f| *f <= self.far)
+                    .collect();
+                let mut m = of.clone();
+                m.known = x.to_vec();
+                for (d, ours) in m.moved(&f).iter().enumerate() {
+                    for (s, at) in ours.iter().zip(&of.slopes) {
+                        for (a, b) in s.iter().zip(&at.1[d]) {
+                            let d = (a - b) * MOVE;
+                            more.extend([d.re, d.im]);
+                        }
+                    }
+                }
+            }
+            let k = (more.len().max(1) as f64).sqrt();
+            out.extend(more.iter().map(|v| v / k));
             out.extend(x.iter().map(|v| pull * v));
             out
         };
@@ -837,8 +1006,83 @@ impl Made {
         for pull in [0.3, 0.1] {
             x = descend(x, |x| miss(x, pull), |_| 0.04, 40).0;
         }
-        let left = miss(&x, 0.0).iter().map(|v| v * v).sum::<f64>().sqrt();
+        // (Of S itself: its slopes are not in it.)
+        let mut left = 0.0;
+        let mut n = 0.0;
+        for (of, f, s) in runs {
+            let mut m = of.clone();
+            m.known = x.clone();
+            for ((f, a), b) in f.iter().zip(m.sweep(f, true)).zip(s) {
+                if *f <= self.far {
+                    let k = self.arms.len() + 1;
+                    left += (0..k)
+                        .map(|i| (a[i * k] - b[i * k]).norm_sqr())
+                        .sum::<f64>();
+                    n += 2.0 * k as f64;
+                }
+            }
+        }
+        let left = (left / f64::max(n, 1.0)).sqrt();
         (x, left)
+    }
+
+    /// `slopes` as text: GHz, the dial from 0, and each port's S j1 change,
+    /// real and imaginary.
+    pub fn slopes_text(&self) -> String {
+        let mut o =
+            String::from("# GHz dial, d S11 re im, d S21 re im ... per share of the dimension\n");
+        for (f, by) in &self.slopes {
+            for (k, s) in by.iter().enumerate() {
+                o += &format!("{f:.9} {k}");
+                s.iter()
+                    .for_each(|v| o += &format!(" {:.6e} {:.6e}", v.re, v.im));
+                o.push('\n');
+            }
+        }
+        o
+    }
+
+    pub fn read_slopes(&mut self, text: &str) -> Result<(), String> {
+        let (n, ports) = (self.dials().len(), self.arms.len() + 1);
+        let mut out: Vec<(f64, Vec<Vec<c64>>)> = Vec::new();
+        for l in text.lines().filter(|l| !l.starts_with('#')) {
+            let v: Vec<f64> = l
+                .split_whitespace()
+                .filter_map(|v| v.parse().ok())
+                .collect();
+            if v.len() != 2 + 2 * ports {
+                return Err("The slopes are of another design.".into());
+            }
+            if v[1] == 0.0 {
+                out.push((v[0], Vec::new()));
+            }
+            if let Some(o) = out.last_mut() {
+                o.1.push(v[2..].chunks(2).map(|v| c(v[0], v[1])).collect());
+            }
+        }
+        if out.iter().any(|o| o.1.len() != n) {
+            return Err("The slopes are of another design.".into());
+        }
+        self.slopes = out;
+        Ok(())
+    }
+
+    /// How this design's own S11, S21 ... move with each dial, per share
+    /// of it: by dial, by frequency.
+    pub fn moved(&self, f: &[f64]) -> Vec<Vec<Vec<c64>>> {
+        const STEP: f64 = 1e-4;
+        let n = self.arms.len() + 1;
+        let was = self.sweep(f, false);
+        let x = self.dials();
+        (0..x.len())
+            .map(|k| {
+                let mut y = x.clone();
+                y[k] *= 1.0 + STEP;
+                (self.with(&y).sweep(f, false).iter().zip(&was))
+                    .map(|(a, b)| (0..n).map(|i| (a[i * n] - b[i * n]) / STEP).collect())
+                    .collect()
+            })
+            .collect()
     }
 
     /// Changed so that the calculation, as the files show it to be wrong,
@@ -911,7 +1155,13 @@ impl Made {
                 out.push(0.5 * (db + want).max(0.0));
             }
         }
-        // What can be drawn.
+        out.extend(self.fence());
+        out
+    }
+
+    /// How far each dimension is outside what can be drawn.
+    fn fence(&self) -> Vec<f64> {
+        let mut out = Vec::new();
         let a = &self.ask;
         let far =
             |v: f64, lo: f64, hi: f64| 40.0 * ((lo / v).ln().max(0.0) + (v / hi).ln().max(0.0));
@@ -1028,6 +1278,285 @@ impl Made {
         *self = self.with(&v);
     }
 
+    /// The corners `lim` asks for, the drawn one first.
+    fn corners(&self, lim: &Limits) -> Vec<Corner> {
+        let mut out = vec![Corner {
+            etch: 0.0,
+            er: 0.0,
+            sub: self.ask.sub,
+            widths: self.widths.clone(),
+            pairs: self.pairs.clone(),
+        }];
+        let two = |v: f64| if v > 0.0 { vec![-v, v] } else { vec![0.0] };
+        if lim.etch <= 0.0 && lim.er <= 0.0 {
+            return out;
+        }
+        for er in two(lim.er) {
+            let mut sub = self.ask.sub;
+            sub.er *= 1.0 + er;
+            let (lo, hi) = (0.7 * self.ask.thin, 1.3 * self.ask.wide.max(self.port));
+            let Some(widths) = Widths::new(&sub, lo - lim.etch, hi + lim.etch) else {
+                continue;
+            };
+            let widths = Arc::new(widths);
+            for etch in two(lim.etch) {
+                let pairs = match &self.pairs {
+                    Some(p) => match Strips::new(sub, p.w + etch) {
+                        Some(p) => Some(Arc::new(p)),
+                        None => continue,
+                    },
+                    None => None,
+                };
+                out.push(Corner {
+                    etch,
+                    er,
+                    sub,
+                    widths: widths.clone(),
+                    pairs,
+                });
+            }
+        }
+        out
+    }
+
+    /// The same copper as it comes out at a corner.
+    fn made_at(&self, k: &Corner) -> Made {
+        let mut m = self.clone();
+        m.ask.sub = k.sub;
+        (m.widths, m.pairs) = (k.widths.clone(), k.pairs.clone());
+        m.port += k.etch;
+        for a in &mut m.arms {
+            if let Some(q) = &mut a.couple {
+                q[0] += k.etch;
+                q[1] = (q[1] - k.etch).max(0.01);
+            }
+            for s in a.lines.iter_mut().chain(&mut a.stubs) {
+                s[0] += k.etch;
+            }
+        }
+        m
+    }
+
+    /// Each demand's share of its limit at one frequency (over 1: missed).
+    fn shares(&self, r: &Ready, lim: &Limits, k: Option<usize>, f: f64, out: &mut Vec<f64>) {
+        let n = self.arms.len() + 1;
+        let s = r.s(f, self.ask.z0, true);
+        let half = |v: c64, down: f64| (v.norm() * 10f64.powf(down / 20.0)).sqrt();
+        if let Some(k) = k {
+            out.push(s[0].norm() * 10f64.powf(lim.refl / 20.0));
+            let most = lim.loss.get(k).or(lim.loss.last()).copied().unwrap_or(3.0);
+            out.push(-20.0 * s[(k + 1) * n].norm().max(1e-9).log10() / most.max(1e-3));
+        }
+        let down = if k.is_some() {
+            lim.apart
+        } else {
+            self.ask.over
+        };
+        for j in (1..n).filter(|j| k.is_none_or(|k| *j != k + 1)) {
+            out.push(half(s[j * n], down));
+        }
+    }
+
+    /// The bands with the slack at their ends, `each` points in every one.
+    fn slack_grid(&self, lim: &Limits, each: usize) -> Vec<(Option<usize>, f64)> {
+        let mut v = Vec::new();
+        for (k, b) in self.ask.bands.iter().enumerate() {
+            let hi = b.hi * (1.0 + lim.slack);
+            let lo = if b.lo > 0.0 {
+                b.lo * (1.0 - lim.slack)
+            } else {
+                0.03 * hi
+            };
+            v.extend((0..each).map(|i| {
+                let t = (1.0 - (PI * i as f64 / (each - 1) as f64).cos()) / 2.0;
+                (Some(k), lo + (hi - lo) * t)
+            }));
+        }
+        let top = self.ask.bands.last().map_or(1.0, |b| b.hi);
+        v.extend((0..=each / 4).map(|i| {
+            let t = i as f64 / (each / 4) as f64;
+            (None, top * (1.18 + 0.38 * t))
+        }));
+        v
+    }
+
+    /// The worst share of a limit over all of the bands and corners (under
+    /// 1: every demand is met), and at each corner.
+    pub fn share(&self, lim: &Limits) -> (f64, Vec<([f64; 2], f64)>) {
+        let v = self.share_at(lim, &self.corners(lim));
+        (v.iter().map(|v| v.1).fold(0.0, f64::max), v)
+    }
+
+    fn share_at(&self, lim: &Limits, at: &[Corner]) -> Vec<([f64; 2], f64)> {
+        let grid = self.slack_grid(lim, 320);
+        (at.iter())
+            .map(|k| {
+                let m = self.made_at(k);
+                let r = m.ready();
+                let mut v = Vec::new();
+                for (b, f) in &grid {
+                    m.shares(&r, lim, *b, *f, &mut v);
+                }
+                ([k.etch, k.er], v.into_iter().fold(0.0, f64::max))
+            })
+            .collect()
+    }
+
+    /// The worst demand pushed down: the shares' p-norm with p doubled from
+    /// stage to stage, each stage by least squares.
+    fn press(&mut self, lim: &Limits, at: &[Corner], stages: &[i32], rounds: usize) {
+        let worst = |m: &Made| m.share_at(lim, at).iter().map(|v| v.1).fold(0.0, f64::max);
+        let coarse = self.slack_grid(lim, 48);
+        let fine = self.slack_grid(lim, 320);
+        let mut best = (self.clone(), worst(self));
+        for p in stages {
+            let base = best.0.clone();
+            // The coarse points, and where a fine sweep is near the worst.
+            let grids: Vec<Vec<(Option<usize>, f64)>> = (at.iter())
+                .map(|k| {
+                    let m = base.made_at(k);
+                    let r = m.ready();
+                    let v: Vec<f64> = (fine.iter())
+                        .map(|(b, f)| {
+                            let mut v = Vec::new();
+                            m.shares(&r, lim, *b, *f, &mut v);
+                            v.into_iter().fold(0.0, f64::max)
+                        })
+                        .collect();
+                    let peak = |i: usize| {
+                        let l = i.checked_sub(1).map_or(0.0, |i| v[i]);
+                        v[i] > 0.6 * best.1
+                            && v[i] >= l
+                            && v[i] >= v.get(i + 1).copied().unwrap_or(0.0)
+                    };
+                    let more = (0..fine.len()).filter(|i| peak(*i)).map(|i| fine[i]);
+                    coarse.iter().copied().chain(more).collect()
+                })
+                .collect();
+            let x0 = base.dials();
+            let set = |x: &[f64]| {
+                let v: Vec<f64> = x0.iter().zip(x).map(|(a, x)| a * x.exp()).collect();
+                base.with(&v)
+            };
+            let top = best.1.max(1e-6);
+            let off = |x: &[f64]| {
+                let m = set(x);
+                let mut out = Vec::new();
+                for (k, g) in at.iter().zip(&grids) {
+                    let q = m.made_at(k);
+                    let r = q.ready();
+                    let mut v = Vec::new();
+                    for (b, f) in g {
+                        q.shares(&r, lim, *b, *f, &mut v);
+                    }
+                    out.extend(v.iter().map(|u| (u / top).powf(f64::from(*p) / 2.0)));
+                }
+                out.extend(m.fence());
+                out
+            };
+            let x = descend(vec![0.0; x0.len()], off, |_| 0.05, rounds).0;
+            let new = set(&x);
+            let much = worst(&new);
+            let drawn = |m: &Made| m.fence().iter().all(|v| *v < 0.4);
+            if much < best.1 && (drawn(&new) || !drawn(&best.0)) {
+                best = (new, much);
+            }
+        }
+        *self = best.0;
+        let v: Vec<f64> = (self.dials().iter())
+            .map(|v| (v * 1e3).round() / 1e3)
+            .collect();
+        *self = self.with(&v);
+    }
+
+    /// The best worst case from many starts: this design and `starts` more
+    /// about it, each tuned towards bands a little wider and further apart,
+    /// then the best few pressed at every corner of the tolerances. `say`
+    /// hears of it and stops it with false.
+    pub fn search(
+        &self,
+        lim: &Limits,
+        starts: usize,
+        say: &mut dyn FnMut(&str) -> bool,
+    ) -> Result<Made, String> {
+        let drawn = self.corners(&Limits {
+            etch: 0.0,
+            er: 0.0,
+            ..lim.clone()
+        });
+        let all = self.corners(lim);
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut chance = move || {
+            seed ^= seed >> 12;
+            seed ^= seed << 25;
+            seed ^= seed >> 27;
+            (seed.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut from: Vec<(Made, bool)> = vec![(self.clone(), false)];
+        for i in 0..starts {
+            let mut m = self.clone();
+            let far = 0.3 * (i as f64 / starts.max(1) as f64);
+            let v: Vec<f64> = (m.dials().iter())
+                .map(|v| v * (far * (2.0 * chance() - 1.0)).exp())
+                .collect();
+            m = m.with(&v);
+            m.ask.apart = lim.apart + 1.0 + 14.0 * chance();
+            for b in &mut m.ask.bands {
+                b.hi *= 1.0 + if b.lo > 0.0 { 0.05 } else { 0.01 } * chance();
+                b.lo *= 1.0 - 0.008 * chance();
+            }
+            from.push((m, true));
+        }
+        let mut got: Vec<(Made, f64)> = Vec::new();
+        let n = from.len();
+        for some in from.chunks(4) {
+            let v = crate::reflectless::at_once(some, &|(m, tune)| {
+                let mut m = m.clone();
+                if *tune {
+                    m.settle(60);
+                }
+                m.ask = self.ask.clone();
+                m.press(lim, &drawn, &[6, 16], 8);
+                let u = m
+                    .share_at(lim, &all)
+                    .iter()
+                    .map(|v| v.1)
+                    .fold(0.0, f64::max);
+                (m, u)
+            });
+            got.extend(v);
+            got.sort_by(|a, b| a.1.total_cmp(&b.1));
+            let best = got.first().map_or(f64::MAX, |g| g.1);
+            if !say(&format!(
+                "{} of {n} starts: the worst demand at {:.0} % of its limit",
+                got.len().min(n),
+                100.0 * best
+            )) {
+                return Err("stopped".into());
+            }
+        }
+        got.truncate(4);
+        let mut last = crate::reflectless::at_once(&got, &|(m, _)| {
+            let mut m = m.clone();
+            m.press(lim, &all, &[8, 16, 32, 64], 12);
+            let u = m
+                .share_at(lim, &all)
+                .iter()
+                .map(|v| v.1)
+                .fold(0.0, f64::max);
+            (m, u)
+        });
+        last.extend(got);
+        let (m, u) = (last.into_iter())
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .ok_or("Nothing was found.")?;
+        say(&format!(
+            "the worst demand at {:.0} % of its limit",
+            100.0 * u
+        ));
+        Ok(m)
+    }
+
     /// The worst in each band: reflection at the common port, loss, how far
     /// the other outputs are, dB.
     pub fn worst(&self, f: &[f64], s: &[S]) -> Vec<[f64; 3]> {
@@ -1050,6 +1579,96 @@ impl Made {
                     })
             })
             .collect()
+    }
+}
+
+/// What a slope counts for beside S itself: a change of a dimension by so
+/// much.
+const MOVE: f64 = 0.05;
+
+/// A mesh's nodes and their neighbours, to move the ones between smoothly.
+struct Net {
+    ptr: Vec<usize>,
+    to: Vec<u32>,
+    by: Vec<f64>,
+}
+
+impl Net {
+    fn new(nodes: &[[f64; 3]], tets: &[[u32; 4]]) -> Net {
+        let mut e: Vec<(u32, u32)> = Vec::with_capacity(12 * tets.len());
+        for t in tets {
+            for a in t {
+                e.extend(t.iter().filter(|b| *b != a).map(|b| (*a, *b)));
+            }
+        }
+        e.sort_unstable();
+        e.dedup();
+        let mut ptr = vec![0usize; nodes.len() + 1];
+        for (a, _) in &e {
+            ptr[*a as usize + 1] += 1;
+        }
+        (0..nodes.len()).for_each(|i| ptr[i + 1] += ptr[i]);
+        // (Near ones pull more.)
+        let by = (e.iter())
+            .map(|(a, b)| {
+                let (p, q) = (nodes[*a as usize], nodes[*b as usize]);
+                1e-3 / (0..3)
+                    .map(|i| (p[i] - q[i]).powi(2))
+                    .sum::<f64>()
+                    .sqrt()
+                    .max(1e-9)
+            })
+            .collect();
+        Net {
+            ptr,
+            to: e.into_iter().map(|e| e.1).collect(),
+            by,
+        }
+    }
+
+    /// Every node's value from the fixed ones: the mean of its neighbours'.
+    fn smooth(&self, fixed: &[Option<f64>]) -> Vec<f64> {
+        let n = fixed.len();
+        let mut x: Vec<f64> = fixed.iter().map(|v| v.unwrap_or(0.0)).collect();
+        let at = |i: usize| self.ptr[i]..self.ptr[i + 1];
+        let sum: Vec<f64> = (0..n)
+            .map(|i| self.by[at(i)].iter().sum::<f64>().max(1e-300))
+            .collect();
+        // Conjugate gradients on the free nodes, scaled by their sums.
+        let times = |v: &[f64]| -> Vec<f64> {
+            (0..n)
+                .map(|i| {
+                    if fixed[i].is_some() {
+                        return 0.0;
+                    }
+                    let near: f64 = at(i).map(|k| self.by[k] * v[self.to[k] as usize]).sum();
+                    sum[i] * v[i] - near
+                })
+                .collect()
+        };
+        let mut r: Vec<f64> = times(&x).iter().map(|v| -v).collect();
+        let mut z: Vec<f64> = r.iter().zip(&sum).map(|(r, s)| r / s).collect();
+        let mut p = z.clone();
+        let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+        let mut rz = dot(&r, &z);
+        let first = rz;
+        for _ in 0..600 {
+            if rz <= 1e-14 * first || rz <= 0.0 {
+                break;
+            }
+            let q = times(&p);
+            let a = rz / dot(&p, &q);
+            for i in 0..n {
+                x[i] += a * p[i];
+                r[i] -= a * q[i];
+                z[i] = r[i] / sum[i];
+            }
+            let new = dot(&r, &z);
+            let b = new / rz;
+            rz = new;
+            (0..n).for_each(|i| p[i] = z[i] + b * p[i]);
+        }
+        x
     }
 }
 
@@ -1219,6 +1838,103 @@ mod tests {
         better.known = off.known.clone();
         let w = better.worst(&f, &better.sweep(&f, true));
         assert!(w.iter().all(|w| w[0] < -11.0), "{w:?}");
+    }
+
+    /// The slopes from the fields, against the same mesh with its nodes
+    /// really moved: a line with one stub, its via and a coupled start.
+    #[test]
+    #[ignore = "a minute of 3D"]
+    fn the_solver_knows_where_each_dimension_goes() {
+        let mut a = Ask::default();
+        a.bands[1].order = 1;
+        a.bands[1].lo = 3.0;
+        a.bands[0].order = 1;
+        let m = Made::start(&a).unwrap().alone(1);
+        // (Its line starts as wide as the port's: a step that opens.)
+        let mut x = m.dials();
+        x[2] *= 1.1;
+        let m = m.with(&x);
+        let f = vec![2.6, 3.5];
+        let bare = |m: &Made| {
+            let mut q = m.model();
+            q.copper = None;
+            q
+        };
+        let mesh = m.model().every_edge(4.0, 60_000);
+        let run = |q: &crate::fem3d::Model, mesh: crate::fem3d::Mesh, slopes: bool| {
+            let mut s = m.setup(1);
+            (s.start, s.sweep, s.interp_tol) = (Some(mesh), f.clone(), 0.0);
+            (s.max_passes, s.min_passes, s.iterative) = (1, 1, Some(false));
+            s.slopes = slopes;
+            crate::fem3d::solve(q, &s, |_| true).unwrap()
+        };
+        let sol = run(&bare(&m), mesh, true);
+        let s = sol.slopes.as_ref().unwrap();
+        let got = m.by_dial(s);
+        let net = Net::new(&s.nodes, &s.tets);
+        let mut bad = 0;
+        const BY: f64 = 1e-4;
+        for k in 0..m.dials().len() {
+            let v = m.motion(k, &s.nodes, &net);
+            let at = |by: f64| {
+                let mut x = m.dials();
+                x[k] *= 1.0 + by;
+                let mut mesh = crate::fem3d::Mesh {
+                    nodes: s.nodes.clone(),
+                    tets: s.tets.clone(),
+                    short: false,
+                };
+                for (n, v) in mesh.nodes.iter_mut().zip(&v) {
+                    (0..2).for_each(|i| n[i] += by * v[i]);
+                }
+                // (The model rounds its copper's outline to a nanometre: it
+                // goes with the nodes here.)
+                let mut q = bare(&m.with(&x));
+                for (new, was) in q.sheets.iter_mut().zip(bare(&m).sheets).skip(1) {
+                    new.poly = was.poly;
+                    let at: Vec<[f64; 3]> = new.poly.iter().map(|p| [p[0], p[1], was.at]).collect();
+                    let u = m.motion(k, &at, &Net::new(&at, &[]));
+                    for (p, u) in new.poly.iter_mut().zip(u) {
+                        (0..2).for_each(|i| p[i] += by * u[i]);
+                    }
+                }
+                run(&q, mesh, false).s
+            };
+            let (up, down) = (at(BY), at(-BY));
+            for i in 0..f.len() {
+                for j in 0..2 {
+                    let real = (up[i][j * 2] - down[i][j * 2]) / (2.0 * BY);
+                    let ours = got[i].1[k][j];
+                    println!(
+                        "dial {k} {} GHz S{}1: moved {real:.4} slopes {ours:.4}",
+                        f[i],
+                        j + 1
+                    );
+                    bad += usize::from((real - ours).norm() > 0.02 + 0.03 * real.norm());
+                }
+            }
+        }
+        assert_eq!(bad, 0);
+    }
+
+    #[test]
+    fn the_worst_case_gets_better() {
+        let m = Made::design(&Ask::default()).unwrap();
+        let lim = Limits {
+            etch: 0.01,
+            er: 0.01,
+            ..Default::default()
+        };
+        let (was, at) = m.share(&lim);
+        assert_eq!(at.len(), 5);
+        let mut better = m.clone();
+        better.press(&lim, &m.corners(&lim), &[8, 16], 6);
+        let (now, _) = better.share(&lim);
+        assert!(now < 0.97 * was, "{was} {now}");
+        assert!(better.fence().iter().all(|v| *v < 0.5));
+        // The drawn corner is the design itself.
+        let as_is = m.made_at(&m.corners(&lim)[0]);
+        assert_eq!(as_is.dials(), m.dials());
     }
 
     #[test]

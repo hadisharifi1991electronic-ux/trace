@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use trace_core::fem3d;
-use trace_core::mux::{from_network, Ask, Channel, Made, Run, S};
+use trace_core::mux::{from_network, Ask, Channel, Limits, Made, Run, S};
 
 pub const HELP: &str = "trace mux [bands=0/1.9,2.4/4 GHz: two or three, the lowest first]
   [order=5,5: stubs of each] [apart=dB: into the others' bands] [over=dB:
@@ -11,9 +11,13 @@ pub const HELP: &str = "trace mux [bands=0/1.9,2.4/4 GHz: two or three, the lowe
   [dims=A,B,...: these dimensions, as `dims=` prints them]
   [solve=UNKNOWNS: checks it in 3D, each band's filter alone and joined
   [rounds=N: and corrects it, N times] [keep=NAME: writes each one's
-  NAME_ROUND_BAND.s2p and NAME_ROUND.dims] [kept=NAME_ROUND,...: corrects
+  NAME_ROUND_BAND.s2p, .slopes and NAME_ROUND.dims] [kept=NAME_ROUND,...: corrects
   dims= by those, unsolved, the last of them its own]
   [whole=1: all in one model instead]]
+  [best=STARTS: searches from so many starts for the best worst case against
+  [refl=15] [loss=1,1.6: each band's] [isolation=40] dB [slack=0.4: bands
+  wider, %] [etch=mm and spread=%: at every corner of the strips' width and
+  the permittivity]]
   [arm=N: that band's filter alone on the junction]
   [measured=FILE.sNp: corrects the dimensions given by a solve (HFSS) or a
   measurement of them, port 1 the common one]
@@ -75,6 +79,27 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
     let rounds: usize = (kv.remove("rounds"))
         .map_or(Ok(0), str::parse)
         .map_err(|_| "rounds=N")?;
+    let best: Option<usize> = (kv.remove("best"))
+        .map(|v| v.parse().map_err(|_| "best=STARTS"))
+        .transpose()?;
+    let mut lim = Limits::default();
+    if let Some(v) = kv.remove("loss") {
+        lim.loss = v
+            .split(',')
+            .map(|v| num("loss", v))
+            .collect::<Result<_, _>>()?;
+    }
+    for (k, to, by) in [
+        ("refl", &mut lim.refl, 1.0),
+        ("isolation", &mut lim.apart, 1.0),
+        ("slack", &mut lim.slack, 0.01),
+        ("etch", &mut lim.etch, 1.0),
+        ("spread", &mut lim.er, 0.01),
+    ] {
+        if let Some(v) = kv.remove(k) {
+            *to = by * num(k, v)?;
+        }
+    }
     let whole = kv.contains_key("whole");
     kv.remove("whole");
     let keep = kv.remove("keep");
@@ -124,7 +149,8 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
             let mut runs = Vec::new();
             for k in 0..m.arms.len() {
                 let p = format!("{name}_{}.s2p", k + 1);
-                let of = (was.alone(k).as_sheets()).ok_or("The field solver gave no answer.")?;
+                let mut of =
+                    (was.alone(k).as_sheets()).ok_or("The field solver gave no answer.")?;
                 if !std::path::Path::new(&p).exists() {
                     println!("  {p}: not there, that band left out");
                     runs.push((of, vec![], vec![]));
@@ -132,6 +158,9 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
                 }
                 let n = trace_core::touchstone::read(std::path::Path::new(&p))?;
                 let s = from_network(&n, 2)?;
+                if let Ok(t) = std::fs::read_to_string(format!("{name}_{}.slopes", k + 1)) {
+                    of.read_slopes(&t)?;
+                }
                 runs.push((of, n.f, s));
             }
             rounds.push(runs);
@@ -141,6 +170,24 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
         }
         m = m.corrected_by_arms(&rounds);
         println!("corrected by {name}, within {:.3} of it", m.miss);
+    }
+    if let Some(n) = best {
+        m = m.search(&lim, n, &mut |l| {
+            eprintln!("  {l}");
+            true
+        })?;
+        println!(
+            "the best worst case of {} starts, each demand's share of its limit:",
+            n + 1
+        );
+        for ([w, er], u) in m.share(&lim).1 {
+            println!(
+                "  strips {:+.0} um, permittivity {:+.1} %: {:.0} %",
+                1e3 * w,
+                100.0 * er,
+                100.0 * u
+            );
+        }
     }
     let mut last: Option<(Vec<f64>, Vec<S>)> = None;
     if let Some(v) = solve {
@@ -172,6 +219,10 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
                     let Some(p) = &keep else {
                         return Ok(());
                     };
+                    if !r.0.slopes.is_empty() {
+                        let p = format!("{p}_{i}_{}.slopes", k + 1);
+                        std::fs::write(&p, r.0.slopes_text()).map_err(|e| format!("{p}: {e}"))?;
+                    }
                     let p = format!("{p}_{i}_{}.s2p", k + 1);
                     std::fs::write(&p, r.0.touchstone(&r.1, &r.2)).map_err(|e| format!("{p}: {e}"))
                 })?;

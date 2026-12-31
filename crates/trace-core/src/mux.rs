@@ -767,7 +767,11 @@ impl Made {
             let sol =
                 crate::fem3d::solve(&m.model(), &setup, |l| say(&format!("band {}: {l}", k + 1)))?;
             let of = m.as_sheets().ok_or("The field solver gave no answer.")?;
-            out.push((of, sol.f, sol.s));
+            // Only what was solved.
+            let (f, s) = (sol.f.into_iter().zip(sol.s))
+                .filter(|(f, _)| sol.solved.iter().any(|g| (g - f).abs() < 1e-9))
+                .unzip();
+            out.push((of, f, s));
             done(k, &out[k])?;
         }
         Ok(out)

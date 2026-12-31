@@ -9390,8 +9390,17 @@ pub fn solve(
             }
         }
     } else {
+        // One point that will not solve does not cost the others: left out
+        // (`Solution::solved` has those solved), as long as most were.
+        let mut lost = 0;
         for f in high.iter().rev().chain(low.iter().rev()) {
-            solve_f(*f, &mut solved, &mut progress)?;
+            match solve_f(*f, &mut solved, &mut progress) {
+                Err(e) if e != "stopped" && 2 * (lost + 1) < solved.len() => {
+                    lost += 1;
+                    progress(&format!("sweep: {f:.4} GHz left out: {e}"));
+                }
+                r => r?,
+            }
         }
     }
     // An interpolated point between two solved ones can overshoot into

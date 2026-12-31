@@ -110,6 +110,18 @@ fn bbox(shape: &Shape) -> ([f64; 3], [f64; 3]) {
             }
             (l, h)
         }
+        Shape::Loft { axis, ref rings } => {
+            let (a, b) = plane_axes(axis);
+            let (mut l, mut h) = ([f64::MAX; 3], [f64::MIN; 3]);
+            for (z, r) in rings {
+                for p in r {
+                    for (k, x) in [(axis, *z), (a, p[0]), (b, p[1])] {
+                        (l[k], h[k]) = (l[k].min(x), h[k].max(x));
+                    }
+                }
+            }
+            (l, h)
+        }
     }
 }
 
@@ -431,6 +443,11 @@ fn in_the_field(model: &Model, port: &Port, g: [f64; 3], p: [f64; 3]) -> ([f64; 
                 let (a, b) = plane_axes(axis);
                 crate::fdtd::point_in(poly, [x[a], x[b]]) && x[axis] >= lo && x[axis] <= hi
             }
+            Shape::Loft { axis, ref rings } => {
+                let (a, b) = plane_axes(axis);
+                crate::fem3d::ring_at(rings, x[axis], 0.0)
+                    .is_some_and(|r| crate::fdtd::point_in(&r, [x[a], x[b]]))
+            }
         };
         !matches!(
             model.solids.iter().rev().find(|s| held(s)).map(|s| s.fill),
@@ -719,6 +736,16 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
                     names[i],
                     pts.join(", "),
                     pt(by)
+                );
+            }
+            Shape::Loft { axis, ref rings } => {
+                let list: Vec<String> =
+                    (rings.iter()).map(|(z, r)| poly_pts(axis, *z, r)).collect();
+                let _ = writeln!(
+                    w,
+                    "loft(\"{}\", [{}], \"{mat}\", {solve}, \"{col}\", {tr})",
+                    names[i],
+                    list.join(",\n    ")
                 );
             }
         }
@@ -1491,6 +1518,21 @@ def prism(name, pts, by, mat, solve, color="(143 175 143)", transp=0.6):
                              ["NAME:VectorSweepParameters", "DraftAngle:=", "0deg", "DraftType:=", "Round",
                               "CheckFaceFaceIntersection:=", False,
                               "SweepVectorX:=", by[0], "SweepVectorY:=", by[1], "SweepVectorZ:=", by[2]])
+
+def loft(name, rings, mat, solve, color="(143 175 143)", transp=0.6):
+    # Straight from each outline to the next, then all of it one body.
+    parts = []
+    for i in range(len(rings) - 1):
+        one = name if i == 0 else "%s_%d" % (name, i)
+        poly(one, rings[i], color, transp, mat, solve)
+        poly(one + "_end", rings[i + 1], color, transp, mat, solve)
+        oEditor.Connect(["NAME:Selections", "Selections:=", one + "," + one + "_end"])
+        parts.append(one)
+    if len(parts) > 1:
+        oEditor.Unite(["NAME:Selections", "Selections:=", ",".join(parts)],
+                      ["NAME:UniteParameters", "KeepOriginals:=", False])
+    if solve:
+        FILLED.append(name)
 
 def circle(name, axis, c, r, color="(255 128 0)", transp=0):
     oEditor.CreateCircle(["NAME:CircleParameters", "IsCovered:=", True, "XCenter:=", c[0], "YCenter:=", c[1],

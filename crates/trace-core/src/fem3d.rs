@@ -244,6 +244,28 @@ pub enum Shape {
         lo: f64,
         hi: f64,
     },
+    /// Outlines of as many corners each, one after the other along `axis`,
+    /// straight from corner to corner between them: a horn's wall, a ridge
+    /// that tapers. The mesh must have its sides on the nodes, as `Prism`'s.
+    Loft {
+        axis: usize,
+        rings: Vec<(f64, Vec<[f64; 2]>)>,
+    },
+}
+
+/// A loft's outline at `z`: nothing past its ends.
+pub fn ring_at(rings: &[(f64, Vec<[f64; 2]>)], z: f64, tol: f64) -> Option<Vec<[f64; 2]>> {
+    let (first, last) = (rings.first()?, rings.last()?);
+    if z < first.0 - tol || z > last.0 + tol {
+        return None;
+    }
+    let z = z.clamp(first.0, last.0);
+    let w = rings.windows(2).find(|w| z <= w[1].0)?;
+    let t = (z - w[0].0) / (w[1].0 - w[0].0);
+    let between = (w[0].1.iter().zip(&w[1].1))
+        .map(|(p, q)| [0, 1].map(|k| p[k] + (q[k] - p[k]) * t))
+        .collect();
+    Some(between)
 }
 
 /// The box an outline fits in.
@@ -461,6 +483,17 @@ impl Model {
                             }
                             false
                         }
+                    }
+                    (Shape::Loft { axis, rings }, Shape::Loft { rings: r2, .. }) => {
+                        if *axis == a {
+                            r2.reverse();
+                            r2.iter_mut().for_each(|r| r.0 = far(r.0));
+                        } else if let Some(k) = own(*axis) {
+                            (r2.iter_mut().zip(&*rings))
+                                .flat_map(|(q, p)| q.1.iter_mut().zip(&p.1))
+                                .for_each(|(q, p)| q[k] = far(p[k]));
+                        }
+                        false
                     }
                     _ => false,
                 };
@@ -1673,6 +1706,15 @@ impl Model {
                         lo: lo + d[axis],
                         hi: hi + d[axis],
                     },
+                    Shape::Loft { axis, ref rings } => Shape::Loft {
+                        axis,
+                        rings: (rings.iter())
+                            .map(|(z, r)| {
+                                let r = r.iter().map(|p| shift2(axis, *p, d)).collect();
+                                (z + d[axis], r)
+                            })
+                            .collect(),
+                    },
                 };
                 m.solids.push(Solid {
                     shape,
@@ -1980,6 +2022,13 @@ impl Model {
                     for p in poly {
                         br[u].push(clamp(u, p[0]));
                         br[v].push(clamp(v, p[1]));
+                    }
+                }
+                Shape::Loft { .. } => {
+                    let (lo, hi) = bounds(&s.shape);
+                    for a in 0..3 {
+                        br[a].push(clamp(a, lo[a]));
+                        br[a].push(clamp(a, hi[a]));
                     }
                 }
             }
@@ -2710,6 +2759,11 @@ impl Model {
                     let (a, b) = bounds(&s.shape);
                     (a, b, hi - lo)
                 }
+                Shape::Loft { .. } => {
+                    let (a, b) = bounds(&s.shape);
+                    let d = (0..3).map(|k| b[k] - a[k]).fold(f64::MAX, f64::min);
+                    (a, b, d)
+                }
             })
             .filter(|(lo, hi, _)| {
                 self.lumped.iter().any(|l| {
@@ -3111,10 +3165,21 @@ fn bounds(s: &Shape) -> ([f64; 3], [f64; 3]) {
             (a[u], b[u], a[v], b[v]) = (l[0], h[0], l[1], h[1]);
             (a, b)
         }
+        Shape::Loft { axis, ref rings } => {
+            let (u, v) = others(axis);
+            let (mut a, mut b) = ([f64::MAX; 3], [f64::MIN; 3]);
+            for (z, r) in rings {
+                let [l, h] = outline(r);
+                for (k, l, h) in [(axis, *z, *z), (u, l[0], h[0]), (v, l[1], h[1])] {
+                    (a[k], b[k]) = (a[k].min(l), b[k].max(h));
+                }
+            }
+            (a, b)
+        }
     }
 }
 
-fn inside(s: &Shape, p: [f64; 3], tol: f64) -> bool {
+pub(crate) fn inside(s: &Shape, p: [f64; 3], tol: f64) -> bool {
     match s {
         Shape::Box { lo, hi } => (0..3).all(|a| p[a] >= lo[a] - tol && p[a] <= hi[a] + tol),
         Shape::Cyl { axis, c, r, lo, hi } => {
@@ -3125,6 +3190,10 @@ fn inside(s: &Shape, p: [f64; 3], tol: f64) -> bool {
         Shape::Prism { axis, poly, lo, hi } => {
             let (u, v) = others(*axis);
             p[*axis] >= lo - tol && p[*axis] <= hi + tol && point_in_poly(poly, [p[u], p[v]], tol)
+        }
+        Shape::Loft { axis, rings } => {
+            let (u, v) = others(*axis);
+            ring_at(rings, p[*axis], tol).is_some_and(|r| point_in_poly(&r, [p[u], p[v]], tol))
         }
     }
 }
@@ -3150,6 +3219,16 @@ fn within_across(s: &Shape, p: [f64; 3], tol: f64, normal: usize) -> bool {
             let rim = (0..poly.len())
                 .any(|i| crate::fdtd::seg_dist(q, poly[i], poly[(i + 1) % poly.len()]) <= tol);
             p[*axis] >= lo + t && p[*axis] <= hi - t && !rim && crate::fdtd::point_in(poly, q)
+        }
+        Shape::Loft { axis, rings } => {
+            let (u, v) = others(*axis);
+            let q = [p[u], p[v]];
+            let t = if *axis == normal { -tol } else { tol };
+            ring_at(rings, p[*axis], -t).is_some_and(|r| {
+                let n = r.len();
+                let rim = (0..n).any(|i| crate::fdtd::seg_dist(q, r[i], r[(i + 1) % n]) <= tol);
+                !rim && crate::fdtd::point_in(&r, q)
+            })
         }
     }
 }
@@ -3365,7 +3444,7 @@ impl Model {
                                 return false;
                             }
                         }
-                        Shape::Prism { .. } => {
+                        Shape::Prism { .. } | Shape::Loft { .. } => {
                             if inside(&o.shape, p, tol) {
                                 return false;
                             }
@@ -9109,19 +9188,31 @@ pub fn solve(
     // solved together, the adaptive frequency's first (the last pass left
     // its factor).
     let mut solved: Vec<(f64, Vec<c64>, Vec<PortInfo>)> = Vec::new();
+    // Once a point has failed on another's factor, each has its own: the
+    // failures cost more than the factors.
+    // And once one has failed on its own, single precision will not do.
+    let (mut own, mut sure) = (false, false);
     let mut solve_f = |f: f64,
                        solved: &mut Vec<(f64, Vec<c64>, Vec<PortInfo>)>,
                        progress: &mut dyn FnMut(&str) -> bool|
      -> Result<(), String> {
-        let fa = near_anchor(f, setup.f_adapt, cache.factor.as_ref().map(|c| c.f));
-        let (asm, _, s) = match solve_at(
-            model,
-            &mesh,
-            f,
-            setup.order,
-            setup.iterative,
-            Some((fa, &mut cache)),
-        ) {
+        let at = cache.factor.as_ref().map(|c| c.f).filter(|_| !own);
+        let fa = near_anchor(f, setup.f_adapt, at);
+        let direct = sure
+            .then(|| solve_at(model, &mesh, f, setup.order, Some(false), None).ok())
+            .flatten();
+        let first = match direct {
+            Some(x) => Ok(x),
+            None => solve_at(
+                model,
+                &mesh,
+                f,
+                setup.order,
+                setup.iterative,
+                Some((fa, &mut cache)),
+            ),
+        };
+        let (asm, _, s) = match first {
             Ok(x) => x,
             // A factor from another frequency can fail to precondition
             // a point (the iteration stalls or blows up): factor there.
@@ -9131,6 +9222,7 @@ pub fn solve(
             {
                 let fl = near_anchor(f, setup.f_adapt, None);
                 progress(&format!("sweep: {f:.4} GHz: {e}; factoring at {fl:.4} GHz"));
+                own = true;
                 cache.factor = None;
                 solve_at(
                     model,
@@ -9143,7 +9235,7 @@ pub fn solve(
                 .or_else(|e| {
                     if e.starts_with("iterative solver") {
                         progress(&format!("sweep: {f:.4} GHz: {e}; solving directly"));
-                        cache.factor = None;
+                        (cache.factor, sure) = (None, true);
                         solve_at(model, &mesh, f, setup.order, Some(false), None)
                     } else {
                         Err(e)
@@ -9173,7 +9265,7 @@ pub fn solve(
                 .or_else(|e| {
                     if e.starts_with("iterative solver") {
                         progress(&format!("sweep: {f:.4} GHz: {e}; solving directly"));
-                        cache.factor = None;
+                        (cache.factor, sure) = (None, true);
                         solve_at(model, &mesh, f, setup.order, Some(false), None)
                     } else {
                         Err(e)
@@ -9182,7 +9274,7 @@ pub fn solve(
             }
             Err(e) if e.starts_with("iterative solver") => {
                 progress(&format!("sweep: {f:.4} GHz: {e}; solving directly"));
-                cache.factor = None;
+                (cache.factor, sure) = (None, true);
                 solve_at(model, &mesh, f, setup.order, Some(false), None)?
             }
             Err(e) => return Err(e),

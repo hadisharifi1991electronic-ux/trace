@@ -8,6 +8,7 @@ mod circuit;
 mod coupler;
 mod divider;
 mod filter;
+mod horn;
 mod lpda;
 mod matching;
 mod pull;
@@ -58,6 +59,7 @@ USAGE:
                                                 Wideband splitter, combiner or balun: sizes, response, 3D check,
                                                 board and HFSS script; without keys after the kind: 2 to 6 GHz
     trace lpda [lo= hi= tau= sigma= key=value ...]
+    trace horn [lo= hi= side= long= key=value ...]
                                                 Log-periodic antenna on a board: sizes, match and gain over the
                                                 band, board and HFSS script; solve=N checks it in 3D
     trace coupler [lo= hi= couple= key=value ...]
@@ -960,6 +962,7 @@ pub fn main() -> ExitCode {
         ["channel", rest @ ..] => channel::run(rest).map_err(|e| e.into()),
         ["matching", rest @ ..] => matching::run(rest).map_err(|e| e.into()),
         ["divider", kind, rest @ ..] => divider::run(kind, rest).map_err(|e| e.into()),
+        ["horn", rest @ ..] => horn::run(rest).map_err(|e| e.into()),
         ["lpda", rest @ ..] => lpda::run(rest).map_err(|e| e.into()),
         ["filter", "cavity-box", rest @ ..] => cavity::run(rest),
         ["filter", kind, rest @ ..] => filter::run(kind, rest).map_err(|e| e.into()),

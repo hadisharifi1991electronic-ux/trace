@@ -114,6 +114,7 @@ pub mod planar;
 pub mod pour;
 pub mod proxarray;
 pub mod push;
+pub mod qrhorn;
 pub mod query;
 pub mod realparts;
 pub mod reflectless;

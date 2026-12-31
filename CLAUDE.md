@@ -1358,3 +1358,18 @@ on the micrometre, or the solver drops faces a hair outside (it lost 20 %). Gain
 frequencies in both calculations: a mode held between dipoles. `reflectless.rs` test `bodies_lie_apart`: pads
 apart is not enough, bodies are longer. `filter_sss.rs` `each()`: subtract what a solve teaches from the design
 whose own response is the wanted one, never from the copper solved.
+
+## Quad-ridged horns
+
+`qrhorn.rs` (CLI horn.rs, window hornwin.rs, `TRACE_OPEN=horn:0.3/6`). Quick answer: the lowest TE mode of each
+cross-section (2D elements; the voltage from the nodes' own reaction, not from the field beside them), the flare
+as a line, the cavity by its empty guide's modes. Overlap those with H along the horn, not with E: the cells' own
+small error in E shorts the ridges. `LOST`, `PIN`, `MOUTH` are fitted to 3D on one horn (test `fit`, a file of GHz
+dB degrees); within 0.18 rms of S11, and a second horn (0.3-6 GHz, default sizes) came out alike;
+at the very bottom 3D is worse (-3.8 dB at 0.3 GHz for -7.4), so the mouth wants a tenth more than half a wave. The pin's own inductance (0.2 nH a mm times ln 4 gap/tip) sets the match at the
+top of the band: thin tips, small gaps. `mesh()`: the cross-section's triangles drawn out along the horn, all
+of the metal exact; a quarter for S11, a half for the gain, each part of the band with its own air and mesh.
+`Shape::Loft`: outlines with the same number of corners at rising places along an axis, straight between them;
+for convex outlines only in render3d.
+Sweeps: a horn's single-precision factor fails even at its own frequency; `own` and `sure` in `fem3d::solve` then
+give every later point its own factor, or a double-precision one, instead of two times 300 lost steps.

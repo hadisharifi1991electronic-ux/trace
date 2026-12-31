@@ -37,6 +37,7 @@ mod fpview;
 mod fpwizwin;
 mod groupview;
 mod guides;
+mod hornwin;
 mod imp;
 mod itemform;
 mod jobs;
@@ -293,6 +294,7 @@ pub struct App {
     filter: filterwin::FilterWindow,
     divider: dividerwin::DividerWindow,
     lpda: lpdawin::LpdaWindow,
+    horn: hornwin::HornWindow,
     coupler: couplerwin::CouplerWindow,
     /// View > 3D model of an area: the next drag on the board is the box.
     box3d: bool,
@@ -512,6 +514,7 @@ impl App {
             filter: Default::default(),
             divider: Default::default(),
             lpda: Default::default(),
+            horn: Default::default(),
             coupler: Default::default(),
             box3d: false,
             last_box: None,
@@ -702,6 +705,9 @@ impl App {
             } else if let Some(spec) = w.strip_prefix("matching:") {
                 // matching:[LOAD[/lumped|lines|both[/LO/HI]]]
                 app.matching.open_spec(spec);
+            } else if let Some(spec) = w.strip_prefix("horn:") {
+                // horn:[LO/HI]
+                app.horn.open_spec(spec);
             } else if let Some(spec) = w.strip_prefix("lpda:") {
                 // lpda:[LO/HI]
                 app.lpda.open_spec(spec);
@@ -5669,6 +5675,10 @@ impl eframe::App for App {
         }
         self.divider.show(ctx);
         if let Some((m, title, f)) = self.divider.take_3d() {
+            self.model3d.set_model(m, &title, f);
+        }
+        self.horn.show(ctx);
+        if let Some((m, title, f)) = self.horn.take_3d() {
             self.model3d.set_model(m, &title, f);
         }
         self.lpda.show(ctx);

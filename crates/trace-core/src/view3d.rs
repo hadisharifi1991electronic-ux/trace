@@ -181,6 +181,50 @@ impl Part {
     }
 
     /// A flat plate between z0 and z1 along `axis`: outline and holes.
+    /// Outlines one after the other, straight from corner to corner.
+    fn loft(&mut self, axis: usize, rings: &[(f64, Vec<[f64; 2]>)]) {
+        for (end, s) in [(rings.first(), -1.0), (rings.last(), 1.0)] {
+            let Some((z, r)) = end else { return };
+            for t in earcut(r, &[]).chunks(3) {
+                let [a, b, c] = [0, 1, 2].map(|k| place(axis, r[t[k]], *z));
+                self.tri(a, b, c, unit(axis, s));
+            }
+        }
+        for w in rings.windows(2) {
+            let ((z0, r0), (z1, r1)) = (&w[0], &w[1]);
+            let n = r0.len();
+            let area: f64 = (0..n)
+                .map(|i| r0[i][0] * r0[(i + 1) % n][1] - r0[(i + 1) % n][0] * r0[i][1])
+                .sum();
+            for i in 0..n {
+                let k = (i + 1) % n;
+                let [a, b, c, d] = [
+                    place(axis, r0[i], *z0),
+                    place(axis, r0[k], *z0),
+                    place(axis, r1[k], *z1),
+                    place(axis, r1[i], *z1),
+                ];
+                // Square to both diagonals, outward.
+                let (p, q) = (
+                    [0, 1, 2].map(|i| c[i] - a[i]),
+                    [0, 1, 2].map(|i| d[i] - b[i]),
+                );
+                let mut m = [
+                    p[1] * q[2] - p[2] * q[1],
+                    p[2] * q[0] - p[0] * q[2],
+                    p[0] * q[1] - p[1] * q[0],
+                ];
+                let e = [r0[k][0] - r0[i][0], r0[k][1] - r0[i][1]];
+                let sense = if area >= 0.0 { 1.0 } else { -1.0 };
+                let out = place(axis, [sense * e[1], -sense * e[0]], 0.0);
+                let dot: f64 = (0..3).map(|i| m[i] * out[i]).sum();
+                let l = m.iter().map(|v| v * v).sum::<f64>().sqrt().max(1e-30);
+                m.iter_mut().for_each(|v| *v *= dot.signum() / l);
+                self.quad(a, b, c, d, m);
+            }
+        }
+    }
+
     fn slab(&mut self, axis: usize, z0: f64, z1: f64, outer: &[[f64; 2]], holes: &[Vec<[f64; 2]>]) {
         let mut pts: Vec<[f64; 2]> = outer.to_vec();
         let mut starts = Vec::new();
@@ -404,6 +448,11 @@ fn parts(model: &Model) -> Vec<Part> {
                         p.info = format!("εr {er}, tan δ {tand}; {} mm thick", fmt_mm(hi - lo));
                         p.slab(*axis, *lo, *hi, poly, &[]);
                     }
+                    Shape::Loft { axis, rings } => {
+                        p.name = format!("Dielectric εr {er}");
+                        p.info = format!("εr {er}, tan δ {tand}");
+                        p.loft(*axis, rings);
+                    }
                 }
                 out.push(p);
             }
@@ -420,6 +469,22 @@ fn parts(model: &Model) -> Vec<Part> {
                     true,
                 );
                 p.slab(*axis, *lo, *hi, poly, &[]);
+                out.push(p);
+            }
+            (Fill::Pec { net }, Shape::Loft { axis, rings }) => {
+                let long = rings.last().map_or(0.0, |r| r.0) - rings.first().map_or(0.0, |r| r.0);
+                let mut p = Part::new(
+                    format!("Shaped metal, {}", net_name(*net)),
+                    "Metal",
+                    format!(
+                        "perfect conductor, {}; {} mm long",
+                        net_name(*net),
+                        fmt_mm(long)
+                    ),
+                    copper_colour(*net),
+                    true,
+                );
+                p.loft(*axis, rings);
                 out.push(p);
             }
             (Fill::Pec { net }, Shape::Box { lo, hi }) => {

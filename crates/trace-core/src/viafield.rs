@@ -1103,6 +1103,7 @@ pub fn mesh(model: &crate::fem3d::Model, ghz: f64) -> crate::fem3d::Mesh {
                 }
             }
             Shape::Cyl { lo, hi, .. } | Shape::Prism { lo, hi, .. } => v[2].extend([*lo, *hi]),
+            Shape::Loft { .. } => {}
         }
     }
     let er = (model.solids.iter())

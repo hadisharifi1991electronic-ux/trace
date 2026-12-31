@@ -249,6 +249,42 @@ pub fn script(model: &Model, setup: &Setup, title: &str, stem: &str) -> Result<E
                     ),
                 );
             }
+            Shape::Loft { axis, ref rings } => {
+                let (u, v) = others(axis);
+                let mut all = Vec::new();
+                for (z, r) in rings {
+                    lines[axis].push(z.clamp(model.lo[axis], model.hi[axis]));
+                    for p in r {
+                        lines[u].push(p[0].clamp(model.lo[u], model.hi[u]));
+                        lines[v].push(p[1].clamp(model.lo[v], model.hi[v]));
+                        all.push(vec3(place(axis, *p, *z)));
+                    }
+                }
+                let n = rings.first().map_or(0, |r| r.1.len());
+                push(
+                    &mut body,
+                    format!("solid = {prop}.AddPolyhedron(priority={pri})"),
+                );
+                push(
+                    &mut body,
+                    format!("for p in [{}]: solid.AddVertex(*p)", all.join(", ")),
+                );
+                let last = n * (rings.len().max(1) - 1);
+                push(
+                    &mut body,
+                    format!(
+                        "for f in [range({}, -1, -1), range({last}, {})]: solid.AddFace(list(f))",
+                        n.max(1) - 1,
+                        last + n
+                    ),
+                );
+                push(
+                    &mut body,
+                    format!(
+                        "for a in range(0, {last}, {n}):\n        for i in range({n}): solid.AddFace([a + i, a + (i + 1) % {n}, a + {n} + (i + 1) % {n}, a + {n} + i])"
+                    ),
+                );
+            }
         }
     }
     // Sheets: zero-thickness polygons; lines on their outlines, and either

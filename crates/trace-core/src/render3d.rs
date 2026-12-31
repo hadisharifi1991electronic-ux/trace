@@ -186,6 +186,58 @@ enum Prim {
         holes: Vec<([f64; 2], [f64; 2], f64)>,
         disc: Option<([f64; 2], f64)>,
     },
+    /// What lies behind all of these planes (outward normal, and how far
+    /// along it): a stretch of a horn's wall or ridge.
+    Hull {
+        planes: Vec<(V, f64)>,
+    },
+}
+
+/// The planes round a loft's stretch between two outlines (convex).
+fn planes(axis: usize, a: &(f64, Vec<[f64; 2]>), b: &(f64, Vec<[f64; 2]>)) -> Vec<(V, f64)> {
+    let (u, v) = across(axis);
+    let at = |r: &(f64, Vec<[f64; 2]>), i: usize| {
+        let mut p = [0.0; 3];
+        (p[axis], p[u], p[v]) = (r.0, r.1[i][0], r.1[i][1]);
+        p
+    };
+    let n = a.1.len();
+    let dot = |a: V, b: V| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let mid = {
+        let mut m = [0.0; 3];
+        for i in 0..n {
+            m = add(m, add(at(a, i), at(b, i)));
+        }
+        mul(m, 0.5 / n as f64)
+    };
+    let mut out = Vec::new();
+    let mut end = [0.0; 3];
+    end[axis] = 1.0;
+    out.push((end, b.0));
+    out.push((mul(end, -1.0), -a.0));
+    for i in 0..n {
+        let k = (i + 1) % n;
+        let (p, q) = (
+            add(at(b, k), mul(at(a, i), -1.0)),
+            add(at(b, i), mul(at(a, k), -1.0)),
+        );
+        let m = [
+            p[1] * q[2] - p[2] * q[1],
+            p[2] * q[0] - p[0] * q[2],
+            p[0] * q[1] - p[1] * q[0],
+        ];
+        if dot(m, m) < 1e-24 {
+            continue;
+        }
+        let m = norm(m);
+        let d = dot(m, at(a, i));
+        out.push(if dot(m, mid) > d {
+            (mul(m, -1.0), -d)
+        } else {
+            (m, d)
+        });
+    }
+    out
 }
 
 #[derive(Clone, Debug)]
@@ -267,6 +319,10 @@ impl Scene {
                     *hi *= k;
                 }
                 Shape::Prism { poly, .. } => poly.iter_mut().for_each(|p| p[1] *= k),
+                Shape::Loft { axis: 2, rings } => rings.iter_mut().for_each(|r| r.0 *= k),
+                Shape::Loft { rings, .. } => (rings.iter_mut())
+                    .flat_map(|r| &mut r.1)
+                    .for_each(|p| p[1] *= k),
             }
         }
         for s in &mut m.sheets {
@@ -433,6 +489,9 @@ impl Prim {
                 let (u, v) = across(*axis);
                 p[*axis] >= *z0 && p[*axis] <= *z1 && self.region([p[u], p[v]])
             }
+            Prim::Hull { planes } => {
+                (planes.iter()).all(|(n, d)| n[0] * p[0] + n[1] * p[1] + n[2] * p[2] <= *d)
+            }
         }
     }
 
@@ -445,6 +504,29 @@ impl Prim {
             }
         };
         match self {
+            Prim::Hull { planes } => {
+                let dot = |a: &V, b: &V| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+                let (mut into, mut out) = ((f64::MIN, [0.0; 3]), (f64::MAX, [0.0; 3]));
+                for (n, w) in planes {
+                    let (over, along) = (w - dot(n, &o), dot(n, &d));
+                    if along == 0.0 {
+                        if over < 0.0 {
+                            return None;
+                        }
+                        continue;
+                    }
+                    let t = over / along;
+                    if along < 0.0 && t > into.0 {
+                        into = (t, *n);
+                    } else if along > 0.0 && t < out.0 {
+                        out = (t, *n);
+                    }
+                }
+                if into.0 <= out.0 {
+                    take(into.0, into.1);
+                    take(out.0, out.1);
+                }
+            }
             Prim::Box { lo, hi } => {
                 for a in 0..3 {
                     for (w, s) in [(lo[a], -1.0), (hi[a], 1.0)] {
@@ -697,6 +779,29 @@ impl Scene {
                         hi: bhi,
                         net,
                     });
+                }
+                (Shape::Loft { axis, rings }, Fill::Pec { net }) => {
+                    let (u, v) = across(*axis);
+                    let rings: Vec<(f64, Vec<[f64; 2]>)> = (rings.iter())
+                        .map(|(z, r)| (m(*z), r.iter().map(|p| p.map(m)).collect()))
+                        .collect();
+                    for w in rings.windows(2) {
+                        let (mut blo, mut bhi) = ([f64::MAX; 3], [f64::MIN; 3]);
+                        (blo[*axis], bhi[*axis]) = (w[0].0, w[1].0);
+                        for p in w.iter().flat_map(|r| &r.1) {
+                            for (k, a) in [u, v].into_iter().enumerate() {
+                                (blo[a], bhi[a]) = (blo[a].min(p[k]), bhi[a].max(p[k]));
+                            }
+                        }
+                        items.push(Item {
+                            prim: Prim::Hull {
+                                planes: planes(*axis, &w[0], &w[1]),
+                            },
+                            lo: blo,
+                            hi: bhi,
+                            net,
+                        });
+                    }
                 }
                 (Shape::Prism { axis, poly, lo, hi }, Fill::Pec { net }) => {
                     let (u, v) = across(*axis);

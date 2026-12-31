@@ -359,7 +359,7 @@ impl LpdaWindow {
 
 /// One curve over the band, frequency in the logarithm: a click tells the
 /// nearest point.
-fn chart(
+pub fn chart(
     ui: &mut egui::Ui,
     pts: &[(f64, f64)],
     dots: &[(f64, f64)],

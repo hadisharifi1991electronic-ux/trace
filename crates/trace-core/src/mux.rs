@@ -1613,6 +1613,50 @@ impl Made {
             })
             .collect()
     }
+
+    /// The phase of each band's own way through: the least and the most group
+    /// delay (ns) in the band, and how far the phase is at most from a straight
+    /// line (degrees).
+    pub fn phases(&self, f: &[f64], s: &[S]) -> Vec<[f64; 3]> {
+        let n = self.arms.len() + 1;
+        (self.ask.bands.iter().enumerate())
+            .map(|(k, b)| {
+                let (f, s): (Vec<f64>, Vec<c64>) = (f.iter().zip(s))
+                    .filter(|(f, _)| **f >= b.lo - 1e-9 && **f <= b.hi + 1e-9)
+                    .map(|(f, s)| (*f, s[(k + 1) * n]))
+                    .unzip();
+                if f.len() < 3 {
+                    return [f64::NAN; 3];
+                }
+                let late = delays(&f, &s);
+                let mut turn = vec![0.0];
+                for w in s.windows(2) {
+                    turn.push(turn[turn.len() - 1] + (w[1] * w[0].conj()).arg());
+                }
+                let of = f.len() as f64;
+                let (mf, mt) = (f.iter().sum::<f64>() / of, turn.iter().sum::<f64>() / of);
+                let up: f64 = f.iter().zip(&turn).map(|(f, t)| (f - mf) * (t - mt)).sum();
+                let by = up / f.iter().map(|f| (f - mf).powi(2)).sum::<f64>();
+                [
+                    late.iter().map(|v| v.1).fold(f64::MAX, f64::min),
+                    late.iter().map(|v| v.1).fold(f64::MIN, f64::max),
+                    (f.iter().zip(&turn))
+                        .map(|(f, t)| (t - mt - by * (f - mf)).abs().to_degrees())
+                        .fold(0.0, f64::max),
+                ]
+            })
+            .collect()
+    }
+}
+
+/// The group delay of one S over frequency (GHz), ns, between its points.
+pub fn delays(f: &[f64], s: &[c64]) -> Vec<(f64, f64)> {
+    (f.windows(2).zip(s.windows(2)))
+        .map(|(f, s)| {
+            let t = -(s[1] * s[0].conj()).arg() / (2.0 * std::f64::consts::PI * (f[1] - f[0]));
+            ((f[0] + f[1]) / 2.0, t)
+        })
+        .collect()
 }
 
 /// What a slope counts for beside S itself: a change of a dimension by so
@@ -1830,6 +1874,18 @@ mod tests {
         let s = m.sweep(&f, true);
         for w in m.worst(&f, &s) {
             assert!(w[0] < -14.0 && w[1] < 2.0 && w[2] > 34.0, "{w:?}");
+        }
+        // Some length more at a port: that much later, no less straight.
+        let far: Vec<S> = (f.iter().zip(&s))
+            .map(|(f, s)| {
+                let w = c64::from_polar(1.0, -2.0 * std::f64::consts::PI * f * 0.5);
+                s.iter().map(|v| v * w).collect()
+            })
+            .collect();
+        for (a, b) in m.phases(&f, &s).iter().zip(m.phases(&f, &far)) {
+            assert!(a[0] > 0.1 && a[1] >= a[0] && a[1] < 10.0, "{a:?}");
+            assert!((b[0] - a[0] - 0.5).abs() < 1e-6 && (b[1] - a[1] - 0.5).abs() < 1e-6);
+            assert!((b[2] - a[2]).abs() < 1e-6);
         }
         // Each way the same, and nothing out that did not go in.
         for s in m.sweep(&f, false) {

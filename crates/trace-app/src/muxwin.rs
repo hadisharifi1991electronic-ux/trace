@@ -8,7 +8,7 @@ use eframe::egui::{self, Color32, Stroke};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use trace_core::fem3d;
-use trace_core::mux::{Ask, Channel, Limits, Made, Run, S};
+use trace_core::mux::{delays, Ask, Channel, Limits, Made, Run, S};
 
 const METAL: Color32 = Color32::from_rgb(214, 150, 70);
 const GREY: Color32 = Color32::from_rgb(138, 143, 152);
@@ -387,11 +387,22 @@ impl MuxWindow {
             ui.colored_label(ui.visuals().warn_fg_color, format!("⚠ {w}"));
         }
         let seen = (self.solved.as_ref()).map(|(_, f, s)| m.worst(f, s));
+        let late = m.phases(&d.f, &d.s);
+        let solid = (self.solved.as_ref()).map(|(_, f, s)| m.phases(f, s));
         egui::Grid::new("mx-worst")
-            .num_columns(6)
+            .num_columns(8)
             .striped(true)
             .show(ui, |ui| {
-                for t in ["", "Band", "Reflection", "Loss", "Other outputs", "In 3D"] {
+                for t in [
+                    "",
+                    "Band",
+                    "Reflection",
+                    "Loss",
+                    "Other outputs",
+                    "In 3D",
+                    "Delay",
+                    "Phase off straight (3D)",
+                ] {
                     ui.label(egui::RichText::new(t).weak());
                 }
                 ui.end_row();
@@ -404,6 +415,10 @@ impl MuxWindow {
                     ui.label(seen.as_ref().map_or("—".into(), |v| {
                         format!("{:.1}, {:.2}, {:.0} dB", v[i][0], v[i][1], v[i][2])
                     }));
+                    ui.label(format!("{:.2} to {:.2} ns", late[i][0], late[i][1]));
+                    let of = solid.as_ref();
+                    let of = of.map_or(String::new(), |v| format!(" ({:.0}°)", v[i][2]));
+                    ui.label(format!("{:.0}°{of}", late[i][2]));
                     ui.end_row();
                 }
             });
@@ -439,10 +454,13 @@ impl MuxWindow {
                 .map(|(k, b)| Curve {
                     name: format!("Port {}", k + 2),
                     ink: INK[k.min(2)],
-                    line: delay(&d.f, &d.s, (k + 1) * n)
-                        .into_iter()
-                        .filter(|p| p.0 >= b.lo && p.0 <= b.hi)
-                        .collect(),
+                    line: delays(
+                        &d.f,
+                        &d.s.iter().map(|s| s[(k + 1) * n]).collect::<Vec<_>>(),
+                    )
+                    .into_iter()
+                    .filter(|p| p.0 >= b.lo && p.0 <= b.hi)
+                    .collect(),
                     dots: vec![],
                 })
                 .collect();
@@ -558,18 +576,6 @@ impl MuxWindow {
         // (A design that came meanwhile stays.)
         self.made.get_or_insert(d);
     }
-}
-
-/// The delay of one S over frequency, ns.
-fn delay(f: &[f64], s: &[S], at: usize) -> Vec<(f64, f64)> {
-    (f.windows(2).zip(s.windows(2)))
-        .map(|(f, s)| {
-            let q = s[1][at] * s[0][at].conj();
-            let turn = q.im.atan2(q.re);
-            let t = -turn / (2.0 * std::f64::consts::PI * (f[1] - f[0]));
-            ((f[0] + f[1]) / 2.0, t)
-        })
-        .collect()
 }
 
 struct Curve {

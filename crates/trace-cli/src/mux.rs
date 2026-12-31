@@ -320,10 +320,14 @@ fn show(m: &Made) {
 }
 
 fn bands(m: &Made, how: &str, f: &[f64], s: &[S]) {
-    for (b, w) in m.ask.bands.iter().zip(m.worst(f, s)) {
+    for ((b, w), p) in (m.ask.bands.iter().zip(m.worst(f, s))).zip(m.phases(f, s)) {
         println!(
             "  {:.3} to {:.3} GHz, {how}: reflection {:.1} dB, loss {:.2} dB, the other outputs {:.0} dB down",
             b.lo, b.hi, w[0], w[1], w[2]
+        );
+        println!(
+            "    delay {:.2} to {:.2} ns, phase within {:.0} degrees of a straight line",
+            p[0], p[1], p[2]
         );
     }
 }

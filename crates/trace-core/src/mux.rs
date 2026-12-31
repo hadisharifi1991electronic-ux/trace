@@ -807,6 +807,12 @@ impl Made {
             // Each point solved, none drawn between two others: a filter's
             // edge comes out wrong there, and would be learnt as such.
             let mut setup = m.setup(n);
+            // Finer from there only as far as the memory holds a factor for
+            // certain: its peak differs from point to point, and a sweep of
+            // 1.2 million unknowns in 14 GB was killed at its tenth.
+            if let Some(b) = crate::fem3d::free_memory() {
+                setup.max_unknowns = n.min((b as f64 / 13_000.0) as usize);
+            }
             (setup.sweep, setup.interp_tol) = (m.points(), 0.0);
             setup.iterative = Some(false);
             setup.slopes = true;

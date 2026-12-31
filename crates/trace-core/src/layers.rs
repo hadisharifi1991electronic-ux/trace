@@ -1,0 +1,426 @@
+//! A start mesh for flat copper: the copper's plane cut into triangles with
+//! every edge of the model on them, small beside the copper and growing away
+//! from it, drawn out through the board and the air. A grid carries each
+//! edge's line across the whole board instead: a diplexer took a million
+//! unknowns so and S still moved by 0.2 from one mesh to the next.
+
+use crate::fem3d::{Fill, Mesh, Model, Shape};
+use spade::{
+    AngleLimit, ConstrainedDelaunayTriangulation, Point2, PositionInTriangulation,
+    RefinementParameters, Triangulation,
+};
+
+type P = [f64; 2];
+/// Metres to mm.
+const MM: f64 = 1e3;
+/// Points nearer than this are one, mm.
+const SAME: f64 = 2e-6;
+
+/// A stretch of an edge between two points of a list, and how fine the mesh
+/// is to be beside it (infinite: the edge is only to be there).
+#[derive(Clone, Copy)]
+struct Edge {
+    a: usize,
+    b: usize,
+    copper: bool,
+}
+
+fn far(p: P, a: P, b: P) -> f64 {
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let l = d[0] * d[0] + d[1] * d[1];
+    let t = if l > 0.0 {
+        (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / l).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (p[0] - a[0] - t * d[0]).hypot(p[1] - a[1] - t * d[1])
+}
+
+/// Every edge of the model along the plane's axes, cut where another one
+/// meets it. None: something that is not flat copper, straight walls.
+fn edges(m: &Model) -> Option<(Vec<P>, Vec<Edge>)> {
+    let mut at: Vec<P> = Vec::new();
+    let mut raw: Vec<(P, P, bool)> = Vec::new();
+    let mut ring = |p: &[P], copper: bool| {
+        for i in 0..p.len() {
+            let (a, b) = (p[i], p[(i + 1) % p.len()]);
+            raw.push((a.map(|v| v * MM), b.map(|v| v * MM), copper));
+        }
+    };
+    let whole = |lo: P, hi: P| [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]];
+    let (lo, hi) = ([m.lo[0], m.lo[1]], [m.hi[0], m.hi[1]]);
+    ring(&whole(lo, hi), false);
+    let ground = m.sheets.iter().map(|s| s.at).fold(f64::MAX, f64::min);
+    for s in &m.sheets {
+        if s.axis != 2 || s.disc.is_some() || !s.holes.is_empty() {
+            return None;
+        }
+        ring(&s.poly, s.at > ground + 1e-9);
+    }
+    for s in &m.solids {
+        match &s.shape {
+            Shape::Box { lo, hi } => ring(
+                &whole([lo[0], lo[1]], [hi[0], hi[1]]),
+                matches!(s.fill, Fill::Pec { .. }),
+            ),
+            _ => return None,
+        }
+    }
+    for l in &m.lumped {
+        let (a, b) = match l.axis {
+            0 => ([l.z, l.lo[0]], [l.z, l.hi[0]]),
+            1 => ([l.lo[0], l.z], [l.hi[0], l.z]),
+            _ => return None,
+        };
+        ring(&[a, b], true);
+    }
+    if !m.ports.is_empty() {
+        return None;
+    }
+    let mut id = |p: P| -> usize {
+        let same = |q: &P| (p[0] - q[0]).abs() < SAME && (p[1] - q[1]).abs() < SAME;
+        at.iter().position(same).unwrap_or_else(|| {
+            at.push(p);
+            at.len() - 1
+        })
+    };
+    let ends: Vec<(usize, usize, bool)> = (raw.iter())
+        .map(|(a, b, c)| (id(*a), id(*b), *c))
+        .filter(|(a, b, _)| a != b)
+        .collect();
+    // Where two cross.
+    for (i, (a, b, _)) in raw.iter().enumerate() {
+        for (p, q, _) in &raw[..i] {
+            let (d, e) = ([b[0] - a[0], b[1] - a[1]], [q[0] - p[0], q[1] - p[1]]);
+            let det = d[0] * e[1] - d[1] * e[0];
+            if det.abs() <= 1e-9 * d[0].hypot(d[1]) * e[0].hypot(e[1]) {
+                continue;
+            }
+            let w = [p[0] - a[0], p[1] - a[1]];
+            let t = (w[0] * e[1] - w[1] * e[0]) / det;
+            let u = (w[0] * d[1] - w[1] * d[0]) / det;
+            if (0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u) {
+                id([a[0] + t * d[0], a[1] + t * d[1]]);
+            }
+        }
+    }
+    let mut cut: std::collections::BTreeMap<(usize, usize), bool> = Default::default();
+    for (a, b, copper) in ends {
+        let (p, q) = (at[a], at[b]);
+        let along = |k: &usize| (at[*k][0] - p[0]).hypot(at[*k][1] - p[1]);
+        let mut on: Vec<usize> = (0..at.len()).filter(|k| far(at[*k], p, q) < SAME).collect();
+        on.sort_by(|i, j| along(i).total_cmp(&along(j)));
+        for w in on.windows(2) {
+            *cut.entry((w[0].min(w[1]), w[0].max(w[1]))).or_default() |= copper;
+        }
+    }
+    let of = (cut.into_iter())
+        .map(|((a, b), copper)| Edge { a, b, copper })
+        .collect();
+    Some((at, of))
+}
+
+/// How fine the mesh is to be about a point, mm.
+struct Fine {
+    /// Copper edges with the size beside each.
+    of: Vec<(P, P, f64)>,
+    most: f64,
+    times: f64,
+}
+
+impl Fine {
+    fn new(at: &[P], edges: &[Edge], h: f64, most: f64) -> Fine {
+        let copper: Vec<&Edge> = edges.iter().filter(|e| e.copper).collect();
+        let of = (copper.iter())
+            .map(|e| {
+                let (a, b) = (at[e.a], at[e.b]);
+                // A gap's or a strip's width: across to the nearest edge that
+                // does not start here.
+                let mut s = 1.6 * h;
+                for t in [0.1, 0.5, 0.9] {
+                    let p = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+                    for o in &copper {
+                        if [o.a, o.b].iter().all(|v| *v != e.a && *v != e.b) {
+                            s = s.min(far(p, at[o.a], at[o.b]));
+                        }
+                    }
+                }
+                let long = (b[0] - a[0]).hypot(b[1] - a[1]);
+                (a, b, s.min(1.5 * long).max(0.05))
+            })
+            .collect();
+        Fine {
+            of,
+            most,
+            times: 1.0,
+        }
+    }
+
+    fn at(&self, p: P) -> f64 {
+        (self.of.iter())
+            .map(|(a, b, s)| self.times * s + 0.6 * far(p, *a, *b))
+            .fold(self.most, f64::min)
+    }
+}
+
+/// The plane's nodes and triangles.
+fn plane(at: &[P], edges: &[Edge], fine: &Fine) -> Option<(Vec<P>, Vec<[usize; 3]>)> {
+    let mut v: Vec<Point2<f64>> = at.iter().map(|p| Point2::new(p[0], p[1])).collect();
+    let mut e: Vec<[usize; 2]> = Vec::new();
+    for s in edges {
+        let (a, b) = (at[s.a], at[s.b]);
+        // In steps as long as the mesh is fine there.
+        let mut on = vec![0.0f64, 1.0];
+        let long = (b[0] - a[0]).hypot(b[1] - a[1]);
+        let mut i = 0;
+        while i + 1 < on.len() {
+            let mid = (on[i] + on[i + 1]) / 2.0;
+            let p = [a[0] + mid * (b[0] - a[0]), a[1] + mid * (b[1] - a[1])];
+            if long * (on[i + 1] - on[i]) > 1.4 * fine.at(p) {
+                on.insert(i + 1, mid);
+            } else {
+                i += 1;
+            }
+        }
+        let mut last = s.a;
+        for t in &on[1..on.len() - 1] {
+            v.push(Point2::new(
+                a[0] + t * (b[0] - a[0]),
+                a[1] + t * (b[1] - a[1]),
+            ));
+            e.push([last, v.len() - 1]);
+            last = v.len() - 1;
+        }
+        e.push([last, s.b]);
+    }
+    let mut t = ConstrainedDelaunayTriangulation::<Point2<f64>>::bulk_load_cdt(v, e).ok()?;
+    // Points between, the longest edges first, till none is too long.
+    for _ in 0..30 {
+        let mut long: Vec<(f64, P)> = (t.undirected_edges())
+            .filter(|e| !e.is_constraint_edge())
+            .filter_map(|e| {
+                let [a, b] = e.positions();
+                let p = [(a.x + b.x) / 2.0, (a.y + b.y) / 2.0];
+                let over = (a.x - b.x).hypot(a.y - b.y) / fine.at(p);
+                (over > 1.4).then_some((over, p))
+            })
+            .collect();
+        long.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut more = false;
+        for (_, p) in long {
+            let q = Point2::new(p[0], p[1]);
+            // The corners about it, those put in just now too.
+            let about: Vec<Point2<f64>> = match t.locate(q) {
+                PositionInTriangulation::OnFace(f) => t.face(f).positions().to_vec(),
+                PositionInTriangulation::OnEdge(e) => {
+                    let e = t.directed_edge(e);
+                    let sides = [e.face(), e.rev().face()];
+                    (sides.iter().filter_map(|f| f.as_inner()))
+                        .flat_map(|f| f.positions())
+                        .collect()
+                }
+                _ => continue,
+            };
+            let near = (about.iter())
+                .map(|n| (n.x - q.x).hypot(n.y - q.y))
+                .fold(f64::MAX, f64::min);
+            if near > 0.6 * fine.at(p) {
+                t.insert(q).ok()?;
+                more = true;
+            }
+        }
+        if !more {
+            break;
+        }
+    }
+    let most = 4 * t.num_vertices();
+    t.refine(
+        RefinementParameters::<f64>::new()
+            .with_angle_limit(AngleLimit::from_deg(24.0))
+            .with_max_additional_vertices(most),
+    );
+    let nodes = t
+        .vertices()
+        .map(|v| [v.position().x, v.position().y])
+        .collect();
+    let tris = (t.inner_faces())
+        .map(|f| f.vertices().map(|v| v.fix().index()))
+        .collect();
+    Some((nodes, tris))
+}
+
+/// The planes, metres: every one of the model's, finer beside the copper.
+fn heights(m: &Model, most: f64) -> Vec<f64> {
+    let mut hard = vec![m.lo[2], m.hi[2]];
+    hard.extend(m.sheets.iter().map(|s| s.at));
+    for s in &m.solids {
+        if let Shape::Box { lo, hi } = &s.shape {
+            hard.extend([lo[2], hi[2]]);
+        }
+    }
+    hard.retain(|z| *z >= m.lo[2] && *z <= m.hi[2]);
+    hard.sort_by(f64::total_cmp);
+    hard.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    let copper = |z: f64| m.sheets.iter().any(|s| (s.at - z).abs() < 1e-9);
+    let first = (hard.windows(2))
+        .filter(|w| copper(w[0]) || copper(w[1]))
+        .map(|w| w[1] - w[0])
+        .fold(f64::MAX, f64::min)
+        / 2.0;
+    let mut out = vec![hard[0]];
+    for w in hard.windows(2) {
+        let step = |z: f64| {
+            let d = [w[0], w[1]].into_iter().filter(|e| copper(*e));
+            d.map(|e| first + 1.2 * (z - e).abs()).fold(most, f64::min)
+        };
+        loop {
+            let z = out[out.len() - 1];
+            let s = step(z).min(1.3 * step(w[1])).max(first);
+            if w[1] - z <= 1.45 * s {
+                break;
+            }
+            // (Two even ones to the end, not a thin last.)
+            let s = if w[1] - z < 2.0 * s {
+                (w[1] - z) / 2.0
+            } else {
+                s
+            };
+            out.push(z + s);
+        }
+        out.push(w[1]);
+    }
+    out
+}
+
+impl Model {
+    /// A start mesh of about so many second-order unknowns for flat copper
+    /// (`Setup.start`), every edge of it on the nodes. None: this model has
+    /// something round, or wave ports.
+    pub fn layered(&self, f_ghz: f64, unknowns: usize) -> Option<Mesh> {
+        let (at, edges) = edges(self)?;
+        let wave = 299.792 / f_ghz;
+        let z = heights(self, wave / 5.0 / MM);
+        let h = (z.windows(2)).map(|w| w[1] - w[0]).fold(f64::MAX, f64::min) * MM * 2.0;
+        let mut fine = Fine::new(&at, &edges, h, wave / 7.0);
+        let want = unknowns as f64 / 6.3 / 3.0 / (z.len() - 1) as f64;
+        let mut best: Option<(f64, Vec<P>, Vec<[usize; 3]>)> = None;
+        for _ in 0..6 {
+            let (n, t) = plane(&at, &edges, &fine)?;
+            let over = t.len() as f64 / want;
+            let off = over.ln().abs();
+            if best.as_ref().is_none_or(|b| off < b.0) {
+                best = Some((off, n, t));
+            }
+            if off < 0.1 {
+                break;
+            }
+            fine.times *= over.powf(0.7).clamp(0.4, 2.5);
+        }
+        let (_, flat, tris) = best?;
+        let across = flat.len();
+        let nodes = (z.iter())
+            .flat_map(|z| flat.iter().map(move |p| [p[0] / MM, p[1] / MM, *z]))
+            .collect();
+        let mut tets = Vec::with_capacity(3 * tris.len() * (z.len() - 1));
+        for k in 0..z.len() - 1 {
+            for t in &tris {
+                // By their numbers: neighbours cut their common side alike.
+                let mut t = *t;
+                t.sort_unstable();
+                let (lo, hi) = (t.map(|i| k * across + i), t.map(|i| (k + 1) * across + i));
+                for v in [
+                    [lo[0], lo[1], lo[2], hi[2]],
+                    [lo[0], lo[1], hi[1], hi[2]],
+                    [lo[0], hi[0], hi[1], hi[2]],
+                ] {
+                    tets.push(v.map(|i| i as u32));
+                }
+            }
+        }
+        Some(Mesh {
+            nodes,
+            tets,
+            short: false,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// All of the copper in it, to its edges, no more, and no needles.
+    #[test]
+    fn the_triangles_hold_the_copper() {
+        let a = crate::mux::Ask::default();
+        let m = crate::mux::Made::start(&a).unwrap();
+        for k in 0..2 {
+            let m = m.alone(k).model();
+            let at = std::time::Instant::now();
+            let mesh = m.layered(4.0, 300_000).unwrap();
+            let time = at.elapsed().as_secs_f64();
+            let top = m.sheets[1].at;
+            let (mut got, mut volume, mut worst) = (0.0, 0.0, 180.0f64);
+            for t in &mesh.tets {
+                let p = t.map(|i| mesh.nodes[i as usize]);
+                let d = |i: usize| [0, 1, 2].map(|k| p[i][k] - p[0][k]);
+                let (a, b, c) = (d(1), d(2), d(3));
+                let cross = [
+                    a[1] * b[2] - a[2] * b[1],
+                    a[2] * b[0] - a[0] * b[2],
+                    a[0] * b[1] - a[1] * b[0],
+                ];
+                let v = (0..3).map(|k| cross[k] * c[k]).sum::<f64>().abs() / 6.0;
+                assert!(v > 0.0);
+                volume += v;
+                // Its face down on the copper's plane.
+                let on: Vec<P> = (p.iter())
+                    .filter(|p| (p[2] - top).abs() < 1e-12)
+                    .map(|p| [p[0], p[1]])
+                    .collect();
+                if on.len() == 3 && p.iter().any(|p| p[2] > top + 1e-9) {
+                    let mid = [0, 1].map(|k| (on[0][k] + on[1][k] + on[2][k]) / 3.0);
+                    let inside = m.sheets[1..]
+                        .iter()
+                        .any(|s| crate::fem3d::on_sheet(s, [mid[0], mid[1], top], 1e-12));
+                    let e = |i: usize| {
+                        let (p, q) = (on[(i + 1) % 3], on[(i + 2) % 3]);
+                        let (u, v) = (
+                            [p[0] - on[i][0], p[1] - on[i][1]],
+                            [q[0] - on[i][0], q[1] - on[i][1]],
+                        );
+                        (u[0] * v[1] - u[1] * v[0], u[0] * v[0] + u[1] * v[1])
+                    };
+                    if inside {
+                        got += e(0).0.abs() / 2.0;
+                    }
+                    for i in 0..3 {
+                        let (s, c) = e(i);
+                        worst = worst.min(s.abs().atan2(c).to_degrees());
+                    }
+                }
+            }
+            let want: f64 = (m.sheets[1..].iter())
+                .map(|s| {
+                    let p = &s.poly;
+                    let n = p.len();
+                    (0..n)
+                        .map(|i| p[i][0] * p[(i + 1) % n][1] - p[(i + 1) % n][0] * p[i][1])
+                        .sum::<f64>()
+                        .abs()
+                        / 2.0
+                })
+                .sum();
+            let room: f64 = (0..3).map(|k| m.hi[k] - m.lo[k]).product();
+            println!(
+                "{} tetrahedra in {time:.2} s, copper {:.6} of {:.6} mm2, least angle {worst:.1}",
+                mesh.tets.len(),
+                got * 1e6,
+                want * 1e6
+            );
+            assert!((got / want - 1.0).abs() < 1e-6);
+            assert!((volume / room - 1.0).abs() < 1e-9);
+            assert!(worst > 8.0);
+        }
+    }
+}

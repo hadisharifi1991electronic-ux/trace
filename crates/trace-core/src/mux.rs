@@ -165,6 +165,9 @@ pub struct Made {
     /// How a field solver found this very copper's S to move: GHz, then by
     /// dial the change of S11, S21 ... per share of the dimension.
     pub slopes: Vec<(f64, Vec<Vec<c64>>)>,
+    /// Sizes to stay near, and by what share: what was learnt from a solve
+    /// holds about there, and a longer step has to be learnt again.
+    pub near: Option<(Vec<f64>, f64)>,
     /// Up to where it is looked at, GHz.
     far: f64,
     widths: Arc<Widths>,
@@ -256,7 +259,7 @@ impl Made {
         Ok(m.with(sizes))
     }
 
-    fn start(ask: &Ask) -> Result<Made, String> {
+    pub(crate) fn start(ask: &Ask) -> Result<Made, String> {
         let b = &ask.bands;
         if !(2..=3).contains(&b.len()) {
             return Err("Two or three bands hang on one junction.".into());
@@ -336,6 +339,7 @@ impl Made {
             known: Vec::new(),
             miss: 0.0,
             slopes: Vec::new(),
+            near: None,
             far: 1.4 * b[b.len() - 1].hi,
             widths: Arc::new(widths),
             pairs,
@@ -356,6 +360,7 @@ impl Made {
         m.ask.bands = vec![self.ask.bands[k].clone()];
         m.known = self.known[from..from + count(&self.arms[k])].to_vec();
         m.slopes.clear();
+        m.near = None;
         m
     }
 
@@ -537,7 +542,14 @@ impl Made {
         use crate::antenna::{dbox, sheet};
         use crate::fem3d::{Copper, Fill, Lumped, Model, Shape, Solid, Wall};
         const MM: f64 = 1e-3;
-        let (p, s) = (self.plan(), &self.ask.sub);
+        let (mut p, s) = (self.plan(), &self.ask.sub);
+        // To the nanometre, as the copper's outline comes back: two points
+        // that are one must not part.
+        let nm = |v: &mut f64| *v = (*v * 1e6).round() / 1e6;
+        p.top.iter_mut().flatten().for_each(nm);
+        p.vias.iter_mut().flatten().for_each(nm);
+        p.frame.iter_mut().for_each(nm);
+        p.ports.iter_mut().flat_map(|p| &mut p.0).for_each(nm);
         let f = p.frame;
         let quad = [[f[0], f[1]], [f[2], f[1]], [f[2], f[3]], [f[0], f[3]]];
         let mut sheets = vec![sheet(0.0, &quad, 0)];
@@ -570,7 +582,8 @@ impl Made {
                 fill: Fill::Pec { net: on },
             });
         }
-        let half = self.port / 2.0;
+        let mut half = self.port / 2.0;
+        nm(&mut half);
         let lumped = (p.ports.iter().enumerate())
             .map(|(i, (at, side))| {
                 let (across, along) = if *side {
@@ -614,7 +627,11 @@ impl Made {
         let b = &self.ask.bands;
         let top = b.last().map_or(1.0, |b| b.hi);
         crate::fem3d::Setup {
-            start: (unknowns > 0).then(|| self.model().every_edge(top, unknowns)),
+            start: (unknowns > 0).then(|| {
+                // (Most of the room is for what the solver adds itself.)
+                let m = self.model();
+                (m.layered(top, unknowns * 2 / 5)).unwrap_or_else(|| m.every_edge(top, unknowns))
+            }),
             f_adapt: top,
             also: if b.len() == 1 && b[0].lo > 0.0 {
                 vec![b[0].lo]
@@ -786,6 +803,9 @@ impl Made {
     /// that passes looked shut.
     pub fn enough(&self) -> usize {
         let top = self.ask.bands.last().map_or(1.0, |b| b.hi);
+        if self.model().layered(top, 100_000).is_some() {
+            return 250_000;
+        }
         let m = self.model().every_edge(top, 50_000_000);
         // (As `every_edge` counts them.)
         (m.tets.len() as f64 * 6.4 / 0.85 / 1e4).ceil() as usize * 10_000
@@ -1196,6 +1216,12 @@ impl Made {
                 out.push(far(*l, 1.5, long));
             }
         }
+        if let Some((of, by)) = &self.near {
+            for (v, was) in self.dials().iter().zip(of) {
+                out.push(far(*v, was * (-by).exp(), was * by.exp()));
+                out.push(0.1 * (v / was).ln() / by);
+            }
+        }
         out
     }
 
@@ -1501,7 +1527,8 @@ impl Made {
         let mut from: Vec<(Made, bool)> = vec![(self.clone(), false)];
         for i in 0..starts {
             let mut m = self.clone();
-            let far = 0.3 * (i as f64 / starts.max(1) as f64);
+            let most = self.near.as_ref().map_or(0.3, |n| n.1.min(0.3));
+            let far = most * (i as f64 / starts.max(1) as f64);
             let v: Vec<f64> = (m.dials().iter())
                 .map(|v| v * (far * (2.0 * chance() - 1.0)).exp())
                 .collect();

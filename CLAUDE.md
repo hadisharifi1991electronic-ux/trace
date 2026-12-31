@@ -1410,3 +1410,10 @@ of the metal exact; a quarter for S11, a half for the gain, each part of the ban
 for convex outlines only in render3d.
 Sweeps: a horn's single-precision factor fails even at its own frequency; `own` and `sure` in `fem3d::solve` then
 give every later point its own factor, or a double-precision one, instead of two times 300 lost steps.
+HFSS60 (2-6 GHz, 54k tetrahedra, dS 0.006): rms 0.053 against Trace's 28 points, worst 0.168 at 3.18 GHz. The spike at
+2.60 GHz is a real narrow resonance: fine steps in Trace (300k unknowns, 81 points) show it at 2.600 too (-5.8 dB); at
+3.0-3.2 GHz the two still differ (Trace -7.8 at 3.02, -8.6 at 3.14; HFSS -7.4 at 3.19). Coarse sweeps miss such lines.
+`layers.rs` `Model::layered`: start mesh for flat copper with straight walls and lumped ports (`Setup.start`): spade's
+constrained Delaunay triangles in the plane, prisms through the layers. `every_edge`'s tensor grid moved S of the mux's
+upper arm by up to 0.27 between 1.0M and 1.2M unknowns; layered at 385k is within 0.11 of the 1.2M one in the band.
+`Made.near` / `near=PERCENT`: a trust region about the last solved sizes.

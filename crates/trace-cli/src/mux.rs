@@ -104,6 +104,7 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
     kv.remove("whole");
     let keep = kv.remove("keep");
     let known = kv.remove("kept");
+    let near = kv.remove("near").map(|v| num("near", v)).transpose()?;
     let keys = [
         "dims", "measured", "solve", "csv", "snp", "board", "html", "hfss", "arm",
     ];
@@ -167,6 +168,10 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
         }
         if let Some(r) = rounds.last().filter(|r| r.iter().all(|r| !r.1.is_empty())) {
             seen(&m, r)?;
+        }
+        if let (Some(by), Some(r)) = (near, rounds.last()) {
+            let of = r.iter().flat_map(|r| r.0.dials()).collect();
+            m.near = Some((of, 0.01 * by));
         }
         m = m.corrected_by_arms(&rounds);
         println!("corrected by {name}, within {:.3} of it", m.miss);

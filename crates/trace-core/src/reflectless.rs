@@ -28,11 +28,24 @@ use std::sync::Arc;
 const MM: f64 = 1e-3;
 const HOLE: f64 = 0.3;
 
+/// The pad two parts in a row share, mm: long enough that their bodies (a
+/// coil's is the longest of its size) lie 0.25 mm apart.
+fn shared(ch: &crate::divider::Chip) -> f64 {
+    let long = match ch.name {
+        "0402" => 1.19,
+        "0603" => 1.8,
+        "0805" => 2.29,
+        // Beyond that the gap grows with the part.
+        _ => ch.gap + 1.5,
+    };
+    ch.pad.max(((long + 0.25 - ch.gap) * 100.0).round() / 100.0)
+}
+
 /// From a section's middle to its shunt parts': their outer sides in line
 /// with the next pads (0.02 mm off it, the mesh had one edge for two),
 /// where they fit so.
 fn aside(ch: &crate::divider::Chip) -> f64 {
-    (ch.gap + (ch.pad - ch.wide) / 2.0).max((ch.wide + 0.3) / 2.0)
+    (ch.gap + (ch.pad - ch.wide) / 2.0).max((1.28 * ch.wide + 0.12) / 2.0)
 }
 
 /// What is wanted.
@@ -186,7 +199,7 @@ struct Cell {
 
 impl Cell {
     fn new(ch: &crate::divider::Chip) -> Cell {
-        let (p, w, out) = (ch.pad / 2.0, ch.wide / 2.0, aside(ch));
+        let (p, w, out) = (shared(ch) / 2.0, ch.wide / 2.0, aside(ch));
         let bar = out + w;
         let x = p + ch.gap + bar;
         let low = -w - 0.425 - ch.pad;
@@ -203,7 +216,8 @@ impl Cell {
             post,
             row,
             mid: row - w - 0.3 - ch.pad,
-            pitch: 2.0 * (x + bar) + 0.3,
+            // (A coil is wider than its pads.)
+            pitch: 2.0 * (x + bar) + 0.5,
         }
     }
 
@@ -244,7 +258,7 @@ pub struct Plan {
 }
 
 /// `f` of each, on as many cores as there are.
-fn at_once<T: Sync, O: Send>(of: &[T], f: &(dyn Fn(&T) -> O + Sync)) -> Vec<O> {
+pub(crate) fn at_once<T: Sync, O: Send>(of: &[T], f: &(dyn Fn(&T) -> O + Sync)) -> Vec<O> {
     let n = std::thread::available_parallelism().map_or(1, |n| n.get());
     let each = of.len().div_ceil(n).max(1);
     std::thread::scope(|s| {
@@ -296,7 +310,7 @@ pub fn design_of(ask: &Ask, kit: Option<Arc<Kit>>) -> Result<Made, String> {
     let q = a.f0 / a.band * (2f64.powf(1.0 / n) - 1.0).sqrt();
     let w = 2.0 * PI * a.f0 * 1e9;
     let ch = &CHIPS[a.chip];
-    let (pitch, row) = (ch.gap + ch.pad, ch.wide + 0.4);
+    let (pitch, row) = (ch.gap + shared(ch), 1.28 * ch.wide + 0.4);
     let mut parts = Vec::new();
     if a.flat {
         // Of the unit's slope and the band together, by cells.
@@ -351,9 +365,9 @@ pub fn design_of(ask: &Ask, kit: Option<Arc<Kit>>) -> Result<Made, String> {
         };
         let across = |x: f64, y: f64| {
             [
-                x + ch.pad / 2.0,
+                x + shared(ch) / 2.0,
                 y - ch.wide / 2.0,
-                x + ch.pad / 2.0 + ch.gap,
+                x + shared(ch) / 2.0 + ch.gap,
                 y + ch.wide / 2.0,
             ]
         };
@@ -857,7 +871,7 @@ impl Made {
         let (p, w, x) = (c.p, c.w, c.x);
         let end = c.pitch * (a.sections - 1) as f64;
         let mut o = Plan::default();
-        let foot = c.row - w - 2.0 * ch.gap - ch.pad;
+        let foot = c.row - w - 2.0 * ch.gap - 2.0 * p;
         for i in 0..a.sections {
             let at = i as f64 * c.pitch;
             for s in [-1.0, 1.0] {
@@ -873,7 +887,7 @@ impl Made {
                 put(x + p, x - p, c.row - w, c.post + ch.pad);
                 put(x + c.bar, x - c.bar, c.row - w, c.row + w);
                 let t = c.row - w - ch.gap;
-                put(c.col + w, c.col - w, t - ch.pad, t);
+                put(c.col + w, c.col - w, t - 2.0 * p, t);
                 put(c.col + w, c.col - w, foot - ch.pad - 0.6, foot);
                 // From the middle to ground.
                 let (m, y) = (c.out, c.mid - ch.gap);
@@ -904,8 +918,8 @@ impl Made {
         }
         let a = &self.ask;
         let ch = &CHIPS[a.chip];
-        let (pitch, row) = (ch.gap + ch.pad, ch.wide + 0.4);
-        let (p, w) = (ch.pad / 2.0, ch.wide / 2.0);
+        let (pitch, row) = (ch.gap + shared(ch), 1.28 * ch.wide + 0.4);
+        let (p, w) = (shared(ch) / 2.0, ch.wide / 2.0);
         let end = 2.0 * pitch * a.sections as f64;
         let mut o = Plan::default();
         // The posts between the sections, from the row to the bridge.
@@ -1000,7 +1014,7 @@ impl Made {
                 fill: metal,
             };
             // Solder: from the pad's outer edge up two thirds of the end.
-            let foot = ch.gap / 2.0 + ch.pad - 0.03;
+            let foot = ch.gap / 2.0 + ch.pad.min(shared(ch) / 2.0) - 0.03;
             let (up, wide) = (0.66 * t, w.min(ch.wide));
             for s in [-1.0, 1.0] {
                 let (a, b) = (s * l / 2.0, s * foot);
@@ -1345,6 +1359,39 @@ mod tests {
             // Ground, the ports and what is between cells, and by cell the
             // two posts, the middle, and three between an L and its C.
             assert_eq!(b.nets.len(), 1 + (n + 1) + 6 * n);
+        }
+    }
+
+    #[test]
+    fn bodies_lie_apart() {
+        // Every size and both kinds: no two parts over each other.
+        for (chip, body) in [(0, [1.19, 0.64]), (1, [1.8, 1.12]), (2, [2.29, 1.73])] {
+            for flat in [true, false] {
+                let m = design(&Ask {
+                    chip,
+                    flat,
+                    ..Default::default()
+                })
+                .unwrap();
+                let at: Vec<([f64; 2], [f64; 2])> = (m.parts.iter())
+                    .map(|p| {
+                        let g = p.gap;
+                        let mid = [(g[0] + g[2]) / 2.0, (g[1] + g[3]) / 2.0];
+                        let k = usize::from(p.upright);
+                        (mid, [body[k], body[1 - k]])
+                    })
+                    .collect();
+                for i in 0..at.len() {
+                    for j in 0..i {
+                        let off = (0..2).any(|k| {
+                            let need = (at[i].1[k] + at[j].1[k]) / 2.0;
+                            (at[i].0[k] - at[j].0[k]).abs() > need + 0.1
+                        });
+                        let (a, b) = (&m.parts[i].name, &m.parts[j].name);
+                        assert!(off, "{chip} {flat}: {a} {b}");
+                    }
+                }
+            }
         }
     }
 

@@ -3657,7 +3657,7 @@ fn point_in_poly(v: &[[f64; 2]], p: [f64; 2], tol: f64) -> bool {
     (0..v.len()).any(|i| crate::fdtd::seg_dist(p, v[i], v[(i + 1) % v.len()]) <= tol)
 }
 
-fn on_sheet(s: &Sheet, p: [f64; 3], tol: f64) -> bool {
+pub(crate) fn on_sheet(s: &Sheet, p: [f64; 3], tol: f64) -> bool {
     if (p[s.axis] - s.at).abs() > tol {
         return false;
     }

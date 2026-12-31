@@ -808,11 +808,76 @@ impl Suspended {
     /// The next copper to try after 3D solves of earlier ones.
     pub fn corrected(&self, runs: &[Solved]) -> Suspended {
         let mut p = self.clone();
-        p.ends = self.learn(runs).0;
+        let miss;
+        (p.ends, miss) = self.learn(runs);
+        if let (Some(last), true) = (runs.last(), miss > 0.03) {
+            // Five lengths for all of them do not tell it: each its own.
+            let (q, left) = self.each(last);
+            if left < 0.6 * miss {
+                return q;
+            }
+        }
         match p.tune(p.over.len() + p.stubs.len(), p.low.len()) {
             Ok(()) => p,
             Err(_) => self.clone(),
         }
+    }
+
+    /// Longer by `x`: a value for a strip and its image from the other end,
+    /// the overlaps', the strips' to the wall, the low-pass's; mm.
+    fn longer(&self, x: &[f64]) -> Suspended {
+        let mut p = self.clone();
+        let mut at = 0;
+        for v in [&mut p.over, &mut p.stubs, &mut p.low] {
+            let n = v.len();
+            for (i, l) in v.iter_mut().enumerate() {
+                *l = (*l + x[at + i.min(n - 1 - i)]).max(0.1);
+            }
+            at += n.div_ceil(2);
+        }
+        p
+    }
+
+    /// How much longer than drawn each strip acts by one solve; and this
+    /// copper (its response the wanted one) made shorter by that. With what
+    /// is left between the two.
+    fn each(&self, (of, f, s): &Solved) -> (Suspended, f64) {
+        let own: Vec<f64> = [&of.over, &of.stubs, &of.low]
+            .iter()
+            .flat_map(|v| v[..v.len().div_ceil(2)].to_vec())
+            .collect();
+        let high = (of.over.len().div_ceil(2)) + of.stubs.len().div_ceil(2);
+        let points = f.len() as f64;
+        let off = |x: &[f64]| -> Vec<f64> {
+            let p = of.longer(x);
+            let seen = f.iter().zip(*s).flat_map(|(f, s)| {
+                let n = p.s(*f, true);
+                [n[0].norm() - s[0], n[1].norm() - s[1]]
+            });
+            // Little for what little shows.
+            let held = (x.iter().zip(&own)).map(|(x, l)| 0.02 * points.sqrt() * x / l.max(1.0));
+            seen.chain(held).collect()
+        };
+        // Both edges may be off by more than a ripple: many places to start.
+        let starts: Vec<Vec<f64>> = (-3..=3)
+            .flat_map(|a| (-3..=3).map(move |b| [a, b].map(|v| 0.06 * f64::from(v))))
+            .map(|k| {
+                (own.iter().enumerate())
+                    .map(|(i, l)| l * k[usize::from(i >= high)])
+                    .collect()
+            })
+            .collect();
+        let found = crate::reflectless::at_once(&starts, &|x: &Vec<f64>| {
+            descend(x.clone(), off, |k| 0.1 * own[k].max(0.5), 40)
+        });
+        let sum = |r: &[f64]| r.iter().map(|v| v * v).sum::<f64>();
+        let best = (found.into_iter()).min_by(|a, b| sum(&a.1).total_cmp(&sum(&b.1)));
+        let Some((x, r)) = best else {
+            return (self.clone(), f64::MAX);
+        };
+        let left = (sum(&r[..2 * f.len()]) / (2.0 * points)).sqrt();
+        let less: Vec<f64> = x.iter().map(|x| -x).collect();
+        (self.longer(&less), left)
     }
 
     /// The copper: rectangles from the housing's corner, whether each is on
@@ -1175,6 +1240,104 @@ mod against {
                 show(p.s(*f, false))
             );
         }
+    }
+
+    /// A solve of a filter whose strips all act a little longer, each its
+    /// own way, gives them back.
+    #[test]
+    fn each_strip_learns_its_own() {
+        let p = Suspended::design(Spec {
+            band: Band {
+                shape: crate::filter::Shape::Chebyshev(0.05),
+                order: 7,
+                lo: 1.8,
+                hi: 4.2,
+            },
+            low: 7,
+            z0: 50.0,
+            channel: Channel {
+                a: 0.0,
+                b: 3.0,
+                d: 0.127,
+                er: 2.2,
+                tand: 9e-4,
+                rough: 0.0,
+            },
+            thin: 0.2,
+        })
+        .unwrap();
+        let x = [0.2, 0.05, 0.1, 0.15, 0.1, 0.02, 0.3, 0.1];
+        let real = p.longer(&x);
+        let f: Vec<f64> = (0..100).map(|i| 1.2 + 0.04 * f64::from(i)).collect();
+        let s: Vec<[f64; 2]> = (f.iter())
+            .map(|f| real.s(*f, true))
+            .map(|s| [s[0].norm(), s[1].norm()])
+            .collect();
+        let (q, left) = p.each(&(&p, &f, &s));
+        assert!(left < 0.01, "{left}");
+        let now = q.longer(&x);
+        for f in &f {
+            let d = now.s(*f, true)[0].norm() - p.s(*f, true)[0].norm();
+            assert!(d.abs() < 0.06, "{f}: {d}");
+        }
+    }
+
+    /// `F=` the log of `trace filter suspended ... rounds=3`, `HFSS=` its .s2p.
+    #[test]
+    #[ignore]
+    fn from_hfss() {
+        let e = |k: &str| std::env::var(k).unwrap();
+        let mut a = crate::filter_any::Ask::new(crate::filter_any::Family::Suspended);
+        (a.band.lo, a.band.hi, a.band.order, a.low) = (1.77, 4.3, 13, 11);
+        a.band.shape = crate::filter::Shape::Chebyshev(0.05);
+        let crate::filter_any::Made::Suspended(mut p) = crate::filter_any::design(&a).unwrap()
+        else {
+            panic!()
+        };
+        let good = p.clone();
+        let t = std::fs::read_to_string(e("F")).unwrap();
+        let part = t.split("corrected, round 3").nth(1).unwrap();
+        let get = |what: &str| -> Vec<f64> {
+            (part.lines())
+                .filter_map(|l| l.trim().strip_prefix(what))
+                .filter_map(|l| l.split_whitespace().nth(1)?.parse().ok())
+                .collect()
+        };
+        (p.over, p.stubs) = (get("Overlap "), get("Strip to the wall "));
+        let (thin, wide) = (get("Narrow strip "), get("Patch "));
+        for (i, l) in p.low.iter_mut().enumerate() {
+            *l = if i % 2 == 0 { thin[i / 2] } else { wide[i / 2] };
+        }
+        let show = |p: &Suspended, t: &str| {
+            let f: Vec<f64> = (0..=300).map(|i| 1.4 + 0.012 * f64::from(i)).collect();
+            let r = p.response(&f);
+            let on: Vec<f64> = (f.iter().zip(&r))
+                .filter(|(_, r)| r[1] > -3.0)
+                .map(|(f, _)| *f)
+                .collect();
+            let w = (f.iter().zip(&r))
+                .filter(|(f, _)| **f > 1.85 && **f < 4.2)
+                .map(|(_, r)| r[0])
+                .fold(-99.0, f64::max);
+            println!("{t}: {:.3} to {:.3}, S11 {w:.1}", on[0], on[on.len() - 1]);
+        };
+        show(&p, "as drawn");
+        let made = crate::filter_any::Made::Suspended(p.clone());
+        let text = std::fs::read_to_string(e("HFSS")).unwrap();
+        let (_, f, s) = crate::filter_any::run_from_file(&made, &text).unwrap();
+        let (q, left) = good.each(&(&p, &f, &s));
+        show(&good, "wanted");
+        println!("left {left:.3}, by five {:.3}", p.learn(&[(&p, &f, &s)]).1);
+        for (n, a, b) in [
+            ("over", &good.over, &q.over),
+            ("wall", &good.stubs, &q.stubs),
+            ("low", &good.low, &q.low),
+        ] {
+            println!("{n}\n  {a:.3?}\n  {b:.3?}");
+        }
+        let done = crate::filter_any::Made::Suspended(Box::new(q));
+        let py = done.hfss(600_000, "Trace: suspended filter").unwrap();
+        std::fs::write(e("OUT"), py.script).unwrap();
     }
 
     /// `ends` from solves: files of `trace filter suspended ... csv=`, each

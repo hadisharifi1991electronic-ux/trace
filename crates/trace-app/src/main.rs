@@ -46,6 +46,7 @@ mod labelwin;
 mod launchwin;
 mod libfiles;
 mod linetool;
+mod lpdawin;
 mod mapview;
 mod matchwin;
 mod mbwin;
@@ -291,6 +292,7 @@ pub struct App {
     launch: launchwin::LaunchWindow,
     filter: filterwin::FilterWindow,
     divider: dividerwin::DividerWindow,
+    lpda: lpdawin::LpdaWindow,
     coupler: couplerwin::CouplerWindow,
     /// View > 3D model of an area: the next drag on the board is the box.
     box3d: bool,
@@ -509,6 +511,7 @@ impl App {
             launch: Default::default(),
             filter: Default::default(),
             divider: Default::default(),
+            lpda: Default::default(),
             coupler: Default::default(),
             box3d: false,
             last_box: None,
@@ -699,6 +702,9 @@ impl App {
             } else if let Some(spec) = w.strip_prefix("matching:") {
                 // matching:[LOAD[/lumped|lines|both[/LO/HI]]]
                 app.matching.open_spec(spec);
+            } else if let Some(spec) = w.strip_prefix("lpda:") {
+                // lpda:[LO/HI]
+                app.lpda.open_spec(spec);
             } else if let Some(spec) = w.strip_prefix("divider:") {
                 // divider:splitter|balun[:LO/HI[:UNKNOWNS]]
                 app.divider.open_spec(spec);
@@ -5663,6 +5669,10 @@ impl eframe::App for App {
         }
         self.divider.show(ctx);
         if let Some((m, title, f)) = self.divider.take_3d() {
+            self.model3d.set_model(m, &title, f);
+        }
+        self.lpda.show(ctx);
+        if let Some((m, title, f)) = self.lpda.take_3d() {
             self.model3d.set_model(m, &title, f);
         }
         self.coupler.show(ctx);

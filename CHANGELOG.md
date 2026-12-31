@@ -5,6 +5,9 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Log-periodic antennas (Design > Log-periodic antenna…; `trace lpda`): dipoles printed in turn on both faces of a board, sized for a band from tau and sigma, with VSWR, gain, front to back and the beam in seconds; a 3D check, the board, a Touchstone file and an HFSS script. For 2 to 5 GHz the 3D solver gives 6.6 dBi at 3.2 GHz where the quick calculation says 6.5.
+- Reflectionless filters with real parts: chips keep apart by their true bodies, not only by their pads, and solder is a foot at each end. HFSS had shown the old, too close layout to be wrong.
+- Suspended filters corrected from a solve or a measurement: each strip learns its own length where five common ones do not tell what was seen.
 - **Filters, four more technologies** (Design > Filter…, `trace filter`):
   suspended substrate (a high-pass and a low-pass in a row on a thin board in
   air: `suspended`), thin film (gold on alumina: `film-interdigital`,

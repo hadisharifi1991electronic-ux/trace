@@ -1348,3 +1348,13 @@ have places: `join()` names the nodes from pins, wires and labels. Strips come f
 `Laminate`, a kept table: a single strip's is filled once, coupled ones only where they are asked for (a
 second each). Checked against ngspice and, by `ads::circuit` (`ads_circuit.py`), against ADS. While the
 pointer is on the sheet it holds the keyboard focus, so that Delete and undo do not reach a board behind.
+
+## Log-periodic antennas
+
+`lpda.rs` (CLI lpda.rs, window lpdawin.rs, `TRACE_OPEN=lpda:2/5`): Carrel's sizes, then the feed line and the
+tail behind the longest dipole searched together. Dipoles by moments (thin wires, `helped()` for the board's
+loading), the feed two half-height microstrips. `mesh()` is its own start mesh, every strip's edge a line, sizes
+on the micrometre, or the solver drops faces a hair outside (it lost 20 %). Gain dips a dB or two at single
+frequencies in both calculations: a mode held between dipoles. `reflectless.rs` test `bodies_lie_apart`: pads
+apart is not enough, bodies are longer. `filter_sss.rs` `each()`: subtract what a solve teaches from the design
+whose own response is the wanted one, never from the copper solved.

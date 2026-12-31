@@ -730,12 +730,13 @@ impl Made {
         let mut solids = Vec::new();
         for &q in there {
             let wall = |h: f64| turned(&[[h, -h], [h + w, -h - w], [h + w, h + w], [h, h]], q);
-            solids.push(metal(Shape::Loft {
-                axis: 2,
-                rings: [(-d.depth, 0.0), (0.0, 0.0), (a.long, a.long)]
-                    .map(|(z, at)| (z * MM, cut(wall(self.half_side(at)))))
-                    .to_vec(),
-            }));
+            // With the ridges' own stations: rounded alike in a script, their
+            // backs then lie on it.
+            let mut rings = vec![(-d.depth * MM, cut(wall(self.half_side(0.0))))];
+            for z in self.stations() {
+                rings.push((z * MM, cut(wall(self.half_side(z)))));
+            }
+            solids.push(metal(Shape::Loft { axis: 2, rings }));
             let ridge = |z: f64| {
                 let (g, h) = (self.half_gap(z), self.half_side(z));
                 let c = t - s;

@@ -196,7 +196,19 @@ impl<T: Cx> SymFactor<T> {
         // top of the tree the last fronts stand beside most of the factor.
         let size: f64 = f.roots.iter().map(|&r| f.nodes[r].size).sum();
         let need = 1.1 * size * std::mem::size_of::<T>() as f64;
-        if let Some(free) = crate::fem3d::free_memory().filter(|&b| (b as f64) < need) {
+        // Double precision, which has another way out (`sym_solve`), leaves
+        // some: a limit on the process can lie below what the machine has
+        // free, and one that just fitted was killed.
+        let part = if std::mem::size_of::<T>() > 8 {
+            0.75
+        } else {
+            1.0
+        };
+        let full = |b: &u64| part * (*b as f64) < need;
+        if crate::fem3d::free_memory().is_some_and(|b| full(&b)) {
+            crate::fem3d::give_back();
+        }
+        if let Some(free) = crate::fem3d::free_memory().filter(full) {
             return Err(format!(
                 "{NO_ROOM}: the matrix's factor needs about {:.1} GB, {:.1} GB are free; \
                  lower the unknowns",

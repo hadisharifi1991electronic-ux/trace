@@ -1370,10 +1370,13 @@ A suspended filter is not the same from both ends, a printed one is.
 matrices. A band from DC: open stubs; any other: three coupled strips first (open down to DC), then stubs to
 ground. `settle` adds the peaks of a fine sweep to its grid: narrow resonances hid between the points. 3D: each
 arm alone (`solve_arms`, `joined`) on no fewer than `enough` unknowns; the upper band on 280 k looked shut, on
-610 k it passed. A band's correction is learnt from its own solve. The design is not confirmed by HFSS yet.
+610 k it passed. A band's correction is learnt from its own solve,
+at solved points only (`points`; no interpolation at a steep edge); compare with `as_sheets`, not the plain copper. The design is not confirmed by HFSS yet.
 
 ## Quad-ridged horns
 
+HFSS scripts: `sharp` setups ask for a mesh length in all FILLED solids, the air too; not above `MESH_MOST` cells
+(HFSS55 hung on 10 M). A quarter model to 6 GHz is still 0.5 M at a third of a wavelength.
 `qrhorn.rs` (CLI horn.rs, window hornwin.rs, `TRACE_OPEN=horn:0.3/6`). Quick answer: the lowest TE mode of each
 cross-section (2D elements; the voltage from the nodes' own reaction, not from the field beside them), the flare
 as a line, the cavity by its empty guide's modes. Overlap those with H along the horn, not with E: the cells' own

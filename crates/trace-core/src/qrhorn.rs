@@ -1268,6 +1268,33 @@ mod tests {
         assert!((sum - 3600.0).abs() < 1e-6, "{sum}");
     }
 
+    /// Its air at an eighth of a wavelength is millions of cells.
+    #[test]
+    fn the_script_does_not_mesh_all_the_air_fine() {
+        let m = Made {
+            ask: Ask {
+                side: 507.0,
+                long: 510.0,
+                ridge: 12.0,
+                tip: 2.0,
+                ..Default::default()
+            },
+            dials: Dials {
+                gap: 3.87,
+                throat: 168.0,
+                depth: 80.0,
+                feed: 1.95,
+                rate: 6.7,
+                line: 0.03,
+            },
+        };
+        let s = m.script("x").script;
+        let at = s
+            .find("AssignLengthOp")
+            .map(|i| &s[i..(i + 400).min(s.len())]);
+        assert_eq!(at, None);
+    }
+
     /// Every tetrahedron is wholly in metal or wholly out of it, and as much
     /// metal as there is.
     #[test]

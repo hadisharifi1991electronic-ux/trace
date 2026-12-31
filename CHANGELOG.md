@@ -6,6 +6,8 @@ is moved to the Recycle Bin.
 ## Unreleased
 
 - Microstrip diplexers and triplexers, in work (Design > Diplexer and triplexer…; `trace mux`): one common port and a filter for each band, tuned together; response, isolation and delay, a 3D check of each band's filter that corrects the sizes, board, Touchstone and HFSS script. Not yet confirmed in 3D as a whole.
+- HFSS scripts of large models no longer hang in the mesher: the fine start mesh meant for filters was asked for in all of the air (ten million tetrahedra for the quad-ridged horn). Models too big for it now start from HFSS's own.
+- 3D solver: when memory is short and it falls back to single precision, low frequencies and fine lines solve too; it keeps to a container's memory limit, gives freed memory back before it refuses a solve, and one point of a sweep that will not solve no longer costs the others.
 - Filters: `built=` says which copper a measurement is of, where that was itself a corrected one, so corrections can go on round after round (`trace filter`); it also prints how well the corrected calculation explains the file.
 
 ## 0.124.23 (2026-12-31)

@@ -111,6 +111,49 @@ fn rss_mb() -> u64 {
         .map_or(0, |kb| kb / 1024)
 }
 
+/// Gives memory freed but still held by the allocator back to the system: a
+/// sweep of 772k unknowns held 5 GB of it and was refused its next factor.
+pub(crate) fn give_back() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // SAFETY: glibc's own, callable at any time from any thread.
+        unsafe { malloc_trim(0) };
+    }
+}
+
+/// What this process's control group may still take, in bytes (Linux; its
+/// file cache can be let go).
+#[cfg(not(windows))]
+fn group_room() -> Option<u64> {
+    let of = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    let num = |p: String| std::fs::read_to_string(p).ok()?.trim().parse::<u64>().ok();
+    of.lines()
+        .filter_map(|l| {
+            let mut w = l.splitn(3, ':').skip(1);
+            let (what, path) = (w.next()?, w.next()?);
+            let (dir, most, now, cache) = if what.is_empty() {
+                let dir = format!("/sys/fs/cgroup{path}");
+                (dir, "memory.max", "memory.current", "inactive_file ")
+            } else if what == "memory" {
+                let dir = format!("/sys/fs/cgroup/memory{path}");
+                let now = "memory.usage_in_bytes";
+                (dir, "memory.limit_in_bytes", now, "total_inactive_file ")
+            } else {
+                return None;
+            };
+            let (most, now) = (num(format!("{dir}/{most}"))?, num(format!("{dir}/{now}"))?);
+            let stat = std::fs::read_to_string(format!("{dir}/memory.stat")).unwrap_or_default();
+            let cache: u64 = (stat.lines())
+                .find_map(|l| l.strip_prefix(cache)?.trim().parse().ok())
+                .unwrap_or(0);
+            Some(most.saturating_sub(now.saturating_sub(cache)))
+        })
+        .min()
+}
+
 /// Free physical memory in bytes (Linux MemAvailable, Windows
 /// GlobalMemoryStatusEx), if known.
 pub fn free_memory() -> Option<u64> {
@@ -150,12 +193,17 @@ pub fn free_memory() -> Option<u64> {
     }
     #[cfg(not(windows))]
     {
-        std::fs::read_to_string("/proc/meminfo").ok().and_then(|s| {
+        let free = std::fs::read_to_string("/proc/meminfo").ok().and_then(|s| {
             s.lines()
                 .find(|l| l.starts_with("MemAvailable:"))
                 .and_then(|l| l.split_whitespace().nth(1)?.parse::<u64>().ok())
                 .map(|kb| kb * 1024)
-        })
+        });
+        // A container's own limit can lie below that.
+        match (free, group_room()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 }
 
@@ -6090,7 +6138,7 @@ fn solve_at(
             )?
         }
     } else {
-        sym_solve(n, trip, &cols)?
+        sym_solve(n, trip, &cols, &node_gradients(&asm))?
     };
     if let (Some(p), false) = (past.as_mut(), near || !guess) {
         p.add(&y);
@@ -6602,11 +6650,17 @@ fn light(a: &Csr) -> bool {
 /// Solves the complex symmetric system (`trip`, both triangles given) for
 /// each column of `rhs`, directly. When a double-precision factor does not
 /// fit in memory, on one of half the size with GMRES to make up for it: a
-/// 320k unknown antenna in a PML was killed for memory here.
-fn sym_solve(n: usize, trip: Csr, rhs: &faer::Mat<c64>) -> Result<Vec<Vec<c64>>, String> {
+/// 320k unknown antenna in a PML was killed for memory here. `grad` as
+/// `iter_solve` takes it: without it a filter of 0.2 mm lines did not solve.
+fn sym_solve(
+    n: usize,
+    trip: Csr,
+    rhs: &faer::Mat<c64>,
+    grad: &[Vec<(u32, f64)>],
+) -> Result<Vec<Vec<c64>>, String> {
     let f = match factor::<c64>(&trip, |_, v| v) {
         Err(e) if e.starts_with(NO_ROOM) => {
-            return iter_solve(n, trip, rhs, &[], &[], czero(), 1.0, None, Vec::new());
+            return iter_solve(n, trip, rhs, grad, &[], czero(), 1.0, None, Vec::new());
         }
         f => f?,
     };
@@ -10028,7 +10082,7 @@ mod tests {
             col: a.col.clone(),
             val: a.val.clone(),
         };
-        let x = sym_solve(n, a, &rhs).unwrap();
+        let x = sym_solve(n, a, &rhs, &[]).unwrap();
         let y = iter_solve(n, twin, &rhs, &[], &[], czero(), 1.0, None, Vec::new()).unwrap();
         for (p, q) in x.iter().flatten().zip(y.iter().flatten()) {
             assert!((p - q).norm() < 1e-5 * (1.0 + p.norm()), "{p} {q}");

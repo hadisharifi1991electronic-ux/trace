@@ -1193,17 +1193,27 @@ mod tests {
         // found again.
         let mut run = Vec::new();
         for k in 0..2 {
-            let mut one = m.alone(k);
+            // (As a solver would have the copper: sheets.)
+            let of = m.alone(k).as_sheets().unwrap();
+            let mut one = of.clone();
             one.known.iter_mut().for_each(|v| *v = 0.02);
-            run.push((m.alone(k), f.clone(), one.sweep(&f, true)));
+            run.push((of, f.clone(), one.sweep(&f, true)));
         }
-        let mut off = m.clone();
+        let mut off = m.as_sheets().unwrap();
         off.known.iter_mut().for_each(|v| *v = 0.02);
         let (seen, miss) = m.as_solved(&run, &f).unwrap();
         assert!(miss < 0.02, "{miss}");
-        let far = |s: &[S]| (m.worst(&f, s).iter()).fold(-99.0, |a: f64, w| a.max(w[0]));
-        let (a, b) = (far(&seen), far(&off.sweep(&f, true)));
-        assert!((a - b).abs() < 2.0, "{a} {b}");
+        // (S as a size: in dB a hair at a steep edge is much.)
+        let real = off.sweep(&f, true);
+        let apart: f64 = (seen.iter().zip(&real))
+            .map(|(a, b)| {
+                (0..3)
+                    .map(|i| (a[i * 3] - b[i * 3]).norm_sqr())
+                    .sum::<f64>()
+            })
+            .sum();
+        let apart = (apart / (3 * f.len()) as f64).sqrt();
+        assert!(apart < 0.03, "{apart}");
         let mut better = m.corrected_by_arms(&[run]);
         assert!(better.miss < 0.02, "{}", better.miss);
         better.known = off.known.clone();

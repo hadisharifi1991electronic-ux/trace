@@ -1215,10 +1215,16 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
             })
             .fold(model.er, f64::max);
         let most = 299.792 / top / er.sqrt() / 8.0;
-        let _ = writeln!(
-            w,
-            "step(\"mesh length\", lambda: oDesign.GetModule(\"MeshSetup\").AssignLengthOp([\"NAME:Fine\", \"RefineInside:=\", True, \"Enabled:=\", True, \"Objects:=\", FILLED, \"RestrictElem:=\", False, \"NumMaxElem:=\", \"1000\", \"RestrictLength:=\", True, \"MaxLength:=\", \"{most:.3}mm\"]))"
-        );
+        // It holds in the air too: of a half-metre horn at 6 GHz that asked
+        // for ten million tetrahedra, and HFSS never got out of the mesher.
+        let room: f64 = (0..3).map(|i| (model.hi[i] - model.lo[i]) * 1e3).product();
+        let cells = room * 6.0 * 2f64.sqrt() / most.powi(3);
+        if cells <= MESH_MOST {
+            let _ = writeln!(
+                w,
+                "step(\"mesh length\", lambda: oDesign.GetModule(\"MeshSetup\").AssignLengthOp([\"NAME:Fine\", \"RefineInside:=\", True, \"Enabled:=\", True, \"Objects:=\", FILLED, \"RestrictElem:=\", False, \"NumMaxElem:=\", \"1000\", \"RestrictLength:=\", True, \"MaxLength:=\", \"{most:.3}mm\"]))"
+            );
+        }
         let mut at: Vec<f64> = setup.also.clone();
         at.push(setup.f_adapt);
         at.sort_by(f64::total_cmp);
@@ -1383,6 +1389,10 @@ fn guard_steps(script: &str) -> String {
     }
     out
 }
+
+/// The most tetrahedra the start mesh of a script may ask for; beyond it
+/// HFSS's own (a third of a wavelength) has to do.
+const MESH_MOST: f64 = 150e3;
 
 /// Colours in the HFSS model: copper orange, laminate white, see-through air.
 const COPPER: &str = "(255 128 0)";

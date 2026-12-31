@@ -126,10 +126,17 @@ struct Fine {
     of: Vec<(P, P, f64)>,
     most: f64,
     times: f64,
+    /// A row of flat triangles on either side of every edge, so wide as a
+    /// share of the size there (0: none). The field runs to infinity at an
+    /// edge, and what a coarse first row makes of that is another gap.
+    rim: f64,
 }
 
+/// How much longer than wide the triangles of a rim may be.
+const FLAT: f64 = 8.0;
+
 impl Fine {
-    fn new(at: &[P], edges: &[Edge], h: f64, most: f64) -> Fine {
+    fn new(at: &[P], edges: &[Edge], h: f64, most: f64, rim: f64) -> Fine {
         let copper: Vec<&Edge> = edges.iter().filter(|e| e.copper).collect();
         let of = (copper.iter())
             .map(|e| {
@@ -153,6 +160,7 @@ impl Fine {
             of,
             most,
             times: 1.0,
+            rim,
         }
     }
 
@@ -166,9 +174,14 @@ impl Fine {
 /// The plane's nodes and triangles.
 fn plane(at: &[P], edges: &[Edge], fine: &Fine) -> Option<(Vec<P>, Vec<[usize; 3]>)> {
     let mut v: Vec<Point2<f64>> = at.iter().map(|p| Point2::new(p[0], p[1])).collect();
+    let mut beside: Vec<P> = Vec::new();
     let mut e: Vec<[usize; 2]> = Vec::new();
     for s in edges {
         let (a, b) = (at[s.a], at[s.b]);
+        let wide = (fine.of.iter())
+            .find(|(p, q, _)| s.copper && *p == a && *q == b)
+            .map_or(0.0, |e| fine.rim * e.2);
+        let most = if wide > 0.0 { FLAT * wide } else { f64::MAX };
         // In steps as long as the mesh is fine there.
         let mut on = vec![0.0f64, 1.0];
         let long = (b[0] - a[0]).hypot(b[1] - a[1]);
@@ -176,10 +189,23 @@ fn plane(at: &[P], edges: &[Edge], fine: &Fine) -> Option<(Vec<P>, Vec<[usize; 3
         while i + 1 < on.len() {
             let mid = (on[i] + on[i + 1]) / 2.0;
             let p = [a[0] + mid * (b[0] - a[0]), a[1] + mid * (b[1] - a[1])];
-            if long * (on[i + 1] - on[i]) > 1.4 * fine.at(p) {
+            if long * (on[i + 1] - on[i]) > 1.4 * fine.at(p).min(most) {
                 on.insert(i + 1, mid);
             } else {
                 i += 1;
+            }
+        }
+        for t in on.iter().filter(|_| wide > 0.0) {
+            for side in [wide, -wide] {
+                let p = [
+                    a[0] + t * (b[0] - a[0]) - side * (b[1] - a[1]) / long,
+                    a[1] + t * (b[1] - a[1]) + side * (b[0] - a[0]) / long,
+                ];
+                // (Not where another edge has its own.)
+                let clear = |o: &Edge| far(p, at[o.a], at[o.b]) > 0.99 * wide;
+                if edges.iter().all(clear) {
+                    beside.push(p);
+                }
             }
         }
         let mut last = s.a;
@@ -194,6 +220,22 @@ fn plane(at: &[P], edges: &[Edge], fine: &Fine) -> Option<(Vec<P>, Vec<[usize; 3
         e.push([last, s.b]);
     }
     let mut t = ConstrainedDelaunayTriangulation::<Point2<f64>>::bulk_load_cdt(v, e).ok()?;
+    for p in &beside {
+        let q = Point2::new(p[0], p[1]);
+        let near = |f: spade::handles::FixedFaceHandle<spade::handles::InnerTag>| {
+            (t.face(f).positions().iter())
+                .map(|n| (n.x - q.x).hypot(n.y - q.y))
+                .fold(f64::MAX, f64::min)
+        };
+        let ok = match t.locate(q) {
+            PositionInTriangulation::OnFace(f) => near(f) > 1e-3,
+            PositionInTriangulation::OnEdge(_) => true,
+            _ => false,
+        };
+        if ok {
+            t.insert(q).ok()?;
+        }
+    }
     // Points between, the longest edges first, till none is too long.
     for _ in 0..30 {
         let mut long: Vec<(f64, P)> = (t.undirected_edges())
@@ -236,7 +278,11 @@ fn plane(at: &[P], edges: &[Edge], fine: &Fine) -> Option<(Vec<P>, Vec<[usize; 3
     let most = 4 * t.num_vertices();
     t.refine(
         RefinementParameters::<f64>::new()
-            .with_angle_limit(AngleLimit::from_deg(24.0))
+            .with_angle_limit(AngleLimit::from_deg(if fine.rim > 0.0 {
+                5.0
+            } else {
+                24.0
+            }))
             .with_max_additional_vertices(most),
     );
     let nodes = t
@@ -250,7 +296,7 @@ fn plane(at: &[P], edges: &[Edge], fine: &Fine) -> Option<(Vec<P>, Vec<[usize; 3
 }
 
 /// The planes, metres: every one of the model's, finer beside the copper.
-fn heights(m: &Model, most: f64) -> Vec<f64> {
+fn heights(m: &Model, most: f64, first: f64, grow: f64) -> Vec<f64> {
     let mut hard = vec![m.lo[2], m.hi[2]];
     hard.extend(m.sheets.iter().map(|s| s.at));
     for s in &m.solids {
@@ -266,12 +312,12 @@ fn heights(m: &Model, most: f64) -> Vec<f64> {
         .filter(|w| copper(w[0]) || copper(w[1]))
         .map(|w| w[1] - w[0])
         .fold(f64::MAX, f64::min)
-        / 2.0;
+        * first;
     let mut out = vec![hard[0]];
     for w in hard.windows(2) {
         let step = |z: f64| {
             let d = [w[0], w[1]].into_iter().filter(|e| copper(*e));
-            d.map(|e| first + 1.2 * (z - e).abs()).fold(most, f64::min)
+            d.map(|e| first + grow * (z - e).abs()).fold(most, f64::min)
         };
         loop {
             let z = out[out.len() - 1];
@@ -297,11 +343,17 @@ impl Model {
     /// (`Setup.start`), every edge of it on the nodes. None: this model has
     /// something round, or wave ports.
     pub fn layered(&self, f_ghz: f64, unknowns: usize) -> Option<Mesh> {
+        // (A coupled section, S21 at 2.4 GHz: -0.04j without a rim, at 70k and at
+        // 100k unknowns; -0.17j, -0.19j and -0.19j with 0.3, 0.2 and 0.1.)
+        self.layered_so(f_ghz, unknowns, 0.2, 0.5)
+    }
+
+    fn layered_so(&self, f_ghz: f64, unknowns: usize, rim: f64, first: f64) -> Option<Mesh> {
         let (at, edges) = edges(self)?;
         let wave = 299.792 / f_ghz;
-        let z = heights(self, wave / 5.0 / MM);
-        let h = (z.windows(2)).map(|w| w[1] - w[0]).fold(f64::MAX, f64::min) * MM * 2.0;
-        let mut fine = Fine::new(&at, &edges, h, wave / 7.0);
+        let z = heights(self, wave / 5.0 / MM, first, 1.2);
+        let h = (z.windows(2)).map(|w| w[1] - w[0]).fold(f64::MAX, f64::min) * MM / first;
+        let mut fine = Fine::new(&at, &edges, h, wave / 7.0, rim);
         let want = unknowns as f64 / 6.3 / 3.0 / (z.len() - 1) as f64;
         let mut best: Option<(f64, Vec<P>, Vec<[usize; 3]>)> = None;
         for _ in 0..6 {
@@ -420,7 +472,61 @@ mod tests {
             );
             assert!((got / want - 1.0).abs() < 1e-6);
             assert!((volume / room - 1.0).abs() < 1e-9);
-            assert!(worst > 8.0);
+            assert!(worst > 3.0);
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn debug_edges_settle() {
+        // The coupled strips and one stub: how S goes with the mesh.
+        let a = crate::mux::Ask::default();
+        let mut m = crate::mux::Made::start(&a).unwrap().alone(1);
+        m.arms[0].lines.truncate(2);
+        m.arms[0].stubs.truncate(1);
+        m.known = vec![0.0; m.dials().len()];
+        println!("{:?}", m.arms[0]);
+        let f = [2.4, 3.2, 4.0, 5.0];
+        let say = |s: &[faer::c64]| {
+            let v: Vec<String> = s
+                .iter()
+                .map(|v| format!("{:7.4} {:7.4}", v.re, v.im))
+                .collect();
+            v.join(" ")
+        };
+        for s in m.as_sheets().unwrap().sweep(&f, true) {
+            println!("  calculated {}", say(&[s[0], s[2]]));
+        }
+        let of = std::env::var("RIMS").unwrap_or("0,0.5".into());
+        let n: Vec<usize> = std::env::var("SIZES")
+            .unwrap_or("40000,80000".into())
+            .split(',')
+            .map(|v| v.parse().unwrap())
+            .collect();
+        for p in of.split(' ') {
+            let v: Vec<f64> = p.split(',').map(|v| v.parse().unwrap()).collect();
+            for n in &n {
+                let m = m.model();
+                let mesh = m.layered_so(4.0, *n, v[0], v[1]).unwrap();
+                let set = crate::fem3d::Setup {
+                    f_adapt: 4.0,
+                    sweep: f.to_vec(),
+                    start: Some(mesh),
+                    max_passes: 1,
+                    max_unknowns: 2_000_000,
+                    z_ref: Some(50.0),
+                    order: 2,
+                    ..Default::default()
+                };
+                let s = crate::fem3d::solve(&m, &set, |_| true).unwrap();
+                println!(
+                    "rim {} first {} unknowns {}",
+                    v[0], v[1], s.passes[0].unknowns
+                );
+                for s in &s.s {
+                    println!("  {}", say(&[s[0], s[2]]));
+                }
+            }
         }
     }
 }

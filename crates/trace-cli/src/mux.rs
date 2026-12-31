@@ -175,6 +175,13 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
             m.near = Some((of, 0.01 * by));
         }
         m = m.corrected_by_arms(&rounds);
+        let v: Vec<String> = (m.known.iter())
+            .map(|v| format!("{:+.1}", 100.0 * v))
+            .collect();
+        println!(
+            "each dimension counts for so much more (%): {}",
+            v.join(" ")
+        );
         println!("corrected by {name}, within {:.3} of it", m.miss);
     }
     if let Some(n) = best {

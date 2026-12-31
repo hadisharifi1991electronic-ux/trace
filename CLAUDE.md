@@ -1415,5 +1415,8 @@ HFSS60 (2-6 GHz, 54k tetrahedra, dS 0.006): rms 0.053 against Trace's 28 points,
 3.0-3.2 GHz the two still differ (Trace -7.8 at 3.02, -8.6 at 3.14; HFSS -7.4 at 3.19). Coarse sweeps miss such lines.
 `layers.rs` `Model::layered`: start mesh for flat copper with straight walls and lumped ports (`Setup.start`): spade's
 constrained Delaunay triangles in the plane, prisms through the layers. `every_edge`'s tensor grid moved S of the mux's
-upper arm by up to 0.27 between 1.0M and 1.2M unknowns; layered at 385k is within 0.11 of the 1.2M one in the band.
+upper arm by up to 0.27 between 1.0M and 1.2M unknowns. Both were WRONG beside a 0.15 mm gap: without a thin row of
+triangles along each copper edge (`Fine.rim`, 0.2 of the local size) S of a coupled section is off by 0.15-0.3 however
+fine the rest is; with 0.1, 0.2 or 0.3 it agrees within 0.05 (`debug_edges_settle`). So diplexer corrections learnt
+before 2026-12-31 chased the mesh, and dS between passes did not show it.
 `Made.near` / `near=PERCENT`: a trust region about the last solved sizes.

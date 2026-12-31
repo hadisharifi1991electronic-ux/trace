@@ -3,7 +3,7 @@
 Each release is installed as `trace-app-<version>.exe`; the previous version
 is moved to the Recycle Bin.
 
-## Unreleased
+## 0.124.23 (2026-12-31)
 
 - Quad-ridged horns (Design > Quad-ridged horn…; `trace horn`): both polarisations over bands of up to 40 to 1. Ridges, cavity and feed are searched for the match in seconds; the 3D solver then gives S11 and gain on a mesh that follows every slanted side exactly. HFSS script, ridge profile for the mill, 3D page. For 0.3 to 6 GHz with a mouth of 507 mm the 3D solver finds a VSWR of 2.5 or better from 0.335 GHz up.
 - 3D models can hold shapes joined from outline to outline (slanted walls, tapered ridges), in the solver, the views and the HFSS and openEMS scripts.

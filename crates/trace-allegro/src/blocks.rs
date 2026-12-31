@@ -289,6 +289,8 @@ pub enum Data {
     Net {
         name: u32,
         assignment: u32,
+        /// Its differential pair or match group: 0x26, or a 0x2C.
+        group: u32,
     },
     Padstack(Padstack),
     Rect {
@@ -328,8 +330,20 @@ pub enum Data {
         layer: LayerInfo,
         string: u32,
     },
-    /// A string (0x31).
-    Str(String),
+    /// A string (0x31) and where it stands.
+    Str(String, (i32, i32)),
+    /// A signal model (0x1E) that holds a cross-section.
+    Topology(String),
+    /// A net's way to its group (0x26), and the group (0x2C) with its name.
+    Member {
+        group: u32,
+    },
+    Group {
+        name: u32,
+        /// 0x0103: a differential pair; 0x0005: one net through its series
+        /// parts, whose `next` is its own way to a pair.
+        sub: u16,
+    },
     PlacedPad {
         net: u32,
         next_in_fp: u32,
@@ -659,8 +673,14 @@ fn parse_block(s: &mut Stream, kind: u8, v: Ver, x27_end: usize) -> Result<Optio
             opt(s, ge(Ver::V172), 1)?;
             s.skip_u32(1)?;
             let assignment = s.u32()?;
-            s.skip_u32(7)?;
-            Data::Net { name, assignment }
+            s.skip_u32(2)?;
+            let group = s.u32()?;
+            s.skip_u32(4)?;
+            Data::Net {
+                name,
+                assignment,
+                group,
+            }
         }
         0x1C => {
             s.skip(1)?;
@@ -782,9 +802,13 @@ fn parse_block(s: &mut Stream, kind: u8, v: Ver, x27_end: usize) -> Result<Optio
             }
             s.skip_u32(1)?;
             let size = s.u32()? as usize;
-            s.fixed_str(size, true)?;
             opt(s, ge(Ver::V172), 1)?;
-            Data::Other
+            let text = s.fixed_str(size, true)?;
+            if text.contains("(CrossSections ") {
+                Data::Topology(text)
+            } else {
+                Data::Other
+            }
         }
         0x1F => {
             s.skip(3)?;
@@ -870,9 +894,10 @@ fn parse_block(s: &mut Stream, kind: u8, v: Ver, x27_end: usize) -> Result<Optio
             key = s.u32()?;
             s.skip_u32(1)?;
             opt(s, ge(Ver::V172), 1)?;
-            s.skip_u32(2)?;
+            let group = s.u32()?;
+            s.skip_u32(1)?;
             opt(s, ge(Ver::V174), 1)?;
-            Data::Other
+            Data::Member { group }
         }
         0x27 => {
             key = 0;
@@ -950,14 +975,14 @@ fn parse_block(s: &mut Stream, kind: u8, v: Ver, x27_end: usize) -> Result<Optio
         }
         0x2C => {
             s.u8()?;
-            s.u16()?;
+            let sub = s.u16()?;
             key = s.u32()?;
             next = s.u32()?;
             opt(s, ge(Ver::V172), 3)?;
-            s.skip_u32(1)?;
+            let name = s.u32()?;
             opt(s, lt(Ver::V172), 1)?;
             s.skip_u32(4)?;
-            Data::Other
+            Data::Group { name, sub }
         }
         0x2D => {
             s.u8()?;
@@ -1030,11 +1055,12 @@ fn parse_block(s: &mut Stream, kind: u8, v: Ver, x27_end: usize) -> Result<Optio
             s.u8()?;
             s.u16()?;
             key = s.u32()?;
-            s.skip_u32(3)?;
+            s.skip_u32(1)?;
+            let at = (s.u32()? as i32, s.u32()? as i32);
             s.u16()?;
             let len = s.u16()? as usize;
             opt(s, ge(Ver::V174), 1)?;
-            Data::Str(s.fixed_str(len, true)?)
+            Data::Str(s.fixed_str(len, true)?, at)
         }
         0x32 => {
             s.u8()?;
@@ -1352,7 +1378,7 @@ impl Db {
 
 /// One layer of the cross-section, as Allegro stores it: fixed 20-byte
 /// text fields (a value with a unit, or a bare number in SI units).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct StackRecord {
     /// Copper layer index (0 = top), None for a dielectric or surface.
     pub copper: Option<u8>,
@@ -1366,6 +1392,8 @@ pub struct StackRecord {
     /// CONDUCTOR, PLANE, DIELECTRIC or SURFACE.
     pub kind: String,
     pub loss_tangent: String,
+    /// Its two values are a data sheet's at 10 GHz.
+    pub at_10ghz: bool,
 }
 
 fn stack_record(sub: u16, b: &[u8]) -> Option<StackRecord> {
@@ -1395,5 +1423,6 @@ fn stack_record(sub: u16, b: &[u8]) -> Option<StackRecord> {
         er: text(4),
         kind,
         loss_tangent: text(6),
+        at_10ghz: false,
     })
 }

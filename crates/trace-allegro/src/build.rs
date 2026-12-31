@@ -86,6 +86,7 @@ impl<'a> Builder<'a> {
     fn build(mut self) -> Board {
         self.layers();
         self.net_list();
+        self.pairs();
         self.routing();
         self.parts();
         self.outline();
@@ -132,17 +133,22 @@ impl<'a> Builder<'a> {
             .collect();
         // The cross-section, where the file has one: every layer from the
         // top surface down, with thickness, Er and loss tangent.
-        let mut recs: Vec<&StackRecord> = self
+        let mut recs: Vec<StackRecord> = self
             .db
             .blocks
             .iter()
             .filter_map(|b| match &b.data {
-                Data::Stack(r) => Some(r),
+                Data::Stack(r) => Some(r.clone()),
                 _ => None,
             })
             .collect();
         recs.sort_by_key(|r| r.position);
         recs.dedup_by_key(|r| r.position);
+        if recs.iter().filter(|r| r.copper.is_some()).count() != names.len() {
+            if let Some(r) = self.cross_section(&names) {
+                recs = r;
+            }
+        }
         let coppers: Vec<u8> = recs.iter().filter_map(|r| r.copper).collect();
         let whole = coppers.len() == names.len()
             && coppers.iter().enumerate().all(|(i, &c)| c as usize == i);
@@ -178,13 +184,17 @@ impl<'a> Builder<'a> {
                             r.position
                         ),
                         altium_id: None,
-                        kind: LayerKind::Dielectric,
+                        kind: if r.material.to_ascii_uppercase().contains("SOLDERMASK") {
+                            LayerKind::SolderMask
+                        } else {
+                            LayerKind::Dielectric
+                        },
                         thickness: t,
                         dielectric_constant: num(&r.er).filter(|e| *e >= 1.0),
                         loss_tangent: num(&r.loss_tangent).filter(|d| *d > 0.0 && *d < 1.0),
                         roughness_um: None,
                         material,
-                        spec_ghz: None,
+                        spec_ghz: r.at_10ghz.then_some(10.0),
                         etch_factor: None,
                     }),
                 }
@@ -204,6 +214,84 @@ impl<'a> Builder<'a> {
                 spec_ghz: None,
                 etch_factor: None,
             });
+        }
+    }
+
+    /// The cross-section where the file has no records of it: as most of the
+    /// constraints' topologies have it, else as the chart beside the board.
+    fn cross_section(&self, names: &[String]) -> Option<Vec<StackRecord>> {
+        let mut found: Vec<(usize, Vec<StackRecord>)> = Vec::new();
+        for b in &self.db.blocks {
+            let Data::Topology(t) = &b.data else { continue };
+            let Some(r) = crate::stack::from_topology(t, names) else {
+                continue;
+            };
+            match found.iter_mut().find(|f| f.1 == r) {
+                Some(f) => f.0 += 1,
+                None => found.push((1, r)),
+            }
+        }
+        if let Some((_, r)) = found.into_iter().max_by_key(|f| f.0) {
+            return Some(r);
+        }
+        let texts: Vec<((i32, i32), &str)> = (self.db.blocks.iter())
+            .filter_map(|b| match &b.data {
+                Data::Str(t, at) => Some((*at, t.as_str())),
+                _ => None,
+            })
+            .collect();
+        crate::stack::from_chart(&texts, names.len())
+    }
+
+    /// The differential pairs: of each, the nets on both sides of its series
+    /// parts.
+    fn pairs(&mut self) {
+        let db = self.db;
+        let mut groups: Vec<(u32, Vec<u32>)> = Vec::new();
+        for b in db.walk(db.header.ll_nets.head, db.header.ll_nets.tail) {
+            let Data::Net { group: mut at, .. } = b.data else {
+                continue;
+            };
+            let mut pair = None;
+            for _ in 0..6 {
+                match db.get(at).map(|g| (&g.data, g.next)) {
+                    Some((Data::Member { group }, _)) => at = *group,
+                    Some((Data::Group { sub: 0x0103, .. }, _)) => {
+                        pair = Some(at);
+                        break;
+                    }
+                    Some((Data::Group { sub: 0x0005, .. }, next)) => at = next,
+                    _ => break,
+                }
+            }
+            let (Some(pair), Some(&net)) = (pair, self.nets.get(&b.key)) else {
+                continue;
+            };
+            match groups.iter_mut().find(|g| g.0 == pair) {
+                Some(g) => g.1.push(net),
+                None => groups.push((pair, vec![net])),
+            }
+        }
+        for (key, nets) in groups {
+            let Some(Data::Group { name, .. }) = db.get(key).map(|g| &g.data) else {
+                continue;
+            };
+            let name = db.string(*name).trim_matches('\\');
+            let name = name.rsplit('\\').next().unwrap_or(name);
+            let names = nets
+                .iter()
+                .map(|&i| self.board.nets[i as usize].name.clone());
+            for (i, (positive, negative)) in partners(names.collect()).into_iter().enumerate() {
+                self.board.diff_pairs.push(DiffPair {
+                    name: if i == 0 {
+                        name.to_string()
+                    } else {
+                        format!("{name} ({})", i + 1)
+                    },
+                    positive,
+                    negative,
+                });
+            }
         }
     }
 
@@ -536,7 +624,7 @@ impl<'a> Builder<'a> {
                 class::DEVICE_TYPE => "Device Type",
                 _ => continue,
             };
-            if let Some(Data::Str(v)) = self.db.get(string).map(|b| &b.data) {
+            if let Some(Data::Str(v, _)) = self.db.get(string).map(|b| &b.data) {
                 if !v.trim().is_empty() {
                     params.insert(name.to_string(), v.trim().to_string());
                 }
@@ -1021,6 +1109,39 @@ impl<'a> Builder<'a> {
     }
 }
 
+/// The nets of one pair two by two, the positive first: those whose names
+/// differ only in P and N (T and C, + and -), and the two that are left.
+fn partners(mut nets: Vec<String>) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < nets.len() {
+        let of = (0..nets.len()).find(|&j| polar(&nets[i], &nets[j]));
+        if let Some(j) = of {
+            out.push((nets[i].clone(), nets[j].clone()));
+            nets.remove(i.max(j));
+            nets.remove(i.min(j));
+            i = 0;
+        } else {
+            i += 1;
+        }
+    }
+    if let [a, b] = nets.as_slice() {
+        out.push((a.clone(), b.clone()));
+    }
+    out
+}
+
+/// Whether `n` is the negative of `p` by its name.
+fn polar(p: &str, n: &str) -> bool {
+    let (p, n) = (p.to_ascii_uppercase(), n.to_ascii_uppercase());
+    let mut differ = p.chars().zip(n.chars()).filter(|(a, b)| a != b);
+    p.chars().count() == n.chars().count()
+        && matches!(
+            (differ.next(), differ.next()),
+            (Some(('P', 'N' | 'M') | ('T', 'C') | ('+', '-')), None)
+        )
+}
+
 /// A length as Allegro writes it in the cross-section: a number and a
 /// unit (MIL, MM, UM, IN, OZ of copper), or a bare number in metres.
 fn allegro_length(v: &str) -> Option<Length> {
@@ -1051,6 +1172,18 @@ fn allegro_length(v: &str) -> Option<Length> {
 #[cfg(test)]
 mod length_tests {
     use super::allegro_length;
+
+    #[test]
+    fn the_nets_of_a_pair_go_two_by_two() {
+        let v = |n: &[&str]| super::partners(n.iter().map(|s| s.to_string()).collect());
+        let two = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(
+            v(&["TX1N_C", "TX1_N", "TX1P_C", "TX1_P"]),
+            [two("TX1P_C", "TX1N_C"), two("TX1_P", "TX1_N")]
+        );
+        assert_eq!(v(&["A", "B"]), [two("A", "B")]);
+        assert!(v(&["A"]).is_empty());
+    }
 
     #[test]
     fn cross_section_lengths() {

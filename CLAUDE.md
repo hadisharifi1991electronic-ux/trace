@@ -439,6 +439,12 @@ STEP writes each model once for all boards (`Ctx.models`).
   per selection, or a menu left open returns); core `relayer.rs`
   `to_layer` (vias in and out) and `run`.
 
+    Reading a `.brd` (2026-12-31): stack-up from records 0x0518, else from
+    the topology texts (block 0x1E, used only where the copper names are the
+    board's: old versions stay in the file), else from the drawn chart
+    (`trace-allegro/src/stack.rs`; laminate Er/Df there are data-sheet values
+    at 10 GHz). Pairs: net -> 0x26 -> 0x2C sub 0x0103, through an extended
+    net (sub 0x0005, its `next`). `examples/brdstack` prints both.
 15. (Done 2026-12-04, Hadi: "make the DRC like Altium".) `drc.rs`:
    Design Rule Checker dialog (Online/Batch per `drc::Kind`, stop at N =
    500, HTML report via a save dialog: `report_html`), Rules and

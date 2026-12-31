@@ -5,6 +5,11 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Allegro boards: the stack-up (thickness, permittivity, loss) is now read also
+  where the file keeps it only in its constraints or in the drawn cross-section
+  chart, and the differential pairs are read, through series capacitors too.
+  Where the chart names only the laminate, its maker's 10 GHz values are used.
+
 - Microstrip diplexers and triplexers, in work (Design > Diplexer and triplexer…; `trace mux`): one common port and a filter for each band, tuned together; response, isolation and delay, a 3D check of each band's filter that corrects the sizes, board, Touchstone and HFSS script. Not yet confirmed in 3D as a whole.
 - Diplexers: a search for the best worst case (`trace mux … best=16`, and in the window). Set the limits (return loss, loss per band, isolation); many starts are pressed where they are worst, and it says how much of each limit is used. With `etch=` and `spread=` the limits are held at every corner of etching and permittivity too.
 - 3D solver: gradients. One solve now also tells how S moves with every dimension at once, at the cost of a fraction of a solve, and the diplexer's correction learns from them.

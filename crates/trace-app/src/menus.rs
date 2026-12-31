@@ -1070,6 +1070,9 @@ impl App {
         if item(ui, true, "Splitter and balun…", "", "A wideband Wilkinson splitter or combiner, with the power in each resistor, or a wideband balun, its outputs isolated if wanted; response, 3D check, HFSS script, board") {
             self.divider.open = true;
         }
+        if item(ui, true, "Diplexer and triplexer…", "", "One common port and a microstrip filter for each of two or three bands, tuned together: response, isolation and delay, a 3D check that corrects them, board and HFSS script") {
+            self.mux.open = true;
+        }
         if item(ui, true, "Log-periodic antenna…", "", "Dipoles on a board for a band of an octave or ten: sizes, match, gain and beam at every frequency, a 3D check, board and HFSS script") {
             self.lpda.open = true;
         }

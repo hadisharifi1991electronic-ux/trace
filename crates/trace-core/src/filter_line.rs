@@ -37,7 +37,7 @@ pub const GOLD: f64 = 4.1e7;
 
 impl Sub {
     /// How much more its metal loses than copper.
-    fn skin(&self) -> f64 {
+    pub(crate) fn skin(&self) -> f64 {
         (COPPER / self.sigma).sqrt()
     }
 

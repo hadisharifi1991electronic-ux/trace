@@ -5,6 +5,7 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Microstrip diplexers and triplexers, in work (Design > Diplexer and triplexer…; `trace mux`): one common port and a filter for each band, tuned together; response, isolation and delay, a 3D check of each band's filter that corrects the sizes, board, Touchstone and HFSS script. Not yet confirmed in 3D as a whole.
 - Filters: `built=` says which copper a measurement is of, where that was itself a corrected one, so corrections can go on round after round (`trace filter`); it also prints how well the corrected calculation explains the file.
 
 ## 0.124.23 (2026-12-31)

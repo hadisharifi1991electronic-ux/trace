@@ -1,0 +1,249 @@
+//! `trace mux key=value...`: a microstrip diplexer or triplexer.
+
+use std::collections::HashMap;
+use trace_core::fem3d;
+use trace_core::mux::{from_network, Ask, Channel, Made, S};
+
+pub const HELP: &str = "trace mux [bands=0/1.9,2.4/4 GHz: two or three, the lowest first]
+  [order=5,5: stubs of each] [apart=dB: into the others' bands] [over=dB:
+  just over the last band] [z0=] er= tand= h= t= (mm) rough= (um)
+  [thin= wide= gap=: narrowest and widest strip, finest gap, mm] [via=mm]
+  [dims=A,B,...: these dimensions, as `dims=` prints them]
+  [solve=UNKNOWNS: checks it in 3D, each band's filter alone and joined
+  [rounds=N: and corrects it, N times] [keep=NAME: writes each one's .s2p]
+  [whole=1: all in one model instead]]
+  [arm=N: that band's filter alone on the junction]
+  [measured=FILE.sNp: corrects the dimensions given by a solve (HFSS) or a
+  measurement of them, port 1 the common one]
+  [csv=FILE] [snp=FILE] [board=FILE.tracepcb|PcbDoc] [html=FILE] [hfss=OUT.py]";
+
+pub fn run(rest: &[&str]) -> Result<(), String> {
+    if rest == ["help"] {
+        println!("{HELP}");
+        return Ok(());
+    }
+    let mut kv: HashMap<&str, &str> = HashMap::new();
+    for r in rest {
+        let (k, v) = r.split_once('=').ok_or(format!("{r}: key=value\n{HELP}"))?;
+        kv.insert(k, v);
+    }
+    let mut a = Ask::default();
+    let num = |k: &str, v: &str| -> Result<f64, String> {
+        (v.parse().ok())
+            .filter(|x: &f64| x.is_finite() && *x >= 0.0)
+            .ok_or(format!("{k}={v}: a number, 0 or more"))
+    };
+    if let Some(v) = kv.remove("bands") {
+        let mut l = Vec::new();
+        for b in v.split(',') {
+            let (lo, hi) = b.split_once('/').ok_or("bands=LO/HI,LO/HI")?;
+            l.push(Channel {
+                lo: num("bands", lo)?,
+                hi: num("bands", hi)?,
+                order: 5,
+            });
+        }
+        a.bands = l;
+    }
+    if let Some(v) = kv.remove("order") {
+        let l: Vec<usize> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+        if l.len() != a.bands.len() {
+            return Err("order=: one for each band".into());
+        }
+        (a.bands.iter_mut().zip(l)).for_each(|(b, n)| b.order = n);
+    }
+    for (k, to) in [
+        ("apart", &mut a.apart),
+        ("over", &mut a.over),
+        ("z0", &mut a.z0),
+        ("er", &mut a.sub.er),
+        ("tand", &mut a.sub.tand),
+        ("h", &mut a.sub.h),
+        ("t", &mut a.sub.t),
+        ("rough", &mut a.sub.rough),
+        ("thin", &mut a.thin),
+        ("wide", &mut a.wide),
+        ("gap", &mut a.gap),
+        ("via", &mut a.via),
+    ] {
+        if let Some(v) = kv.remove(k) {
+            *to = num(k, v)?;
+        }
+    }
+    let rounds: usize = (kv.remove("rounds"))
+        .map_or(Ok(0), str::parse)
+        .map_err(|_| "rounds=N")?;
+    let whole = kv.contains_key("whole");
+    kv.remove("whole");
+    let keep = kv.remove("keep");
+    let keys = [
+        "dims", "measured", "solve", "csv", "snp", "board", "html", "hfss", "arm",
+    ];
+    let [dims, measured, solve, csv, snp, board, html, script, alone] = keys.map(|k| kv.remove(k));
+    if let Some(k) = kv.keys().next() {
+        return Err(format!("{k}: not known\n{HELP}"));
+    }
+    let mut m = match dims {
+        Some(v) => {
+            let l: Vec<f64> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+            Made::built(&a, &l)?
+        }
+        None => Made::design(&a)?,
+    };
+    if let Some(p) = measured {
+        let n = trace_core::touchstone::read(std::path::Path::new(p))?;
+        let s = from_network(&n, a.bands.len() + 1)?;
+        m = m.corrected(&[(m.clone(), n.f, s)]);
+        println!(
+            "corrected by {p}: so changed, the calculation is within {:.3} of it (S as a size, rms)",
+            m.miss
+        );
+    }
+    if let Some(k) = alone {
+        let k: usize = k.parse().map_err(|_| "arm=1 to the number of bands")?;
+        if !(1..=m.arms.len()).contains(&k) {
+            return Err("arm=1 to the number of bands".into());
+        }
+        m = m.alone(k - 1);
+    }
+    let mut last: Option<(Vec<f64>, Vec<S>)> = None;
+    if let Some(v) = solve {
+        let unknowns: usize = v.parse().map_err(|_| "solve=UNKNOWNS")?;
+        let mut say = |l: &str| {
+            eprintln!("  {l}");
+            true
+        };
+        if whole {
+            show(&m);
+            let sol = fem3d::solve(&m.model(), &m.setup(unknowns.max(m.enough())), &mut say)?;
+            last = Some((sol.f, sol.s));
+        } else {
+            let mut runs = Vec::new();
+            for i in 0..=rounds {
+                if i > 0 {
+                    m = m.corrected_by_arms(&runs);
+                    println!("round {i}: corrected, within {:.3} of the solves", m.miss);
+                }
+                show(&m);
+                let r = m.solve_arms(unknowns, &mut say)?;
+                for (k, r) in r.iter().enumerate() {
+                    if let Some(p) = &keep {
+                        let p = format!("{p}_{i}_{}.s2p", k + 1);
+                        std::fs::write(&p, r.0.touchstone(&r.1, &r.2))
+                            .map_err(|e| format!("{p}: {e}"))?;
+                    }
+                }
+                let (f, s) = m.joined(&r);
+                bands(&m, "in 3D", &f, &s);
+                runs.push(r);
+                last = Some((f, s));
+            }
+        }
+        if let Some((f, s)) = &last {
+            table(&m, f, s);
+        }
+    } else {
+        show(&m);
+    }
+    let far = m.setup(0).sweep.last().copied().unwrap_or(1.0);
+    let own: Vec<f64> = (1..=600).map(|i| far * f64::from(i) / 600.0).collect();
+    let (f, s) = last.unwrap_or_else(|| (own.clone(), m.sweep(&own, true)));
+    let write = |p: &str, text: String| -> Result<(), String> {
+        std::fs::write(p, text).map_err(|e| format!("{p}: {e}"))?;
+        println!("wrote {p}");
+        Ok(())
+    };
+    if let Some(p) = csv {
+        let n = m.arms.len() + 1;
+        let mut o = String::from("GHz");
+        for i in 0..n {
+            for j in 0..=i {
+                o += &format!(",S{}{} dB,deg", i + 1, j + 1);
+            }
+        }
+        o.push('\n');
+        for (f, s) in f.iter().zip(&s) {
+            o += &format!("{f:.6}");
+            for i in 0..n {
+                for j in 0..=i {
+                    let v = s[i * n + j];
+                    o += &format!(
+                        ",{:.4},{:.3}",
+                        db(v.re, v.im),
+                        v.im.atan2(v.re).to_degrees()
+                    );
+                }
+            }
+            o.push('\n');
+        }
+        write(p, o)?;
+    }
+    if let Some(p) = snp {
+        write(p, m.touchstone(&f, &s))?;
+    }
+    if let Some(p) = html {
+        write(p, trace_core::view3d::html(&m.model(), m.label()))?;
+    }
+    if let Some(p) = script {
+        let stem = std::path::Path::new(p).file_stem().unwrap_or_default();
+        let e = m.script(&stem.to_string_lossy());
+        write(p, e.script)?;
+        for n in e.notes {
+            println!("  note: {n}");
+        }
+    }
+    if let Some(p) = board {
+        let b = m.to_board();
+        if p.to_lowercase().ends_with(".pcbdoc") {
+            let d = trace_export::to_altium(&b, p).map_err(|e| e.to_string())?;
+            std::fs::write(p, d).map_err(|e| e.to_string())?;
+        } else {
+            trace_core::file::save(&b, std::path::Path::new(p))?;
+        }
+        println!("wrote {p}");
+    }
+    Ok(())
+}
+
+fn db(re: f64, im: f64) -> f64 {
+    20.0 * re.hypot(im).max(1e-9).log10()
+}
+
+fn show(m: &Made) {
+    println!("{}", m.label());
+    for (k, v) in m.sizes() {
+        println!("  {k:<22} {v}");
+    }
+    let l: Vec<String> = m.dials().iter().map(|v| format!("{v:.3}")).collect();
+    println!("  dims={}", l.join(","));
+    let far = m.setup(0).sweep.last().copied().unwrap_or(1.0);
+    let f: Vec<f64> = (1..=1500).map(|i| far * f64::from(i) / 1500.0).collect();
+    bands(m, "calculated", &f, &m.sweep(&f, true));
+    for w in m.warnings() {
+        println!("  ! {w}");
+    }
+}
+
+fn bands(m: &Made, how: &str, f: &[f64], s: &[S]) {
+    for (b, w) in m.ask.bands.iter().zip(m.worst(f, s)) {
+        println!(
+            "  {:.3} to {:.3} GHz, {how}: reflection {:.1} dB, loss {:.2} dB, the other outputs {:.0} dB down",
+            b.lo, b.hi, w[0], w[1], w[2]
+        );
+    }
+}
+
+fn table(m: &Made, f: &[f64], s: &[S]) {
+    let n = m.arms.len() + 1;
+    let own = m.sweep(f, true);
+    println!("  GHz: S11 S21 S31 ... in 3D (calculated), dB");
+    for ((f, s), o) in f.iter().zip(s).zip(&own).step_by(3) {
+        print!("  {f:6.3}");
+        for i in 0..n {
+            let d = |v: &S| db(v[i * n].re, v[i * n].im);
+            print!("  {:7.1} ({:6.1})", d(s), d(o));
+        }
+        println!();
+    }
+    bands(m, "in 3D", f, s);
+}

@@ -1364,6 +1364,14 @@ band loss 0.38); suspended v3 1.667-4.364 GHz, -11.5; thin film 2.979-3.654, -8.
 `measured=HFSS.s2p built=<every size of the copper sent>`: without `built` the file is taken for the first design's.
 A suspended filter is not the same from both ends, a printed one is.
 
+## Multiplexers
+
+`mux.rs` (CLI mux.rs, window muxwin.rs, `TRACE_OPEN=mux:0/1.9,2.4/4`): arms on one junction, all ports by chain
+matrices. A band from DC: open stubs; any other: three coupled strips first (open down to DC), then stubs to
+ground. `settle` adds the peaks of a fine sweep to its grid: narrow resonances hid between the points. 3D: each
+arm alone (`solve_arms`, `joined`) on no fewer than `enough` unknowns; the upper band on 280 k looked shut, on
+610 k it passed. A band's correction is learnt from its own solve. The design is not confirmed by HFSS yet.
+
 ## Quad-ridged horns
 
 `qrhorn.rs` (CLI horn.rs, window hornwin.rs, `TRACE_OPEN=horn:0.3/6`). Quick answer: the lowest TE mode of each

@@ -55,6 +55,7 @@ mod mechwin;
 mod menus;
 mod model3d;
 mod modes;
+mod muxwin;
 mod names;
 mod netcard;
 mod newdoc;
@@ -294,6 +295,7 @@ pub struct App {
     filter: filterwin::FilterWindow,
     divider: dividerwin::DividerWindow,
     lpda: lpdawin::LpdaWindow,
+    mux: muxwin::MuxWindow,
     horn: hornwin::HornWindow,
     coupler: couplerwin::CouplerWindow,
     /// View > 3D model of an area: the next drag on the board is the box.
@@ -514,6 +516,7 @@ impl App {
             filter: Default::default(),
             divider: Default::default(),
             lpda: Default::default(),
+            mux: Default::default(),
             horn: Default::default(),
             coupler: Default::default(),
             box3d: false,
@@ -711,6 +714,9 @@ impl App {
             } else if let Some(spec) = w.strip_prefix("lpda:") {
                 // lpda:[LO/HI]
                 app.lpda.open_spec(spec);
+            } else if let Some(spec) = w.strip_prefix("mux:") {
+                // mux:[LO/HI,LO/HI...]
+                app.mux.open_spec(spec);
             } else if let Some(spec) = w.strip_prefix("divider:") {
                 // divider:splitter|balun[:LO/HI[:UNKNOWNS]]
                 app.divider.open_spec(spec);
@@ -5679,6 +5685,10 @@ impl eframe::App for App {
         }
         self.horn.show(ctx);
         if let Some((m, title, f)) = self.horn.take_3d() {
+            self.model3d.set_model(m, &title, f);
+        }
+        self.mux.show(ctx);
+        if let Some((m, title, f)) = self.mux.take_3d() {
             self.model3d.set_model(m, &title, f);
         }
         self.lpda.show(ctx);

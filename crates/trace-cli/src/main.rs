@@ -11,6 +11,7 @@ mod filter;
 mod horn;
 mod lpda;
 mod matching;
+mod mux;
 mod pull;
 mod sma;
 mod viadesign;
@@ -58,6 +59,7 @@ USAGE:
     trace divider <splitter|balun|isolated-balun> [key=value ...]
                                                 Wideband splitter, combiner or balun: sizes, response, 3D check,
                                                 board and HFSS script; without keys after the kind: 2 to 6 GHz
+    trace mux [bands=0/1.9,2.4/4 order=5,5 key=value ...]
     trace lpda [lo= hi= tau= sigma= key=value ...]
     trace horn [lo= hi= side= long= key=value ...]
                                                 Log-periodic antenna on a board: sizes, match and gain over the
@@ -963,6 +965,7 @@ pub fn main() -> ExitCode {
         ["matching", rest @ ..] => matching::run(rest).map_err(|e| e.into()),
         ["divider", kind, rest @ ..] => divider::run(kind, rest).map_err(|e| e.into()),
         ["horn", rest @ ..] => horn::run(rest).map_err(|e| e.into()),
+        ["mux", rest @ ..] => mux::run(rest).map_err(|e| e.into()),
         ["lpda", rest @ ..] => lpda::run(rest).map_err(|e| e.into()),
         ["filter", "cavity-box", rest @ ..] => cavity::run(rest),
         ["filter", kind, rest @ ..] => filter::run(kind, rest).map_err(|e| e.into()),

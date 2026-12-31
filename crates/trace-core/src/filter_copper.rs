@@ -1202,6 +1202,23 @@ impl Printed {
         x.iter().map(|v| v.max(1e-6).ln()).collect()
     }
 
+    /// This filter with other sizes, as an earlier round's copper has them:
+    /// every gap, length (or capacitor) and the tap, as listed.
+    pub fn built(&self, sizes: &[f64]) -> Option<Printed> {
+        let mut p = self.clone();
+        let mut left = sizes.iter();
+        let len = if p.pf.is_empty() {
+            &mut p.len
+        } else {
+            &mut p.pf
+        };
+        let tap = (p.tap > 0.0).then_some(&mut p.tap);
+        for l in p.gaps.iter_mut().chain(len).chain(tap) {
+            *l = *left.next().filter(|l| **l > 0.0)?;
+        }
+        left.next().is_none().then_some(p)
+    }
+
     fn turned(&self, x: &[f64]) -> Printed {
         let mut p = self.clone();
         let mut it = x.iter().map(|v| v.exp());

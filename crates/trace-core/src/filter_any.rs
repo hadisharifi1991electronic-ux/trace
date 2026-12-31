@@ -1091,6 +1091,17 @@ impl Made {
         }
     }
 
+    /// This filter with the sizes `sizes` (mm, in the list's order) in
+    /// place of its own: the copper a measurement is of, where that was not
+    /// the design as it comes out now. None if their number does not fit.
+    pub fn built(&self, sizes: &[f64]) -> Option<Made> {
+        match self {
+            Made::Printed(p) => Some(Made::Printed(Box::new(p.built(sizes)?))),
+            Made::Suspended(p) => Some(Made::Suspended(Box::new(p.built(sizes)?))),
+            _ => None,
+        }
+    }
+
     /// The next copper to try, from the 3D solves so far (this one's the
     /// last).
     pub fn corrected(&self, runs: &[Run]) -> Option<Made> {

@@ -19,7 +19,9 @@ pub const HELP: &str = "trace filter KIND [lo= hi= GHz] [order=N] [ripple=dB | b
   [csv=FILE] [s2p=FILE] [cir=FILE] [board=FILE.tracepcb|PcbDoc] [hfss=OUT.py]
   [solve=UNKNOWNS] [rounds=N: solve, correct the dimensions, solve again...]
   [measured=FILE.s2p: corrects the dimensions from a solve (HFSS) or a
-   measurement of this same filter first]";
+   measurement of this same filter first]
+  [built=A,B,...: the copper that was measured, where it was itself a corrected
+   one: every gap (overlap), length and tap as listed, mm]";
 
 pub fn run(kind: &str, rest: &[&str]) -> Result<(), String> {
     let all = Family::all();
@@ -98,6 +100,7 @@ pub fn run(kind: &str, rest: &[&str]) -> Result<(), String> {
     let script = take("hfss");
     let solve = take("solve");
     let measured = take("measured");
+    let built = take("built");
     let rounds: usize = take("rounds").and_then(|v| v.parse().ok()).unwrap_or(1);
     if let Some(k) = kv.keys().next() {
         return Err(format!("{k}: not known\n{HELP}"));
@@ -107,12 +110,28 @@ pub fn run(kind: &str, rest: &[&str]) -> Result<(), String> {
     show(&m);
     if let Some(p) = measured {
         let text = std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"))?;
-        let run = run_from_file(&m, &text).map_err(|e| format!("{p}: {e}"))?;
+        let of = match built {
+            None => m.clone(),
+            Some(v) => {
+                let v: Result<Vec<f64>, _> = v.split(',').map(str::parse).collect();
+                (v.ok().and_then(|v| m.built(&v)))
+                    .ok_or("built=: every gap, length and tap as listed (printed, suspended)")?
+            }
+        };
+        let run = run_from_file(&of, &text).map_err(|e| format!("{p}: {e}"))?;
         m = m
             .corrected(&[run])
             .ok_or("measured=: only printed, suspended and siw filters are corrected")?;
         println!("corrected from {p}:");
         show(&m);
+        let left = match &m {
+            Made::Printed(p) => p.miss,
+            Made::Suspended(p) => p.miss,
+            _ => 0.0,
+        };
+        if left > 0.0 {
+            println!("  so corrected, the calculation is within {left:.3} of the file (S as a size, rms)");
+        }
     }
     let unknowns = match solve {
         Some(v) => v.parse::<usize>().map_err(|_| "solve=UNKNOWNS")?,

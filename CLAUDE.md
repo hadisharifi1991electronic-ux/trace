@@ -1359,6 +1359,11 @@ frequencies in both calculations: a mode held between dipoles. `reflectless.rs` 
 apart is not enough, bodies are longer. `filter_sss.rs` `each()`: subtract what a solve teaches from the design
 whose own response is the wanted one, never from the copper solved.
 
+HFSS on the filters (2026-12-31): reflectionless of real parts as `fit` said (S11 -15.8 dB at worst, 0.1-3 GHz; pass
+band loss 0.38); suspended v3 1.667-4.364 GHz, -11.5; thin film 2.979-3.654, -8.9 (the design's -16). The next round is
+`measured=HFSS.s2p built=<every size of the copper sent>`: without `built` the file is taken for the first design's.
+A suspended filter is not the same from both ends, a printed one is.
+
 ## Quad-ridged horns
 
 `qrhorn.rs` (CLI horn.rs, window hornwin.rs, `TRACE_OPEN=horn:0.3/6`). Quick answer: the lowest TE mode of each

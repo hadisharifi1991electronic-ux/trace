@@ -823,6 +823,17 @@ impl Suspended {
         }
     }
 
+    /// This filter with other lengths, as an earlier round's copper has them:
+    /// every overlap, strip to the wall and the low-pass's, as listed.
+    pub fn built(&self, sizes: &[f64]) -> Option<Suspended> {
+        let mut p = self.clone();
+        let mut left = sizes.iter();
+        for l in (p.over.iter_mut()).chain(&mut p.stubs).chain(&mut p.low) {
+            *l = *left.next().filter(|l| **l > 0.0)?;
+        }
+        left.next().is_none().then_some(p)
+    }
+
     /// Longer by `x`: a value for a strip and its image from the other end,
     /// the overlaps', the strips' to the wall, the low-pass's; mm.
     fn longer(&self, x: &[f64]) -> Suspended {
@@ -877,7 +888,9 @@ impl Suspended {
         };
         let left = (sum(&r[..2 * f.len()]) / (2.0 * points)).sqrt();
         let less: Vec<f64> = x.iter().map(|x| -x).collect();
-        (self.longer(&less), left)
+        let mut p = self.longer(&less);
+        p.miss = left;
+        (p, left)
     }
 
     /// The copper: rectangles from the housing's corner, whether each is on
@@ -1280,6 +1293,11 @@ mod against {
             let d = now.s(*f, true)[0].norm() - p.s(*f, true)[0].norm();
             assert!(d.abs() < 0.06, "{f}: {d}");
         }
+        // Sizes given by hand are the same copper.
+        let sizes = [&real.over[..], &real.stubs, &real.low].concat();
+        let same = p.built(&sizes).unwrap();
+        assert_eq!((&same.over, &same.low), (&real.over, &real.low));
+        assert!(p.built(&sizes[1..]).is_none());
     }
 
     /// `F=` the log of `trace filter suspended ... rounds=3`, `HFSS=` its .s2p.

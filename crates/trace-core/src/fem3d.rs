@@ -9499,7 +9499,10 @@ pub fn solve(
                 moved.push((f, v));
             }
         }
+        // (What a point leaves behind stood in the way of the next one's
+        // factor: 1.2 million unknowns ran out of 16 GB at the fifteenth.)
         drop(sols);
+        give_back();
         // A passive model cannot give out more power than it takes in. A
         // point that does (a sweep once read 6.7 dB of gain at 0.59 GHz) is
         // solved again directly, in double precision; if it still is not
@@ -9527,6 +9530,14 @@ pub fn solve(
             Some(z) => renormalise(&s, &z0, z),
             None => s,
         };
+        if std::env::var_os("TRACE_FEM_TIME").is_some() {
+            // (To have them, should the rest of a long sweep be lost.)
+            let l: Vec<String> = s
+                .iter()
+                .map(|v| format!("{:.6} {:.6}", v.re, v.im))
+                .collect();
+            eprintln!("  S {f:.9} {}", l.join(" "));
+        }
         solved.push((f, s, port_infos(model, &asm)));
         solved.sort_by(|a, b| a.0.total_cmp(&b.0));
         if !progress(&format!(

@@ -9,7 +9,7 @@ is moved to the Recycle Bin.
 - Diplexers: a search for the best worst case (`trace mux … best=16`, and in the window). Set the limits (return loss, loss per band, isolation); many starts are pressed where they are worst, and it says how much of each limit is used. With `etch=` and `spread=` the limits are held at every corner of etching and permittivity too.
 - 3D solver: gradients. One solve now also tells how S moves with every dimension at once, at the cost of a fraction of a solve, and the diplexer's correction learns from them.
 - HFSS scripts of large models no longer hang in the mesher: the fine start mesh meant for filters was asked for in all of the air (ten million tetrahedra for the quad-ridged horn). Models too big for it now start from HFSS's own.
-- 3D solver: when memory is short and it falls back to single precision, low frequencies and fine lines solve too; it keeps to a container's memory limit, gives freed memory back before it refuses a solve, and one point of a sweep that will not solve no longer costs the others.
+- 3D solver: when memory is short and it falls back to single precision, low frequencies and fine lines solve too; it keeps to a container's memory limit, a long sweep no longer uses more memory point after point, gives freed memory back before it refuses a solve, and one point of a sweep that will not solve no longer costs the others.
 - Filters: `built=` says which copper a measurement is of, where that was itself a corrected one, so corrections can go on round after round (`trace filter`); it also prints how well the corrected calculation explains the file.
 
 ## 0.124.23 (2026-12-31)

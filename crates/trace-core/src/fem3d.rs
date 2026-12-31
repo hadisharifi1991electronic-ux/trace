@@ -154,9 +154,19 @@ fn group_room() -> Option<u64> {
         .min()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What a test says is free.
+    static SHORT: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
 /// Free physical memory in bytes (Linux MemAvailable, Windows
 /// GlobalMemoryStatusEx), if known.
 pub fn free_memory() -> Option<u64> {
+    #[cfg(test)]
+    if let Some(b) = SHORT.with(|s| s.get()) {
+        return Some(b);
+    }
     #[cfg(windows)]
     {
         #[repr(C)]
@@ -9172,7 +9182,7 @@ pub fn solve(
     let mut passes: Vec<Pass> = Vec::new();
     let mut last_seen: Option<Vec<c64>> = None;
     let mut converged = false;
-    let mut last_unknowns;
+    let mut last_unknowns = 0;
     let mut last_z0: Vec<f64> = Vec::new();
     // The iterative solver's factor; the last pass's is the final mesh's,
     // so the sweep starts with it.
@@ -9193,6 +9203,7 @@ pub fn solve(
     let hfss_grow = std::env::var_os("TRACE_FEM_OLDGROW").is_none();
     let mut grow_k = if hfss_grow { 5.0 } else { 2.3f64 };
     let mut ok_run = 0usize;
+    let mut coarser: Option<Mesh> = None;
     loop {
         let t0 = std::time::Instant::now();
         cache.past = Past::default();
@@ -9214,6 +9225,16 @@ pub fn solve(
                 }
                 cache.factor = None;
                 solve_at(model, &mesh, setup.f_adapt, setup.order, Some(false), None)?
+            }
+            // A finer mesh that does not fit after all: the one before did.
+            Err(e) if e.starts_with(NO_ROOM) && coarser.is_some() => {
+                if !progress(&format!("{e}; staying with the last mesh")) {
+                    return Err("stopped".into());
+                }
+                mesh = coarser.take().ok_or(e)?;
+                cache.factor = None;
+                give_back();
+                break;
             }
             Err(e) => return Err(e),
         };
@@ -9391,6 +9412,7 @@ pub fn solve(
             let g = mesh.tets.len() as f64 / before.tets.len().max(1) as f64;
             grow_k = ((g - 1.0) / q).clamp(1.0, 30.0);
         }
+        coarser = Some(before);
     }
     let sweep = if setup.sweep.is_empty() {
         vec![setup.f_adapt]
@@ -10518,6 +10540,34 @@ mod tests {
         eprintln!("S11 {:?} S21 {:?} want {:?}", s[0], s[2], want);
         assert!(s[0].norm() < 0.05, "S11 {}", s[0].norm());
         assert!((s[2] - want).norm() < 0.05, "S21 {:?}", s[2]);
+    }
+
+    #[test]
+    fn a_pass_too_big_leaves_the_last_one() {
+        let m = waveguide(22.86, 10.16, 20.0, None);
+        let setup = Setup {
+            f_adapt: 10.0,
+            max_passes: 6,
+            delta_s: 1e-9,
+            max_unknowns: 40_000,
+            ..Setup::default()
+        };
+        // Nothing free from the second pass on, till it has given up.
+        let mut stayed = false;
+        let r = solve(&m, &setup, |l| {
+            if l.starts_with("pass 2") {
+                SHORT.with(|s| s.set(Some(1000)));
+            }
+            if l.contains("staying with the last mesh") {
+                stayed = true;
+                SHORT.with(|s| s.set(None));
+            }
+            true
+        });
+        SHORT.with(|s| s.set(None));
+        let r = r.unwrap();
+        assert!(stayed && r.passes.len() == 2, "{}", r.passes.len());
+        assert!((r.s[0][2].norm() - 1.0).abs() < 0.01);
     }
 
     #[test]

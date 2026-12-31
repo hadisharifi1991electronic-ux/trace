@@ -1196,30 +1196,33 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
         setup.f_adapt, setup.delta_s
     );
     let sharp = !setup.also.is_empty();
+    // Fine enough from the start to hold every resonance.
+    // (A model too big for it is also refined with more care: thirty percent
+    // a pass, six times over, filled the memory.)
+    let top = setup.also.iter().copied().fold(setup.f_adapt, f64::max);
+    let er = (model.solids.iter())
+        .filter_map(|s| match s.fill {
+            Fill::Dielectric { er, .. } => Some(er),
+            _ => None,
+        })
+        .fold(model.er, f64::max);
+    let most = 299.792 / top / er.sqrt() / 8.0;
+    // It holds in the air too: of a half-metre horn at 6 GHz that asked
+    // for ten million tetrahedra, and HFSS never got out of the mesher.
+    let room: f64 = (0..3).map(|i| (model.hi[i] - model.lo[i]) * 1e3).product();
+    let cells = room * 6.0 * 2f64.sqrt() / most.powi(3);
+    let big = cells > MESH_MOST;
     let insert = |how: &str| {
         format!(
             "oAna.InsertSetup(\"HfssDriven\", [\"NAME:Setup1\", {how}, \"UseMatrixConv:=\", False, \"MaximumPasses:=\", {}, \"MinimumPasses:=\", {}, \"MinimumConvergedPasses:=\", {}, \"PercentRefinement:=\", {}, \"IsEnabled:=\", True, \"BasisOrder:=\", {basis}, \"DoLambdaRefine:=\", True, \"DoMaterialLambda:=\", True, \"SetLambdaTarget:=\", False, \"Target:=\", 0.3333, \"UseMaxTetIncrease:=\", False, \"PortAccuracy:=\", 2, \"UseABCOnPort:=\", False, \"SetPortMinMaxTri:=\", False, \"EnableSolverDomains:=\", False, \"SaveRadFieldsOnly:=\", False, \"SaveAnyFields:=\", True, \"NoAdditionalRefinementOnImport:=\", False])",
-            if sharp { setup.max_passes.max(20) } else { setup.max_passes },
-            if sharp { setup.min_passes.max(6) } else { setup.min_passes.max(1) },
+            if sharp && !big { setup.max_passes.max(20) } else { setup.max_passes },
+            if sharp && !big { setup.min_passes.max(6) } else { setup.min_passes.max(if sharp { 3 } else { 1 }) },
             if sharp { 2 } else { 1 },
             (setup.refine * 100.0).round().max(1.0)
         )
     };
     if sharp {
-        // Fine enough from the start to hold every resonance.
-        let top = setup.also.iter().copied().fold(setup.f_adapt, f64::max);
-        let er = (model.solids.iter())
-            .filter_map(|s| match s.fill {
-                Fill::Dielectric { er, .. } => Some(er),
-                _ => None,
-            })
-            .fold(model.er, f64::max);
-        let most = 299.792 / top / er.sqrt() / 8.0;
-        // It holds in the air too: of a half-metre horn at 6 GHz that asked
-        // for ten million tetrahedra, and HFSS never got out of the mesher.
-        let room: f64 = (0..3).map(|i| (model.hi[i] - model.lo[i]) * 1e3).product();
-        let cells = room * 6.0 * 2f64.sqrt() / most.powi(3);
-        if cells <= MESH_MOST {
+        if !big {
             let _ = writeln!(
                 w,
                 "step(\"mesh length\", lambda: oDesign.GetModule(\"MeshSetup\").AssignLengthOp([\"NAME:Fine\", \"RefineInside:=\", True, \"Enabled:=\", True, \"Objects:=\", FILLED, \"RestrictElem:=\", False, \"NumMaxElem:=\", \"1000\", \"RestrictLength:=\", True, \"MaxLength:=\", \"{most:.3}mm\"]))"

@@ -6,7 +6,7 @@ use trace_core::qrhorn::{design, Ask, Share};
 pub const HELP: &str = "trace horn [lo= hi= GHz] [z0=] [side= long= mm: 0 = half a wave]
   [ridge= tip= wall= mm]
   [gap= throat= depth= feed= mm rate= line= : these instead of what the search finds]
-  [csv=FILE] [profile=FILE.csv] [s1p=FILE] [html=FILE] [hfss=OUT.py]
+  [csv=FILE] [profile=FILE.csv] [s1p=FILE] [html=FILE] [hfss=OUT.py [top=GHz]]
   [solve=UNKNOWNS [top=GHz]: S11 in 3D up to there] [gain=GHz,GHz,... : in 3D]
   Two polarisations, a pin across the gap for each.";
 
@@ -95,7 +95,7 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
     }
     if let Some(p) = script {
         let stem = std::path::Path::new(p).file_stem().unwrap_or_default();
-        let e = m.script(&stem.to_string_lossy());
+        let e = m.script(&stem.to_string_lossy(), top);
         write(p, e.script)?;
         for n in e.notes {
             println!("  note: {n}");

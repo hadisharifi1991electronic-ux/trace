@@ -348,7 +348,7 @@ impl HornWindow {
             if ui.button("HFSS script…").clicked() {
                 if let Some(p) = file("HFSS script", "py", "horn.py") {
                     let stem = p.file_stem().unwrap_or_default().to_string_lossy();
-                    self.note = Some(put(&p, &m.script(&stem).script));
+                    self.note = Some(put(&p, &m.script(&stem, f64::INFINITY).script));
                 }
             }
             if ui.button("Ridge profile…").clicked() {

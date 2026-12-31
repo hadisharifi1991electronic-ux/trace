@@ -1003,15 +1003,18 @@ impl Made {
         Ok(out)
     }
 
-    /// A quarter of the horn between its two symmetry planes, for HFSS.
-    pub fn script(&self, name: &str) -> crate::hfss::Export {
+    /// A quarter of the horn between its two symmetry planes, for HFSS, up
+    /// to `top` GHz: half of the band wants an eighth of the mesh.
+    pub fn script(&self, name: &str, top: f64) -> crate::hfss::Export {
         let a = &self.ask;
-        let mut setup = self.setup(Share::Quarter, 900_000, [a.lo, a.hi]);
+        let hi = top.min(a.hi).max(1.5 * a.lo);
+        let mut setup = self.setup(Share::Quarter, 900_000, [a.lo, hi]);
+        setup.refine = 0.2;
         setup.start = None;
-        setup.f_adapt = a.hi;
-        setup.also = vec![a.lo * 1.1, (a.lo * a.hi).sqrt()];
+        setup.f_adapt = hi;
+        setup.also = vec![a.lo * 1.1, (a.lo * hi).sqrt()];
         setup.sweep = (0..=400)
-            .map(|i| a.lo * 0.9 + (a.hi - a.lo * 0.9) * f64::from(i) / 400.0)
+            .map(|i| a.lo * 0.9 + (hi - a.lo * 0.9) * f64::from(i) / 400.0)
             .collect();
         let opt = crate::hfss::Options {
             name: name.into(),
@@ -1288,7 +1291,7 @@ mod tests {
                 line: 0.03,
             },
         };
-        let s = m.script("x").script;
+        let s = m.script("x", 6.0).script;
         let at = s
             .find("AssignLengthOp")
             .map(|i| &s[i..(i + 400).min(s.len())]);

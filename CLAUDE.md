@@ -1394,6 +1394,8 @@ mesh needs its outline moved with it, not remade.
 
 HFSS scripts: `sharp` setups ask for a mesh length in all FILLED solids, the air too; not above `MESH_MOST` cells
 (HFSS55 hung on 10 M). A quarter model to 6 GHz is still 0.5 M at a third of a wavelength.
+`horn top=2 hfss=` is the light one (HFSS59); models over the cap refine 20 % a pass from 3 passes on.
+Never build beside a 1.2 M solve: it peaks at 12.9 GB and the group is stopped at about 14.
 `qrhorn.rs` (CLI horn.rs, window hornwin.rs, `TRACE_OPEN=horn:0.3/6`). Quick answer: the lowest TE mode of each
 cross-section (2D elements; the voltage from the nodes' own reaction, not from the field beside them), the flare
 as a line, the cavity by its empty guide's modes. Overlap those with H along the horn, not with E: the cells' own

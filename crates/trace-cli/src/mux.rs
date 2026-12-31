@@ -11,7 +11,8 @@ pub const HELP: &str = "trace mux [bands=0/1.9,2.4/4 GHz: two or three, the lowe
   [dims=A,B,...: these dimensions, as `dims=` prints them]
   [solve=UNKNOWNS: checks it in 3D, each band's filter alone and joined
   [rounds=N: and corrects it, N times] [keep=NAME: writes each one's
-  NAME_ROUND_BAND.s2p] [kept=NAME_ROUND: corrects dims= by those, unsolved]
+  NAME_ROUND_BAND.s2p and NAME_ROUND.dims] [kept=NAME_ROUND,...: corrects
+  dims= by those, unsolved, the last of them its own]
   [whole=1: all in one model instead]]
   [arm=N: that band's filter alone on the junction]
   [measured=FILE.sNp: corrects the dimensions given by a solve (HFSS) or a
@@ -109,17 +110,36 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
         m = m.alone(k - 1);
     }
     if let Some(name) = known {
-        // Solves kept before, of these very dimensions.
-        let mut runs = Vec::new();
-        for k in 0..m.arms.len() {
-            let p = format!("{name}_{}.s2p", k + 1);
-            let n = trace_core::touchstone::read(std::path::Path::new(&p))?;
-            let s = from_network(&n, 2)?;
-            let of = (m.alone(k).as_sheets()).ok_or("The field solver gave no answer.")?;
-            runs.push((of, n.f, s));
+        // Solves kept before, round by round: of the dimensions beside them,
+        // the last of these very ones.
+        let mut rounds = Vec::new();
+        for name in name.split(',') {
+            let was = match std::fs::read_to_string(format!("{name}.dims")) {
+                Ok(l) => {
+                    let l: Vec<f64> = l.trim().split(',').filter_map(|x| x.parse().ok()).collect();
+                    Made::built(&a, &l)?
+                }
+                Err(_) => m.clone(),
+            };
+            let mut runs = Vec::new();
+            for k in 0..m.arms.len() {
+                let p = format!("{name}_{}.s2p", k + 1);
+                let of = (was.alone(k).as_sheets()).ok_or("The field solver gave no answer.")?;
+                if !std::path::Path::new(&p).exists() {
+                    println!("  {p}: not there, that band left out");
+                    runs.push((of, vec![], vec![]));
+                    continue;
+                }
+                let n = trace_core::touchstone::read(std::path::Path::new(&p))?;
+                let s = from_network(&n, 2)?;
+                runs.push((of, n.f, s));
+            }
+            rounds.push(runs);
         }
-        seen(&m, &runs)?;
-        m = m.corrected_by_arms(&[runs]);
+        if let Some(r) = rounds.last().filter(|r| r.iter().all(|r| !r.1.is_empty())) {
+            seen(&m, r)?;
+        }
+        m = m.corrected_by_arms(&rounds);
         println!("corrected by {name}, within {:.3} of it", m.miss);
     }
     let mut last: Option<(Vec<f64>, Vec<S>)> = None;
@@ -143,6 +163,11 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
                     println!("round {i}: corrected, within {:.3} of the solves", m.miss);
                 }
                 show(&m);
+                if let Some(p) = &keep {
+                    let l: Vec<String> = m.dials().iter().map(|v| format!("{v:.4}")).collect();
+                    let p = format!("{p}_{i}.dims");
+                    std::fs::write(&p, l.join(",")).map_err(|e| format!("{p}: {e}"))?;
+                }
                 let r = m.solve_arms(unknowns, &mut say, &mut |k, r| {
                     let Some(p) = &keep else {
                         return Ok(());

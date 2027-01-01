@@ -1440,7 +1440,9 @@ mesh really moved: equal to four digits. The copper's outline is rounded to a
 nanometre (`divider::outlines`), coarser than the solver's tolerance, so a moved
 mesh needs its outline moved with it, not remade.
 
-## Quad-ridged horns **Mouth and spike (2027-01-01):** in 3D, 0.3-1 GHz, a 660 mm mouth on a 510 mm horn is best (worst VSWR 2.07, 507 mm: 4.28); longer horns are worse at the very bottom. Narrow spikes come from the cavity: 660/510 with a 146.8 mm, 93.2 mm deep one has VSWR 3.3 at 1.72 GHz, 1.635 when 10 mm deeper or 13 mm wider, unmoved by mouth or length. `foam=` puts absorber on its back wall. Never two solves together near the memory's limit: the direct factor then falls back to the iteration that had just failed.
+## Quad-ridged horns
+
+**Mouth and spike (2027-01-01):** in 3D, 0.3-1 GHz, a 660 mm mouth on a 510 mm horn is best (worst VSWR 2.07, 507 mm: 4.28); longer horns are worse at the very bottom. Narrow spikes come from the cavity: 660/510 with a 146.8 mm, 93.2 mm deep one has VSWR 3.3 at 1.72 GHz, 1.635 when 10 mm deeper or 13 mm wider, unmoved by mouth or length. `foam=` puts absorber on its back wall. Never two solves together near the memory's limit: the direct factor then falls back to the iteration that had just failed.
 
 HFSS scripts: `sharp` setups ask for a mesh length in all FILLED solids, the air too; not above `MESH_MOST` cells
 (HFSS55 hung on 10 M). A quarter model to 6 GHz is still 0.5 M at a third of a wavelength.

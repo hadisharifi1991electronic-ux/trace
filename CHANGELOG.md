@@ -11,7 +11,7 @@ is moved to the Recycle Bin.
   on) and joins it to the connector's S-parameters: return loss, loss, delay and, with
   `eye=Gb/s`, the eye from trace to trace. `trace fem breakout on=BOARD:PART:P,N` solves
   those vias alone in 3D or writes them for HFSS; `seam3d=` and `seaf3d=` take the result,
-  Trace's or HFSS's.
+  Trace's or HFSS's, and `html=` shows the connector on both boards.
 - Samtec SEAM and SEAF (1.27 mm, as on FMC+ cards) as a connector model:
   `trace fem pin_field pitch=1.27`, 8.5 or 10 mm board to board.
 - **Allegro boards: back-drilled vias are read.** They were left out, with every

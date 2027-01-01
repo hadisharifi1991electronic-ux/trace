@@ -118,11 +118,22 @@ impl Breakout {
             .max(on);
         let v = [at(via.at), at(found[1].3.at)];
         let mid = [(v[0][0] + v[1][0]) / 2.0, (v[0][1] + v[1][1]) / 2.0];
+        // Seen from the connector, and turned so that the second via is to
+        // the right of the first.
+        let hand = if up { -1.0 } else { 1.0 };
+        let long = apart(v[0], v[1]);
+        let (co, si) = (
+            hand * (v[1][0] - v[0][0]) / long,
+            (v[1][1] - v[0][1]) / long,
+        );
         let seen = |p: P| {
-            let d = [p[0] - mid[0], p[1] - mid[1]];
-            [if up { -d[0] } else { d[0] }, d[1]]
+            let d = [hand * (p[0] - mid[0]), p[1] - mid[1]];
+            [d[0] * co + d[1] * si, d[1] * co - d[0] * si]
         };
-        let back = |p: P| [mid[0] + if up { -p[0] } else { p[0] }, mid[1] + p[1]];
+        let back = |p: P| {
+            let d = [p[0] * co - p[1] * si, p[0] * si + p[1] * co];
+            [mid[0] + hand * d[0], mid[1] + d[1]]
+        };
         let signal = [seen(v[0]), seen(v[1])];
         // Copper on a layer at a place.
         let areas: Vec<Vec<Area>> = (0..n)
@@ -776,9 +787,10 @@ mod tests {
             copper: 6,
             ..Default::default()
         });
+        // (The pair runs up the board.)
         let at = |x: f64, y: f64| Point {
-            x: crate::Length::from_mil(1000.0 + x),
-            y: crate::Length::from_mil(1000.0 + y),
+            x: crate::Length::from_mil(1000.0 - y),
+            y: crate::Length::from_mil(1000.0 + x),
         };
         let mil = crate::Length::from_mil;
         for n in ["P", "N", "GND"] {
@@ -866,6 +878,9 @@ mod tests {
         assert_eq!(r.planes, [false, true, false, true, true, false]);
         assert!((r.antipad - 30.0).abs() < 1.5 && !r.oval, "{}", r.antipad);
         assert!(r.aside < 1e-6);
+        let is = [[-25.0, 0.0], [25.0, 0.0]];
+        assert!((0..2).all(|k| apart(r.signal[k], is[k]) < 1e-6));
+        assert!(r.ground.iter().all(|g| (g[0].abs() - 75.0).abs() < 1e-6));
         assert!(Breakout::read(&b, "J1", ["A1", "B7"]).is_err());
         // Through in 3D's model: both ports of each on its own copper.
         let m = r.model().unwrap();

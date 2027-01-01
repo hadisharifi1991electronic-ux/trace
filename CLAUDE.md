@@ -1203,12 +1203,12 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
 - `zcheck` vias: `viafield` for every kind (`impedance`, `antipad_for`), `impedance_in_3d`
   (fem3d, order 1, one pass from `viafield::mesh`, ~20 s) for the `via_kinds` worst.
   `ViaSetup.barrel` and `.grounds` say what the board has. Z is root(B/C) of the chain.
-  Carrier single TOP to L17: 54.7, order 1 57.2, order 2 56.3 ohm; 8 layers, pair: 97.7, 86.2,
-  91.8; ADI carrier pair: HFSS 101 ohm, this 105-110. `fdtd` at its own cell reads 25, 61 and
+  Carrier single TOP to L17: 54.7, in 3D 50.8 ohm; ADI carrier pair: HFSS 101 ohm, this 105-110. `fdtd` at its own cell reads 25, 61 and
   50 (pair with stub, 3D 89.5) ohm there: not to be trusted on long vias (test
   `against_the_grid`, ignored). One oval round a pair opens the slot between: `share` 0.86.
   Two faults of the 3D vias showed on these boards: `fem3d` left the barrel out of a start
-  mesh already past its limit, and `viafield::mesh` dropped the level of 0.6 mil copper.
+  mesh already past its limit, and `viafield::mesh` dropped a face of 0.6 mil copper (a trace off
+  the mesh, or a sheet: 57 ohm for 50).
 - HFSS65 (the diplexer corrected so): S11 within 0.013 rms of the prediction, every target met but
   0.03 dB of loss at 2.4025 GHz. HFSS61 (diplexer d8) against Trace's 3D: S21, S31 and the edges within 8 MHz, S11 off by
   0.05-0.08 as a size. `mux.rs` `corrected_by_both`: `known` by the arms' solves, a little

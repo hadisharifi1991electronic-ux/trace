@@ -1303,6 +1303,13 @@ pub fn mesh(model: &crate::fem3d::Model, ghz: f64) -> crate::fem3d::Mesh {
         .collect();
     let levels: Vec<f64> = (model.sheets.iter().filter(|s| s.axis == 2))
         .map(|s| s.at)
+        // (Both faces: as a sheet, 0.6 mil copper read 57 ohm for 52.)
+        .chain(
+            (model.solids.iter()).flat_map(|s| match (&s.fill, &s.shape) {
+                (Fill::Pec { .. }, Shape::Box { lo, hi }) => vec![lo[2], hi[2]],
+                _ => Vec::new(),
+            }),
+        )
         .chain([model.lo[2], model.hi[2]])
         .collect();
     let (x, y, z) = (

@@ -16,6 +16,7 @@ is moved to the Recycle Bin.
 - 3D checks of diplexers start from triangles laid along the copper instead of a grid across the whole board: with a thin row of them along every edge, where the field is steepest. Without it a narrow gap came out as another one, whatever else was refined. `near=5` keeps a correction within about 5 % of the sizes last solved, where what was learnt still holds.
 - 3D checks of flat copper are more accurate: the triangles beside an edge are no longer let grow to meet the size asked for, only to twice their due. Before, a 0.2 mm line could count as up to a third lower in impedance on the starting mesh, and a diplexer was corrected towards that.
 - The diplexer's 3D check is set beside copper of its real thickness, solves each band on one mesh, keeps every frequency as soon as it is solved, and a stopped one goes on where it was (`keep=`).
+- A diplexer's correction carries along what the calculation cannot explain of the last solve, so the next design is foreseen within about 0.5 dB of return loss; and the solved bands are joined directly, point by point, as the final word.
 - `trace mux … kept=ROUND1,ROUND2` prints how well the earlier solves foresaw the last one.
 - Diplexers: group delay and how far the phase is from a straight line, for each band, calculated and as the 3D check shows it.
 - 3D solver: when a finer pass does not fit in memory it goes on with the last mesh that did, in place of losing the solve.

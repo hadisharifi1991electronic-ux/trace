@@ -194,6 +194,18 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
             v.join(" ")
         );
         println!("corrected by {name}, within {:.3} of it", m.miss);
+        for (k, r) in m.rest.iter().enumerate() {
+            println!(
+                "  band {}: what is left, carried along: GHz, S11, S21",
+                k + 1
+            );
+            for (f, s) in r.iter() {
+                println!(
+                    "  {f:6.3}  {:+.3} {:+.3}j  {:+.3} {:+.3}j",
+                    s[0].re, s[0].im, s[2].re, s[2].im
+                );
+            }
+        }
     }
     if let Some(n) = best {
         m = m.search(&lim, n, &mut |l| {
@@ -409,5 +421,14 @@ fn seen(m: &Made, runs: &[Run]) -> Result<(Vec<f64>, Vec<S>), String> {
         .ok_or("The field solver gave no answer.")?;
     bands(m, "as the 3D solves show it", &f, &s);
     println!("  (the solves are explained within {miss:.3}, S as a size, rms)");
+    let (at, whole) = (m.joined(runs)).ok_or("The field solver gave no answer.")?;
+    println!("  the solved arms themselves, joined: GHz, S11 S21 S31 ... dB");
+    let n = m.arms.len() + 1;
+    for (f, s) in at.iter().zip(&whole) {
+        let l: Vec<String> = (0..n)
+            .map(|i| format!("{:6.1}", db(s[i * n].re, s[i * n].im)))
+            .collect();
+        println!("  {f:6.3}  {}", l.join(" "));
+    }
     Ok((f, s))
 }

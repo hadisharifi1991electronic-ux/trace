@@ -162,6 +162,10 @@ pub struct Made {
     pub known: Vec<f64>,
     /// What the calculation, so corrected, still misses the files by.
     pub miss: f64,
+    /// And that itself, arm by arm (none: no arm was solved): GHz and what
+    /// S11, S22 of the arm alone are more than calculated, and S12, S21 as a
+    /// share of themselves: so each is smooth from point to point.
+    pub rest: Vec<Rest>,
     /// How a field solver found this very copper's S to move: GHz, then by
     /// dial the change of S11, S21 ... per share of the dimension.
     pub slopes: Vec<(f64, Vec<Vec<c64>>)>,
@@ -220,8 +224,12 @@ pub type S = Vec<c64>;
 /// What a 3D solve or HFSS gave for a design: GHz and S.
 pub type Run = (Made, Vec<f64>, Vec<S>);
 
+pub type Rest = Arc<Vec<(f64, [c64; 4])>>;
+
 struct Ready {
     arms: Vec<Vec<Piece>>,
+    /// `Made::rest` and how long the common line is with that arm alone.
+    rest: Vec<(f64, Rest)>,
     lead: Modes,
     /// The common port's line, mm.
     long: f64,
@@ -338,6 +346,7 @@ impl Made {
             port,
             known: Vec::new(),
             miss: 0.0,
+            rest: Vec::new(),
             slopes: Vec::new(),
             near: None,
             far: 1.4 * b[b.len() - 1].hi,
@@ -360,6 +369,7 @@ impl Made {
         m.ask.bands = vec![self.ask.bands[k].clone()];
         m.known = self.known[from..from + count(&self.arms[k])].to_vec();
         m.slopes.clear();
+        m.rest.clear();
         m.near = None;
         m
     }
@@ -427,8 +437,12 @@ impl Made {
                 v
             })
             .collect();
+        let rest = (self.rest.iter().enumerate())
+            .map(|(k, r)| (self.alone(k).common(), r.clone()))
+            .collect();
         Ready {
             arms,
+            rest,
             lead: self.widths.modes(self.port),
             long: self.common(),
         }
@@ -1012,8 +1026,48 @@ impl Made {
             .map(|(k, r)| self.alone(k).learn(&[r]))
             .collect();
         let miss = got.iter().map(|g| g.1).fold(0.0, f64::max);
+        m.rest = (runs.iter().zip(&got))
+            .map(|(r, g)| left_of(r, &g.0))
+            .collect();
         m.known = got.into_iter().flat_map(|g| g.0).collect();
         Some((m.sweep(f, true), miss))
+    }
+
+    /// The whole at the very points its arms were solved at, each arm as
+    /// solved; an arm that was not solved at a point as its solve shows it.
+    /// What the calculation leaves unexplained of an arm is in it so.
+    pub fn joined(&self, runs: &[Run]) -> Option<(Vec<f64>, Vec<S>)> {
+        let z = c(self.ask.z0, 0.0);
+        let known = (runs.iter().enumerate())
+            .flat_map(|(k, r)| self.alone(k).learn(&[r]).0)
+            .collect();
+        let mut own = self.as_solver()?;
+        own.known = known;
+        let own = own.ready();
+        let leads: Vec<Ready> = runs.iter().map(|r| r.0.ready()).collect();
+        let mut f: Vec<f64> = runs.iter().flat_map(|r| r.1.iter().copied()).collect();
+        f.sort_by(f64::total_cmp);
+        f.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+        let s = (f.iter())
+            .map(|f| {
+                let arms: Vec<M> = (runs.iter().enumerate())
+                    .map(|(k, r)| {
+                        let Some(i) = r.1.iter().position(|g| (g - f).abs() < 1e-6) else {
+                            return (own.arms[k].iter())
+                                .fold([one(), c(0.0, 0.0), c(0.0, 0.0), one()], |m, p| {
+                                    times(m, p.abcd(*f, true))
+                                });
+                        };
+                        // (The common line off it.)
+                        let m = chain(&r.2[i], z);
+                        let l = along(&leads[k].lead, leads[k].long, *f, true);
+                        times([l[3], -l[1], -l[2], l[0]], m)
+                    })
+                    .collect();
+                star(&along(&own.lead, own.long, *f, true), &arms, z)
+            })
+            .collect();
+        Some((f, s))
     }
 
     /// What `runs` of this very set of ports show each dimension to count
@@ -1160,6 +1214,11 @@ impl Made {
         });
         let mut m = self.clone();
         m.miss = got.iter().map(|g| g.1).fold(0.0, f64::max);
+        if let Some(last) = rounds.last() {
+            m.rest = (last.iter().zip(&got))
+                .map(|(r, g)| left_of(r, &g.0))
+                .collect();
+        }
         m.known = got.into_iter().flat_map(|g| g.0).collect();
         m.settle(120);
         m
@@ -1814,15 +1873,78 @@ impl Ready {
     fn s(&self, f: f64, z0: f64, loss: bool) -> S {
         let z = c(z0, 0.0);
         // Each arm from the junction to its port; then the common line.
-        let m: Vec<M> = (self.arms.iter())
-            .map(|a| {
-                (a.iter()).fold([one(), c(0.0, 0.0), c(0.0, 0.0), one()], |m, p| {
+        let m: Vec<M> = (self.arms.iter().enumerate())
+            .map(|(k, a)| {
+                let m = (a.iter()).fold([one(), c(0.0, 0.0), c(0.0, 0.0), one()], |m, p| {
                     times(m, p.abcd(f, loss))
-                })
+                });
+                let Some((long, rest)) = self.rest.get(k) else {
+                    return m;
+                };
+                let Some(more) = between(rest, f) else {
+                    return m;
+                };
+                let l = along(&self.lead, *long, f, loss);
+                let mut s = waves(&times(l, m), z);
+                (s[0], s[3]) = (s[0] + more[0], s[3] + more[3]);
+                (s[1], s[2]) = (s[1] * (one() + more[1]), s[2] * (one() + more[2]));
+                times([l[3], -l[1], -l[2], l[0]], chain(&s, z))
             })
             .collect();
         star(&along(&self.lead, self.long, f, loss), &m, z)
     }
+}
+
+/// What a solve of one arm is more than its calculation with these `known`.
+fn left_of(run: &Run, known: &[f64]) -> Rest {
+    let (of, f, s) = run;
+    let mut m = of.clone();
+    m.known = known.to_vec();
+    m.rest.clear();
+    let own = m.sweep(f, true);
+    let v = (f.iter().zip(s).zip(&own))
+        .map(|((f, s), o)| {
+            let of = |i: usize| if [0, 3].contains(&i) { one() } else { o[i] };
+            (*f, std::array::from_fn(|i| (s[i] - o[i]) / of(i)))
+        })
+        .collect();
+    Arc::new(v)
+}
+
+/// `Made::rest` at a frequency; nothing outside of where it is known.
+fn between(rest: &[(f64, [c64; 4])], f: f64) -> Option<[c64; 4]> {
+    let i = rest.partition_point(|r| r.0 <= f);
+    if i == rest.len() && rest.last().is_some_and(|r| r.0 == f) {
+        return rest.last().map(|r| r.1);
+    }
+    let (b, a) = (rest.get(i)?, rest.get(i.checked_sub(1)?)?);
+    let t = (f - a.0) / (b.0 - a.0);
+    Some(std::array::from_fn(|k| a.1[k] * (1.0 - t) + b.1[k] * t))
+}
+
+/// A two-port's chain from S11, S12, S21, S22, and back.
+fn chain(s: &[c64], z: c64) -> M {
+    let (a, b) = (one() + s[0], one() - s[0]);
+    let (d, e) = (one() + s[3], one() - s[3]);
+    let (x, t) = (s[1] * s[2], s[2] * 2.0);
+    [
+        (a * e + x) / t,
+        z * (a * d - x) / t,
+        (b * e - x) / (z * t),
+        (b * d + x) / t,
+    ]
+}
+
+fn waves(m: &M, z: c64) -> [c64; 4] {
+    let (b, k) = (m[1] / z, m[2] * z);
+    let d = m[0] + b + k + m[3];
+    let two = c(2.0, 0.0);
+    [
+        (m[0] + b - k - m[3]) / d,
+        two * (m[0] * m[3] - m[1] * m[2]) / d,
+        two / d,
+        (b + m[3] - m[0] - k) / d,
+    ]
 }
 
 /// All ports' S from the common port's line and the arms, each from the
@@ -1968,10 +2090,14 @@ mod tests {
             one.known.iter_mut().for_each(|v| *v = 0.02);
             run.push((of, f.clone(), one.sweep(&f, true)));
         }
+        let (at, whole) = m.joined(&run).unwrap();
         let mut off = m.as_solver().unwrap();
         off.known.iter_mut().for_each(|v| *v = 0.02);
         let (seen, miss) = m.as_solved(&run, &f).unwrap();
         assert!(miss < 0.02, "{miss}");
+        for (a, b) in whole.iter().zip(off.sweep(&at, true)) {
+            assert!(a.iter().zip(&b).all(|(a, b)| (a - b).norm() < 1e-6));
+        }
         // (S as a size: in dB a hair at a steep edge is much.)
         let real = off.sweep(&f, true);
         let apart: f64 = (seen.iter().zip(&real))
@@ -2124,5 +2250,46 @@ mod tests {
         let mut a = Ask::default();
         a.bands[1].lo = 1.0;
         assert!(Made::design(&a).is_err());
+    }
+
+    /// The junction with both arms on it, and the two arms solved alone and
+    /// joined: how much is missed by solving them alone.
+    #[test]
+    #[ignore = "some minutes of 3D"]
+    fn the_junction_is_the_sum_of_its_arms() {
+        let mut m = Made::start(&Ask::default()).unwrap();
+        m.arms[0].lines = vec![[0.21, 8.3]];
+        m.arms[0].stubs = vec![[2.2, 9.9]];
+        m.arms[0].lines.push([0.8, 6.0]);
+        m.arms[1].couple = Some([m.arms[1].couple.unwrap()[0], 0.149, 7.59]);
+        m.arms[1].lines = vec![[0.2, 3.56]];
+        m.arms[1].stubs = vec![];
+        m.known = vec![0.0; m.dials().len()];
+        let f = vec![0.8, 1.5, 1.9, 2.4, 3.2, 4.0];
+        let run = |m: &Made| {
+            let q = m.model();
+            let mut s = m.setup(0);
+            s.start = q.layered(4.0, 100_000);
+            (s.sweep, s.f_adapt, s.interp_tol) = (f.clone(), 4.0, 0.0);
+            (s.max_passes, s.iterative, s.also) = (1, Some(false), vec![]);
+            s.max_unknowns = usize::MAX;
+            let s = crate::fem3d::solve(&q, &s, |_| true).unwrap();
+            println!("{} unknowns", s.passes[0].unknowns);
+            (m.as_solver().unwrap(), s.f, s.s)
+        };
+        let runs: Vec<Run> = (0..2).map(|k| run(&m.alone(k))).collect();
+        let (at, sum) = m.joined(&runs).unwrap();
+        let (_, g, whole) = run(&m);
+        assert_eq!(at.len(), g.len());
+        for ((f, a), b) in at.iter().zip(&sum).zip(&whole) {
+            let d: Vec<String> = [0, 3, 6, 4, 7, 8]
+                .iter()
+                .map(|i| format!("{:.3} ({:.3})", (a[*i] - b[*i]).norm(), b[*i].norm()))
+                .collect();
+            println!(
+                "{f:.2} GHz S11 S21 S31 S22 S32 S33 off (size): {}",
+                d.join(" ")
+            );
+        }
     }
 }

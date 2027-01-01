@@ -1431,4 +1431,8 @@ further out (at 0.5 mm over ground) for every strip and gap, what 35 um of coppe
 calculation at t = 0.065 h. An adaptive pass would undo that at some edges only, so arms are solved on one pass. Check a piece by
 itself first (`debug_pieces`, ONLY="thin line", half a minute) before blaming a design. What is left there is the corner
 and the tees, for `learn`. `solve_arms` tells `done` after every point; the CLI goes on from NAME_ROUND_BAND files.
+`Made.rest`: what the last solve of each arm is beyond its learnt calculation (S11, S22 added, S12/S21 as a share), smooth over
+frequency once the mesh is right, carried into every later calculation by `Ready::s`. It foresaw the next solve's worst return loss
+within 0.5 dB. `Made::joined` is the verdict without any calculation: the solved arms themselves, at their own points.
+Arms solved alone and joined are within 0.03 of the junction solved whole (`the_junction_is_the_sum_of_its_arms`).
 `Made.near` / `near=PERCENT`: a trust region about the last solved sizes.

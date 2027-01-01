@@ -1536,7 +1536,7 @@ impl Made {
         // (The last one is as good as none.)
         let all: Vec<f64> = [10.0, 100.0, 1000.0]
             .iter()
-            .flat_map(|d| E24.iter().map(move |v| v * d))
+            .flat_map(|d| E24.iter().map(move |v| (v * d).round()))
             .chain([30e3])
             .collect();
         let db = |v: c64| 20.0 * size(v).max(1e-4).log10();

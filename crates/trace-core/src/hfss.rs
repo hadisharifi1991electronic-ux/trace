@@ -1647,7 +1647,14 @@ def copper(name, objs, axis, sign, rough, solids):
 def faces_on(axis, at):
     # Of all that is meshed: the air and every dielectric that reaches the
     # box's side. (The air's alone left the laminate's edge a metal wall.)
-    out = []
+    out, bare = [], []
+
+    def there(f):
+        try:
+            c = oEditor.GetFaceCenter(f)
+            return abs(float(c[axis]) - at) < 1e-4
+        except Exception:
+            return False
     for o in FILLED:
         try:
             ids = oEditor.GetFaceIDs(o)
@@ -1655,21 +1662,18 @@ def faces_on(axis, at):
             continue
         for f in ids:
             # (A round wall has no centre and HFSS reports an error for
-            # each: only faces whose corners all lie there are asked. It has
-            # none at all where it is a whole round.)
+            # each: only faces whose corners all lie there are asked. Those
+            # without corners, whole rounds, only when nothing else is there.)
             try:
                 at_it = [abs(float(oEditor.GetVertexPosition(int(v))[axis]) - at) < 1e-4
                          for v in oEditor.GetVertexIDsFromFace(int(f))]
             except Exception:
                 at_it = [True]
-            if not at_it or not all(at_it):
-                continue
-            try:
-                c = oEditor.GetFaceCenter(int(f))
-            except Exception:
-                continue
-            if abs(float(c[axis]) - at) < 1e-4:
+            if not at_it:
+                bare.append(int(f))
+            elif all(at_it) and there(int(f)):
                 out.append(int(f))
+    out = out or [f for f in bare if there(f)]
     if out:
         return out
     raise Exception("no face at %s = %g mm" % ("xyz"[axis], at))

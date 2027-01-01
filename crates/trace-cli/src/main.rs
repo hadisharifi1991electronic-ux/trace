@@ -105,7 +105,7 @@ USAGE:
                                                 (farfield=, pml=, hfss=, openems=...); with farfield=, array=NXxNY
                                                 [dx= dy= mm] [steer=THETA:PHI] [taper=uniform|cos|cos2] gives the
                                                 pattern of a planar array of the element
-    trace fem <waveguide|microstrip|stripline|cpw|cpwg|crossover|sma_top|sma_via|pin_field|backplane> [key=value ...] [-o out.s2p]
+    trace fem <waveguide|microstrip|stripline|cpw|cpwg|crossover|sma_top|sma_via|pin_field|backplane|breakout> [key=value ...] [-o out.s2p]
                                                 3D FEM (HFSS-style): adaptive tetrahedral mesh to dS, wave ports,
                                                 S-parameter sweep. Keys: w h len (mil), er tand, a b (mm, waveguide;
                                                 len in mm too), g (cpw/cpwg gap, mil), s (pair spacing, mil: odd mode,
@@ -127,6 +127,12 @@ USAGE:
                                                 w_feed feed w_dc margin air; er tand pcb_er pcb_tand; rough (um, -1
                                                 lossless); dc_ports=1 (drive the DC line: isolation); ref=meas.s2p
                                                 (compare with a measured RF path)
+                                                pin_field pitch=1.27: SEAM with SEAF (FMC+). from=FILE.sNp
+                                                seam=BOARD:PART:P,N seaf=BOARD:PART:P,N: a solution of it with
+                                                the boards' own vias joined on (eye=Gb/s too); breakout
+                                                on=BOARD:PART:P,N [upto=LAYER]: those vias alone in 3D, whose
+                                                .s4p (or HFSS's) seam3d= and seaf3d= then take; html=
+                                                the connector on both boards in 3D
     trace hfss <board> <x0,y0,x1,y1 | via:NET[,HALF]> <out.py> [cutout options]
                                                 The cut-out `trace cutout` solves, as an HFSS IronPython script
                                                 (Tools > Run Script): materials, copper, wave and lumped ports, setup
@@ -2405,6 +2411,124 @@ fn seen_told(v: &trace_core::pinfield::Seen, csv: Option<&str>) -> Result<(), St
     Ok(())
 }
 
+/// `BOARD:PART:P,N`: that pair's way into that board.
+fn breakout_of(v: &str) -> Result<trace_core::onboard::Breakout, String> {
+    let bad = || format!("{v}: BOARD:PART:P,N");
+    let (rest, pins) = v.rsplit_once(':').ok_or_else(bad)?;
+    let (file, part) = rest.rsplit_once(':').ok_or_else(bad)?;
+    let (p, n) = pins.split_once(',').ok_or_else(bad)?;
+    let Design::Board(b) = load(file).map_err(|e| e.to_string())? else {
+        return Err(format!("{file} is not a board"));
+    };
+    trace_core::onboard::Breakout::read(&b, part, [p, n])
+}
+
+/// The pair's vias by calculation beside what 3D said, in 100 ohm.
+fn breakout_told(
+    b: &trace_core::onboard::Breakout,
+    r: &trace_core::fem3d::Solution,
+) -> Result<(), String> {
+    let calc = b.told_3d(&r.f)?;
+    println!("    GHz   back 3D  calc     on 3D   calc    turn 3D  calc");
+    for ((f, s), c) in r.f.iter().zip(&r.s).zip(&calc) {
+        let odd = |at: &dyn Fn(usize, usize) -> trace_core::fem3d::c64, i: usize, j: usize| {
+            (at(i, j) - at(i, j + 2) - at(i + 2, j) + at(i + 2, j + 2)) * 0.5
+        };
+        let solved = |i: usize, j: usize| s[4 * i + j];
+        let told = |i: usize, j: usize| c[i][j];
+        let (b3, o3) = (odd(&solved, 0, 0), odd(&solved, 1, 0));
+        let (bc, oc) = (odd(&told, 0, 0), odd(&told, 1, 0));
+        let db = |v: trace_core::fem3d::c64| 20.0 * v.norm().log10();
+        println!(
+            "{f:7.2} {:8.2} {:6.2} {:8.2} {:6.2} {:9.1} {:6.1}",
+            db(b3),
+            db(bc),
+            db(o3),
+            db(oc),
+            o3.arg().to_degrees(),
+            oc.arg().to_degrees()
+        );
+    }
+    Ok(())
+}
+
+/// A pin-field connector's solution out of a file, with the boards it joins:
+/// `seam=BOARD:PART:P,N` and `seaf=`; `eye=Gb/s`.
+fn on_boards(
+    c: &trace_core::pinfield::PinField,
+    from: &str,
+    kv: &std::collections::HashMap<&str, &str>,
+    out: Option<&str>,
+) -> Result<(), String> {
+    use trace_core::fem3d::{c64, Solution};
+    c.check()?;
+    let t = trace_core::touchstone::read(Path::new(from))?;
+    let s = (t.s.iter())
+        .map(|s| s.iter().map(|v| c64::new(v.re, v.im)).collect())
+        .collect();
+    let names = c.ports().iter().map(|p| c.name(p)).collect();
+    let mut r = Solution::from_s(names, t.f.clone(), s);
+    let board = |k: &str| -> Result<Option<trace_core::onboard::Breakout>, String> {
+        let Some(v) = kv.get(k) else {
+            return Ok(None);
+        };
+        let mut b = breakout_of(v)?;
+        // (Their own solve, by Trace or HFSS: `fem breakout`'s ports.)
+        if let Some(p) = kv.get(format!("{k}3d").as_str()) {
+            let t = trace_core::touchstone::read(Path::new(p))?;
+            let s = (t.s.iter())
+                .map(|s| {
+                    s.chunks(t.ports)
+                        .map(|r| r.iter().map(|v| c64::new(v.re, v.im)).collect())
+                        .collect()
+                })
+                .collect();
+            b.take(t.f.clone(), s)?;
+        }
+        println!("{k}: {}", b.told());
+        Ok(Some(b))
+    };
+    let (seam, seaf) = (board("seam")?, board("seaf")?);
+    if let Some(p) = kv.get("html") {
+        let m = trace_core::onboard::picture(c, seam.as_ref(), seaf.as_ref())?;
+        let t = trace_core::view3d::html(&m, "Connector on its boards");
+        std::fs::write(p, t).map_err(|e| format!("{p}: {e}"))?;
+        println!("wrote {p}");
+    }
+    if seam.is_some() || seaf.is_some() {
+        r = trace_core::onboard::join(c, &r, seam.as_ref(), seaf.as_ref())?;
+    }
+    let seen = c.seen(&r)?;
+    let db = |v: &c64| 20.0 * v.norm().log10();
+    println!("{:>8} {:>8} {:>8} {:>8}", "GHz", "back", "on", "back 2");
+    for (k, f) in seen.f.iter().enumerate() {
+        println!(
+            "{f:8.2} {:8.2} {:8.2} {:8.2}",
+            db(&seen.back[k]),
+            db(&seen.on[k]),
+            db(&seen.back2[k])
+        );
+    }
+    seen_told(&seen, kv.get("csv").copied())?;
+    if let Some(g) = kv.get("eye") {
+        let g: f64 = g.parse().map_err(|_| "eye: not a rate in Gb/s")?;
+        let ch = trace_core::channel::Channel::of(&seen, "pair", 100.0)?;
+        let e = ch.eye(g, &trace_core::eye::EyeSetup::default(), true)?;
+        println!(
+            "eye at {g} Gb/s: {:.0} % open, {:.1} ps wide of {:.1}, jitter {:.1} ps",
+            100.0 * e.height / e.amplitude,
+            e.width_ps,
+            e.ui_ps,
+            e.jitter_ps
+        );
+    }
+    if let Some(o) = out {
+        std::fs::write(o, r.touchstone()).map_err(|e| format!("{o}: {e}"))?;
+        println!("wrote {o}");
+    }
+    Ok(())
+}
+
 /// A backplane header's solution, on its board if there is one.
 fn wafers_told(
     c: &trace_core::backplane::Backplane,
@@ -2475,6 +2599,7 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
     // The parametric antenna, for hfss= with vary= (HFSS design variables).
     let mut ant_vary: Option<trace_core::antenna::Antenna> = None;
     let mut pins: Option<trace_core::pinfield::PinField> = None;
+    let mut vias: Option<trace_core::onboard::Breakout> = None;
     let mut wafers: Option<trace_core::backplane::Backplane> = None;
     let mut board: Option<trace_core::underboard::Under> = None;
     let ant_pml = !kv.contains_key("pml") && !kv.contains_key("shrink");
@@ -2691,9 +2816,15 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
             const GENERIC: &[&str] = &[
                 "f", "sweep", "zref", "ds", "passes", "maxdof", "hfss", "order", "lambda",
                 "interp", "refine", "fill", "fields", "farfield", "pml", "shrink", "wideband",
-                "ports", "csv", "map",
+                "ports", "csv", "map", "from", "seam", "seaf", "seam3d", "seaf3d", "eye", "html",
             ];
-            let mut c = trace_core::pinfield::PinField::default();
+            // (pitch=1.27: SEAM and SEAF, FMC+.)
+            let mut c = match kv.get("pitch") {
+                Some(&"1.27") => trace_core::pinfield::PinField::searay(
+                    trace_core::pinfield::PinField::default().map,
+                ),
+                _ => trace_core::pinfield::PinField::default(),
+            };
             if let Some(m) = kv.get("map") {
                 c.read_map(m)?;
             }
@@ -2709,11 +2840,28 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
                     ));
                 }
             }
+            // Solved before: the boards it stands on joined to it.
+            if let Some(p) = kv.get("from") {
+                return on_boards(&c, p, &kv, out);
+            }
             let m = c.model()?;
             for (i, p) in c.ports().iter().enumerate() {
                 println!("port {}: {}", i + 1, c.name(p));
             }
             pins = Some(c);
+            m
+        }
+        "breakout" => {
+            // A pair's vias under a connector, off a board: on=BOARD:PART:P,N,
+            // upto=layer for a thinner piece of it.
+            let b = breakout_of(kv.get("on").ok_or("breakout: on=BOARD:PART:P,N")?)?;
+            let b = match kv.get("upto") {
+                Some(_) => b.upto(num("upto", 0.0)? as usize)?,
+                None => b,
+            };
+            println!("{}", b.told());
+            let m = b.model()?;
+            vias = Some(b);
             m
         }
         "backplane" => {
@@ -3124,7 +3272,9 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
             }
             None => render_ask(f),
         },
-        start: (pins.as_ref().map(|c| c.mesh(&model, f))).or(wafers.as_ref().map(|c| c.mesh())),
+        start: (pins.as_ref().map(|c| c.mesh(&model, f)))
+            .or(wafers.as_ref().map(|c| c.mesh()))
+            .or(vias.as_ref().map(|_| trace_core::viafield::mesh(&model, f))),
         ..fem3d::Setup::default()
     };
     // hfss=OUT.py: the HFSS script of this model and setup, not solved here.
@@ -3330,6 +3480,9 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
     }
     if let Some(c) = &wafers {
         wafers_told(c, board.as_ref(), r.clone(), &kv, out.take())?;
+    }
+    if let Some(b) = &vias {
+        breakout_told(b, &r)?;
     }
     if let Some(c) = &pins {
         seen_told(&c.seen(&r)?, kv.get("csv").copied())?;

@@ -48,6 +48,9 @@ pub struct PinField {
     /// All of a connector: its bodies go on to their real ends, and its
     /// contacts are counted from 1.
     pub whole: f64,
+    /// Along a row: 0.8 (SEAM8), or 1.27 (SEAM and SEAF, the FMC and FMC+
+    /// connector: `searay`).
+    pub pitch: f64,
 }
 
 /// Along a row, and between the middles of the back-to-back rows.
@@ -87,9 +90,26 @@ impl Default for PinField {
             air: 2.0,
             half: 0.0,
             whole: 0.0,
+            pitch: PITCH,
         }
     }
 }
+
+/// Samtec's 1.27 mm SEAM and SEAF, rows 1.27 mm apart, as their STEP models
+/// (ASP-188588-01, ASP-184329-01: FMC+) cut them. All from the middle of a
+/// back-to-back pair of rows out: the socket's nose stands there with its
+/// beams on either side, and the terminal's blades close round them.
+const BIG: f64 = 1.27;
+/// The faces across the rows, those within 0.05 mm of each other made one:
+/// the nose's with the socket's lead and its beam pressed in, the blade's
+/// inner, the beam's crest, the blade's outer, the socket lead's with the
+/// blade's where pressed out, the feet's, the wall's.
+const U: [f64; 7] = [0.51, 0.56, 0.64, 0.705, 0.765, 0.968, 1.106];
+/// Half widths along the row: the blade's bent tip, the blade, the beam and
+/// the socket's tail, the feet.
+const W: [f64; 3] = [0.1, 0.21, 0.36];
+/// From a board to its connector's own zero (the solder under it).
+const GAP: f64 = 0.05;
 
 /// A port of the model: its contact's row and column, and on which board.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -100,9 +120,9 @@ pub struct PinPort {
 }
 
 impl PinField {
-    pub const KEYS: [&'static str; 13] = [
+    pub const KEYS: [&'static str; 14] = [
         "stack", "tip", "beam", "leg", "t", "er", "tand", "h", "er_b", "tand_b", "air", "half",
-        "whole",
+        "whole", "pitch",
     ];
 
     /// Set a dimension by name (mm); false if unknown.
@@ -121,9 +141,25 @@ impl PinField {
             "air" => &mut self.air,
             "half" => &mut self.half,
             "whole" => &mut self.whole,
+            "pitch" => &mut self.pitch,
             _ => return false,
         } = v;
         true
+    }
+
+    /// The 1.27 mm SEAM and SEAF, 8.5 mm apart (FMC+), with `map`.
+    pub fn searay(map: Vec<Vec<char>>) -> PinField {
+        PinField {
+            map,
+            stack: 8.5,
+            leg: 0.92,
+            pitch: BIG,
+            ..PinField::default()
+        }
+    }
+
+    fn big(&self) -> bool {
+        self.pitch > 1.0
     }
 
     /// The maker's own test patterns, on `rows` x `cols` contacts: `se`
@@ -187,7 +223,20 @@ impl PinField {
         if n('D') > 1 || n('P') > 1 || n('P') != n('N') || n('D') + n('P') > 1 {
             return bad("one D, or one P and one N");
         }
-        if self.stack != 7.0 && self.stack != 10.0 {
+        if self.pitch != PITCH && self.pitch != BIG {
+            return bad("pitch is 0.8 (SEAM8) or 1.27 mm (SEAM and SEAF)");
+        }
+        if self.big() {
+            if self.stack != 8.5 && self.stack != 10.0 {
+                return bad("stack is 8.5 or 10 mm at a pitch of 1.27 (SEAM's 2 and 3.5 mm leads on a 6.5 mm SEAF)");
+            }
+            if !(2.0 * W[1]..=1.1).contains(&self.leg) {
+                return bad("the lead in the plastic is 0.45 to 1.1 mm wide (leg)");
+            }
+            if self.whole > 0.5 {
+                return bad("whole=1 is for a pitch of 0.8");
+            }
+        } else if self.stack != 7.0 && self.stack != 10.0 {
             return bad("stack is 7 or 10 mm (SEAM8's 2 and 5 mm leads)");
         }
         if [self.t, self.h, self.air, self.tip]
@@ -196,12 +245,13 @@ impl PinField {
         {
             return bad("sizes must be above 0");
         }
-        if self.tip > self.beam || self.beam > self.leg || self.leg > 2.0 * HALF + 1e-9 {
+        if self.big() {
+        } else if self.tip > self.beam || self.beam > self.leg || self.leg > 2.0 * HALF + 1e-9 {
             return bad(
                 "the terminal's blade is no wider than the socket's, that than the lead, that than its 0.56 mm pad (tip, beam, leg)",
             );
         }
-        if self.t > LEAD[1] - WALL - 0.1 || (self.t - 0.13).abs() > 0.03 {
+        if !self.big() && (self.t > LEAD[1] - WALL - 0.1 || (self.t - 0.13).abs() > 0.03) {
             return bad("the contacts are 0.13 mm thick (t within 0.03)");
         }
         if self.half > 0.5 {
@@ -260,19 +310,25 @@ impl PinField {
             true => p.col + 1,
             false => (16 + p.col).saturating_sub(mid),
         };
-        format!("{}_{row}{n}", if p.socket { "SEAF8" } else { "SEAM8" })
+        let eight = if self.big() { "" } else { "8" };
+        let end = if p.socket { "SEAF" } else { "SEAM" };
+        format!("{end}{eight}_{row}{n}")
     }
 
-    fn middle(&self, row: usize, col: usize) -> [f64; 2] {
+    pub(crate) fn middle(&self, row: usize, col: usize) -> [f64; 2] {
         let cols = self.map.first().map_or(0, Vec::len);
         [
-            (col as f64 - (cols as f64 - 1.0) / 2.0) * PITCH,
-            ((row / 2) as f64 - (self.map.len() as f64 / 2.0 - 1.0) / 2.0) * PAIR,
+            (col as f64 - (cols as f64 - 1.0) / 2.0) * self.pitch,
+            ((row / 2) as f64 - (self.map.len() as f64 / 2.0 - 1.0) / 2.0)
+                * if self.big() { 2.0 * BIG } else { PAIR },
         ]
     }
 
     pub fn model(&self) -> Result<Model, String> {
         self.check()?;
+        if self.big() {
+            return Ok(self.big_model());
+        }
         let (rows, cols) = (self.map.len(), self.map[0].len());
         let top = self.stack;
         // The terminal's floor, the socket's rim, where the two touch, the
@@ -332,7 +388,6 @@ impl PinField {
                 }
             }
         }
-        let mut lumped = Vec::new();
         for (row, r) in self.map.iter().enumerate() {
             for (col, kind) in r.iter().enumerate() {
                 let [xc, yc] = self.middle(row, col);
@@ -370,6 +425,15 @@ impl PinField {
                 }
             }
         }
+        Ok(self.boxed([wx, wy], solids, [LEAD[1]; 2], tip))
+    }
+
+    /// The model of these solids, out to `w` from the middle, its ports at
+    /// `u` from their pairs' middles (the terminal's and the socket's) and
+    /// `half` wide on either side.
+    fn boxed(&self, [wx, wy]: [f64; 2], solids: Vec<Solid>, u: [f64; 2], half: f64) -> Model {
+        let top = self.stack;
+        let mut lumped = Vec::new();
         for p in self.ports() {
             let [xc, yc] = self.middle(p.row, p.col);
             let s = if p.row % 2 == 0 { -1.0 } else { 1.0 };
@@ -379,26 +443,26 @@ impl PinField {
                 (-self.h, 0.0)
             };
             let on_cut = self.half > 0.5 && xc.abs() < 1e-9;
-            let lo = if on_cut { xc } else { xc - tip };
+            let lo = if on_cut { xc } else { xc - half };
             lumped.push(Lumped {
                 name: self.name(&p),
                 axis: 1,
-                z: (yc + s * LEAD[1]) * 1e-3,
+                z: (yc + s * u[p.socket as usize]) * 1e-3,
                 lo: [lo * 1e-3, z0 * 1e-3],
-                hi: [(xc + tip) * 1e-3, z1 * 1e-3],
+                hi: [(xc + half) * 1e-3, z1 * 1e-3],
                 dir: 1,
                 // Half a port on the cut: twice its ohms.
                 r: if on_cut { 100.0 } else { 50.0 },
                 film: false,
             });
         }
-        let side = if self.half > 0.5 {
-            Wall::Magnetic
+        let (side, cut) = if self.half > 0.5 {
+            (Wall::Magnetic, 0.0)
         } else {
-            Wall::Radiation
+            (Wall::Radiation, -wx)
         };
         let r = Wall::Radiation;
-        Ok(Model {
+        Model {
             spec_ghz: None,
             lo: [cut, -wy, -self.h].map(|v| v * 1e-3),
             hi: [wx, wy, top + self.h].map(|v| v * 1e-3),
@@ -409,7 +473,111 @@ impl PinField {
             ports: Vec::new(),
             copper: None,
             lumped,
-        })
+        }
+    }
+
+    /// The model at a pitch of 1.27 mm. The blade and the beam press each
+    /// other aside; that each gives half of it is a guess, as are the
+    /// terminal's width in its plastic (`leg`, the socket's) and `er`.
+    fn big_model(&self) -> Model {
+        let (rows, cols) = (self.map.len(), self.map[0].len());
+        let top = self.stack;
+        let [nose, face, touch, back, lead, foot, wall] = U;
+        let [tip, blade, feet] = W;
+        // The terminal's floor; its blades' straight end, their tip's, and
+        // the top of the walls behind them.
+        let floor = top - 6.59;
+        let (bend, end, rim) = (floor + 1.96, floor + 2.48, floor + 2.74);
+        // Under the terminal's plastic; heights of the socket's model, from
+        // its own board.
+        let stand = 0.77;
+        let y = |v: f64| top - GAP - v;
+        let x1 = cols as f64 / 2.0 * BIG;
+        let y1 = rows as f64 / 2.0 * BIG;
+        let (wx, wy) = (x1 + self.air, y1 + self.air);
+        let cut = if self.half > 0.5 { 0.0 } else { -wx };
+        let mut solids: Vec<Solid> = Vec::new();
+        let mut add = |lo: [f64; 3], hi: [f64; 3], fill: Fill| {
+            let lo = [lo[0].max(cut), lo[1], lo[2]];
+            if hi[0] > lo[0] + 1e-9 {
+                solids.push(Solid {
+                    shape: Shape::Box {
+                        lo: lo.map(|v| v * 1e-3),
+                        hi: hi.map(|v| v * 1e-3),
+                    },
+                    fill,
+                });
+            }
+        };
+        let diel = |er, tand| Fill::Dielectric { er, tand };
+        let (lcp, board) = (diel(self.er, self.tand), diel(self.er_b, self.tand_b));
+        add([-wx, -wy, -self.h], [wx, wy, 0.0], board);
+        add([-wx, -wy, top], [wx, wy, top + self.h], board);
+        // The two floors; the nose between the beams, the walls behind the
+        // blades and the ribs between them.
+        add([-x1, -y1, stand], [x1, y1, floor], lcp);
+        add([-x1, -y1, y(3.54)], [x1, y1, y(1.64)], lcp);
+        for pair in 0..rows / 2 {
+            let yc = self.middle(2 * pair, 0)[1];
+            add([-x1, yc - nose, y(6.04)], [x1, yc + nose, y(3.54)], lcp);
+            for s in [-1.0, 1.0] {
+                let mut slab = |x: [f64; 2], u: [f64; 2]| {
+                    let (a, b) = (yc + s * u[0], yc + s * u[1]);
+                    add([x[0], a.min(b), floor], [x[1], a.max(b), rim], lcp);
+                };
+                slab([-x1, x1], [wall, BIG]);
+                for col in 0..cols {
+                    let xc = self.middle(0, col)[0];
+                    for e in [-1.0, 1.0] {
+                        let (a, b) = (xc + e * blade, xc + e * BIG / 2.0);
+                        slab([a.min(b), a.max(b)], [lead, wall]);
+                    }
+                }
+            }
+        }
+        let leg = self.leg / 2.0;
+        for (row, r) in self.map.iter().enumerate() {
+            for (col, kind) in r.iter().enumerate() {
+                let [xc, yc] = self.middle(row, col);
+                let s = if row % 2 == 0 { -1.0 } else { 1.0 };
+                let net = if *kind == 'G' {
+                    0
+                } else {
+                    (row * cols + col + 1) as u32
+                };
+                let mut bar = |w: f64, u: [f64; 2], z: [f64; 2]| {
+                    let (a, b) = (yc + s * u[0], yc + s * u[1]);
+                    add(
+                        [xc - w, a.min(b), z[0].min(z[1])],
+                        [xc + w, a.max(b), z[0].max(z[1])],
+                        Fill::Pec { net },
+                    );
+                };
+                // The terminal: solder, tail, lead, blade (pressed aside
+                // from half its way), and its tip bent out.
+                bar(feet, [back, foot], [0.0, stand]);
+                bar(feet, [face, back], [0.0, stand]);
+                bar(leg, [face, back], [stand, floor]);
+                let mid = y(5.45);
+                bar(blade, [face, back], [floor, mid]);
+                bar(blade, [touch, lead], [mid, bend]);
+                bar(tip, [back, foot], [bend, y(4.27)]);
+                bar(tip, [lead, foot], [y(4.27), end]);
+                // The socket: solder, tail, lead in the plastic, beam.
+                bar(feet, [lead, foot], [top, y(0.73)]);
+                bar(feet, [nose, lead], [top, y(0.73)]);
+                bar(blade, [nose, lead], [y(0.73), y(1.64)]);
+                bar(leg, [nose, lead], [y(1.64), y(3.54)]);
+                bar(blade, [nose, back], [y(3.54), y(4.27)]);
+                bar(blade, [nose, touch], [y(4.27), y(5.45)]);
+                bar(blade, [nose, face], [y(5.45), y(5.70)]);
+                if *kind == 'G' {
+                    bar(blade, [face, back], [-self.h, 0.0]);
+                    bar(blade, [back, lead], [top, top + self.h]);
+                }
+            }
+        }
+        self.boxed([wx, wy], solids, [back, lead], blade)
     }
 
     /// A starting grid with a plane on every face of metal and plastic, to
@@ -549,7 +717,8 @@ impl PinField {
         let first = if pair { 4 } else { 2 };
         for q in p.iter().skip(first).step_by(2) {
             let n = self.name(q);
-            let n = n.trim_start_matches("SEAM8_").to_string();
+            let n = n.trim_start_matches("SEAM8_").trim_start_matches("SEAM_");
+            let n = n.to_string();
             v.heard.push((n, Vec::new(), Vec::new()));
         }
         for s in &sol.s {
@@ -667,6 +836,35 @@ mod tests {
         assert_eq!((p.len(), c.name(&p[0])), (12, "SEAM8_C16".into()));
         let m = c.model().unwrap();
         assert!(crate::fem3d::path_breaks(&m, &c.mesh(&m, 20.0)).is_empty());
+    }
+
+    /// The FMC+ connector: every contact joins its two boards and touches no
+    /// other.
+    #[test]
+    fn a_searay() {
+        let map = |t: &str| t.split('/').map(|r| r.chars().collect()).collect();
+        let c = PinField::searay(map("SGGS/GPNG/SGGS/GSSG"));
+        let m = c.model().unwrap();
+        let mesh = c.mesh(&m, 20.0);
+        assert!(crate::fem3d::path_breaks(&m, &mesh).is_empty());
+        assert_eq!(
+            (m.lumped.len(), c.name(&c.ports()[0])),
+            (16, "SEAM_B15".into())
+        );
+        // No metal of two nets in the same place.
+        let metal: Vec<_> = (m.solids.iter())
+            .filter_map(|s| match (&s.shape, &s.fill) {
+                (Shape::Box { lo, hi }, Fill::Pec { net }) => Some((*lo, *hi, *net)),
+                _ => None,
+            })
+            .collect();
+        for (i, a) in metal.iter().enumerate() {
+            for b in &metal[..i] {
+                let over = (0..3).all(|k| a.0[k] < b.1[k] + 1e-6 && b.0[k] < a.1[k] + 1e-6);
+                assert!(!over || a.2 == b.2, "{a:?} {b:?}");
+            }
+        }
+        assert!(PinField { stack: 7.0, ..c }.check().is_err());
     }
 
     /// The whole of a SEAM8-20: its own names, bodies as long as the print's,

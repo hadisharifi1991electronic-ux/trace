@@ -1092,6 +1092,12 @@ pub fn mesh(model: &crate::fem3d::Model, ghz: f64) -> crate::fem3d::Mesh {
             v.extend([*lo, *hi]);
         }
     }
+    // (And those that stand at a trace's end.)
+    for l in model.lumped.iter().filter(|l| l.axis == 0) {
+        v[0].push(l.z);
+        v[1].extend([l.lo[0], l.hi[0]]);
+        v[2].extend([l.lo[1], l.hi[1]]);
+    }
     for s in &model.solids {
         match &s.shape {
             Shape::Box { lo, hi } => {

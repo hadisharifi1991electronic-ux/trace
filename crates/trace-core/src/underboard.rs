@@ -296,7 +296,7 @@ impl Under {
 
 /// `board` (tail, trace of each signal in turn) under `part` (tail, contact):
 /// what is left is trace, contact of each.
-fn joined(board: &S, part: &[c64], n: usize) -> Result<Vec<c64>, String> {
+pub(crate) fn joined(board: &S, part: &[c64], n: usize) -> Result<Vec<c64>, String> {
     use faer::linalg::solvers::Solve;
     let m = n / 2;
     type M = faer::Mat<c64>;

@@ -5,6 +5,15 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **A connector on your own boards.** `trace fem pin_field from=CONNECTOR.sNp
+  seam=BOARD:PART:P,N seaf=BOARD:PART:P,N` reads a pair's way into each board off the
+  layout (vias, back-drills, clearances, planes, ground vias, the layer the traces leave
+  on) and joins it to the connector's S-parameters: return loss, loss, delay and, with
+  `eye=Gb/s`, the eye from trace to trace. `trace fem breakout on=BOARD:PART:P,N` solves
+  those vias alone in 3D or writes them for HFSS; `seam3d=` and `seaf3d=` take the result,
+  Trace's or HFSS's.
+- Samtec SEAM and SEAF (1.27 mm, as on FMC+ cards) as a connector model:
+  `trace fem pin_field pitch=1.27`, 8.5 or 10 mm board to board.
 - **Allegro boards: back-drilled vias are read.** They were left out, with every
   high-speed net that uses them; now they come in with the layers drilled away. The
   file does not give the drill's size: 8 mil over the hole is taken.

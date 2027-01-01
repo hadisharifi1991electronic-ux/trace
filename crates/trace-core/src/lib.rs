@@ -95,6 +95,7 @@ pub mod netfollow;
 pub mod nettie;
 pub mod newdoc;
 pub mod note;
+pub mod onboard;
 pub mod openems;
 pub mod openems3d;
 pub mod optimize;

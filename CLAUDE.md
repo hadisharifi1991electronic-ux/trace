@@ -1197,6 +1197,16 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   trace's own mesh lines, or it is cut off and all is sent back.
   HFSS 2024 on the same (HFSS39, one column): loss within 0.1 dB to 28 GHz, delay
   0.2 ps, crosstalk above -60 dB 2 dB rms; two columns (HFSS40) loss 0.3 dB.
+- `pinfield.rs` `searay`: SEAM/SEAF at 1.27 mm (FMC+, stacks 8.5 and 10) off Samtec's
+  STEP. Order 2 is needed (order 1 is dBs off); pair loses 3 dB at 15 GHz, Samtec says
+  13 GHz at 7 mm.
+- `onboard.rs`: a pair's vias read off a board (`Breakout::read`, layers counted from
+  the connector), by `Field::connector` or solved alone (`model`, `fem breakout`), joined
+  to a pin field's S. On a 26-layer board with 24 planes the calculation sends 2 to 7 dB
+  too much back (its trace ends over the clearance are too inductive there); 3D in order
+  1 refined to ~670k unknowns fits 16 GB and agrees with order 2 on a 9-layer piece.
+  `trace via` (FDTD) on the same via is not settled at its own cell: the impedance goes
+  68, 81, 90 ohm with cells of 2, 1.3, 0.8 mil, so use `--accurate` on long vias.
 - `channel.rs`: eye (`eye.rs`, PAM4 too) and TDR of S-parameters; data goes to the
   first end. Panel `eyewin.rs` (`EyePanel`, in the connector windows and one of its
   own, `TRACE_OPEN=eye:56,pam4:FILE`); `trace channel`.

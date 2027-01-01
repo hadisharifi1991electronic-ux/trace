@@ -42,6 +42,12 @@ pub struct Ask {
     pub tip: f64,
     /// The walls' thickness.
     pub wall: f64,
+    /// Absorber on the cavity's back wall, mm of it (0: none): what stays in
+    /// the cavity above its cutoff then dies there. Its permittivity and loss
+    /// tangent.
+    pub foam: f64,
+    pub foam_er: f64,
+    pub foam_tand: f64,
 }
 
 impl Default for Ask {
@@ -55,6 +61,9 @@ impl Default for Ask {
             ridge: 8.0,
             tip: 1.2,
             wall: 2.0,
+            foam: 0.0,
+            foam_er: 2.0,
+            foam_tand: 1.0,
         }
     }
 }
@@ -728,6 +737,23 @@ impl Made {
             Share::Whole => &[0, 1, 2, 3],
         };
         let mut solids = Vec::new();
+        // (First: the walls win where they meet.)
+        let foam = self.foam();
+        if foam > 0.0 {
+            let h = self.half_side(0.0);
+            let lo = [share == Share::Whole, share != Share::Quarter];
+            let lo = lo.map(|whole| if whole { -h * MM } else { 0.0 });
+            solids.push(Solid {
+                shape: Shape::Box {
+                    lo: [lo[0], lo[1], -d.depth * MM],
+                    hi: [h * MM, h * MM, (foam - d.depth) * MM],
+                },
+                fill: Fill::Dielectric {
+                    er: a.foam_er,
+                    tand: a.foam_tand,
+                },
+            });
+        }
         for &q in there {
             let wall = |h: f64| turned(&[[h, -h], [h + w, -h - w], [h + w, h + w], [h, h]], q);
             // With the ridges' own stations: rounded alike in a script, their
@@ -813,6 +839,16 @@ impl Made {
         }
     }
 
+    /// The absorber's thickness: within the cavity, a sliver is none.
+    fn foam(&self) -> f64 {
+        let t = self.ask.foam.min(self.dials.depth);
+        if t < 0.5 || self.ask.foam_er < 1.0 {
+            0.0
+        } else {
+            t
+        }
+    }
+
     /// Between the two pins, mm.
     fn apart(&self) -> f64 {
         (0.6 * self.dials.gap).max(1.0)
@@ -837,7 +873,12 @@ impl Made {
         // Along the horn: each stretch cut finer than `most`, near the feed
         // no more than what is across there.
         let of = self.stations();
-        let mut fix = vec![-d.depth - a.wall, -d.depth, 0.0];
+        let mut fix = vec![-d.depth - a.wall, -d.depth];
+        let foam = self.foam();
+        if foam > 0.0 && foam < d.depth - 0.5 {
+            fix.push(foam - d.depth);
+        }
+        fix.push(0.0);
         fix.extend(of.iter().skip(1));
         let mut z = vec![fix[0]];
         for w in fix.windows(2) {

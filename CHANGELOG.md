@@ -5,6 +5,10 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Quad-ridged horn: absorber on the cavity's back wall (`trace horn foam=40 foamer= foamtand=`),
+  in the 3D solver, the picture and the HFSS script.
+- 3D solver: a frequency that will not solve no longer costs a sweep those already solved.
+
 ## 0.124.24 (2027-01-01)
 
 - Impedance check: every kind of via on a board, single or of a pair, in a minute or two

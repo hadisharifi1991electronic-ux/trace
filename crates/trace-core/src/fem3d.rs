@@ -6830,7 +6830,8 @@ fn sym_solve(
 ) -> Result<Vec<Vec<c64>>, String> {
     let f = match factor::<c64>(&trip, |_, v| v) {
         Err(e) if e.starts_with(NO_ROOM) => {
-            return iter_solve(n, trip, rhs, grad, &[], czero(), 1.0, None, Vec::new());
+            return iter_solve(n, trip, rhs, grad, &[], czero(), 1.0, None, Vec::new())
+                .map_err(|i| format!("{i} ({e})"));
         }
         f => f?,
     };
@@ -9628,7 +9629,18 @@ pub fn solve(
                 let f = 0.5 * (ga + gb);
                 last_f = f;
                 let guess = Interp::new(&solved).at(f);
-                solve_f(f, &mut solved, &mut progress)?;
+                // (One that will not solve does not cost those that did.)
+                match solve_f(f, &mut solved, &mut progress) {
+                    Err(e) if e != "stopped" => {
+                        progress(&format!(
+                            "sweep: {f:.4} GHz would not solve ({e}): the curve is drawn through the {} points before it",
+                            solved.len()
+                        ));
+                        miss = f64::INFINITY;
+                        break;
+                    }
+                    r => r?,
+                }
                 let got = &solved.iter().find(|p| (p.0 - f).abs() < 1e-12).unwrap().1;
                 let err = guess
                     .iter()
@@ -9639,7 +9651,7 @@ pub fn solve(
                 miss = err;
             }
             // Out of points, not out of error: say so.
-            if good < 2 && miss > setup.interp_tol {
+            if good < 2 && miss > setup.interp_tol && miss.is_finite() {
                 progress(&format!(
                     "sweep: {f0:.4} to {f1:.4} GHz is still up to {:.0} dB off between its {} solved points: solve more of them",
                     20.0 * miss.log10(),

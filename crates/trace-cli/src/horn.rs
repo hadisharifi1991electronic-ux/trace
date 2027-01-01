@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use trace_core::qrhorn::{design, Ask, Share};
 
 pub const HELP: &str = "trace horn [lo= hi= GHz] [z0=] [side= long= mm: 0 = half a wave]
-  [ridge= tip= wall= mm]
+  [ridge= tip= wall= mm] [foam= mm of absorber on the cavity's back, foamer= foamtand=]
   [gap= throat= depth= feed= mm rate= line= : these instead of what the search finds]
   [csv=FILE] [profile=FILE.csv] [s1p=FILE] [html=FILE] [hfss=OUT.py [top=GHz]]
   [solve=UNKNOWNS [top=GHz]: S11 in 3D up to there] [gain=GHz,GHz,... : in 3D]
@@ -33,6 +33,9 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
         ("ridge", &mut a.ridge),
         ("tip", &mut a.tip),
         ("wall", &mut a.wall),
+        ("foam", &mut a.foam),
+        ("foamer", &mut a.foam_er),
+        ("foamtand", &mut a.foam_tand),
         ("gap", gap),
         ("throat", throat),
         ("depth", depth),

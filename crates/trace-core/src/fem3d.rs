@@ -1296,7 +1296,7 @@ pub struct PortInfo {
     pub beta: f64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Solution {
     pub ports: Vec<String>,
     pub passes: Vec<Pass>,

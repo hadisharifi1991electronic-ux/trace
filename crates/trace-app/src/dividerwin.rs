@@ -19,10 +19,13 @@ const METAL: Color32 = Color32::from_rgb(214, 150, 70);
 const PART: Color32 = Color32::from_rgb(60, 66, 80);
 
 type Solved = Vec<(f64, S)>;
+/// What 3D found, whether it settled, and the same copper with the resistors
+/// that suit it better.
+type Found = (Solved, bool, Option<Box<(Made, Solved)>>);
 
 enum Said {
     Made(Box<Result<Made, String>>),
-    Solved(Result<(Solved, bool), String>),
+    Solved(Result<Found, String>),
 }
 
 struct Job {
@@ -36,7 +39,7 @@ pub struct DividerWindow {
     pub open: bool,
     ask: Ask,
     made: Option<Made>,
-    solved: Option<(Solved, bool)>,
+    solved: Option<Found>,
     job: Option<Job>,
     unknowns: usize,
     note: Option<String>,
@@ -158,10 +161,14 @@ impl DividerWindow {
         let n = self.unknowns;
         self.work(ctx, "Solving in 3D", move |progress| {
             let n = n.max(m.enough());
-            Said::Solved(
-                fem3d::solve(&m.model(), &m.setup(n), progress)
-                    .map(|sol| (m.solved(&sol), sol.converged)),
-            )
+            Said::Solved(fem3d::solve(&m.model(), &m.setup(n), progress).map(|sol| {
+                let t = m.retuned(&sol);
+                let better = (t.keys() != m.keys()).then(|| {
+                    let s = t.solved(&sol);
+                    Box::new((t, s))
+                });
+                (m.solved(&sol), sol.converged, better)
+            }))
         });
     }
 
@@ -370,8 +377,22 @@ impl DividerWindow {
                 );
                 let t = "Tunes the sizes again with what the 3D solve has beyond the design's own lines (corners, gaps, vias). Solve again after it; two or three rounds.";
                 if b.on_hover_text(t).clicked() {
-                    if let Some((s, _)) = self.solved.take() {
+                    if let Some((s, ..)) = self.solved.take() {
                         self.made = Some(m.corrected(&s, 0.15));
+                    }
+                }
+                let better = matches!(&self.solved, Some((_, _, Some(_))));
+                if m.ask.kind.splits() {
+                    let b = ui.add_enabled(
+                        !busy && better,
+                        egui::Button::new("Tune the resistors to it"),
+                    );
+                    let t = "Other resistors on the same copper, the best for the outputs' match and isolation. Each resistor is a port of the 3D solve, so nothing is solved again.";
+                    if b.on_hover_text(t).clicked() {
+                        if let Some((_, settled, Some(b))) = self.solved.take() {
+                            let (m, s) = *b;
+                            (self.made, self.solved) = (Some(m), Some((s, settled, None)));
+                        }
                     }
                 }
                 let b = ui.add_enabled(!busy, egui::Button::new("From a .s3p…"));
@@ -391,7 +412,7 @@ impl DividerWindow {
                     }
                 }
             });
-            if let Some((_, settled)) = &self.solved {
+            if let Some((_, settled, _)) = &self.solved {
                 if !settled {
                     let t = "⚠ The mesh had not settled: allow more unknowns.";
                     ui.colored_label(ui.visuals().warn_fg_color, t);
@@ -417,7 +438,7 @@ impl DividerWindow {
             if ui.button("Touchstone…").clicked() {
                 if let Some(p) = file("Touchstone", "s3p", &name("s3p")) {
                     let t = match &self.solved {
-                        Some((s, _)) => m.touchstone(s),
+                        Some((s, ..)) => m.touchstone(s),
                         None => m.touchstone(&m.own()),
                     };
                     self.note = Some(put(&p, &t));

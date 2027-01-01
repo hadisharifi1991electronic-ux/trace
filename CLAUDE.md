@@ -1216,6 +1216,13 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
 - HFSS62/63 (SEAM/SEAF pair, mezzanine vias) against Trace's 3D: S21 within 0.02 rms to
   10 GHz, 0.055 to 32; phase 2 deg at 10 GHz. HFSS64 (carrier vias, 21 slabs of one
   laminate) failed on Hadi's PC, reason not seen: `hfss.rs` `merged` makes one of them.
+- Isolated balun as a whole in 3D (order 1, dS 0.014 at 567k unknowns, 37 min): first sizes S11 -12.2, S22 -11.7,
+  S32 -18.9 dB; sizes corrected from it -15.9, -18.0, -19.1, phase 0.9 deg. Calculated S21 is within 0.02 of 3D, S11,
+  S22 and S32 only within 0.08, cause not found (no added length, C or L at the split or the pads explains it). A .s3p of
+  `own()` has no port lines, a 3D one has: take `feed` and `leaving()` off before comparing phases.
+- HFSS66 (two single vias TOP-L17, 100 mil apart) against Trace's 3D: 48.8 / 47.9 ohm, S21 at 10 GHz -53 / -57 deg,
+  coupling -58 / -50 dB. Too coarse a mesh about the barrel makes the delay long (one via alone: -65 deg with 65k
+  unknowns, -56.7 with 756k); the coupling's 8 dB is not explained.
 - Isolated balun: the 7.7 deg of HFSS58 were the lines' open ends beside each other in
   one arm, beside a line in the other (`aside`). Found with the two inverters alone in
   3D (divider.rs test `inverters_in_3d`, ignored; ORDER=1 30 s an arm, 2: 7 min).

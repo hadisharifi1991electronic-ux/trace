@@ -13,6 +13,12 @@ is moved to the Recycle Bin.
   have, the clearance from the layers the barrel reaches, the ground vias where they stand.
 - A via's impedance is that of the line with the same reflection and delay. It was read from
   the reflection alone, which put a 119 ohm pair (HFSS) at 138.
+- Splitters and baluns: the resistors can be tuned to what a 3D solve found ("Tune the
+  resistors to it", or `resistors=tune`), without solving again; `full=FILE.sNp` keeps what it
+  found with each resistor a port.
+- The balun with isolated outputs is checked in 3D as a whole board with first-order elements,
+  which settle within 16 GB; correcting it tunes its resistors too.
+- HFSS scripts: no more "face is not planar" messages for round walls.
 - The balun with isolated outputs is tuned as a whole, its inverters as their 3D solves
   behave: about -19 dB at every port and 1.1 dB lost over 2-6 GHz, by calculation.
 - 3D: a via of a board with many layers no longer loses its barrel when few unknowns are

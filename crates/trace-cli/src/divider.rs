@@ -13,6 +13,8 @@ pub const HELP: &str =
   slot=W,APART,END W,END L: these sizes instead]
   [csv=FILE] [s3p=FILE] [board=FILE.tracepcb|PcbDoc] [html=FILE] [hfss=OUT.py]
   [solve=UNKNOWNS: checks it in 3D] [rounds=N: and corrects it, N times]
+  [resistors=tune: the best ones for what 3D found, without solving again]
+  [full=FILE.sNp: what 3D found, each resistor a port after the three]
   [measured=FILE.s3p: corrects the sizes given by a solve (HFSS) or a
   measurement of them, port 1 the common one]";
 
@@ -82,12 +84,18 @@ pub fn run(kind: &str, rest: &[&str]) -> Result<(), String> {
         };
     }
     let order = take("order")
-        .map_or(Ok(2), str::parse)
+        .map_or(Ok(m.order()), str::parse)
         .map_err(|_| "order=1|2")?;
     let rounds: usize = take("rounds")
         .map_or(Ok(0), str::parse)
         .map_err(|_| "rounds=N")?;
     let measured = take("measured");
+    let retune = match take("resistors") {
+        None => false,
+        Some("tune") => true,
+        Some(v) => return Err(format!("resistors={v}: only tune")),
+    };
+    let full = take("full");
     let files = ["csv", "s3p", "board", "html", "hfss", "solve"].map(&mut take);
     let [csv, s3p, board, html, script, solve] = files;
     if let Some(k) = kv.keys().next() {
@@ -102,8 +110,13 @@ pub fn run(kind: &str, rest: &[&str]) -> Result<(), String> {
         Some(v) => v.parse().map_err(|_| "solve=UNKNOWNS")?,
         None => 300_000,
     };
-    let check = |m: &Made| -> Result<Vec<(f64, S)>, String> {
-        let least = m.enough();
+    let check = |m: &mut Made| -> Result<Vec<(f64, S)>, String> {
+        // (First-order elements have a fifth of them, and refine from there.)
+        let least = match (order, m.order()) {
+            (1, 2) => m.enough() / 5,
+            (2, 1) => m.enough() * 5,
+            _ => m.enough(),
+        };
         if unknowns < least {
             eprintln!("  {least} unknowns, for a mesh with every edge of the copper");
         }
@@ -113,17 +126,31 @@ pub fn run(kind: &str, rest: &[&str]) -> Result<(), String> {
             eprintln!("  {l}");
             true
         })?;
+        if let Some(p) = full {
+            std::fs::write(p, every(&sol)).map_err(|e| format!("{p}: {e}"))?;
+            println!("wrote {p}");
+        }
+        if retune {
+            let was = m.poorest(&m.solved(&sol));
+            *m = m.retuned(&sol);
+            let r: Vec<String> = m.sections.iter().map(|s| s.r.to_string()).collect();
+            let is = m.poorest(&m.solved(&sol));
+            println!(
+                "resistors {} ohm: from {was:.1} to {is:.1} dB",
+                r.join(", ")
+            );
+        }
         Ok(m.solved(&sol))
     };
     // Corrected round by round; the best of them stays.
     let mut solved = Vec::new();
     if solve.is_some() {
-        solved = check(&m)?;
+        solved = check(&mut m)?;
         // From the best so far, in smaller steps after one that failed.
         let mut most = 0.2;
         for i in 0..rounds {
-            let next = m.corrected(&solved, most);
-            let seen = check(&next)?;
+            let mut next = m.corrected(&solved, most);
+            let seen = check(&mut next)?;
             let (was, is) = (m.poorest(&solved), next.poorest(&seen));
             println!("round {}: from {was:.1} to {is:.1} dB in 3D", i + 1);
             println!("  {}", next.keys());
@@ -232,4 +259,31 @@ fn table(m: &Made, solved: &[(f64, S)]) {
             a[0], a[1], a[3], a[4], b[0], b[1], b[2], b[3], b[4]
         );
     }
+}
+
+/// A 3D solve with every port it has, as Touchstone.
+fn every(sol: &fem3d::Solution) -> String {
+    use std::fmt::Write;
+    let n = sol.ports.len();
+    let z = sol.z_ref.unwrap_or(50.0);
+    let mut o = format!(
+        "! Trace 3D; ports {}\n# GHz S RI R {z}\n",
+        sol.ports.join(", ")
+    );
+    for (f, s) in sol.f.iter().zip(&sol.s) {
+        let _ = write!(o, "{f:.6}");
+        for (i, row) in s.chunks(n).enumerate() {
+            for (j, v) in row.iter().enumerate() {
+                if j > 0 && j % 4 == 0 {
+                    o.push_str("\n ");
+                }
+                let _ = write!(o, " {:.7} {:.7}", v.re, v.im);
+            }
+            if i + 1 < n {
+                o.push_str("\n ");
+            }
+        }
+        o.push('\n');
+    }
+    o
 }

@@ -1655,13 +1655,14 @@ def faces_on(axis, at):
             continue
         for f in ids:
             # (A round wall has no centre and HFSS reports an error for
-            # each: only faces whose corners all lie there are asked.)
+            # each: only faces whose corners all lie there are asked. It has
+            # none at all where it is a whole round.)
             try:
                 at_it = [abs(float(oEditor.GetVertexPosition(int(v))[axis]) - at) < 1e-4
                          for v in oEditor.GetVertexIDsFromFace(int(f))]
             except Exception:
                 at_it = [True]
-            if not all(at_it):
+            if not at_it or not all(at_it):
                 continue
             try:
                 c = oEditor.GetFaceCenter(int(f))

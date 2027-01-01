@@ -67,7 +67,7 @@ impl Kind {
     }
 
     /// Is it, or does it begin with, a splitter with its resistors?
-    fn splits(self) -> bool {
+    pub fn splits(self) -> bool {
         self != Kind::Marchand
     }
 
@@ -640,8 +640,14 @@ impl Made {
             all.sum::<f64>() / seen.len().max(1) as f64 + 0.02 * far.sum::<f64>()
         };
         let mut acts = from.clone();
-        for step in [0.1, -0.06, 0.03] {
-            acts = simplex(&fit, acts, step, 1200);
+        // (Not an isolated balun's: its lines are as long as they act, and
+        // what the whole adds to them stayed as it was in the next 3D, S
+        // within 1 dB of the answer so found; found as other lengths it
+        // promised 2 dB less than could be had.)
+        if a.kind != Kind::Isolated {
+            for step in [0.1, -0.06, 0.03] {
+                acts = simplex(&fit, acts, step, 1200);
+            }
         }
         let off: Vec<f64> = acts.iter().zip(&from).map(|(a, b)| a - b).collect();
         let m = at(&acts);
@@ -656,27 +662,44 @@ impl Made {
         let more: Vec<(f64, [c64; 3])> =
             (seen.iter()).map(|(f, v)| (*f, miss(&m, *f, v))).collect();
         let db = |v: c64| 20.0 * size(v).max(0.01).log10();
+        // The resistors again too where two outputs are to be matched and
+        // apart: an isolated balun with its first ones stayed at -14.6 dB,
+        // with new ones it reaches -17 dB and 21 dB between its outputs.
+        let parts = a.kind == Kind::Isolated;
+        let from = self.free(!parts);
+        let held: Vec<bool> = (0..from.len())
+            .map(|i| parts && i < 3 * self.sections.len() && i % 3 == 2)
+            .collect();
+        let mut o = off.iter();
+        let off: Vec<f64> = (held.iter())
+            .map(|r| if *r { 0.0 } else { *o.next().unwrap_or(&0.0) })
+            .collect();
         let cost = |x: &[f64]| {
-            let m = at(&x.iter().zip(&off).map(|(x, o)| x + o).collect::<Vec<_>>());
+            let x1: Vec<f64> = x.iter().zip(&off).map(|(x, o)| x + o).collect();
+            let mut m = self.clone();
+            m.put(&x1, !parts);
             let (mut worst, mut sum) = (f64::MIN, 0.0);
             for (f, d) in &more {
                 let s = m.s(*f);
                 let mut v = db(s.s11 + d[0]);
                 if a.kind.isolates() {
-                    v = v.max(db(s.s22 + d[1])).max(db(s.s32 + d[2]));
+                    let apart = db(s.s32 + d[2]) + if parts { 4.0 } else { 0.0 };
+                    v = v.max(db(s.s22 + d[1])).max(apart);
                 }
                 worst = worst.max(v);
                 sum += v / 10.0 / more.len() as f64;
             }
-            let far = (x.iter().zip(&from)).map(|(a, b)| ((a - b).abs() - most).max(0.0));
+            let far = (x.iter().zip(&from).zip(&held))
+                .map(|((a, b), r)| ((a - b).abs() - if *r { 0.9 } else { most }).max(0.0));
             worst + sum + 300.0 * far.sum::<f64>()
         };
         let mut best = (cost(&from), from.clone());
-        for start in 0..6 {
+        for start in 0..if parts { 14 } else { 6 } {
             let mut x = from.clone();
             for (i, v) in x.iter_mut().enumerate() {
                 let u = (f64::from(start) * 0.618_034 * (i as f64 + 1.0)).fract();
-                *v += if start == 0 { 0.0 } else { most * (u - 0.5) };
+                let wide = if held[i] { 0.9 } else { most };
+                *v += if start == 0 { 0.0 } else { wide * (u - 0.5) };
             }
             for step in [0.6, -0.4, 0.2, -0.1] {
                 x = simplex(&cost, x, step * most, 1200);
@@ -687,7 +710,10 @@ impl Made {
             }
         }
         let mut m = self.clone();
-        m.put(&best.1, true);
+        m.put(&best.1, !parts);
+        if parts {
+            m.sections.iter_mut().for_each(|s| s.r = e24(s.r));
+        }
         m.round();
         m
     }
@@ -1417,12 +1443,36 @@ impl Made {
     /// Fewest unknowns whose start mesh has every edge of the copper in it:
     /// with less, lines come out narrower than they are.
     pub fn enough(&self) -> usize {
+        // (As `every_edge` counts them; `layered` has a coarsest of its own.)
+        let (of, per) = match self.ask.kind {
+            Kind::Isolated => (1, 1.3),
+            _ => (50_000_000, 6.4 / 0.85),
+        };
+        (self.start(of).tets.len() as f64 * per / 1e4).ceil() as usize * 10_000
+    }
+
+    /// The start of a 3D check. A balun's copper on both faces with a slot
+    /// under its lines: in layers, where cells along every edge alone do
+    /// not settle below a million unknowns.
+    fn start(&self, unknowns: usize) -> crate::fem3d::Mesh {
         let a = &self.ask;
-        let m = self
-            .model()
-            .every_edge(a.lo + 0.8 * (a.hi - a.lo), 50_000_000);
-        // (As `every_edge` counts them.)
-        (m.tets.len() as f64 * 6.4 / 0.85 / 1e4).ceil() as usize * 10_000
+        let (m, f) = (self.model(), a.lo + 0.8 * (a.hi - a.lo));
+        let flat = if a.kind == Kind::Isolated {
+            m.layered(a.hi, unknowns)
+        } else {
+            None
+        };
+        flat.unwrap_or_else(|| m.every_edge(f, unknowns))
+    }
+
+    /// The elements' order that suits it: an isolated balun's board is too
+    /// big for the second (11 million unknowns to begin with), so it has
+    /// the first and refines from there, as HFSS does.
+    pub fn order(&self) -> usize {
+        match self.ask.kind {
+            Kind::Isolated => 1,
+            _ => 2,
+        }
     }
 
     pub fn setup(&self, unknowns: usize) -> crate::fem3d::Setup {
@@ -1430,7 +1480,7 @@ impl Made {
         let (d, z0) = (a.hi - a.lo, a.z0);
         let from = (a.lo - 0.25 * d).max(0.1 * a.lo);
         let to = a.hi + 0.25 * d;
-        let start = (unknowns > 0).then(|| self.model().every_edge(a.lo + 0.8 * d, unknowns));
+        let start = (unknowns > 0).then(|| self.start(unknowns));
         crate::fem3d::Setup {
             start,
             f_adapt: a.lo + 0.8 * d,
@@ -1440,7 +1490,7 @@ impl Made {
             max_unknowns: unknowns,
             max_passes: 12,
             z_ref: Some(z0),
-            order: 2,
+            order: self.order(),
             delta_s: 0.01,
             loads: (self.plan().resistors.iter().enumerate())
                 .map(|(i, (_, r))| (3 + i, c((r - z0) / (r + z0), 0.0)))
@@ -1468,6 +1518,73 @@ impl Made {
                 )
             })
             .collect()
+    }
+
+    /// The same copper with other resistors (E24 values), the best ones for
+    /// what a 3D solve found: each resistor is a port of it, so nothing has
+    /// to be solved again. Match and loss from port 1 stay as they are.
+    pub fn retuned(&self, sol: &crate::fem3d::Solution) -> Made {
+        let (a, k) = (&self.ask, self.sections.len());
+        let n = 3 + k;
+        let band: Vec<&Vec<c64>> = (sol.f.iter().zip(&sol.s))
+            .filter(|(f, s)| (a.lo - 1e-9..=a.hi + 1e-9).contains(*f) && s.len() == n * n)
+            .map(|(_, s)| s)
+            .collect();
+        if !a.kind.splits() || band.is_empty() {
+            return self.clone();
+        }
+        // (The last one is as good as none.)
+        let all: Vec<f64> = [10.0, 100.0, 1000.0]
+            .iter()
+            .flat_map(|d| E24.iter().map(move |v| v * d))
+            .chain([30e3])
+            .collect();
+        let db = |v: c64| 20.0 * size(v).max(1e-4).log10();
+        // The outputs' match, and 4 dB more than that between them.
+        let cost = |r: &[f64]| {
+            let loads: Vec<(usize, c64)> = (r.iter().enumerate())
+                .map(|(i, r)| (3 + i, c((r - a.z0) / (r + a.z0), 0.0)))
+                .collect();
+            let each = band.iter().map(|s| {
+                let s = crate::fem3d::terminate(s, n, &loads);
+                db(s[4]).max(db(s[8])).max(db(s[7]) + 4.0)
+            });
+            let (mut worst, mut sum) = (f64::MIN, 0.0);
+            for v in each {
+                worst = worst.max(v);
+                sum += v;
+            }
+            worst + 0.05 * sum / band.len() as f64
+        };
+        let mut r: Vec<f64> = self.sections.iter().map(|s| s.r).collect();
+        let mut best = cost(&r);
+        // Two at a time, for each pair, until nothing gets better.
+        loop {
+            let was = best;
+            for i in 0..k {
+                for j in i..k {
+                    let from = r.clone();
+                    for u in &all {
+                        for v in if i == j { &all[..1] } else { &all[..] } {
+                            let mut t = from.clone();
+                            (t[j], t[i]) = (*v, *u);
+                            let e = cost(&t);
+                            if e < best - 1e-9 {
+                                (best, r) = (e, t);
+                            }
+                        }
+                    }
+                }
+            }
+            if best > was - 1e-3 {
+                break;
+            }
+        }
+        let mut m = self.clone();
+        for (s, r) in m.sections.iter_mut().zip(r) {
+            s.r = r;
+        }
+        m
     }
 
     /// The HFSS script: the resistors are in it as parts, three ports.
@@ -1829,7 +1946,7 @@ mod tests {
 
     /// Solved in 3D, order 2: open end, slot end, lines apart; |S11| and the
     /// phase of S21 at 2 to 6 GHz.
-    const INVERTERS: [([f64; 4], [f64; 5], [f64; 5]); 4] = [
+    const INVERTERS: [([f64; 4], [f64; 5], [f64; 5]); 5] = [
         (
             [2.79, 7.78, 12.04, 3.0],
             [0.093, 0.079, 0.097, 0.177, 0.243],
@@ -1849,6 +1966,11 @@ mod tests {
             [2.8, 6.0, 11.2, 2.6],
             [0.166, 0.198, 0.151, 0.098, 0.165],
             [156.8, 40.9, -48.6, -132.6, 145.0],
+        ),
+        (
+            [4.06, 6.3, 11.66, 2.59],
+            [0.165, 0.062, 0.086, 0.116, 0.168],
+            [129.3, 22.1, -66.5, -149.9, 127.1],
         ),
     ];
 
@@ -2023,7 +2145,7 @@ mod tests {
         let p = design(&Ask::new(Kind::Marchand)).unwrap().worst();
         assert!(p[2] > -10.0, "{p:?}");
         assert_eq!(m.model().lumped.len(), 6);
-        assert!((300_000..900_000).contains(&m.enough()), "{}", m.enough());
+        assert!((100_000..400_000).contains(&m.enough()), "{}", m.enough());
         assert_eq!(m.to_board().components.len(), 3);
         let s = m.s(3.1);
         assert!(size(s.s21 + s.s31) < 1e-12);
@@ -2074,5 +2196,47 @@ mod tests {
             let is = next.poorest(&long(&next));
             assert!(is < was - 1.0, "{k:?}: {was} {is}");
         }
+    }
+
+    /// Resistors picked from what a solve found: an ideal one-section
+    /// splitter at its middle, the resistor's place a port of 50 ohm, wants
+    /// 100 ohm there.
+    #[test]
+    fn resistors_out_of_a_solve() {
+        let mut m = design(&Ask::new(Kind::Wilkinson)).unwrap();
+        m.sections.truncate(1);
+        m.sections[0].r = 470.0;
+        let f = (m.ask.lo + m.ask.hi) / 2.0;
+        let (o, t) = (c(0.0, 0.0), c(0.0, -(0.5f64.sqrt())));
+        // Against each other the outputs are 100 ohm side by side with that
+        // port: 1/3 comes back, the root of 8/9 goes through.
+        let (g, h) = (c(1.0 / 3.0, 0.0), c(0.5, 0.0));
+        let q = c((8.0f64 / 9.0 / 2.0).sqrt(), 0.0);
+        let s = vec![
+            o,
+            t,
+            t,
+            o, //
+            t,
+            g * h * -1.0,
+            g * h,
+            q, //
+            t,
+            g * h,
+            g * h * -1.0,
+            q * -1.0, //
+            o,
+            q,
+            q * -1.0,
+            g,
+        ];
+        let sol = crate::fem3d::Solution {
+            f: vec![f],
+            s: vec![s],
+            ..crate::fem3d::Solution::default()
+        };
+        let n = m.retuned(&sol);
+        assert_eq!(n.sections[0].r, 100.0);
+        assert!(n.poorest(&n.solved(&sol)) < -60.0);
     }
 }

@@ -21,7 +21,7 @@ pub const HELP: &str = "trace mux [bands=0/1.9,2.4/4 GHz: two or three, the lowe
   the permittivity]]
   [arm=N: that band's filter alone on the junction]
   [measured=FILE.sNp: corrects the dimensions given by a solve (HFSS) or a
-  measurement of them, port 1 the common one]
+  measurement of them, port 1 the common one; with kept= by both]
   [csv=FILE] [snp=FILE] [board=FILE.tracepcb|PcbDoc] [html=FILE] [hfss=OUT.py]";
 
 pub fn run(rest: &[&str]) -> Result<(), String> {
@@ -120,6 +120,10 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
         }
         None => Made::design(&a)?,
     };
+    let (measured, both) = match known {
+        Some(_) => (None, measured),
+        None => (measured, None),
+    };
     if let Some(p) = measured {
         let n = trace_core::touchstone::read(std::path::Path::new(p))?;
         let s = from_network(&n, a.bands.len() + 1)?;
@@ -185,7 +189,14 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
             let of = r.iter().flat_map(|r| r.0.dials()).collect();
             m.near = Some((of, 0.01 * by));
         }
-        m = m.corrected_by_arms(&rounds);
+        m = match both {
+            Some(p) => {
+                let n = trace_core::touchstone::read(std::path::Path::new(p))?;
+                let s = from_network(&n, a.bands.len() + 1)?;
+                m.corrected_by_both(&rounds, &n.f, &s)
+            }
+            None => m.corrected_by_arms(&rounds),
+        };
         let v: Vec<String> = (m.known.iter())
             .map(|v| format!("{:+.1}", 100.0 * v))
             .collect();

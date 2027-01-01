@@ -1200,6 +1200,9 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
 - `pinfield.rs` `searay`: SEAM/SEAF at 1.27 mm (FMC+, stacks 8.5 and 10) off Samtec's
   STEP. Order 2 is needed (order 1 is dBs off); pair loses 3 dB at 15 GHz, Samtec says
   13 GHz at 7 mm.
+- HFSS61 (diplexer d8) against Trace's 3D: S21, S31 and the edges within 8 MHz, S11 off by
+  0.05-0.08 as a size. `mux.rs` `corrected_by_both`: `known` by the arms' solves, a little
+  more by the whole's, the rest added to S (`over`); `near=0.4` is enough for HFSS65.
 - HFSS62/63 (SEAM/SEAF pair, mezzanine vias) against Trace's 3D: S21 within 0.02 rms to
   10 GHz, 0.055 to 32; phase 2 deg at 10 GHz. HFSS64 (carrier vias, 21 slabs of one
   laminate) failed on Hadi's PC, reason not seen: `hfss.rs` `merged` makes one of them.

@@ -12,6 +12,10 @@ is moved to the Recycle Bin.
   `eye=Gb/s`, the eye from trace to trace. `trace fem breakout on=BOARD:PART:P,N` solves
   those vias alone in 3D or writes them for HFSS; `seam3d=` and `seaf3d=` take the result,
   Trace's or HFSS's, and `html=` shows the connector on both boards.
+- Diplexers: `kept=` and `measured=` together correct a design by Trace's own 3D solves and
+  by HFSS's result (or a measurement) of the whole board. HFSS on the DC-1.9 / 2.4-4 GHz one:
+  isolation 41 dB and loss within 0.1 dB of Trace; the upper band's reflection -13.8 dB
+  (Trace -16.7), which this correction is for.
 - Checked in HFSS on a 1.27 mm pair between two real boards: 3 dB of loss at 12.7 GHz
   (Trace 12.5), 10 dB sent back at 10.4 GHz in both, the eye within 1 %.
 - HFSS scripts: layers of one laminate are written as one block, which takes far fewer

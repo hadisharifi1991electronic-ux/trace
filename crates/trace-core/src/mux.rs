@@ -166,6 +166,8 @@ pub struct Made {
     /// S11, S22 of the arm alone are more than calculated, and S12, S21 as a
     /// share of themselves: so each is smooth from point to point.
     pub rest: Vec<Rest>,
+    /// What a solve of the whole is more than all that, by frequency.
+    pub over: Arc<Vec<(f64, S)>>,
     /// How a field solver found this very copper's S to move: GHz, then by
     /// dial the change of S11, S21 ... per share of the dimension.
     pub slopes: Vec<(f64, Vec<Vec<c64>>)>,
@@ -230,6 +232,7 @@ struct Ready {
     arms: Vec<Vec<Piece>>,
     /// `Made::rest` and how long the common line is with that arm alone.
     rest: Vec<(f64, Rest)>,
+    over: Arc<Vec<(f64, S)>>,
     lead: Modes,
     /// The common port's line, mm.
     long: f64,
@@ -347,6 +350,7 @@ impl Made {
             known: Vec::new(),
             miss: 0.0,
             rest: Vec::new(),
+            over: Arc::default(),
             slopes: Vec::new(),
             near: None,
             far: 1.4 * b[b.len() - 1].hi,
@@ -370,6 +374,7 @@ impl Made {
         m.known = self.known[from..from + count(&self.arms[k])].to_vec();
         m.slopes.clear();
         m.rest.clear();
+        m.over = Arc::default();
         m.near = None;
         m
     }
@@ -443,6 +448,7 @@ impl Made {
         Ready {
             arms,
             rest,
+            over: self.over.clone(),
             lead: self.widths.modes(self.port),
             long: self.common(),
         }
@@ -1207,6 +1213,13 @@ impl Made {
 
     /// The same from arms solved alone: round by round, arm by arm.
     pub fn corrected_by_arms(&self, rounds: &[Vec<Run>]) -> Made {
+        let mut m = self.told_by_arms(rounds);
+        m.settle(120);
+        m
+    }
+
+    /// What the arms' solves show, the dimensions as they are.
+    fn told_by_arms(&self, rounds: &[Vec<Run>]) -> Made {
         let k: Vec<usize> = (0..self.arms.len()).collect();
         let got = crate::reflectless::at_once(&k, &|k| {
             let runs: Vec<&Run> = rounds.iter().filter_map(|r| r.get(*k)).collect();
@@ -1220,6 +1233,52 @@ impl Made {
                 .collect();
         }
         m.known = got.into_iter().flat_map(|g| g.0).collect();
+        m
+    }
+
+    /// The same, and then by a solve or a measurement of the whole at these
+    /// very dimensions: what it shows beyond the arms' own is small, so each
+    /// dimension counts for a little more or less, and what that leaves of S
+    /// is carried along as it is.
+    pub fn corrected_by_both(&self, rounds: &[Vec<Run>], f: &[f64], s: &[S]) -> Made {
+        let mut m = self.told_by_arms(rounds);
+        let n = self.arms.len() + 1;
+        let (lo, hi) = (0.02 * self.far, 0.97 * self.far);
+        let step = (f.len() / 260).max(1);
+        let some: Vec<usize> = (0..f.len())
+            .step_by(step)
+            .filter(|i| (lo..hi).contains(&f[*i]))
+            .collect();
+        let at: Vec<f64> = some.iter().map(|i| f[*i]).collect();
+        let was = m.known.clone();
+        let k = ((at.len() * 2 * n) as f64).sqrt();
+        let off = |x: &[f64]| -> Vec<f64> {
+            let mut t = m.clone();
+            t.known = was.iter().zip(x).map(|(a, b)| a + b).collect();
+            let own = t.sweep(&at, true);
+            let mut out = Vec::with_capacity(at.len() * 2 * n + x.len());
+            for (o, i) in own.iter().zip(&some) {
+                for j in 0..n {
+                    let d = (o[j * n] - s[*i][j * n]) / k;
+                    out.extend([d.re, d.im]);
+                }
+            }
+            out.extend(x.iter().map(|v| 0.3 * v));
+            out
+        };
+        let x = descend(vec![0.0; was.len()], off, |_| 0.02, 40).0;
+        m.known = was.iter().zip(&x).map(|(a, b)| a + b).collect();
+        let own = m.sweep(f, true);
+        let more: Vec<(f64, S)> = (f.iter().zip(s).zip(&own))
+            .map(|((f, s), o)| (*f, s.iter().zip(o).map(|(a, b)| a - b).collect()))
+            .collect();
+        m.miss = {
+            let v: Vec<f64> = (some.iter())
+                .flat_map(|i| (0..n).map(|j| more[*i].1[j * n].norm_sqr()))
+                .collect();
+            (v.iter().sum::<f64>() / v.len().max(1) as f64).sqrt()
+        };
+        m.over = Arc::new(more);
         m.settle(120);
         m
     }
@@ -1891,7 +1950,18 @@ impl Ready {
                 times([l[3], -l[1], -l[2], l[0]], chain(&s, z))
             })
             .collect();
-        star(&along(&self.lead, self.long, f, loss), &m, z)
+        let mut s = star(&along(&self.lead, self.long, f, loss), &m, z);
+        let i = self.over.partition_point(|r| r.0 <= f);
+        if let (Some(b), Some(a)) = (
+            self.over.get(i),
+            i.checked_sub(1).and_then(|i| self.over.get(i)),
+        ) {
+            let t = (f - a.0) / (b.0 - a.0);
+            for (v, (p, q)) in s.iter_mut().zip(a.1.iter().zip(&b.1)) {
+                *v += p * (1.0 - t) + q * t;
+            }
+        }
+        s
     }
 }
 

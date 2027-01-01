@@ -5,6 +5,8 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+## 0.124.24 (2027-01-01)
+
 - Impedance check: every kind of via on a board, single or of a pair, in a minute or two
   (380 kinds on two 17 and 24 layer boards) instead of minutes for each; the worst also in
   3D when asked for, in some 20 seconds each, with the finite-element solver (the time-domain
@@ -17,7 +19,8 @@ is moved to the Recycle Bin.
   resistors to it", or `resistors=tune`), without solving again; `full=FILE.sNp` keeps what it
   found with each resistor a port.
 - The balun with isolated outputs is checked in 3D as a whole board with first-order elements,
-  which settle within 16 GB; correcting it tunes its resistors too.
+  which settle within 16 GB; correcting it tunes its resistors too. HFSS confirms one so made, 2-6 GHz: ports -15.2 dB at
+  worst, 22.5 dB between the outputs, 1.4 dB lost, 2.6 degrees off 180.
 - HFSS scripts: no more "face is not planar" messages for round walls.
 - The balun with isolated outputs is tuned as a whole, its inverters as their 3D solves
   behave: about -19 dB at every port and 1.1 dB lost over 2-6 GHz, by calculation.
@@ -54,7 +57,7 @@ is moved to the Recycle Bin.
   chart, and the differential pairs are read, through series capacitors too.
   Where the chart names only the laminate, its maker's 10 GHz values are used.
 
-- Microstrip diplexers and triplexers, in work (Design > Diplexer and triplexer…; `trace mux`): one common port and a filter for each band, tuned together; response, isolation and delay, a 3D check of each band's filter that corrects the sizes, board, Touchstone and HFSS script. Not yet confirmed in 3D as a whole.
+- Microstrip diplexers and triplexers (Design > Diplexer and triplexer…; `trace mux`): one common port and a filter for each band, tuned together; response, isolation and delay, a 3D check of each band's filter that corrects the sizes, board, Touchstone and HFSS script. HFSS confirms a diplexer (DC-1.9 and 2.4-4 GHz) within 0.013 of the 3D prediction; triplexers are not checked yet.
 - Diplexers: a search for the best worst case (`trace mux … best=16`, and in the window). Set the limits (return loss, loss per band, isolation); many starts are pressed where they are worst, and it says how much of each limit is used. With `etch=` and `spread=` the limits are held at every corner of etching and permittivity too.
 - 3D solver: gradients. One solve now also tells how S moves with every dimension at once, at the cost of a fraction of a solve, and the diplexer's correction learns from them.
 - 3D checks of diplexers start from triangles laid along the copper instead of a grid across the whole board: with a thin row of them along every edge, where the field is steepest. Without it a narrow gap came out as another one, whatever else was refined. `near=5` keeps a correction within about 5 % of the sizes last solved, where what was learnt still holds.

@@ -5,6 +5,21 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Impedance check: every kind of via on a board, single or of a pair, in a minute or two
+  (380 kinds on two 17 and 24 layer boards) instead of minutes for each; the worst also in
+  3D when asked for, in some 20 seconds each, with the finite-element solver (the time-domain
+  one read 50 ohm for a 90 ohm pair through 24 layers). Each says what it sends back and the antipad that brings it to the
+  target. Vias are read as they are: backdrilled and blind ones without the stub they do not
+  have, the clearance from the layers the barrel reaches, the ground vias where they stand.
+- A via's impedance is that of the line with the same reflection and delay. It was read from
+  the reflection alone, which put a 119 ohm pair (HFSS) at 138.
+- The balun with isolated outputs is tuned as a whole, its inverters as their 3D solves
+  behave: about -19 dB at every port and 1.1 dB lost over 2-6 GHz, by calculation.
+- 3D: a via of a board with many layers no longer loses its barrel when few unknowns are
+  allowed (it was left out with a warning, and nothing got through).
+- 3D vias on copper thinner than about 0.8 mil: the trace no longer comes off the mesh.
+- HFSS scripts: a pair's port line runs from copper to copper, not inside it.
+- HFSS scripts no longer fill the message window with errors about round faces.
 - **A connector on your own boards.** `trace fem pin_field from=CONNECTOR.sNp
   seam=BOARD:PART:P,N seaf=BOARD:PART:P,N` reads a pair's way into each board off the
   layout (vias, back-drills, clearances, planes, ground vias, the layer the traces leave

@@ -353,10 +353,15 @@ impl Field {
     pub fn new(stackup: &Stackup, setup: &ViaSetup, near: Option<&Near>) -> Result<Field, String> {
         let st = fdtd::materials(stackup, setup.er, setup.df);
         let m = fdtd::model(&st, setup)?;
-        let site = sited(&m, near)?;
+        let mut site = sited(&m, near)?;
+        if near.is_none() && !setup.grounds.is_empty() {
+            site.ground = setup.grounds.clone();
+        }
         // An oval antipad has no edge towards the other via.
         let share = match (setup.antipad_oval, setup.pair) {
-            (true, Some(p)) => 1.0 - (p / 2.0 / m.ra).clamp(-1.0, 1.0).acos() / PI,
+            // (Also where two round ones would not meet: the slot between them
+            // is open. 3D: 5 to 25 % more ohms at 30 to 50 mil apart.)
+            (true, Some(p)) => (1.0 - (p / 2.0 / m.ra).clamp(-1.0, 1.0).acos() / PI).min(0.86),
             _ => 1.0,
         };
         let along = beside(&st, &m, &site, near);
@@ -701,6 +706,140 @@ impl Field {
     }
 }
 
+/// The via's own impedance, ohm (differential for a pair): that of the line
+/// that gives the same S where it is short. As `fdtd` tells it from its
+/// solve, in milliseconds.
+pub fn impedance(stackup: &Stackup, setup: &ViaSetup) -> Result<f64, String> {
+    Field::new(stackup, setup, None)?.impedance(stackup, setup)
+}
+
+/// How much slower the wave is through the via than along its barrel alone,
+/// for its pads and planes; 1 where that cannot be told.
+pub(crate) fn slowing(stackup: &Stackup, setup: &ViaSetup) -> f64 {
+    Field::new(stackup, setup, None)
+        .and_then(|f| f.line(stackup, setup))
+        .map_or(1.0, |l| l.1.clamp(1.0, 4.0))
+}
+
+impl Field {
+    pub(crate) fn impedance(&self, stackup: &Stackup, setup: &ViaSetup) -> Result<f64, String> {
+        Ok(self.line(stackup, setup)?.0)
+    }
+
+    /// The line with this via's S where it is short: its impedance, ohm, and
+    /// its delay against the barrel's own.
+    fn line(&self, stackup: &Stackup, setup: &ViaSetup) -> Result<(f64, f64), String> {
+        let f1 = short_to(stackup, setup)?;
+        let at = [0.05, 0.1, 0.15, 0.2].map(|t| (t, self.at(t * f1).s));
+        let of = at
+            .iter()
+            .map(|(t, s)| (*t, [s[0][0], s[1][0], s[0][1], s[1][1]]));
+        let (z, slow) = line_of(of)?;
+        Ok((z * Z0 * self.site.each as f64, slow))
+    }
+}
+
+/// Where the barrel alone is a radian long, GHz.
+fn short_to(stackup: &Stackup, setup: &ViaSetup) -> Result<f64, String> {
+    let long = fdtd::barrel_mil(stackup, setup.from, setup.to).ok_or("no such layers")?;
+    let er = setup
+        .er
+        .or_else(|| fdtd::materials_between(stackup, setup.from, setup.to).map(|m| m.0))
+        .unwrap_or(4.0);
+    if long < 1.0 {
+        return Err("Too short a barrel to have an impedance.".into());
+    }
+    Ok(299_792_458.0 / (2.0 * PI * er.sqrt() * long * MIL) / 1e9)
+}
+
+/// The line with these S (11, 21, 12, 22, each at its own length of the
+/// barrel in radians): its impedance over the ports' and how much longer
+/// it is than the barrel.
+fn line_of(at: impl ExactSizeIterator<Item = (f64, [c64; 4])>) -> Result<(f64, f64), String> {
+    // B over C of its chain, and their product: as of that line.
+    let n = at.len() as f64;
+    let (mut up, mut down, mut slow) = (0.0, 0.0, 0.0);
+    for (t, s) in at {
+        let (a, d, one) = (s[0], s[3], c(1.0, 0.0));
+        let on = s[1] * s[2];
+        let b = (one + a) * (one + d) - on;
+        let g = (one - a) * (one - d) - on;
+        up += b.re * g.re + b.im * g.im;
+        down += g.norm_sqr();
+        // (B C over A D: the tangent's square.)
+        let (p, q) = ((one + a) * (one - d) + on, (one - a) * (one + d) + on);
+        slow += (b * g / (p * q)).norm().sqrt().atan() / t / n;
+    }
+    if up <= 0.0 || down <= 0.0 {
+        return Err("No line has this via's S.".into());
+    }
+    Ok(((up / down).sqrt(), slow))
+}
+
+/// The same as `impedance` out of a 3D solve: seconds for a via through 24
+/// layers, where `fdtd` takes minutes and its cells are too coarse for it.
+pub fn impedance_in_3d(
+    stackup: &Stackup,
+    setup: &ViaSetup,
+    order: usize,
+    progress: impl FnMut(&str) -> bool,
+) -> Result<f64, String> {
+    let model = crate::fem3d::via_near(stackup, setup, None)?;
+    let f1 = short_to(stackup, setup)?;
+    let each = if setup.pair.is_some() { 2.0 } else { 1.0 };
+    let t = [0.1, 0.15, 0.2];
+    let sweep: Vec<f64> = t.iter().map(|t| t * f1).collect();
+    let start = mesh(&model, 1.5 * f1);
+    let set = crate::fem3d::Setup {
+        f_adapt: sweep[2],
+        sweep,
+        max_unknowns: if order > 1 { 10 } else { 4 } * start.tets.len(),
+        start: Some(start),
+        max_passes: 1,
+        z_ref: Some(Z0 * each),
+        order,
+        ..Default::default()
+    };
+    let r = crate::fem3d::solve(&model, &set, progress)?;
+    if r.ports.len() != 2 {
+        return Err("The model has not its two ports.".into());
+    }
+    let of = t
+        .iter()
+        .zip(&r.s)
+        .map(|(t, s)| (*t, [s[0], s[2], s[1], s[3]]));
+    Ok(line_of(of)?.0 * Z0 * each)
+}
+
+/// The antipad that gives the via `ohms`, mil, between the pad with `gap`
+/// around it and `most`; none where neither end of that reaches it.
+pub fn antipad_for(
+    stackup: &Stackup,
+    setup: &ViaSetup,
+    ohms: f64,
+    gap: f64,
+    most: f64,
+) -> Option<f64> {
+    let z = |a: f64| {
+        let mut s = setup.clone();
+        s.antipad = a;
+        impedance(stackup, &s).ok()
+    };
+    let (mut lo, mut hi) = (setup.pad + 2.0 * gap, most);
+    if lo >= hi || z(lo)? > ohms || z(hi)? < ohms {
+        return None;
+    }
+    for _ in 0..12 {
+        let m = 0.5 * (lo + hi);
+        if z(m)? < ohms {
+            lo = m;
+        } else {
+            hi = m;
+        }
+    }
+    Some(0.5 * (lo + hi))
+}
+
 /// What a via is to do.
 #[derive(Clone, Debug)]
 pub struct Want {
@@ -836,8 +975,15 @@ impl Design {
     ) -> Result<(crate::fem3d::Model, crate::fem3d::Setup), String> {
         let m = crate::fem3d::via_near(st, &self.setup, near)?;
         let top = 1.5 * self.want.ghz;
+        let start = mesh(&m, top);
+        // (Twenty-odd layers are past the unknowns in order 2 from the start.)
+        let order = if start.tets.len() as f64 * 5.5 > unknowns as f64 {
+            1
+        } else {
+            2
+        };
         let set = crate::fem3d::Setup {
-            start: Some(mesh(&m, top)),
+            start: Some(start),
             f_adapt: top,
             sweep: (1..=30).map(|i| top * f64::from(i) / 30.0).collect(),
             max_unknowns: unknowns,
@@ -846,7 +992,7 @@ impl Design {
             } else {
                 50.0
             }),
-            order: 2,
+            order,
             ..Default::default()
         };
         Ok((m, set))
@@ -1155,12 +1301,18 @@ pub fn mesh(model: &crate::fem3d::Model, ghz: f64) -> crate::fem3d::Mesh {
         .flat_map(|s| s.poly.iter().map(|p| p[1]))
         .chain([model.lo[1], model.hi[1]])
         .collect();
+    let levels: Vec<f64> = (model.sheets.iter().filter(|s| s.axis == 2))
+        .map(|s| s.at)
+        .chain([model.lo[2], model.hi[2]])
+        .collect();
     let (x, y, z) = (
         lines(x, 0.2 * small, &[model.lo[0], model.hi[0]]),
         lines(y, 0.2 * small, &sides),
         // (By the layers, not the hole: a wide one's fifth is more than the
         // copper is thick, and a trace met the plane beside it.)
-        lines(z, 0.2 * small.min(4.0 * MIL), &[model.lo[2], model.hi[2]]),
+        // (And the copper's own levels stay: of 0.6 mil copper the underside
+        // was kept, and the trace at its top had no mesh to be on.)
+        lines(z, 0.2 * small.min(4.0 * MIL), &levels),
     );
     crate::fem3d::grid_warped(&x, &y, &z, |p| {
         // A port keeps its straight sides.
@@ -1199,6 +1351,98 @@ pub fn mesh(model: &crate::fem3d::Model, ghz: f64) -> crate::fem3d::Mesh {
 mod tests {
     use super::*;
 
+    /// Thin copper's own level is in the start mesh, whatever lies beside it.
+    #[test]
+    fn a_mesh_keeps_every_copper_level() {
+        let st = crate::newdoc::stackup(8, 62.0);
+        let mut st = st;
+        for l in &mut st.layers {
+            if l.kind == crate::LayerKind::Copper {
+                l.thickness = crate::Length::from_mil(0.6);
+            }
+        }
+        let mut v = ViaSetup::new(2, 7);
+        (v.drill, v.pad, v.antipad) = (8.0, 18.0, 33.0);
+        let m = crate::fem3d::via_near(&st, &v, None).unwrap();
+        let g = mesh(&m, 10.0);
+        for s in m.sheets.iter().filter(|s| s.axis == 2) {
+            assert!(
+                g.nodes.iter().any(|n| (n[2] - s.at).abs() < 1e-9),
+                "no nodes at {:.3} mil",
+                s.at / MIL
+            );
+        }
+    }
+
+    /// The grid's solve of a via on a stack-up (STACK=file.txt) beside this.
+    #[test]
+    #[ignore = "minutes of 3D"]
+    fn against_the_grid() {
+        let g = |k: &str, d: f64| std::env::var(k).map_or(d, |v| v.parse().unwrap());
+        let st = match std::env::var("STACK") {
+            Ok(p) => crate::stackfile::parse(&std::fs::read_to_string(p).unwrap()).unwrap(),
+            Err(_) => crate::newdoc::stackup(8, 62.0),
+        };
+        let mut v = ViaSetup::new(g("FROM", 0.0) as u8, g("TO", 7.0) as u8);
+        (v.drill, v.pad, v.antipad) = (g("DRILL", 10.0), g("PAD", 20.0), g("ANTIPAD", 30.0));
+        v.pair = Some(g("PAIR", 40.0)).filter(|p| *p > 0.0);
+        v.antipad_oval = g("OVAL", 0.0) > 0.0;
+        v.cell = g("CELL", 0.0);
+        v.conformal = g("CONF", 1.0) > 0.0;
+        (v.fmax_ghz, v.points) = (20.0, 40);
+        v.returns = g("RETURNS", 2.0) as usize;
+        let f = Field::new(&st, &v, None).unwrap();
+        println!("quickly {:.1} ohm", impedance(&st, &v).unwrap());
+        let clock = std::time::Instant::now();
+        let z = impedance_in_3d(&st, &v, g("ORDER", 1.0) as usize, |l| {
+            println!("  {l}");
+            true
+        });
+        println!("3D {z:?} ohm, {:.0} s", clock.elapsed().as_secs_f64());
+        if g("GRID", 1.0) == 0.0 {
+            return;
+        }
+        let r = fdtd::solve(&st, &v).unwrap();
+        println!("grid {:?} ohm, {} cells, {:?}", r.z_via, r.cells, r.notes);
+        for (i, g) in r.f.iter().enumerate().step_by(4) {
+            let a = f.at(*g).s;
+            println!(
+                "{g:5.1} GHz  S11 {:7.3} {:6.1} grid {:7.3} {:6.1}  S21 {:6.1} grid {:6.1} deg",
+                a[0][0].norm(),
+                a[0][0].arg().to_degrees(),
+                r.s11[i].abs(),
+                r.s11[i].deg(),
+                a[1][0].arg().to_degrees(),
+                r.s21[i].deg()
+            );
+        }
+    }
+
+    /// The impedance told goes the way it should, and the antipad found for
+    /// one gives it.
+    #[test]
+    fn an_antipad_for_an_impedance() {
+        let st = crate::newdoc::stackup(8, 62.0);
+        for pair in [None, Some(40.0)] {
+            let mut v = ViaSetup::new(0, 7);
+            v.pair = pair;
+            let z = |a: f64| {
+                let mut v = v.clone();
+                v.antipad = a;
+                impedance(&st, &v).unwrap()
+            };
+            assert!(z(26.0) < z(34.0), "{} {}", z(26.0), z(34.0));
+            let want = z(30.0);
+            let a = antipad_for(&st, &v, want, 3.0, 36.0).unwrap();
+            assert!((a - 30.0).abs() < 0.1, "{a}");
+            // A shorter barrel has no stub to hold it down.
+            v.to = 2;
+            let whole = impedance(&st, &v).unwrap();
+            v.barrel = Some((0, 2));
+            assert!(impedance(&st, &v).unwrap() > whole);
+        }
+    }
+
     fn db(v: c64) -> f64 {
         20.0 * v.norm().max(1e-9).log10()
     }
@@ -1208,8 +1452,11 @@ mod tests {
     #[ignore]
     fn against_3d() {
         let g = |k: &str, d: f64| std::env::var(k).map_or(d, |v| v.parse().unwrap());
-        let st = crate::newdoc::stackup(g("N", 6.0) as u8, 62.0);
-        let mut v = ViaSetup::new(0, g("TO", 5.0) as u8);
+        let st = match std::env::var("STACK") {
+            Ok(p) => crate::stackfile::parse(&std::fs::read_to_string(p).unwrap()).unwrap(),
+            Err(_) => crate::newdoc::stackup(g("N", 6.0) as u8, 62.0),
+        };
+        let mut v = ViaSetup::new(g("FROM", 0.0) as u8, g("TO", 5.0) as u8);
         let p = g("PAIR", 0.0);
         v.pair = (p > 0.0).then_some(p);
         v.returns = g("RET", 2.0) as usize;
@@ -1243,14 +1490,14 @@ mod tests {
             f_adapt: 10.0,
             sweep: (1..=2).map(|i| 5.0 * i as f64).collect(),
             max_unknowns: g("UN", 250e3) as usize,
-            max_passes: 12,
+            max_passes: g("PASSES", 12.0) as usize,
             z_ref: Some(if p > 0.0 { 100.0 } else { 50.0 }),
-            order: 2,
+            order: g("ORDER", 2.0) as usize,
             delta_s: 0.01,
             ..Default::default()
         };
         let s = crate::fem3d::solve(&m, &set, |l| {
-            if l.contains("pass") {
+            if l.contains("pass") || l.contains("metal") {
                 println!("{l}");
             }
             true

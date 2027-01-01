@@ -1072,7 +1072,7 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
                     signal_point(model, p, at, minus),
                     signal_point(model, p, at, plus),
                 ) {
-                    (Some(a), Some(b)) => Some((a, b)),
+                    (Some(a), Some(b)) => Some(in_the_field(model, p, a, b)),
                     _ => None,
                 };
                 vec![odd, int_line(model, p, at, plus, &[0])]
@@ -1654,6 +1654,15 @@ def faces_on(axis, at):
         except Exception:
             continue
         for f in ids:
+            # (A round wall has no centre and HFSS reports an error for
+            # each: only faces whose corners all lie there are asked.)
+            try:
+                at_it = [abs(float(oEditor.GetVertexPosition(int(v))[axis]) - at) < 1e-4
+                         for v in oEditor.GetVertexIDsFromFace(int(f))]
+            except Exception:
+                at_it = [True]
+            if not all(at_it):
+                continue
             try:
                 c = oEditor.GetFaceCenter(int(f))
             except Exception:

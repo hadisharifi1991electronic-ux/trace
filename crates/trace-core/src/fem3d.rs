@@ -9016,7 +9016,11 @@ pub fn solve(
     // vias out is worse than fewer passes, so these may take most of the
     // unknowns allowed. At a third, 6 of the 14 ground vias of half a
     // launch stayed out however many unknowns were given.
-    let most = ((setup.max_unknowns as f64 * 0.8 / per_tet) as usize).max(3 * max_tets / 2);
+    // (A start mesh past the limit from the outset still gets half as much
+    // again: a 24-layer board's via had lost its barrel, S11 0 dB.)
+    let most = ((setup.max_unknowns as f64 * 0.8 / per_tet) as usize)
+        .max(3 * max_tets / 2)
+        .max(3 * mesh.tets.len() / 2);
     let mut missed = model.missed_metal(&mesh, &(0..model.solids.len()).collect::<Vec<_>>());
     for _ in 0..16 {
         if missed.is_empty() || mesh.tets.len() > most {
@@ -10019,7 +10023,7 @@ pub fn via_near(
 ) -> Result<Model, String> {
     let stackup = crate::fdtd::materials(stackup, setup.er, setup.df);
     let m = crate::fdtd::model(&stackup, setup)?;
-    let site = crate::viafield::sited(&m, near)?;
+    let mut site = crate::viafield::sited(&m, near)?;
     let away = near.map_or([0.0; 2], |n| [n.along * MIL, n.away * MIL]);
     let z = |l: usize| -m.st.sheet[l] * MIL;
     let nl = m.nl;
@@ -10035,6 +10039,22 @@ pub fn via_near(
     // (And where the barrel comes out through an outer plane: the box's
     // wall on it would join them, a stub to ground.)
     let outer = |l: usize| !m.planes[l] || !m.thru && (l == m.via_top || l == m.via_bot);
+    // The ground vias where the board has them; one on a trace's way out is
+    // not there (the traces here may leave otherwise than on the board).
+    if near.is_none() && !setup.grounds.is_empty() {
+        let w = m.w[0].max(m.w[1]) / 2.0 + m.rd + 2.0;
+        site.ground = (setup.grounds.iter().copied())
+            .filter(|g| {
+                g[0].abs() < xa / MIL - 2.0 * m.rd && g[1].abs() < half_w / MIL - 2.0 * m.rd
+            })
+            .filter(|g| {
+                (site.signal.iter()).all(|s| {
+                    (g[1] - s[1]).abs() > w && (g[0] - s[0]).hypot(g[1] - s[1]) > m.ra + m.rd + 1.0
+                        || g[0].abs() < 1e-6 && (g[1] - s[1]).abs() > m.ra + m.rd + 1.0
+                })
+            })
+            .collect();
+    }
     let air_top = if outer(0) {
         5.0 * (m.st.slabs[0].1 - m.st.slabs[0].0) * MIL
     } else {

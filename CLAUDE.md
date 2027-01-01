@@ -1200,7 +1200,17 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
 - `pinfield.rs` `searay`: SEAM/SEAF at 1.27 mm (FMC+, stacks 8.5 and 10) off Samtec's
   STEP. Order 2 is needed (order 1 is dBs off); pair loses 3 dB at 15 GHz, Samtec says
   13 GHz at 7 mm.
-- HFSS61 (diplexer d8) against Trace's 3D: S21, S31 and the edges within 8 MHz, S11 off by
+- `zcheck` vias: `viafield` for every kind (`impedance`, `antipad_for`), `impedance_in_3d`
+  (fem3d, order 1, one pass from `viafield::mesh`, ~20 s) for the `via_kinds` worst.
+  `ViaSetup.barrel` and `.grounds` say what the board has. Z is root(B/C) of the chain.
+  Carrier single TOP to L17: 54.7, order 1 57.2, order 2 56.3 ohm; 8 layers, pair: 97.7, 86.2,
+  91.8; ADI carrier pair: HFSS 101 ohm, this 105-110. `fdtd` at its own cell reads 25, 61 and
+  50 (pair with stub, 3D 89.5) ohm there: not to be trusted on long vias (test
+  `against_the_grid`, ignored). One oval round a pair opens the slot between: `share` 0.86.
+  Two faults of the 3D vias showed on these boards: `fem3d` left the barrel out of a start
+  mesh already past its limit, and `viafield::mesh` dropped the level of 0.6 mil copper.
+- HFSS65 (the diplexer corrected so): S11 within 0.013 rms of the prediction, every target met but
+  0.03 dB of loss at 2.4025 GHz. HFSS61 (diplexer d8) against Trace's 3D: S21, S31 and the edges within 8 MHz, S11 off by
   0.05-0.08 as a size. `mux.rs` `corrected_by_both`: `known` by the arms' solves, a little
   more by the whole's, the rest added to S (`over`); `near=0.4` is enough for HFSS65.
 - HFSS62/63 (SEAM/SEAF pair, mezzanine vias) against Trace's 3D: S21 within 0.02 rms to

@@ -6,8 +6,9 @@
 //! and SATA) and every net on the signal pin of a coaxial connector
 //! (50 Ω). Traces are solved per net, layer and width with the 2D field
 //! solver (coplanar pour beside them counted); vias are grouped by their
-//! build (layers, drill, pad, antipad, pitch, return vias) and each kind
-//! solved once in 3D, which gives its impedance as a TDR would show it.
+//! build (layers, drill, pad, antipad, pitch, return vias). Every kind is
+//! worked out between its planes (`viafield`, milliseconds), and the worst
+//! of them solved in 3D when asked for, which takes minutes each.
 
 use crate::fdtd::{self, ViaSetup};
 use crate::impedance::LayerGeometry;
@@ -38,9 +39,9 @@ pub struct Goal {
     /// Trace runs shorter than this on one layer and width are taken as
     /// neck-downs at pads and left out, mil.
     pub min_length: f64,
-    /// Solve the vias in 3D.
+    /// Check the vias.
     pub vias: bool,
-    /// The most kinds of via to solve (the most common first).
+    /// How many kinds of via to solve in 3D as well (the worst first).
     pub via_kinds: usize,
     /// Band of the via solves, GHz (their impedance is read from the low
     /// part of it).
@@ -62,7 +63,7 @@ impl Default for Goal {
             tolerance: 0.10,
             min_length: 30.0,
             vias: true,
-            via_kinds: 6,
+            via_kinds: 0,
             via_fmax: 20.0,
             ghz: 6.0,
             pairs_by_name: true,
@@ -338,9 +339,13 @@ pub enum Kind {
         length: f64,
     },
     Via {
-        setup: ViaSetup,
+        setup: Box<ViaSetup>,
         /// How many vias are built this way.
         count: usize,
+        /// Sent back up to the frequency of interest, dB.
+        back: f64,
+        /// As worked out between the planes, where `z` is from a 3D solve.
+        quick: Option<f64>,
     },
 }
 
@@ -386,8 +391,13 @@ impl Finding {
                     lname(*layer)
                 )
             }
-            Kind::Via { setup, count } => format!(
-                "via {} to {}, drill {:.1} pad {:.1} antipad {:.1} mil{} ({} like it)",
+            Kind::Via {
+                setup,
+                count,
+                back,
+                quick,
+            } => format!(
+                "via {} to {}, drill {:.1} pad {:.1} antipad {:.1} mil{} ({} like it), {:.0} dB back{}",
                 lname(setup.from),
                 lname(setup.to),
                 setup.drill,
@@ -396,7 +406,9 @@ impl Finding {
                 setup
                     .pair
                     .map_or(String::new(), |p| format!(", pitch {p:.1}")),
-                count
+                count,
+                back,
+                quick.map_or(String::new(), |q| format!(", in 3D ({q:.1} quickly)"))
             ),
         };
         format!(
@@ -423,8 +435,8 @@ pub struct Report {
     pub findings: Vec<Finding>,
     pub tolerance: f64,
     pub nets: usize,
-    /// Via kinds not solved (over `via_kinds`), and vias they hold.
-    pub vias_skipped: (usize, usize),
+    /// Kinds of via checked, and the vias they hold.
+    pub vias: (usize, usize),
     pub notes: Vec<String>,
 }
 
@@ -483,7 +495,7 @@ impl Report {
                     format!("{length:.0}"),
                     String::new(),
                 ),
-                Kind::Via { setup, count } => (
+                Kind::Via { setup, count, .. } => (
                     "via",
                     format!("{}-{}", lname(setup.from), lname(setup.to)),
                     format!("{:.1}", setup.drill),
@@ -650,7 +662,7 @@ pub fn check(
         });
     }
     if goal.vias {
-        vias(board, stackup, &geo, &nets, goal, &mut rep, progress);
+        vias(board, stackup, &nets, goal, &mut rep, progress);
     }
     rep.findings
         .sort_by(|a, b| b.off().abs().total_cmp(&a.off().abs()));
@@ -723,8 +735,14 @@ pub(crate) fn joined_layers(board: &Board, v: &crate::Via) -> Vec<(u8, Option<f6
 
 /// The clearance hole around a via in other nets' copper: its radius,
 /// from the nearest edge of the hole that holds the via's centre, and
-/// whether that hole also holds `other`.
-fn antipad(board: &Board, v: &crate::Via, other: Option<[f64; 2]>) -> Option<(f64, bool)> {
+/// whether most such holes also hold `other`. Of the layers `of` only, which
+/// the barrel reaches: past a backdrill the hole is as wide as that.
+fn antipad(
+    board: &Board,
+    v: &crate::Via,
+    other: Option<[f64; 2]>,
+    of: &dyn Fn(u8) -> bool,
+) -> Option<(f64, bool)> {
     let c = mil(&v.at);
     let pad = v.diameter.mil();
     let mut radii: Vec<(f64, bool)> = Vec::new();
@@ -733,6 +751,7 @@ fn antipad(board: &Board, v: &crate::Via, other: Option<[f64; 2]>) -> Option<(f6
         .polygons
         .iter()
         .filter(|p| p.net.is_some() && p.net != v.net)
+        .filter(|p| matches!(p.layer, LayerRef::Copper(l) if of(l)))
     {
         for hole in &p.holes {
             let pts: Vec<[f64; 2]> = hole.iter().map(mil).collect();
@@ -751,7 +770,8 @@ fn antipad(board: &Board, v: &crate::Via, other: Option<[f64; 2]>) -> Option<(f6
         }
     }
     radii.sort_by(|a, b| a.0.total_cmp(&b.0));
-    radii.get(radii.len() / 2).map(|&(r, b)| (2.0 * r, b))
+    let both = 2 * radii.iter().filter(|r| r.1).count() > radii.len();
+    radii.get(radii.len() / 2).map(|&(r, _)| (2.0 * r, both))
 }
 
 /// A via as built between copper layers `from` and `to`: its drill, pad,
@@ -770,7 +790,23 @@ pub(crate) fn build_via(
     let mut s = ViaSetup::new(from, to);
     s.drill = v.hole.mil();
     s.pad = v.diameter.mil();
-    let (ap, oval) = antipad(board, v, mate.map(|m| m.1)).unwrap_or((s.pad + 12.0, false));
+    // What of its span is not drilled away again.
+    let (lo, hi) = (
+        v.from_layer.min(v.to_layer).min(from.min(to)),
+        v.from_layer.max(v.to_layer).max(from.max(to)),
+    );
+    let left = |l: &u8| v.drilled(*l).is_none();
+    let top = (lo..=hi).find(left).map_or(lo, |l| l.min(from.min(to)));
+    let end = (lo..=hi)
+        .rev()
+        .find(left)
+        .map_or(hi, |l| l.max(from.max(to)));
+    s.barrel = Some((top, end));
+    let other = mate.map(|m| m.1);
+    let inside = |l: u8| (top..=end).contains(&l) && l != from && l != to;
+    let (ap, oval) = antipad(board, v, other, &inside)
+        .or_else(|| antipad(board, v, other, &|_| true))
+        .unwrap_or((s.pad + 12.0, false));
     // For an oval round both, the nearest edge gives its width.
     s.antipad = ap;
     s.antipad_oval = oval;
@@ -788,6 +824,30 @@ pub(crate) fn build_via(
         .filter(|&x| x < reach)
         .collect();
     d.sort_by(f64::total_cmp);
+    // Their places, the pair turned to lie along y.
+    let (mid, up) = match mate {
+        Some((p, q)) => (
+            [(at[0] + q[0]) / 2.0, (at[1] + q[1]) / 2.0],
+            [(at[0] - q[0]) / p, (at[1] - q[1]) / p],
+        ),
+        None => (at, [0.0, 1.0]),
+    };
+    let near = s.pair.unwrap_or(0.0) + 3.0 * s.antipad.max(s.pad);
+    let mut real: Vec<[f64; 2]> = (g.vias.iter())
+        .filter(|o| o.net.is_some_and(|n| ground.get(n as usize) == Some(&true)))
+        .filter(|o| {
+            o.from_layer.min(o.to_layer) <= top + 1 && o.from_layer.max(o.to_layer) + 1 >= end
+        })
+        .map(|o| {
+            let q = mil(&o.at);
+            let e = [q[0] - mid[0], q[1] - mid[1]];
+            [e[0] * up[1] - e[1] * up[0], e[0] * up[0] + e[1] * up[1]]
+        })
+        .filter(|q| q[0].hypot(q[1]) < near)
+        .collect();
+    real.sort_by(|a, b| a[0].hypot(a[1]).total_cmp(&b[0].hypot(b[1])));
+    real.truncate(24);
+    s.grounds = real;
     d.truncate(if s.pair.is_some() { 4 } else { 6 });
     s.returns = d.len();
     s.return_dist = if d.is_empty() {
@@ -817,7 +877,6 @@ pub(crate) fn mate_via(board: &Board, v: &crate::Via, partner: u32) -> Option<(f
 fn vias(
     board: &Board,
     stackup: &Stackup,
-    geo: &[LayerGeometry],
     nets: &[Controlled],
     goal: &Goal,
     rep: &mut Report,
@@ -862,7 +921,7 @@ fn vias(
     let key = |ci: usize, s: &ViaSetup| {
         let r = |x: f64| (x * 2.0).round() as i64;
         format!(
-            "{} {} {} {} {} {} {} {:?} {} {}",
+            "{} {} {} {} {} {} {} {:?} {} {} {:?} {}",
             nets[ci].ohms as i64,
             s.from,
             s.to,
@@ -873,6 +932,8 @@ fn vias(
             s.pair.map(r),
             s.returns,
             (s.return_dist / 5.0).round() as i64,
+            s.barrel,
+            s.grounds.len(),
         )
     };
     let mut kinds: BTreeMap<String, Vec<usize>> = BTreeMap::new();
@@ -881,79 +942,104 @@ fn vias(
     }
     let mut kinds: Vec<Vec<usize>> = kinds.into_values().collect();
     kinds.sort_by_key(|k| std::cmp::Reverse(k.len()));
-    let solve: Vec<Vec<usize>> = kinds.iter().take(goal.via_kinds).cloned().collect();
-    let skipped = &kinds[solve.len()..];
-    rep.vias_skipped = (skipped.len(), skipped.iter().map(|k| k.len()).sum());
-    let n = solve.len().max(1) as f64;
-    for (k, members) in solve.iter().enumerate() {
+    rep.vias = (kinds.len(), built.len());
+    let first = rep.findings.len();
+    for members in &kinds {
         let (ci, b) = &built[members[0]];
-        let c = &nets[*ci];
-        let what = format!("via kind {} of {}", k + 1, solve.len());
-        let r = fdtd::solve_with(stackup, &b.setup, &|p| progress((k as f64 + p) / n, &what));
-        let r = match r {
-            Ok(r) => r,
+        let (c, setup) = (&nets[*ci], &b.setup);
+        let field = crate::viafield::Field::new(stackup, setup, None);
+        let (z, back) = match field.and_then(|f| {
+            let z = f.impedance(stackup, setup)?;
+            let up_to = if goal.ghz > 0.0 { goal.ghz } else { 10.0 };
+            let all: Vec<_> = (1..=12)
+                .map(|i| f.at(up_to * f64::from(i) / 12.0))
+                .collect();
+            Ok((z, crate::viafield::worst(&all).back))
+        }) {
+            Ok(v) => v,
             Err(e) => {
-                rep.notes.push(format!("{}: via not solved: {e}", c.name));
+                rep.notes.push(format!("{}: {e}", c.name));
                 continue;
             }
         };
-        let Some(z) = r.z_via else {
-            rep.notes
-                .push(format!("{}: via too short to read its impedance", c.name));
-            continue;
-        };
-        let target = c.ohms;
-        // Coaxial estimate of the antipad for the target.
-        let er = geo
-            .get(b.setup.from as usize)
-            .map_or(4.0, |g| g.er)
-            .max(1.0);
-        let slope = 60.0 / er.sqrt() * if b.setup.pair.is_some() { 2.0 } else { 1.0 };
-        let want = b.setup.antipad * ((target - z) / slope).exp();
         // A barrel shorter than a twentieth of a wavelength (microvias,
         // short blind vias) is mostly pad capacitance: its impedance
         // matters little and an antipad will not set it.
-        let barrel = fdtd::barrel_mil(stackup, b.setup.from, b.setup.to).unwrap_or(0.0);
-        let er_v = fdtd::materials_between(stackup, b.setup.from, b.setup.to).map_or(4.0, |m| m.0);
+        let barrel = fdtd::barrel_mil(stackup, setup.from, setup.to).unwrap_or(0.0);
+        let er_v = fdtd::materials_between(stackup, setup.from, setup.to).map_or(4.0, |m| m.0);
         let short = goal.ghz > 0.0
             && barrel < 299_792_458.0 / (goal.ghz * 1e9 * er_v.sqrt()) / 20.0 / 25.4e-6;
-        // The largest antipad that leaves room between a pair's vias or
-        // round the pad (the copper gap at 4 mil).
-        let room = b
-            .setup
-            .pair
-            .map_or(b.setup.pad * 4.0, |p| 2.0 * p - b.setup.pad - 8.0)
-            .max(b.setup.pad);
+        let off = (z - c.ohms).abs() > goal.tolerance * c.ohms;
+        // (A pair in one oval may have it as wide as it likes.)
+        let most = match setup.pair {
+            Some(p) if !setup.antipad_oval => (p - 4.0).min(4.0 * setup.pad),
+            _ => 4.0 * setup.pad,
+        };
         let hint = if short {
             Some(format!(
                 "barrel {barrel:.0} mil, short at {} GHz: mostly pad capacitance (a smaller pad helps more than the antipad)",
                 goal.ghz
             ))
-        } else if want > room {
-            Some(format!(
-                "the antipad alone cannot reach it (it would need about {want:.0} mil); a smaller pad or drill, or other return vias (Via window)"
-            ))
+        } else if !off {
+            None
         } else {
-            Some(format!(
-                "antipad about {want:.0} mil (Via window: Solve sizes it exactly)"
-            ))
+            Some(
+                match crate::viafield::antipad_for(stackup, setup, c.ohms, 4.0, most) {
+                    Some(a) => format!("antipad {a:.1} mil"),
+                    None => "the antipad alone cannot reach it; a smaller pad or drill, another pitch or other return vias (trace viadesign)".into(),
+                },
+            )
         };
         // Only the positive net's vias are listed, so a pair counts once.
-        let count = members.len();
         rep.findings.push(Finding {
             short,
             net: b.net,
             name: c.name.clone(),
             kind: Kind::Via {
-                setup: b.setup.clone(),
-                count,
+                setup: Box::new(setup.clone()),
+                count: members.len(),
+                back,
+                quick: None,
             },
             z,
-            target,
-            diff: b.setup.pair.is_some(),
+            target: c.ohms,
+            diff: setup.pair.is_some(),
             at: b.at,
             hint,
         });
+    }
+    // The worst once more in 3D.
+    let mut worst: Vec<usize> = (first..rep.findings.len()).collect();
+    worst.sort_by(|a, b| {
+        let of = |i: &usize| {
+            let f = &rep.findings[*i];
+            (f.short, -f.off().abs())
+        };
+        let (a, b) = (of(a), of(b));
+        a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+    });
+    worst.truncate(goal.via_kinds);
+    let n = worst.len().max(1) as f64;
+    for (k, i) in worst.iter().enumerate() {
+        let what = format!("via kind {} of {} in 3D", k + 1, worst.len());
+        let Kind::Via { setup, .. } = &rep.findings[*i].kind else {
+            continue;
+        };
+        progress(k as f64 / n, &what);
+        let r = crate::viafield::impedance_in_3d(stackup, setup, 1, |_| true);
+        let f = &mut rep.findings[*i];
+        match r {
+            Ok(z) => {
+                if let Kind::Via { quick, .. } = &mut f.kind {
+                    *quick = Some(f.z);
+                }
+                f.z = z;
+            }
+            Err(e) => {
+                let t = format!("{}: not solved in 3D: {e}", f.name);
+                rep.notes.push(t);
+            }
+        }
     }
 }
 

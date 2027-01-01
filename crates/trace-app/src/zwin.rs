@@ -106,12 +106,12 @@ impl ZWindow {
                     );
                 });
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.goal.vias, "Vias in 3D, up to");
+                    ui.checkbox(&mut self.goal.vias, "Vias; the worst");
                     ui.add_enabled(
                         self.goal.vias,
-                        egui::DragValue::new(&mut self.goal.via_kinds).range(1..=40),
+                        egui::DragValue::new(&mut self.goal.via_kinds).range(0..=40),
                     );
-                    ui.label("kinds (the commonest first; each takes a minute or so)");
+                    ui.label("kinds also in 3D (minutes each)");
                 });
                 egui::CollapsingHeader::new(format!("Rules ({})", self.goal.rules.len()))
                     .default_open(self.goal.rules.is_empty())
@@ -222,16 +222,6 @@ impl ZWindow {
                     for n in &r.notes {
                         ui.label(RichText::new(n).small().weak());
                     }
-                    if r.vias_skipped.0 > 0 {
-                        ui.label(
-                            RichText::new(format!(
-                                "{} more via kind(s) ({} vias) not solved; raise the kinds to include them.",
-                                r.vias_skipped.0, r.vias_skipped.1
-                            ))
-                            .small()
-                            .weak(),
-                        );
-                    }
                     ui.checkbox(&mut self.show_ok, "Show those on target too");
                     egui::ScrollArea::vertical()
                         .max_height(320.0)
@@ -262,7 +252,7 @@ impl ZWindow {
                                             )
                                             .clicked()
                                         {
-                                            out = Some(ZAct::Via(setup.clone(), f.target));
+                                            out = Some(ZAct::Via((**setup).clone(), f.target));
                                         }
                                     }
                                 });

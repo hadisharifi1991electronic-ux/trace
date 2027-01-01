@@ -339,10 +339,11 @@ USAGE:
                                                 net (length, vias, layers), net classes, pairs, rules and the
                                                 stack-up; exits 1 when they differ
     trace zcheck <board> [--tol 10] [--rule PATTERN=Z] [--diff PATTERN=Z] [--no-pairs] [--no-rf]
-                 [--no-vias] [--via-kinds 6] [--min-length 30] [--ghz 6] [--no-name-pairs] [report.csv]
+                 [--no-vias] [--via-kinds N] [--min-length 30] [--ghz 6] [--no-name-pairs] [report.csv]
                                                 board-wide impedance check: every controlled trace run (field
-                                                solver, per net, layer and width) and every kind of via (3D)
-                                                against its target. Targets: --rule/--diff (net or pair name,
+                                                solver, per net, layer and width) and every kind of via, single
+                                                or a pair's (--via-kinds N: the N worst also in 3D, minutes each)
+                                                against its target, with the antipad that brings it there. Targets: --rule/--diff (net or pair name,
                                                 * and ?), every pair (100, USB 90, PCIe/SATA 85) and nets on
                                                 coax connector pins (50). Off by more than --tol % fails.
     trace via <board> <layer> <layer> [--drill D] [--pad P] [--antipad A] [--width W] [--width2 W]
@@ -7537,10 +7538,16 @@ fn zcheck_cmd(file: &str, rest: &[&str]) -> Res {
             println!("  {}", f.describe(&geo));
         }
     }
-    if rep.vias_skipped.0 > 0 {
+    if rep.vias.0 > 0 {
         println!(
-            "Not solved: {} more via kind(s), {} via(s) (--via-kinds to raise)",
-            rep.vias_skipped.0, rep.vias_skipped.1
+            "Vias: {} kind(s), {} via(s) or pair(s){}",
+            rep.vias.0,
+            rep.vias.1,
+            if goal.via_kinds == 0 {
+                "; --via-kinds N solves the N worst in 3D too"
+            } else {
+                ""
+            }
         );
     }
     for n in &rep.notes {

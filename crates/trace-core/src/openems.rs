@@ -691,8 +691,9 @@ pub fn read(stackup: &Stackup, setup: &ViaSetup, dir: &Path) -> Result<ViaResult
             String::new()
         }
     )];
+    let slow = crate::viafield::slowing(&stackup, setup);
     let e = fdtd::extract(
-        &m.st, setup, m.from, m.to, &freqs, &fv, &fi, ns, m.z0, m.eeff, xp, false, &mut notes,
+        &m.st, setup, m.from, m.to, &freqs, &fv, &fi, ns, m.z0, m.eeff, xp, false, slow, &mut notes,
     );
     if e.power > 1.005 {
         notes.push(format!(

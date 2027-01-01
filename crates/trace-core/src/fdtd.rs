@@ -95,6 +95,13 @@ pub struct ViaSetup {
     pub return_dist: f64,
     /// Keep the barrel only between `from` and `to` (no stub).
     pub backdrill: bool,
+    /// First and last copper layer of the barrel where it is neither through
+    /// nor as `backdrill` says: a blind via, or one drilled back so far.
+    pub barrel: Option<(u8, u8)>,
+    /// Where the ground vias really are, mil, seen from the middle of the
+    /// via or pair with the pair along y: for `viafield`, which takes any
+    /// pattern. The solvers put `returns` of them at `return_dist`.
+    pub grounds: Vec<[f64; 2]>,
     /// Highest frequency, GHz.
     pub fmax_ghz: f64,
     pub points: usize,
@@ -140,6 +147,8 @@ impl ViaSetup {
             returns: 2,
             return_dist: 30.0,
             backdrill: false,
+            barrel: None,
+            grounds: Vec::new(),
             fmax_ghz: 40.0,
             points: 400,
             cell: 0.0,
@@ -181,8 +190,8 @@ pub struct ViaResult {
     /// (1 or less: it already was).
     pub power: f64,
     /// The via's own impedance, Ω (differential for a pair): that of the
-    /// line, as long as the barrel between the two layers, that gives the
-    /// same S11 at low frequencies (a TDR would show about this).
+    /// line that gives the same S at low frequencies, pads, planes and stub
+    /// in it (a TDR would show about this).
     pub z_via: Option<f64>,
     pub notes: Vec<String>,
     /// Uncertainty of S11 and S21 at each frequency (linear magnitude),
@@ -734,6 +743,9 @@ pub(crate) fn model(stackup: &Stackup, setup: &ViaSetup) -> Result<Model, String
     // The barrel's extent.
     let (via_top, via_bot) = if setup.backdrill {
         (from.min(to), from.max(to))
+    } else if let Some((a, b)) = setup.barrel {
+        let (a, b) = (a.min(b) as usize, a.max(b) as usize);
+        (a.min(from.min(to)), b.max(from.max(to)).min(nl - 1))
     } else {
         (0, nl - 1)
     };
@@ -1840,6 +1852,7 @@ pub fn solve_with(
         xh(x_probe[2]),
         xh(x_probe[3]),
     ];
+    let slow = crate::viafield::slowing(stackup, setup);
     let Extracted {
         s11,
         s21,
@@ -1848,7 +1861,7 @@ pub fn solve_with(
         power,
         z_via,
     } = extract(
-        &st, setup, from, to, &freqs, &fv, &fi, ns, z0, eeff, xp, true, &mut notes,
+        &st, setup, from, to, &freqs, &fv, &fi, ns, z0, eeff, xp, true, slow, &mut notes,
     );
     if power > 1.005 {
         notes.push(format!(
@@ -1932,6 +1945,7 @@ pub(crate) fn extract(
     eeff: [f64; 2],
     xp: [f64; 4],
     passive: bool,
+    slow: f64,
     notes: &mut Vec<String>,
 ) -> Extracted {
     let z_ref = 50.0;
@@ -2063,7 +2077,9 @@ pub(crate) fn extract(
         }
     }
     // The via's own impedance, from S11 where the barrel is electrically
-    // short.
+    // short: a line's as much slower than the barrel alone as its pads and
+    // planes make it. (With the barrel's own delay a pair HFSS gives 119 ohm
+    // read as 138; the grid's own phase through the via is not good enough.)
     let z_via = {
         let (za, zb) = (st.sheet[from], st.sheet[to]);
         let (lo, hi) = (za.min(zb), za.max(zb));
@@ -2078,7 +2094,12 @@ pub(crate) fn extract(
         let pts: Vec<(f64, Cx)> = freqs
             .iter()
             .zip(&s11)
-            .map(|(&f, &s)| (std::f64::consts::TAU * f * er.sqrt() * len * MIL / C0, s))
+            .map(|(&f, &s)| {
+                (
+                    std::f64::consts::TAU * f * er.sqrt() * len * slow * MIL / C0,
+                    s,
+                )
+            })
             .filter(|(th, _)| *th > 0.02 && *th <= 0.6)
             .collect();
         (len > 1.0 && pts.len() >= 3).then(|| {

@@ -431,8 +431,18 @@ pub fn e24(r: f64) -> f64 {
 /// The isolated balun's inverter: lines' open ends (mm on 0.508 mm of
 /// laminate; quarter waves); then between the lines, the slot's ends' width
 /// and length, the lines' width (of the ports') and length.
-const CELL_OPEN: [f64; 2] = [2.4, 0.62];
-const CELL: [f64; 3] = [0.237, 0.5, 0.8];
+const CELL_OPEN: [f64; 2] = [3.6, 0.55];
+const CELL: [f64; 3] = [0.177, 0.5, 0.75];
+/// How an inverter's circuit answers as its 3D solves do: the open ends'
+/// length (times, and more by mm), impedance and inductance (nH); the slot
+/// ends' length (mm more), impedance and permittivity (times); what goes off
+/// (mS at mid band, and by what power of the frequency); the crossing's
+/// turns; the slot between them (mm, impedance, permittivity); the lines
+/// before and after (mm).
+const FIT: [f64; 15] = [
+    0.922, 0.487, 1.08, 0.118, -1.473, 1.59, 0.912, 0.7, 2.36, 0.941, 0.093, 0.895, 0.681, 0.806,
+    1.186,
+];
 
 pub fn design(ask: &Ask) -> Result<Made, String> {
     ask.check()?;
@@ -490,14 +500,12 @@ pub fn design(ask: &Ask) -> Result<Made, String> {
         };
     }
     if ask.kind == Kind::Isolated {
-        // Its splitter is one on its own: the inverters match by themselves.
+        // Its splitter on its own first, then all of it together.
         let own = design(&Ask {
             kind: Kind::Wilkinson,
             ..*ask
         })?;
         m.sections = own.sections;
-        m.round();
-        return Ok(m);
     }
     m.tune(false);
     if ask.kind.isolates() {
@@ -545,7 +553,8 @@ impl Made {
             let h = self.ask.sub.h;
             self.open = [next().clamp(h, 8.0 * h), next()];
             let s = &mut self.slot;
-            s.apart = next().max(5.0 * h);
+            // (Room between a line and the other's open end.)
+            s.apart = next().max(self.w0 + 3.0 * h);
             s.end[1] = next();
         }
         if kind == Kind::Marchand {
@@ -572,7 +581,13 @@ impl Made {
                 Kind::Marchand => db(s.s11),
                 _ => db(s.s11).max(db(s.s22)).max(db(s.s32)),
             };
-            worst = worst.max(v);
+            // (An inverter sends some off: less of that, too.)
+            let lost = if self.ask.kind == Kind::Isolated {
+                -3.0 * (10.0 * (2.0 * size(s.s21).powi(2)).log10())
+            } else {
+                0.0
+            };
+            worst = worst.max(v + lost);
             sum += v / 400.0;
         }
         // A light price on length.
@@ -766,28 +781,49 @@ impl Made {
         if self.ask.kind != Kind::Isolated {
             return None;
         }
+        // The circuit's numbers are fitted to four 3D solves of an inverter
+        // by itself (order 2, S within 0.033 rms, 2 to 6 GHz); lengths that
+        // ends and crossings add go with the laminate.
         let (one, zero) = (c(1.0, 0.0), c(0.0, 0.0));
         let (l, u, s) = (&self.lines, &self.ask.sub, &self.slot);
+        let (h, w) = (u.h / 0.508, 2.0 * PI * f);
         let line = |w: f64, len: f64| l.at(&l.single, w).line(len, f, u.rough);
-        let slot = |w: f64, len: f64| {
-            let [z, e] = slotline(u.er, u.h, w, f);
+        // (The fit's slots are the same at every frequency.)
+        let f0 = (self.ask.lo + self.ask.hi) / 2.0;
+        let slot = |w: f64, len: f64, z: f64, e: f64| {
+            let [sz, se] = slotline(u.er, u.h, w, f0);
             Way {
-                z: 0.91 * z,
-                e,
+                z: z * sz,
+                e: (e * se).max(1.05),
                 tan: u.tand / 2.0,
                 r: 0.0,
             }
             .line(len, f, 0.0)
         };
-        // (What the ends and the crossing add is as two 3D solves had it.)
-        let q = line(self.open[0], self.open[1] + 3.6 * u.h);
-        let open = [one, q[0] / q[2] + c(0.0, -0.32 * f), zero, one];
-        let q = slot(s.end[0], s.end[1] + self.w0 / 2.0 + 6.6 * u.h);
-        let end = [one, zero, q[3] / q[1], one];
-        let mut m = line(self.w0, self.reach());
-        for p in [open, end, slot(s.w, s.apart), end, open] {
+        let q = line(self.open[0], FIT[0] * (self.open[1] + FIT[1] * h));
+        let open = [
+            one,
+            q[0] / q[2] * FIT[2] + c(0.0, FIT[3] * h * w),
+            zero,
+            one,
+        ];
+        let q = slot(
+            s.end[0],
+            (s.end[1] + self.w0 / 2.0 + FIT[4] * h).max(0.1),
+            FIT[5],
+            FIT[6],
+        );
+        // What the slot sends off to both sides.
+        let off = c(1e-3 * FIT[7] * (f / f0).powf(FIT[8]), 0.0);
+        let end = [one, zero, q[3] / q[1] + off, one];
+        let n = c(FIT[9], 0.0);
+        let turn = |n: c64| [n, zero, zero, one / n];
+        let way = slot(s.w, s.apart + FIT[10] * h, FIT[11], FIT[12]);
+        let mut m = line(self.w0, self.reach() + FIT[13] * h);
+        for p in [open, turn(n), end, way, end, turn(one / n), open] {
             m = mul(m, p);
         }
+        m = mul(m, line(self.w0, FIT[14] * h));
         Some(m)
     }
 
@@ -1790,6 +1826,56 @@ pub(crate) fn simplex(f: &dyn Fn(&[f64]) -> f64, x: Vec<f64>, step: f64, tries: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Solved in 3D, order 2: open end, slot end, lines apart; |S11| and the
+    /// phase of S21 at 2 to 6 GHz.
+    const INVERTERS: [([f64; 4], [f64; 5], [f64; 5]); 4] = [
+        (
+            [2.79, 7.78, 12.04, 3.0],
+            [0.093, 0.079, 0.097, 0.177, 0.243],
+            [122.3, 9.0, -85.8, -175.9, 93.9],
+        ),
+        (
+            [3.6, 6.0, 10.5, 2.6],
+            [0.26, 0.045, 0.063, 0.128, 0.208],
+            [151.1, 40.4, -46.9, -127.9, 153.1],
+        ),
+        (
+            [3.2, 6.9, 11.2, 2.8],
+            [0.181, 0.066, 0.096, 0.153, 0.219],
+            [136.2, 24.8, -65.7, -150.7, 125.4],
+        ),
+        (
+            [2.8, 6.0, 11.2, 2.6],
+            [0.166, 0.198, 0.151, 0.098, 0.165],
+            [156.8, 40.9, -48.6, -132.6, 145.0],
+        ),
+    ];
+
+    /// An inverter's circuit against its 3D solve (ports: the arm's pad and
+    /// the output): S11 in size and S21 in phase.
+    #[test]
+    fn an_inverter_as_in_3d() {
+        let mut m = design(&Ask::new(Kind::Isolated)).unwrap();
+        for (of, s11, s21) in INVERTERS {
+            m.open = [of[0], of[1]];
+            m.slot.end = [0.5, of[2]];
+            m.slot.apart = of[3];
+            for (i, f) in [2.0, 3.0, 4.0, 5.0, 6.0].into_iter().enumerate() {
+                let feed = m.lines.at(&m.lines.single, m.w0).line(m.leaving(), f, 0.0);
+                let a = mul(m.inverter(f).unwrap(), feed);
+                let d = a[0] + a[1] / 50.0 + a[2] * 50.0 + a[3];
+                let back = size((a[0] + a[1] / 50.0 - a[2] * 50.0 - a[3]) / d);
+                let on = (c(-2.0, 0.0) / d).arg().to_degrees();
+                let turn = (on - s21[i] + 540.0).rem_euclid(360.0) - 180.0;
+                println!(
+                    "{of:?} {f}: back {back:.3} ({:.3}), phase off {turn:.1}",
+                    s11[i]
+                );
+                assert!((back - s11[i]).abs() < 0.08 && turn.abs() < 10.0);
+            }
+        }
+    }
 
     /// The two inverters by themselves, in 3D: what each passes on and how
     /// far apart they turn. ASIDE= APART= OPEN=w,l END=w,l UN=

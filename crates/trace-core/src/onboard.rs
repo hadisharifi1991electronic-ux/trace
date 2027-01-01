@@ -658,9 +658,12 @@ pub fn picture(
     });
     all.lumped.clear();
     let ports = of.ports();
+    // (`middle` is a pair of rows', its contacts half a pitch aside.)
     let contact = |k: usize| {
-        of.middle(ports[2 * k].row, ports[2 * k].col)
-            .map(|v| v * 1e-3)
+        let (row, col) = (ports[2 * k].row, ports[2 * k].col);
+        let aside = if row % 2 == 0 { -0.5 } else { 0.5 } * of.pitch;
+        let c = of.middle(row, col);
+        [c[0] * 1e-3, (c[1] + aside) * 1e-3]
     };
     let (p, n) = (contact(0), contact(1));
     for (far, b) in [(false, seam), (true, seaf)] {

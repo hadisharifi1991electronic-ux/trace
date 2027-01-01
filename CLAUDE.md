@@ -1218,7 +1218,10 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   laminate) failed on Hadi's PC, reason not seen: `hfss.rs` `merged` makes one of them.
 - Isolated balun as a whole in 3D (order 1, dS 0.014 at 567k unknowns, 37 min): first sizes S11 -12.2, S22 -11.7,
   S32 -18.9 dB; sizes corrected from it -15.9, -18.0, -19.1, phase 0.9 deg;
-  its resistors tuned to that solve (120, 150, 820 ohm) -15.9, -17.7, -23.2 (HFSS67 sent, prediction kept before it ran). Calculated S21 is within 0.02 of 3D, S11,
+  its resistors tuned to that solve (120, 150, 820 ohm) -15.9, -17.7, -23.2 (HFSS67).
+  HFSS67 (23k tetrahedra, 12 passes, dS 0.015, 3 minutes) against that prediction: S11 -15.8, outputs -15.2, isolation 22.5 dB,
+  loss 1.36 for 1.44 dB; rms S11 0.042, S21 0.037, S22 0.029, S33 0.053, S32 0.009; phase between the outputs -0.6 to 2.6 deg
+  for -0.9 to 0.8; S21 up to 5 deg later in Trace at 6 GHz. No "not planar" messages left. Calculated S21 is within 0.02 of 3D, S11,
   S22 and S32 only within 0.08, cause not found (no added length, C or L at the split or the pads explains it). A .s3p of
   `own()` has no port lines, a 3D one has: take `feed` and `leaving()` off before comparing phases.
 - HFSS66 (two single vias TOP-L17, 100 mil apart) against Trace's 3D: 48.8 / 47.9 ohm, S21 at 10 GHz -53 / -57 deg,

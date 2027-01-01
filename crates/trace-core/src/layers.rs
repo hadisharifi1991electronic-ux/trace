@@ -134,6 +134,13 @@ struct Fine {
 
 /// How much longer than wide the triangles of a rim may be.
 const FLAT: f64 = 8.0;
+/// The most the sizes beside copper are let grow to save unknowns. By the
+/// static field on the cross-section (lines of 0.2 to 3.9 mm and pairs 0.15
+/// and 0.3 mm apart, 0.5 mm over ground): up to here each edge counts as
+/// 15 to 20 um further out whatever the strip, which is what 35 um of copper
+/// does too, and Z0 is within 2 %. Four times: 6 %; twenty: 15 %, with a
+/// thin line read a third low.
+const COARSE: f64 = 2.0;
 
 impl Fine {
     fn new(at: &[P], edges: &[Edge], h: f64, most: f64, rim: f64) -> Fine {
@@ -340,12 +347,11 @@ fn heights(m: &Model, most: f64, first: f64, grow: f64) -> Vec<f64> {
 
 impl Model {
     /// A start mesh of about so many second-order unknowns for flat copper
-    /// (`Setup.start`), every edge of it on the nodes. None: this model has
+    /// (`Setup.start`), every edge of it on the nodes; of more where fewer
+    /// would be too coarse beside it (`COARSE`). None: this model has
     /// something round, or wave ports.
     pub fn layered(&self, f_ghz: f64, unknowns: usize) -> Option<Mesh> {
-        // (A coupled section, S21 at 2.4 GHz: -0.04j without a rim, at 70k and at
-        // 100k unknowns; -0.17j, -0.19j and -0.19j with 0.3, 0.2 and 0.1.)
-        self.layered_so(f_ghz, unknowns, 0.2, 0.5)
+        self.layered_so(f_ghz, unknowns, 0.33, 0.5)
     }
 
     fn layered_so(&self, f_ghz: f64, unknowns: usize, rim: f64, first: f64) -> Option<Mesh> {
@@ -366,7 +372,11 @@ impl Model {
             if off < 0.1 {
                 break;
             }
-            fine.times *= over.powf(0.7).clamp(0.4, 2.5);
+            let was = fine.times;
+            fine.times = (was * over.powf(0.7).clamp(0.4, 2.5)).min(COARSE);
+            if fine.times == was {
+                break;
+            }
         }
         let (_, flat, tris) = best?;
         let across = flat.len();
@@ -494,7 +504,7 @@ mod tests {
                 .collect();
             v.join(" ")
         };
-        for s in m.as_sheets().unwrap().sweep(&f, true) {
+        for s in m.as_solver().unwrap().sweep(&f, true) {
             println!("  calculated {}", say(&[s[0], s[2]]));
         }
         let of = std::env::var("RIMS").unwrap_or("0,0.5".into());
@@ -526,6 +536,99 @@ mod tests {
                 for s in &s.s {
                     println!("  {}", say(&[s[0], s[2]]));
                 }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "a check of each kind of piece by itself"]
+    fn debug_pieces() {
+        let a = crate::mux::Ask::default();
+        let m = crate::mux::Made::start(&a).unwrap();
+        let (low, high) = (m.alone(0), m.alone(1));
+        let p = m.port;
+        let n: usize = std::env::var("SIZES")
+            .unwrap_or("60000".into())
+            .parse()
+            .unwrap();
+        let only = std::env::var("ONLY").unwrap_or_default();
+        let rim: f64 = std::env::var("RIMS")
+            .unwrap_or("0.33".into())
+            .parse()
+            .unwrap();
+        let first: f64 = std::env::var("FIRST")
+            .unwrap_or("0.5".into())
+            .parse()
+            .unwrap();
+        type Case = (&'static str, bool, Vec<[f64; 2]>, Vec<[f64; 2]>);
+        let cases: Vec<Case> = vec![
+            ("port line", true, vec![[p, 20.0]], vec![]),
+            ("thin line", true, vec![[0.2, 8.0]], vec![]),
+            (
+                "open stub",
+                true,
+                vec![[p, 8.0], [p, 8.0]],
+                vec![[2.2, 11.0]],
+            ),
+            (
+                "narrow open stub",
+                true,
+                vec![[p, 8.0], [p, 8.0]],
+                vec![[0.4, 11.0]],
+            ),
+            (
+                "wide shorted stub",
+                false,
+                vec![[p, 8.0], [p, 8.0]],
+                vec![[3.9, 14.0]],
+            ),
+            (
+                "narrow shorted stub",
+                false,
+                vec![[p, 8.0], [p, 8.0]],
+                vec![[1.1, 14.0]],
+            ),
+            ("strips", false, vec![[0.25, 4.0]], vec![]),
+        ];
+        for (name, open, lines, stubs) in cases {
+            if !only.is_empty() && !only.split(',').any(|o| o == name) {
+                continue;
+            }
+            let mut m = if open { low.clone() } else { high.clone() };
+            m.arms[0].lines = lines;
+            m.arms[0].stubs = stubs;
+            m.known = vec![0.0; m.dials().len()];
+            let f = [1.0, 2.5, 4.0];
+            let own = m.as_solver().unwrap().sweep(&f, true);
+            let g = m.model();
+            let mesh = g.layered_so(4.0, n, rim, first).unwrap();
+            let set = crate::fem3d::Setup {
+                f_adapt: 4.0,
+                sweep: f.to_vec(),
+                start: Some(mesh),
+                max_passes: 1,
+                max_unknowns: 2_000_000,
+                z_ref: Some(50.0),
+                order: 2,
+                interp_tol: 0.0,
+                ..Default::default()
+            };
+            let s = crate::fem3d::solve(&g, &set, |_| true).unwrap();
+            println!(
+                "{name}: {} unknowns; S11 and S21, calculated then 3D, off",
+                s.passes[0].unknowns
+            );
+            for ((f, a), b) in s.f.iter().zip(&own).zip(&s.s) {
+                let v = |s: &faer::c64| format!("{:7.3}{:+7.3}j", s.re, s.im);
+                println!(
+                    "  {f:.1}  {} {}  {} {}  {:.3} {:.3}",
+                    v(&a[0]),
+                    v(&b[0]),
+                    v(&a[2]),
+                    v(&b[2]),
+                    (a[0] - b[0]).norm(),
+                    (a[2] - b[2]).norm()
+                );
             }
         }
     }

@@ -503,7 +503,7 @@ impl MuxWindow {
                 if b.on_hover_text(t).clicked() {
                     let (n, m) = (self.unknowns, m.clone());
                     self.work(ctx, "Solving in 3D", move |p| {
-                        Said::Solved(m.solve_arms(n, p, &mut |_, _| Ok(())).and_then(|r| {
+                        Said::Solved(m.solve_arms(n, &[], p, &mut |_, _| Ok(())).and_then(|r| {
                             let far = m.setup(0).sweep.last().copied().unwrap_or(1.0);
                             let f: Vec<f64> = (1..=160).map(|i| far * f64::from(i) / 160.0).collect();
                             let (s, _) = m.as_solved(&r, &f).ok_or("The field solver gave no answer.")?;

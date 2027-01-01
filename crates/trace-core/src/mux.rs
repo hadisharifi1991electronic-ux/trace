@@ -783,10 +783,11 @@ impl Made {
         o
     }
 
-    /// The same copper as sheets without thickness, as the 3D solver has it.
-    pub fn as_sheets(&self) -> Option<Made> {
+    /// The same copper as the 3D solver has it: sheets, whose edges on a
+    /// mesh of `Model::layered`'s count for as much as copper so thick.
+    pub fn as_solver(&self) -> Option<Made> {
         let mut m = self.clone();
-        m.ask.sub.t = m.ask.sub.t.min(0.001);
+        m.ask.sub.t = 0.065 * self.ask.sub.h;
         m.widths = Arc::new(Widths::new(
             &m.ask.sub,
             0.7 * self.ask.thin,
@@ -811,44 +812,74 @@ impl Made {
         (m.tets.len() as f64 * 6.4 / 0.85 / 1e4).ceil() as usize * 10_000
     }
 
-    /// Each arm solved in 3D by itself, one after the other, on no fewer
-    /// than `enough` unknowns.
+    /// Each arm solved in 3D by itself, one after the other, point by point.
+    /// `have`: what is solved already of these very arms, if anything; `done`
+    /// is told of an arm's run after every point, so that a stop loses one.
     pub fn solve_arms(
         &self,
         unknowns: usize,
+        have: &[Run],
         say: &mut dyn FnMut(&str) -> bool,
         done: &mut dyn FnMut(usize, &Run) -> Result<(), String>,
     ) -> Result<Vec<Run>, String> {
-        let mut out = Vec::new();
+        let mut out: Vec<Run> = Vec::new();
         for k in 0..self.arms.len() {
             let m = self.alone(k);
-            let n = unknowns.max(m.enough());
-            say(&format!("band {} alone, up to {n} unknowns", k + 1));
-            // Each point solved, none drawn between two others: a filter's
-            // edge comes out wrong there, and would be learnt as such.
-            let mut setup = m.setup(n);
-            // Finer from there only as far as the memory holds a factor for
-            // certain: its peak differs from point to point, and a sweep of
-            // 1.2 million unknowns in 14 GB was killed at its tenth.
+            let mut n = unknowns.max(m.enough());
             if let Some(b) = crate::fem3d::free_memory() {
-                setup.max_unknowns = n.min((b as f64 / 13_000.0) as usize);
+                n = n.min((b as f64 / 13_000.0) as usize);
             }
-            (setup.sweep, setup.interp_tol) = (m.points(), 0.0);
-            setup.iterative = Some(false);
-            setup.slopes = true;
-            let sol =
-                crate::fem3d::solve(&m.model(), &setup, |l| say(&format!("band {}: {l}", k + 1)))?;
-            let mut of = m.as_sheets().ok_or("The field solver gave no answer.")?;
-            if let Some(s) = &sol.slopes {
-                say(&format!("band {}: how each dimension moves it", k + 1));
-                of.slopes = m.by_dial(s);
+            let (mut of, mut f, mut s) = match have.get(k) {
+                Some(r) => r.clone(),
+                None => (
+                    m.as_solver().ok_or("The field solver gave no answer.")?,
+                    vec![],
+                    vec![],
+                ),
+            };
+            let all = m.points();
+            let left: Vec<f64> = (all.iter().copied())
+                .filter(|p| f.iter().all(|f| (f - p).abs() > 1e-6))
+                .collect();
+            if !left.is_empty() {
+                let model = m.model();
+                let mut setup = m.setup(0);
+                // One mesh for all: refined where the field of one point
+                // asks for it, the copper's edges counted for less than in
+                // `as_solver`, and only some of them.
+                let top = self.ask.bands.last().map_or(1.0, |b| b.hi);
+                setup.start =
+                    Some((model.layered(top, n)).unwrap_or_else(|| model.every_edge(top, n)));
+                setup.max_passes = 1;
+                setup.max_unknowns = usize::MAX;
+                setup.also = vec![];
+                setup.interp_tol = 0.0;
+                setup.iterative = Some(false);
+                setup.slopes = true;
+                for (i, p) in left.iter().enumerate() {
+                    let at = all.len() - left.len() + i + 1;
+                    let head = format!("band {}, point {at} of {}", k + 1, all.len());
+                    if !say(&format!("{head}: {p:.3} GHz")) {
+                        return Err("stopped".into());
+                    }
+                    (setup.f_adapt, setup.sweep) = (*p, vec![*p]);
+                    let sol =
+                        crate::fem3d::solve(&model, &setup, |l| say(&format!("{head}: {l}")))?;
+                    let j = (sol.f.iter().position(|g| (g - p).abs() < 1e-9))
+                        .ok_or("The solver left a point out.")?;
+                    let to = f.partition_point(|f| f < p);
+                    f.insert(to, *p);
+                    s.insert(to, sol.s[j].clone());
+                    if let Some(t) = &sol.slopes {
+                        of.slopes.extend(m.by_dial(t));
+                        of.slopes.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    }
+                    let run = (of, f, s);
+                    done(k, &run)?;
+                    (of, f, s) = run;
+                }
             }
-            // Only what was solved.
-            let (f, s) = (sol.f.into_iter().zip(sol.s))
-                .filter(|(f, _)| sol.solved.iter().any(|g| (g - f).abs() < 1e-9))
-                .unzip();
             out.push((of, f, s));
-            done(k, &out[k])?;
         }
         Ok(out)
     }
@@ -976,7 +1007,7 @@ impl Made {
     /// solve shows, joined at the junction. And what that leaves unexplained
     /// of the solves (S as a size, rms).
     pub fn as_solved(&self, runs: &[Run], f: &[f64]) -> Option<(Vec<S>, f64)> {
-        let mut m = self.as_sheets()?;
+        let mut m = self.as_solver()?;
         let got: Vec<(Vec<f64>, f64)> = (runs.iter().enumerate())
             .map(|(k, r)| self.alone(k).learn(&[r]))
             .collect();
@@ -1132,6 +1163,36 @@ impl Made {
         m.known = got.into_iter().flat_map(|g| g.0).collect();
         m.settle(120);
         m
+    }
+
+    /// How well the solves before foresaw the last round's: arm by arm, per
+    /// frequency, the size of what S is off in reflection and in passing.
+    pub fn foreseen(&self, rounds: &[Vec<Run>]) -> Vec<Vec<(f64, [f64; 4])>> {
+        let Some((last, before)) = rounds.split_last().filter(|r| !r.1.is_empty()) else {
+            return Vec::new();
+        };
+        let n = self.arms.len().min(last.len());
+        let k: Vec<usize> = (0..n).collect();
+        crate::reflectless::at_once(&k, &|k| {
+            let runs: Vec<&Run> = before.iter().filter_map(|r| r.get(*k)).collect();
+            let (of, f, s) = &last[*k];
+            let mut m = of.clone();
+            m.known = self.alone(*k).learn(&runs).0;
+            let wide = m.arms.len() + 1;
+            let (was, g, t) = runs[runs.len() - 1];
+            let mut w = was.clone();
+            w.known = m.known.clone();
+            let w = w.sweep(f, true);
+            (f.iter().zip(m.sweep(f, true)).zip(s).zip(&w))
+                .map(|(((f, a), b), w)| {
+                    let d = [0, wide].map(|i| (a[i] - b[i]).norm());
+                    let j = g.iter().position(|g| (g - f).abs() < 1e-6);
+                    let e = [0, wide]
+                        .map(|i| j.map_or(f64::NAN, |j| (a[i] + t[j][i] - w[i] - b[i]).norm()));
+                    (*f, [d[0], d[1], e[0], e[1]])
+                })
+                .collect()
+        })
     }
 
     /// Scattering at `f` GHz, port 1 the common one.
@@ -1902,12 +1963,12 @@ mod tests {
         let mut run = Vec::new();
         for k in 0..2 {
             // (As a solver would have the copper: sheets.)
-            let of = m.alone(k).as_sheets().unwrap();
+            let of = m.alone(k).as_solver().unwrap();
             let mut one = of.clone();
             one.known.iter_mut().for_each(|v| *v = 0.02);
             run.push((of, f.clone(), one.sweep(&f, true)));
         }
-        let mut off = m.as_sheets().unwrap();
+        let mut off = m.as_solver().unwrap();
         off.known.iter_mut().for_each(|v| *v = 0.02);
         let (seen, miss) = m.as_solved(&run, &f).unwrap();
         assert!(miss < 0.02, "{miss}");
@@ -1985,6 +2046,29 @@ mod tests {
                     let u = m.motion(k, &at, &Net::new(&at, &[]));
                     for (p, u) in new.poly.iter_mut().zip(u) {
                         (0..2).for_each(|i| p[i] += by * u[i]);
+                    }
+                }
+                for (new, was) in q.lumped.iter_mut().zip(bare(&m).lumped) {
+                    let mid = (was.lo[0] + was.hi[0]) / 2.0;
+                    let on = [mid, was.z];
+                    let p = [on[was.axis ^ 1], on[was.axis], 0.0];
+                    let u = m.motion(k, &[p], &Net::new(&[p], &[]))[0];
+                    new.z = was.z + by * u[was.axis];
+                    let side = by * u[was.axis ^ 1];
+                    (new.lo[0], new.hi[0]) = (was.lo[0] + side, was.hi[0] + side);
+                }
+                let go = |p: &mut [f64; 3], was: [f64; 3]| {
+                    let u = m.motion(k, &[was], &Net::new(&[was], &[]))[0];
+                    (0..2).for_each(|i| p[i] = was[i] + by * u[i]);
+                };
+                let was = bare(&m);
+                go(&mut q.lo, was.lo);
+                go(&mut q.hi, was.hi);
+                for (new, was) in q.solids.iter_mut().zip(&was.solids) {
+                    use crate::fem3d::Shape::Box;
+                    if let (Box { lo, hi }, Box { lo: a, hi: b }) = (&mut new.shape, &was.shape) {
+                        go(lo, *a);
+                        go(hi, *b);
                     }
                 }
                 run(&q, mesh, false).s

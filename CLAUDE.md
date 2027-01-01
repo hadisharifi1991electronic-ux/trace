@@ -1425,4 +1425,10 @@ upper arm by up to 0.27 between 1.0M and 1.2M unknowns. Both were WRONG beside a
 triangles along each copper edge (`Fine.rim`, 0.2 of the local size) S of a coupled section is off by 0.15-0.3 however
 fine the rest is; with 0.1, 0.2 or 0.3 it agrees within 0.05 (`debug_edges_settle`). So diplexer corrections learnt
 before 2026-12-31 chased the mesh, and dS between passes did not show it.
+The rim alone is not enough (2027-01-01): `layered` let all other sizes grow 13 to 240 times to meet a count, and a 0.2 mm
+line counted 15-30 % low in Z0. Now rim 0.33 and sizes at most `COARSE` = 2 times: each copper edge then counts 15-20 um
+further out (at 0.5 mm over ground) for every strip and gap, what 35 um of copper does too, so `as_solver` sets the
+calculation at t = 0.065 h. An adaptive pass would undo that at some edges only, so arms are solved on one pass. Check a piece by
+itself first (`debug_pieces`, ONLY="thin line", half a minute) before blaming a design. What is left there is the corner
+and the tees, for `learn`. `solve_arms` tells `done` after every point; the CLI goes on from NAME_ROUND_BAND files.
 `Made.near` / `near=PERCENT`: a trust region about the last solved sizes.

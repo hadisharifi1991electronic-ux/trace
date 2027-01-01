@@ -152,7 +152,7 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
             for k in 0..m.arms.len() {
                 let p = format!("{name}_{}.s2p", k + 1);
                 let mut of =
-                    (was.alone(k).as_sheets()).ok_or("The field solver gave no answer.")?;
+                    (was.alone(k).as_solver()).ok_or("The field solver gave no answer.")?;
                 if !std::path::Path::new(&p).exists() {
                     println!("  {p}: not there, that band left out");
                     runs.push((of, vec![], vec![]));
@@ -169,6 +169,17 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
         }
         if let Some(r) = rounds.last().filter(|r| r.iter().all(|r| !r.1.is_empty())) {
             seen(&m, r)?;
+        }
+        for (k, arm) in m.foreseen(&rounds).iter().enumerate() {
+            println!(
+                "  band {}: what the rounds before foresaw, off by (S11, S21):",
+                k + 1
+            );
+            for (f, [a, b, c, d]) in arm {
+                println!(
+                    "  {f:6.3}  {a:.3}  {b:.3}; what was left over carried along: {c:.3}  {d:.3}"
+                );
+            }
         }
         if let (Some(by), Some(r)) = (near, rounds.last()) {
             let of = r.iter().flat_map(|r| r.0.dials()).collect();
@@ -223,12 +234,20 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
                     println!("round {i}: corrected, within {:.3} of the solves", m.miss);
                 }
                 show(&m);
+                let mut have = Vec::new();
                 if let Some(p) = &keep {
                     let l: Vec<String> = m.dials().iter().map(|v| format!("{v:.4}")).collect();
                     let p = format!("{p}_{i}.dims");
+                    // What a run before this one solved of the same copper.
+                    if std::fs::read_to_string(&p).is_ok_and(|was| was == l.join(",")) {
+                        have = begun(&m, p.trim_end_matches(".dims"))?;
+                        for (k, r) in have.iter().enumerate() {
+                            println!("  band {}: {} points are there already", k + 1, r.1.len());
+                        }
+                    }
                     std::fs::write(&p, l.join(",")).map_err(|e| format!("{p}: {e}"))?;
                 }
-                let r = m.solve_arms(unknowns, &mut say, &mut |k, r| {
+                let r = m.solve_arms(unknowns, &have, &mut say, &mut |k, r| {
                     let Some(p) = &keep else {
                         return Ok(());
                     };
@@ -305,6 +324,29 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
         println!("wrote {p}");
     }
     Ok(())
+}
+
+/// The points kept of each arm by a solve that was stopped.
+fn begun(m: &Made, name: &str) -> Result<Vec<Run>, String> {
+    let mut out = Vec::new();
+    for k in 0..m.arms.len() {
+        let of = (m.alone(k).as_solver()).ok_or("The field solver gave no answer.")?;
+        let mut run = (of, vec![], vec![]);
+        let p = format!("{name}_{}.s2p", k + 1);
+        if std::path::Path::new(&p).exists() {
+            let n = trace_core::touchstone::read(std::path::Path::new(&p))?;
+            let t = std::fs::read_to_string(format!("{name}_{}.slopes", k + 1));
+            run.0.read_slopes(&t.unwrap_or_default())?;
+            // (A stop between the two files: the point without slopes again.)
+            (run.1, run.2) = (n.f.iter().copied().zip(from_network(&n, 2)?))
+                .filter(|(f, _)| run.0.slopes.iter().any(|s| (s.0 - f).abs() < 1e-6))
+                .unzip();
+            let f = run.1.clone();
+            (run.0.slopes).retain(|s| f.iter().any(|f| (f - s.0).abs() < 1e-6));
+        }
+        out.push(run);
+    }
+    Ok(out)
 }
 
 fn db(re: f64, im: f64) -> f64 {

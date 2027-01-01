@@ -1186,6 +1186,9 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
   -64 dB of a full solve of three up to 21 GHz, -44 dB at 28 GHz, pairs as
   two-ports; added in S instead it gives 5 % too much out. Pairs of columns
   resonate above 16 GHz: a sweep of 20 points was 3 % off at 23 GHz (`interp_max`).
+- Allegro's 0x2F blocks are back-drilled vias' own padstacks: base padstack, via,
+  copper layers, 0, then bytes = layers cut from the top and from the bottom
+  (checked on two boards: the drill always ends just past the traces' layer).
 - `underboard.rs`: the board under that header. `Field::connector` (any vias,
   entered at the top, no trace there) joined to the header's S in `joined`;
   `from=` reads a solved .sNp, `best=GHz` searches the antipad by what gets through

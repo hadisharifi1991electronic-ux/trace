@@ -4,6 +4,7 @@
 use crate::blocks::{class, Block, Data, Db, LayerInfo, LayerName, PadComp, Padstack, StackRecord};
 use crate::Result;
 use std::collections::HashMap;
+use trace_core::geometry::Backdrill;
 use trace_core::*;
 
 pub fn read_brd_bytes(data: &[u8]) -> Result<Board> {
@@ -518,10 +519,27 @@ impl<'a> Builder<'a> {
 
     /// Copper span and pad size of a padstack.
     fn via(&mut self, x: i32, y: i32, padstack: u32, net: Option<u32>) {
-        let Some(Data::Padstack(ps)) = self.db.get(padstack).map(|b| &b.data) else {
+        let (mut at, mut cut) = (padstack, (0, 0));
+        if let Some(Data::Drilled {
+            padstack,
+            top,
+            bottom,
+        }) = self.db.get(at).map(|b| &b.data)
+        {
+            (at, cut) = (*padstack, (*top, *bottom));
+        }
+        let Some(Data::Padstack(ps)) = self.db.get(at).map(|b| &b.data) else {
             return;
         };
         let top = self.copper.saturating_sub(1);
+        // (The file has no size for the drill: the usual 8 mil over the hole.)
+        let wide = Length(self.len(ps.drill as f64).0 + Length::from_mil(8.0).0);
+        let [back_top, back_bottom] = drills(cut, top as u8, wide);
+        let fab = Fab {
+            back_top,
+            back_bottom,
+            ..Default::default()
+        };
         let count = ps.layer_count as usize;
         let (from, to) = if count > 1 && count < self.copper {
             let from = (ps.start_layer as usize).min(top);
@@ -557,7 +575,7 @@ impl<'a> Builder<'a> {
             diameter: self.len(diameter),
             hole: self.len(ps.drill as f64),
             rings,
-            fab: Default::default(),
+            fab,
         });
     }
 
@@ -1169,9 +1187,28 @@ fn allegro_length(v: &str) -> Option<Length> {
     (mil.is_finite() && mil >= 0.0).then(|| Length::from_mil(mil))
 }
 
+/// The back-drills that take `cut` copper layers off a via from the top and
+/// from the bottom (the last layer is `last`).
+fn drills(cut: (u8, u8), last: u8, diameter: Length) -> [Option<Backdrill>; 2] {
+    let one = |n: u8, keep: u8| (n > 0).then_some(Backdrill { keep, diameter });
+    [
+        one(cut.0, cut.0.min(last)),
+        one(cut.1, last.saturating_sub(cut.1)),
+    ]
+}
+
 #[cfg(test)]
 mod length_tests {
     use super::allegro_length;
+
+    #[test]
+    fn a_back_drill_leaves_the_layer_after_the_last_it_cuts() {
+        let d = trace_core::Length::from_mil(18.0);
+        // (Of 22 layers the lowest 11 cut: layer 11 is left. Of 26 the top 2.)
+        let of = |c, last| super::drills(c, last, d).map(|b| b.map(|b| b.keep));
+        assert_eq!(of((0, 11), 21), [None, Some(10)]);
+        assert_eq!(of((2, 0), 25), [Some(2), None]);
+    }
 
     #[test]
     fn the_nets_of_a_pair_go_two_by_two() {

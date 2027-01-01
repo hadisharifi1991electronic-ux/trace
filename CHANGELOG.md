@@ -5,6 +5,9 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- **Allegro boards: back-drilled vias are read.** They were left out, with every
+  high-speed net that uses them; now they come in with the layers drilled away. The
+  file does not give the drill's size: 8 mil over the hole is taken.
 - Allegro boards: the stack-up (thickness, permittivity, loss) is now read also
   where the file keeps it only in its constraints or in the drawn cross-section
   chart, and the differential pairs are read, through series capacitors too.

@@ -293,6 +293,13 @@ pub enum Data {
         group: u32,
     },
     Padstack(Padstack),
+    /// A back-drilled via's own padstack: the one it is made from, and how
+    /// many copper layers are drilled out from the top and from the bottom.
+    Drilled {
+        padstack: u32,
+        top: u8,
+        bottom: u8,
+    },
     Rect {
         layer: LayerInfo,
         coords: [i32; 4],
@@ -1033,8 +1040,15 @@ fn parse_block(s: &mut Stream, kind: u8, v: Ver, x27_end: usize) -> Result<Optio
             s.u8()?;
             s.u16()?;
             key = s.u32()?;
-            s.skip_u32(6)?;
-            Data::Other
+            let padstack = s.u32()?;
+            s.skip_u32(3)?; // the via, the copper layers, 0
+            let cut = s.u32()?.to_le_bytes();
+            s.skip_u32(1)?;
+            Data::Drilled {
+                padstack,
+                top: cut[0],
+                bottom: cut[1],
+            }
         }
         0x30 => {
             s.u8()?;

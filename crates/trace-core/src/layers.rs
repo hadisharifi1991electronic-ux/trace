@@ -22,8 +22,13 @@ const SAME: f64 = 2e-6;
 struct Edge {
     a: usize,
     b: usize,
-    copper: bool,
+    /// 0: no copper's; else its height's number (`ANY`: of no one height).
+    copper: u32,
+    /// How long it was before others cut it, mm.
+    long: f64,
 }
+
+const ANY: u32 = u32::MAX;
 
 fn far(p: P, a: P, b: P) -> f64 {
     let d = [b[0] - a[0], b[1] - a[1]];
@@ -40,8 +45,9 @@ fn far(p: P, a: P, b: P) -> f64 {
 /// meets it. None: something that is not flat copper, straight walls.
 fn edges(m: &Model) -> Option<(Vec<P>, Vec<Edge>)> {
     let mut at: Vec<P> = Vec::new();
-    let mut raw: Vec<(P, P, bool)> = Vec::new();
-    let mut ring = |p: &[P], copper: bool| {
+    // (`copper`: 0 none, else the sheet's height and one more.)
+    let mut raw: Vec<(P, P, u32)> = Vec::new();
+    let mut ring = |p: &[P], copper: u32| {
         for i in 0..p.len() {
             let (a, b) = (p[i], p[(i + 1) % p.len()]);
             raw.push((a.map(|v| v * MM), b.map(|v| v * MM), copper));
@@ -49,19 +55,36 @@ fn edges(m: &Model) -> Option<(Vec<P>, Vec<Edge>)> {
     };
     let whole = |lo: P, hi: P| [lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]];
     let (lo, hi) = ([m.lo[0], m.lo[1]], [m.hi[0], m.hi[1]]);
-    ring(&whole(lo, hi), false);
+    ring(&whole(lo, hi), 0);
     let ground = m.sheets.iter().map(|s| s.at).fold(f64::MAX, f64::min);
+    // (Where a ground with openings ends nothing runs: no cells for that.)
+    let mut rim = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
     for s in &m.sheets {
         if s.axis != 2 || s.disc.is_some() || !s.holes.is_empty() {
             return None;
         }
-        ring(&s.poly, s.at > ground + 1e-9);
+        // (A ground with openings has a number of its own.)
+        let height = ((s.at - ground) * 1e6).round() as u32 + 1;
+        let copper = s.at > ground + 1e-9 || s.net > 0;
+        ring(&s.poly, if copper { height } else { 0 });
+        if s.at <= ground + 1e-9 && copper {
+            for p in &s.poly {
+                for k in 0..2 {
+                    rim[k] = rim[k].min(p[k] * MM);
+                    rim[k + 2] = rim[k + 2].max(p[k] * MM);
+                }
+            }
+        }
     }
     for s in &m.solids {
         match &s.shape {
             Shape::Box { lo, hi } => ring(
                 &whole([lo[0], lo[1]], [hi[0], hi[1]]),
-                matches!(s.fill, Fill::Pec { .. }),
+                if matches!(s.fill, Fill::Pec { .. }) {
+                    ANY
+                } else {
+                    0
+                },
             ),
             _ => return None,
         }
@@ -70,9 +93,13 @@ fn edges(m: &Model) -> Option<(Vec<P>, Vec<Edge>)> {
         let (a, b) = match l.axis {
             0 => ([l.z, l.lo[0]], [l.z, l.hi[0]]),
             1 => ([l.lo[0], l.z], [l.hi[0], l.z]),
-            _ => return None,
+            // (A resistor lies flat, its sides where the copper's are.)
+            _ => {
+                ring(&whole(l.lo, l.hi), 0);
+                continue;
+            }
         };
-        ring(&[a, b], true);
+        ring(&[a, b], ANY);
     }
     if !m.ports.is_empty() {
         return None;
@@ -84,7 +111,7 @@ fn edges(m: &Model) -> Option<(Vec<P>, Vec<Edge>)> {
             at.len() - 1
         })
     };
-    let ends: Vec<(usize, usize, bool)> = (raw.iter())
+    let ends: Vec<(usize, usize, u32)> = (raw.iter())
         .map(|(a, b, c)| (id(*a), id(*b), *c))
         .filter(|(a, b, _)| a != b)
         .collect();
@@ -104,18 +131,38 @@ fn edges(m: &Model) -> Option<(Vec<P>, Vec<Edge>)> {
             }
         }
     }
-    let mut cut: std::collections::BTreeMap<(usize, usize), bool> = Default::default();
+    let mut cut: std::collections::BTreeMap<(usize, usize), (Vec<u32>, f64)> = Default::default();
     for (a, b, copper) in ends {
         let (p, q) = (at[a], at[b]);
         let along = |k: &usize| (at[*k][0] - p[0]).hypot(at[*k][1] - p[1]);
         let mut on: Vec<usize> = (0..at.len()).filter(|k| far(at[*k], p, q) < SAME).collect();
         on.sort_by(|i, j| along(i).total_cmp(&along(j)));
         for w in on.windows(2) {
-            *cut.entry((w[0].min(w[1]), w[0].max(w[1]))).or_default() |= copper;
+            let (e, long) =
+                (cut.entry((w[0].min(w[1]), w[0].max(w[1])))).or_insert((Vec::new(), f64::MAX));
+            if copper > 0 {
+                *long = long.min((q[0] - p[0]).hypot(q[1] - p[1]));
+            }
+            // Two sheets of one height that meet there have no edge.
+            match e.iter().position(|c| *c == copper && copper != ANY) {
+                Some(k) if copper > 0 => {
+                    e.swap_remove(k);
+                }
+                _ => e.push(copper),
+            }
         }
     }
     let of = (cut.into_iter())
-        .map(|((a, b), copper)| Edge { a, b, copper })
+        .map(|((a, b), (of, long))| Edge {
+            a,
+            b,
+            long,
+            copper: {
+                let along = |i: usize| [a, b].iter().all(|p| (at[*p][i % 2] - rim[i]).abs() < SAME);
+                let skip = (0..4).any(along);
+                (of.iter().copied().filter(|c| !skip || *c > 1).max()).unwrap_or(0)
+            },
+        })
         .collect();
     Some((at, of))
 }
@@ -144,7 +191,7 @@ const COARSE: f64 = 2.0;
 
 impl Fine {
     fn new(at: &[P], edges: &[Edge], h: f64, most: f64, rim: f64) -> Fine {
-        let copper: Vec<&Edge> = edges.iter().filter(|e| e.copper).collect();
+        let copper: Vec<&Edge> = edges.iter().filter(|e| e.copper > 0).collect();
         let of = (copper.iter())
             .map(|e| {
                 let (a, b) = (at[e.a], at[e.b]);
@@ -154,13 +201,14 @@ impl Fine {
                 for t in [0.1, 0.5, 0.9] {
                     let p = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
                     for o in &copper {
-                        if [o.a, o.b].iter().all(|v| *v != e.a && *v != e.b) {
+                        // (One a board's height away is never that near.)
+                        let level = o.copper == e.copper || o.copper.max(e.copper) == ANY;
+                        if level && [o.a, o.b].iter().all(|v| *v != e.a && *v != e.b) {
                             s = s.min(far(p, at[o.a], at[o.b]));
                         }
                     }
                 }
-                let long = (b[0] - a[0]).hypot(b[1] - a[1]);
-                (a, b, s.min(1.5 * long).max(0.05))
+                (a, b, s.min(1.5 * e.long).max(0.05))
             })
             .collect();
         Fine {
@@ -181,12 +229,12 @@ impl Fine {
 /// The plane's nodes and triangles.
 fn plane(at: &[P], edges: &[Edge], fine: &Fine) -> Option<(Vec<P>, Vec<[usize; 3]>)> {
     let mut v: Vec<Point2<f64>> = at.iter().map(|p| Point2::new(p[0], p[1])).collect();
-    let mut beside: Vec<P> = Vec::new();
+    let mut beside: Vec<(P, f64)> = Vec::new();
     let mut e: Vec<[usize; 2]> = Vec::new();
     for s in edges {
         let (a, b) = (at[s.a], at[s.b]);
         let wide = (fine.of.iter())
-            .find(|(p, q, _)| s.copper && *p == a && *q == b)
+            .find(|(p, q, _)| s.copper > 0 && *p == a && *q == b)
             .map_or(0.0, |e| fine.rim * e.2);
         let most = if wide > 0.0 { FLAT * wide } else { f64::MAX };
         // In steps as long as the mesh is fine there.
@@ -211,7 +259,7 @@ fn plane(at: &[P], edges: &[Edge], fine: &Fine) -> Option<(Vec<P>, Vec<[usize; 3
                 // (Not where another edge has its own.)
                 let clear = |o: &Edge| far(p, at[o.a], at[o.b]) > 0.99 * wide;
                 if edges.iter().all(clear) {
-                    beside.push(p);
+                    beside.push((p, wide));
                 }
             }
         }
@@ -227,16 +275,18 @@ fn plane(at: &[P], edges: &[Edge], fine: &Fine) -> Option<(Vec<P>, Vec<[usize; 3
         e.push([last, s.b]);
     }
     let mut t = ConstrainedDelaunayTriangulation::<Point2<f64>>::bulk_load_cdt(v, e).ok()?;
-    for p in &beside {
+    for (p, wide) in &beside {
         let q = Point2::new(p[0], p[1]);
-        let near = |f: spade::handles::FixedFaceHandle<spade::handles::InnerTag>| {
-            (t.face(f).positions().iter())
+        let near = |of: &[Point2<f64>]| {
+            (of.iter())
                 .map(|n| (n.x - q.x).hypot(n.y - q.y))
                 .fold(f64::MAX, f64::min)
         };
+        // (Two edges' rows meet at a corner: one point of the two.)
+        let apart = (0.3 * wide).max(1e-3);
         let ok = match t.locate(q) {
-            PositionInTriangulation::OnFace(f) => near(f) > 1e-3,
-            PositionInTriangulation::OnEdge(_) => true,
+            PositionInTriangulation::OnFace(f) => near(&t.face(f).positions()) > apart,
+            PositionInTriangulation::OnEdge(e) => near(&t.directed_edge(e).positions()) > apart,
             _ => false,
         };
         if ok {
@@ -328,7 +378,13 @@ fn heights(m: &Model, most: f64, first: f64, grow: f64) -> Vec<f64> {
         };
         loop {
             let z = out[out.len() - 1];
-            let s = step(z).min(1.3 * step(w[1])).max(first);
+            // (Towards copper they shrink as they grew from it.)
+            let end = if copper(w[1]) {
+                (first + grow * (w[1] - z)) / (1.0 + grow)
+            } else {
+                1.3 * step(w[1])
+            };
+            let s = step(z).min(end).max(first);
             if w[1] - z <= 1.45 * s {
                 break;
             }

@@ -915,6 +915,16 @@ impl Made {
         self.open[1] + PAST + 3.0
     }
 
+    /// How far its lines' open ends are off the lines' middles, mm, away from
+    /// each other: flush with the line on the inside, so that lines and ends
+    /// are as far apart in the one arm as in the other. In one the two ends
+    /// lie side by side, in the other an end beside a line: with both in the
+    /// middle the phase between the outputs went from +4 to -2 degrees over
+    /// the band, so less than one.
+    fn aside(&self) -> f64 {
+        ((self.open[0] - self.w0) / 2.0).max(0.0)
+    }
+
     /// Its slots reach this far past the lines' middles, mm.
     fn beyond(&self) -> f64 {
         self.w0 / 2.0 + self.slot.end[1]
@@ -1191,7 +1201,7 @@ impl Made {
     /// it further on. Both outputs turn towards the far edge on the same side
     /// of their slot, so the one leaves it as the arm came and the other back.
     fn inverters(&self, p: &mut Plan, x: f64, y: f64) {
-        let (s, h) = (&self.slot, self.w0 / 2.0);
+        let (s, h, aside) = (&self.slot, self.w0 / 2.0, self.aside());
         let half = s.w / 2.0;
         let at = y + self.reach();
         let out = x + s.apart;
@@ -1206,12 +1216,18 @@ impl Made {
         for k in [1.0, -1.0] {
             let v = k * at;
             p.top.push(up(x, h, v, k, -self.reach(), past));
-            p.top
-                .push(up(x, self.open[0] / 2.0, v, k, past, past + self.open[1]));
+            p.top.push(up(
+                x - aside,
+                self.open[0] / 2.0,
+                v,
+                k,
+                past,
+                past + self.open[1],
+            ));
             // (Both upwards.)
             p.top.push(up(out, h, v, 1.0, -past, TURN + h));
             p.top.push(up(
-                out,
+                out + aside,
                 self.open[0] / 2.0,
                 v,
                 -1.0,
@@ -1237,8 +1253,11 @@ impl Made {
     /// vias are ribbons twice as wide, which carry a field as they do and
     /// take far fewer cells.
     pub fn model(&self) -> crate::fem3d::Model {
+        self.ribbons(self.real())
+    }
+
+    fn ribbons(&self, mut m: crate::fem3d::Model) -> crate::fem3d::Model {
         use crate::fem3d::{Fill, Shape};
-        let mut m = self.real();
         for s in std::mem::take(&mut m.solids) {
             match (&s.shape, &s.fill) {
                 (Shape::Cyl { c, r, lo, hi, .. }, Fill::Pec { net }) => {
@@ -1256,9 +1275,12 @@ impl Made {
 
     /// `model` as it is made, its vias round.
     pub fn real(&self) -> crate::fem3d::Model {
+        self.solid(&self.plan())
+    }
+
+    fn solid(&self, p: &Plan) -> crate::fem3d::Model {
         use crate::antenna::{dbox, sheet};
         use crate::fem3d::{Copper, Fill, Lumped, Model, Shape, Solid, Wall};
-        let p = self.plan();
         let s = &self.ask.sub;
         let quad = |r: &Rect| [[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]];
         // A ground with a window is a conductor like any other to the mesh,
@@ -1768,6 +1790,105 @@ pub(crate) fn simplex(f: &dyn Fn(&[f64]) -> f64, x: Vec<f64>, step: f64, tries: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The two inverters by themselves, in 3D: what each passes on and how
+    /// far apart they turn. ASIDE= APART= OPEN=w,l END=w,l UN=
+    #[test]
+    #[ignore]
+    fn inverters_in_3d() {
+        let g = |k: &str, d: f64| std::env::var(k).map_or(d, |v| v.parse().unwrap());
+        let m = {
+            let mut m = design(&Ask::new(Kind::Isolated)).unwrap();
+            m.slot.apart = g("APART", 3.0);
+            m.open = [g("OW", 2.79), g("OL", 7.78)];
+            m.slot.end = [g("EW", 0.5), g("EL", 12.04)];
+            m
+        };
+        let un = g("UN", 200e3) as usize;
+        let quick = std::env::var("QUICK").is_ok();
+        let f: Vec<f64> = if quick {
+            (0..=8).map(|i| 2.0 + 0.5 * f64::from(i)).collect()
+        } else {
+            (0..=8).map(|i| 2.0 + 0.5 * f64::from(i)).collect()
+        };
+        let mut all = Vec::new();
+        for arm in 0..g("ARMS", 2.0) as usize {
+            let mut whole = Plan::default();
+            m.inverters(&mut whole, 0.0, 0.0);
+            let k = if arm == 0 { 1.0 } else { -1.0 };
+            let side = |r: &Rect| (r[1] + r[3]) * k > 0.0;
+            let far = whole.frame[2];
+            let left = -m.beyond() - 4.0;
+            let top = whole.frame[3];
+            let p = Plan {
+                frame: if arm == 0 {
+                    [left, 0.0, far, top]
+                } else {
+                    [left, -top, far, 0.0]
+                },
+                top: whole.top.iter().copied().filter(side).collect(),
+                slots: vec![whole.slots[arm].clone()],
+                ports: vec![("IN", [0.0, 0.0], false), whole.ports[arm]],
+                ..Plan::default()
+            };
+            let model = m.solid(&p);
+            let start = model.layered(6.0, un * 2 / 5).expect("flat");
+            println!("{} tets", start.tets.len());
+            if un < 1000 {
+                continue;
+            }
+            let set = crate::fem3d::Setup {
+                start: Some(start),
+                f_adapt: 5.0,
+                also: if quick { vec![] } else { vec![2.2] },
+                sweep: f.clone(),
+                max_unknowns: un,
+                max_passes: if quick { 1 } else { 12 },
+                z_ref: Some(50.0),
+                order: g("ORDER", 2.0) as usize as _,
+                delta_s: 0.01,
+                ..Default::default()
+            };
+            let s = crate::fem3d::solve(&model, &set, |l| {
+                if l.contains("pass") {
+                    eprintln!("{l}");
+                }
+                true
+            })
+            .unwrap();
+            all.push(s.s);
+        }
+        if all.is_empty() {
+            return;
+        }
+        let db = |v: c64| 20.0 * size(v).log10();
+        for (k, s) in all.iter().enumerate() {
+            for (f, s) in f.iter().zip(s) {
+                let v: Vec<String> = s
+                    .iter()
+                    .map(|v| format!("{:.5} {:.5}", v.re, v.im))
+                    .collect();
+                println!("RAW {k} {f} {}", v.join(" "));
+            }
+        }
+        if all.len() < 2 {
+            return;
+        }
+        for (i, f) in f.iter().enumerate() {
+            let (a, b) = (&all[0][i], &all[1][i]);
+            let r = a[2] / b[2];
+            println!(
+                "{f:4.1}  back {:6.1} {:6.1}  out {:6.1} {:6.1}  on {:6.2} {:6.2}  apart {:6.2} deg",
+                db(a[0]),
+                db(b[0]),
+                db(a[3]),
+                db(b[3]),
+                db(a[2]),
+                db(b[2]),
+                (-r).arg().to_degrees()
+            );
+        }
+    }
 
     #[test]
     fn a_strip_in_a_window() {

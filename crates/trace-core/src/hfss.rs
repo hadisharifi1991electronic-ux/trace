@@ -562,6 +562,36 @@ impl Default for Options {
     }
 }
 
+/// Boxes of one laminate that lie flush against each other as one: a board
+/// of 21 layers with a dozen vias took some 300 cuts otherwise, each a chance
+/// for a modeller to fail. (Only neighbours in the list, so what wins where
+/// two overlap stays as it was.)
+fn merged(of: &[Solid]) -> Vec<Solid> {
+    let mut out: Vec<Solid> = Vec::with_capacity(of.len());
+    for s in of {
+        if let (Some(last), Shape::Box { lo, hi }, Fill::Dielectric { .. }) =
+            (out.last_mut(), &s.shape, &s.fill)
+        {
+            let same = last.fill == s.fill;
+            if let (true, Shape::Box { lo: a, hi: b }) = (same, &mut last.shape) {
+                let near = |p: f64, q: f64| (p - q).abs() < 1e-9;
+                let flush = |k: usize| near(lo[k], a[k]) && near(hi[k], b[k]);
+                let on = (0..3).find(|k| {
+                    (0..3).all(|i| i == *k || flush(i))
+                        && (near(hi[*k], a[*k]) || near(lo[*k], b[*k]))
+                });
+                if let Some(k) = on {
+                    a[k] = a[k].min(lo[k]);
+                    b[k] = b[k].max(hi[k]);
+                    continue;
+                }
+            }
+        }
+        out.push(s.clone());
+    }
+    out
+}
+
 /// The HFSS script for `model` solved as `setup`.
 pub fn script(model: &Model, setup: &Setup, title: &str) -> Export {
     script_with(model, setup, title, &Options::default())
@@ -569,6 +599,11 @@ pub fn script(model: &Model, setup: &Setup, title: &str) -> Export {
 
 /// `script`, with its output named and optionally solved straight away.
 pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> Export {
+    let whole = Model {
+        solids: merged(&model.solids),
+        ..model.clone()
+    };
+    let model = &whole;
     let mut notes = Vec::new();
     let mut o = String::new();
     let w = &mut o;
@@ -1317,7 +1352,8 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
     let _ = writeln!(w);
     let _ = writeln!(w, "oDesign.ValidateDesign()");
     let _ = writeln!(w, "if RUN:");
-    let _ = writeln!(w, "    oDesign.AnalyzeAll()");
+    // (A solve that fails ends neither the script nor what HFSS said of it.)
+    let _ = writeln!(w, "    step(\"solve\", lambda: oDesign.AnalyzeAll())");
     // Run Script does not always set __file__: then the home folder.
     let _ = writeln!(w, "    try:");
     let _ = writeln!(
@@ -1333,6 +1369,17 @@ pub fn script_with(model: &Model, setup: &Setup, title: &str, opt: &Options) -> 
         // (The parts that became resistors are no ports.)
         model.ports.len() + ports
     );
+    // All that HFSS said, in a file: to see why when nothing comes out.
+    let _ = writeln!(w, "    def messages():");
+    let _ = writeln!(
+        w,
+        "        with open(out.rsplit(\".\", 1)[0] + \"_messages.txt\", \"w\") as f:"
+    );
+    let _ = writeln!(
+        w,
+        "            f.write(\"\\n\".join(str(m) for m in oDesktop.GetMessages(oProject.GetName(), \"\", 0)))"
+    );
+    let _ = writeln!(w, "    step(\"messages\", messages)");
     let _ = writeln!(
         w,
         "    oDesign.GetModule(\"Solutions\").ExportNetworkData(\"\", [\"Setup1:{sweep_name}\"], 3, out, [\"All\"], {}, {}, \"S\", -1, 0, 15, True, True, False)",
@@ -1910,6 +1957,26 @@ const PY_VAR: &str = r#"def var(name, value, lo, hi):
 mod tests {
     use super::*;
     use crate::fem3d::{self, LineKind};
+
+    #[test]
+    fn layers_of_one_laminate_are_one() {
+        let slab = |z: [f64; 2], er: f64| Solid {
+            shape: Shape::Box {
+                lo: [0.0, 0.0, z[0]],
+                hi: [1.0, 1.0, z[1]],
+            },
+            fill: Fill::Dielectric { er, tand: 0.0 },
+        };
+        let of = [
+            slab([0.8, 1.0], 3.0),
+            slab([0.5, 0.8], 3.0),
+            slab([0.3, 0.5], 4.0),
+            slab([0.0, 0.3], 3.0),
+        ];
+        let got = merged(&of);
+        assert_eq!(got.len(), 3);
+        assert_eq!(got[0], slab([0.5, 1.0], 3.0));
+    }
 
     #[test]
     fn lengths_become_expressions() {

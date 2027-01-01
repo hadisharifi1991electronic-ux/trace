@@ -3280,7 +3280,14 @@ fn fem_run(kind: &str, rest: &[&str]) -> Result<(), String> {
     // hfss=OUT.py: the HFSS script of this model and setup, not solved here.
     if let Some(path) = kv.get("hfss") {
         let title = format!("Trace {kind} model");
-        let mut e = trace_core::hfss::script(&model, &setup, &title);
+        // (Its results are named after it: three scripts in one folder would
+        // write over each other's.)
+        let name = (std::path::Path::new(path).file_stem()).and_then(|s| s.to_str());
+        let opt = trace_core::hfss::Options {
+            name: name.unwrap_or("trace_hfss").to_string(),
+            ..Default::default()
+        };
+        let mut e = trace_core::hfss::script_with(&model, &setup, &title, &opt);
         if let Some(c) = pins.as_ref().filter(|c| c.whole > 0.5) {
             // ports=N: on the N nearest contacts; the rest end in 50 ohm.
             let near = kv.get("ports").and_then(|v| v.parse().ok()).unwrap_or(4);

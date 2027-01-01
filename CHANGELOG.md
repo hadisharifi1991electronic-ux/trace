@@ -12,6 +12,13 @@ is moved to the Recycle Bin.
   `eye=Gb/s`, the eye from trace to trace. `trace fem breakout on=BOARD:PART:P,N` solves
   those vias alone in 3D or writes them for HFSS; `seam3d=` and `seaf3d=` take the result,
   Trace's or HFSS's, and `html=` shows the connector on both boards.
+- Checked in HFSS on a 1.27 mm pair between two real boards: 3 dB of loss at 12.7 GHz
+  (Trace 12.5), 10 dB sent back at 10.4 GHz in both, the eye within 1 %.
+- HFSS scripts: layers of one laminate are written as one block, which takes far fewer
+  cuts on a board of many layers; a script that solves also writes all that HFSS said to
+  `<name>_messages.txt`; `hfss=` names the results after the script.
+- Balun with isolated outputs: the open ends of its lines now lie apart alike in both
+  arms, which takes the phase error between the outputs from 6 to under 1 degree in 3D.
 - Samtec SEAM and SEAF (1.27 mm, as on FMC+ cards) as a connector model:
   `trace fem pin_field pitch=1.27`, 8.5 or 10 mm board to board.
 - **Allegro boards: back-drilled vias are read.** They were left out, with every

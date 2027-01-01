@@ -1200,6 +1200,13 @@ or stale, and KiCad's demo boards whose stored fill is older than the board.
 - `pinfield.rs` `searay`: SEAM/SEAF at 1.27 mm (FMC+, stacks 8.5 and 10) off Samtec's
   STEP. Order 2 is needed (order 1 is dBs off); pair loses 3 dB at 15 GHz, Samtec says
   13 GHz at 7 mm.
+- HFSS62/63 (SEAM/SEAF pair, mezzanine vias) against Trace's 3D: S21 within 0.02 rms to
+  10 GHz, 0.055 to 32; phase 2 deg at 10 GHz. HFSS64 (carrier vias, 21 slabs of one
+  laminate) failed on Hadi's PC, reason not seen: `hfss.rs` `merged` makes one of them.
+- Isolated balun: the 7.7 deg of HFSS58 were the lines' open ends beside each other in
+  one arm, beside a line in the other (`aside`). Found with the two inverters alone in
+  3D (divider.rs test `inverters_in_3d`, ignored; ORDER=1 30 s an arm, 2: 7 min).
+  `layers.rs` takes grounds with openings and resistors now.
 - `onboard.rs`: a pair's vias read off a board (`Breakout::read`, layers counted from
   the connector), by `Field::connector` or solved alone (`model`, `fem breakout`), joined
   to a pin field's S. On a 26-layer board with 24 planes the calculation sends 2 to 7 dB

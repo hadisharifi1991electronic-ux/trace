@@ -526,9 +526,22 @@ impl Breakout {
         let Some((at, s)) = &self.solved else {
             return Ok(field.single(f));
         };
-        (at.iter().position(|a| (a - f).abs() < 1e-6))
-            .map(|k| s[k].clone())
-            .ok_or(format!("the vias' 3D solution has no {f} GHz"))
+        if let Some(k) = at.iter().position(|a| (a - f).abs() < 1e-6) {
+            return Ok(s[k].clone());
+        }
+        // Between two points close enough for a straight line.
+        let k = at.partition_point(|a| *a < f);
+        let near = k > 0 && k < at.len() && at[k] - at[k - 1] < 0.11;
+        if !near {
+            return Err(format!("the vias' 3D solution has no {f} GHz"));
+        }
+        let t = (f - at[k - 1]) / (at[k] - at[k - 1]);
+        let mix = |(a, b): (&Vec<c64>, &Vec<c64>)| {
+            (a.iter().zip(b))
+                .map(|(a, b)| a * (1.0 - t) + b * t)
+                .collect()
+        };
+        Ok(s[k - 1].iter().zip(&s[k]).map(mix).collect())
     }
 
     /// S of this board at `f` GHz: pad, trace of the first, then of the

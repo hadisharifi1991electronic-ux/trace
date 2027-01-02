@@ -398,7 +398,7 @@ pub(crate) fn times(a: M, b: M) -> M {
 }
 
 /// A, B, C, D of a line.
-fn along(m: &Modes, len: f64, f: f64, loss: bool) -> M {
+pub(crate) fn along(m: &Modes, len: f64, f: f64, loss: bool) -> M {
     let (near, far) = m.y(len.max(1e-6), f, loss);
     from_y(near[0], far[0], near[0])
 }
@@ -589,7 +589,7 @@ impl Suspended {
         (self.gap / 2.0).max(1.0)
     }
 
-    fn high_pass(&self, f: f64, loss: bool) -> M {
+    pub(crate) fn high_pass(&self, f: f64, loss: bool) -> M {
         let k = &self.kinds;
         let mut m = [c(1.0, 0.0), c(0.0, 0.0), c(0.0, 0.0), c(1.0, 0.0)];
         for (i, l) in self.over.iter().enumerate() {
@@ -609,7 +609,7 @@ impl Suspended {
         m
     }
 
-    fn low_pass(&self, f: f64, loss: bool) -> M {
+    pub(crate) fn low_pass(&self, f: f64, loss: bool) -> M {
         let k = &self.kinds;
         let e = &self.ends;
         let one = [c(1.0, 0.0), c(0.0, 0.0), c(0.0, 0.0), c(1.0, 0.0)];
@@ -642,6 +642,11 @@ impl Suspended {
         }
         m = times(m, self.low_pass(f, loss));
         to_s(times(m, lead), self.spec.z0)
+    }
+
+    /// A port's line as a piece of the network.
+    pub(crate) fn lead_line(&self, f: f64, loss: bool) -> M {
+        along(&self.kinds.port, self.lead(), f, loss)
     }
 
     /// The ports' lines, and the one between the two filters, mm.

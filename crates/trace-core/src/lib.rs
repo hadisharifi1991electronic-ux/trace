@@ -91,6 +91,7 @@ pub mod lpda;
 pub mod matching;
 pub mod multiboard;
 pub mod mux;
+pub mod muxmetal;
 pub mod netfollow;
 pub mod nettie;
 pub mod newdoc;

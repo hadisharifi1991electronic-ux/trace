@@ -12,6 +12,7 @@ mod horn;
 mod lpda;
 mod matching;
 mod mux;
+mod muxmetal;
 mod pull;
 mod sma;
 mod viadesign;
@@ -61,6 +62,7 @@ USAGE:
                                                 board and HFSS script; without keys after the kind: 2 to 6 GHz
     trace mux [bands=0/1.9,2.4/4 order=5,5 key=value ...]
     trace lpda [lo= hi= tau= sigma= key=value ...]
+    trace muxmetal dir=DIR [rounds=] [solve=]   a multiplexer in metal channels
     trace horn [lo= hi= side= long= key=value ...]
                                                 Log-periodic antenna on a board: sizes, match and gain over the
                                                 band, board and HFSS script; solve=N checks it in 3D
@@ -971,6 +973,7 @@ pub fn main() -> ExitCode {
         ["channel", rest @ ..] => channel::run(rest).map_err(|e| e.into()),
         ["matching", rest @ ..] => matching::run(rest).map_err(|e| e.into()),
         ["divider", kind, rest @ ..] => divider::run(kind, rest).map_err(|e| e.into()),
+        ["muxmetal", rest @ ..] => muxmetal::run(rest).map_err(|e| e.into()),
         ["horn", rest @ ..] => horn::run(rest).map_err(|e| e.into()),
         ["mux", rest @ ..] => mux::run(rest).map_err(|e| e.into()),
         ["lpda", rest @ ..] => lpda::run(rest).map_err(|e| e.into()),

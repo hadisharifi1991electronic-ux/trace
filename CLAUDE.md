@@ -1428,7 +1428,11 @@ band sits low till edges are resolved. Check a design routine's model by HFSS of
 between bands a low-pass and a high-pass of `filter_sss.rs`, the lower bands split again behind the low-pass, all lengths
 tuned together. Three bands (DC-1.9, 2.1-3.8, 4.2-7.6; a low-pass at 7.85 in front), orders 11 | 15,13 | 17,13, thin 0.15,
 channels 9 x 3 and 14 x 4: -18 dB, 1.7/1.7/1.3 dB, 55 dB, in 70 s. `tune` must look between its points: 80 a band
-said "all met" with 3 dB peaks between them; it adds the peaks it finds. Junctions and bends are not in it.
+said "all met" with 3 dB peaks between them; it adds the peaks it finds. `junction()` is a step's T of channels; its 3D
+S (`tees`) goes in the network. Their arms are long at 7.6 GHz: with 9 mm channels (8 mm from centre to filter) no tune
+met the goals, with the low-passes' narrowed to 6.5/7.5/11 three starts of four do (b = 3; 4 mm high tuned worse). Tune
+with points for junctions first, then bring the real ones in by steps. Lines microns apart (two arms' widths) blow a
+`layered` mesh up: draw them one. `learn` takes each section's 3D S, `by_parts` joins them.
 
 `mux.rs` (CLI mux.rs, window muxwin.rs, `TRACE_OPEN=mux:0/1.9,2.4/4`): arms on one junction, all ports by chain
 matrices. A band from DC: open stubs; any other: three coupled strips first (open down to DC), then stubs to

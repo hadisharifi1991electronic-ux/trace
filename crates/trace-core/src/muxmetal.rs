@@ -12,6 +12,9 @@ fn c(re: f64, im: f64) -> c64 {
     c64::new(re, im)
 }
 
+/// From a junction's corner to the filter's start, mm.
+const NECK: f64 = 1.5;
+
 /// A band, GHz, and where its output is to be shut, as so many dB.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Want {
@@ -40,7 +43,61 @@ pub struct Metal {
     pub z0: f64,
     /// The least return loss wanted, dB.
     pub back: f64,
+    /// Each step's junction from its 3D solve; none: a point.
+    pub tees: Vec<Option<Tee>>,
+    /// How much longer than drawn each length acts, by 3D solves, mm.
+    pub add: Vec<f64>,
 }
+
+/// A junction by its 3D solve: S of 3 ports (the one it is fed by, the
+/// low-pass's, the high-pass's) at so many GHz.
+#[derive(Clone, Debug)]
+pub struct Tee {
+    pub f: Vec<f64>,
+    pub s: Vec<Vec<c64>>,
+}
+
+impl Tee {
+    fn at(&self, f: f64) -> Vec<c64> {
+        let n = self.f.len();
+        let i = (self.f.partition_point(|v| *v <= f)).clamp(2, n - 2);
+        // The cubic through four neighbours.
+        let x = &self.f[i - 2..i + 2];
+        let k: Vec<f64> = (0..4)
+            .map(|a| {
+                (0..4)
+                    .filter(|b| *b != a)
+                    .map(|b| (f - x[b]) / (x[a] - x[b]))
+                    .product()
+            })
+            .collect();
+        (0..9)
+            .map(|q| (0..4).fold(c(0.0, 0.0), |v, a| v + self.s[i - 2 + a][q] * c(k[a], 0.0)))
+            .collect()
+    }
+
+    /// With such admittances (times `z`) behind its two arms: its own, and
+    /// each arm's voltage over the one at its feed.
+    fn loaded(&self, f: f64, y: [c64; 2]) -> (c64, [c64; 2]) {
+        let one = c(1.0, 0.0);
+        let s = self.at(f);
+        let g = y.map(|y| (one - y) / (one + y));
+        // b2, b3 from a1 = 1, a2 = g2 b2, a3 = g3 b3.
+        let (a, b) = (one - s[4] * g[0], s[5] * g[1] * c(-1.0, 0.0));
+        let (p, d) = (s[7] * g[0] * c(-1.0, 0.0), one - s[8] * g[1]);
+        let det = a * d - b * p;
+        let (b2, b3) = ((s[3] * d - b * s[6]) / det, (a * s[6] - p * s[3]) / det);
+        let r = s[0] + s[1] * g[0] * b2 + s[2] * g[1] * b3;
+        let v = one + r;
+        (
+            (one - r) / v,
+            [b2 * (one + g[0]) / v, b3 * (one + g[1]) / v],
+        )
+    }
+}
+
+/// A section's 3D solve: GHz, and S11, S21, S22.
+pub type Seen = (Vec<f64>, Vec<[c64; 3]>);
 
 /// What one step is made for: where between the bands, and the orders.
 #[derive(Clone, Copy, Debug)]
@@ -48,8 +105,45 @@ pub struct Step {
     pub low_to: f64,
     pub high_from: Option<f64>,
     pub orders: [usize; 2],
+    /// The high-pass's channel, and the low-pass's width.
     pub channel: Channel,
+    pub low_wide: f64,
     pub thin: f64,
+}
+
+/// A section with the ports' lines at its ends.
+fn whole(p: &Suspended, low: bool, f: f64, loss: bool) -> M {
+    let l = p.lead_line(f, loss);
+    let m = if low {
+        p.low_pass(f, loss)
+    } else {
+        p.high_pass(f, loss)
+    };
+    times(times(l, m), l)
+}
+
+/// S11, S21, S22.
+fn two(m: &M, z0: f64) -> [c64; 3] {
+    let (b, k) = (m[1] / c(z0, 0.0), m[2] * c(z0, 0.0));
+    let d = m[0] + b + k + m[3];
+    [
+        (m[0] + b - k - m[3]) / d,
+        c(2.0, 0.0) / d,
+        (b - m[0] - k + m[3]) / d,
+    ]
+}
+
+/// A, B, C, D of S11, S21, S22.
+fn back(s: [c64; 3], z0: f64) -> M {
+    let one = c(1.0, 0.0);
+    let d = s[1] * c(2.0, 0.0);
+    let (p, q) = (s[1] * s[1], c(z0, 0.0));
+    [
+        ((one + s[0]) * (one - s[2]) + p) / d,
+        ((one + s[0]) * (one + s[2]) - p) / d * q,
+        ((one - s[0]) * (one - s[2]) - p) / d / q,
+        ((one - s[0]) * (one + s[2]) + p) / d,
+    ]
 }
 
 /// S11 and the way to each output, the lowest band first.
@@ -67,7 +161,14 @@ impl Metal {
                 },
                 low: if low { s.orders[0] } else { 0 },
                 z0,
-                channel: s.channel,
+                channel: if low {
+                    Channel {
+                        a: s.low_wide,
+                        ..s.channel
+                    }
+                } else {
+                    s.channel
+                },
                 thin: s.thin,
             })
         };
@@ -82,26 +183,27 @@ impl Metal {
                 })
             })
             .collect();
-        Ok(Metal {
+        let mut m = Metal {
             bands,
             splits: splits?,
             z0,
             back: 18.0,
-        })
+            tees: vec![None; steps.len()],
+            add: Vec::new(),
+        };
+        m.add = vec![0.0; m.dials()];
+        Ok(m)
     }
 
     pub fn s(&self, f: f64, loss: bool) -> Out {
+        self.with(f, |_, p, low| whole(p, low, f, loss))
+    }
+
+    /// The network, each section (by its number) as `full` has it.
+    fn with(&self, f: f64, full: impl Fn(usize, &Suspended, bool) -> M) -> Out {
         let z = c(self.z0, 0.0);
         let one = c(1.0, 0.0);
-        let full = |p: &Suspended, low: bool| -> M {
-            let l = p.lead_line(f, loss);
-            let m = if low {
-                p.low_pass(f, loss)
-            } else {
-                p.high_pass(f, loss)
-            };
-            times(times(l, m), l)
-        };
+        let mut at = self.sections().len();
         // From the lowest step back: each arm's admittance, and how much of
         // the voltage at the step comes out behind it.
         let mut load = one / z;
@@ -112,11 +214,21 @@ impl Metal {
                 one / (m[0] + m[1] * y),
             )
         };
-        for s in self.splits.iter().rev() {
-            let (yl, vl) = into(&full(&s.low, true), load);
-            let high = s.high.as_ref().map(|h| into(&full(h, false), one / z));
-            load = yl + high.map_or(c(0.0, 0.0), |h| h.0);
-            ways.push((vl, high.map(|h| h.1)));
+        for (s, tee) in self.splits.iter().zip(&self.tees).rev() {
+            at -= 1 + usize::from(s.high.is_some());
+            let (yl, vl) = into(&full(at, &s.low, true), load);
+            let high = (s.high.as_ref()).map(|h| into(&full(at + 1, h, false), one / z));
+            match (tee, high) {
+                (Some(t), Some((yh, vh))) => {
+                    let (y, [a, b]) = t.loaded(f, [yl * z, yh * z]);
+                    load = y / z;
+                    ways.push((vl * a, Some(vh * b)));
+                }
+                _ => {
+                    load = yl + high.map_or(c(0.0, 0.0), |h| h.0);
+                    ways.push((vl, high.map(|h| h.1)));
+                }
+            }
         }
         let s11 = (one - load * z) / (one + load * z);
         let mut v = one + s11;
@@ -142,6 +254,204 @@ impl Metal {
     /// How many lengths.
     pub fn dials(&self) -> usize {
         self.clone().lengths().len()
+    }
+
+    /// The copper to draw: each length less what it acts longer by.
+    pub fn drawn(&self) -> Metal {
+        let mut m = self.clone();
+        let add = self.add.clone();
+        for (l, a) in m.lengths().into_iter().zip(&add) {
+            *l -= a;
+        }
+        m.add = vec![0.0; add.len()];
+        m
+    }
+
+    /// The junction of a step by itself: the channel of the filter before it
+    /// runs into the two arms' one, which lies across. None: no high-pass
+    /// there.
+    pub fn junction(&self, step: usize) -> Option<crate::fem3d::Model> {
+        use crate::antenna::{dbox, sheet};
+        use crate::fem3d::{Copper, Fill, Mode, Model, Port, Shape, Solid, Wall};
+        const MM: f64 = 1e-3;
+        let split = self.splits.get(step)?;
+        let (arm, over) = (&split.low, split.high.as_ref()?);
+        let fed = if step > 0 {
+            &self.splits[step - 1].low
+        } else {
+            arm
+        };
+        let (h, ain) = (arm.channel, fed.channel.a);
+        let (low, high) = (arm.channel.a, over.channel.a);
+        let a = low.max(high);
+        let (long, half) = (NECK + a, ain / 2.0 + NECK);
+        let (y0, y1) = ((h.b - h.d) / 2.0, (h.b + h.d) / 2.0);
+        let mid = NECK + a / 2.0;
+        // (Almost one width is one: a step of microns asks for a mesh as fine.)
+        let wide = if (over.port / arm.port - 1.0).abs() < 0.05 {
+            arm.port
+        } else {
+            over.port
+        };
+        let strip = |x0: f64, y0: f64, x1: f64, y1_: f64| {
+            sheet(y1, &[[x0, y0], [x1, y0], [x1, y1_], [x0, y1_]], 1)
+        };
+        let port = |name: &str, axis: usize, high: bool| Port {
+            name: name.into(),
+            axis,
+            high,
+            lo: [0.0; 2],
+            hi: [if axis == 0 { 2.0 * half } else { long } * MM, h.b * MM],
+            mode: Mode::Tem { signal: 1 },
+            deembed: 0.0,
+            passive: false,
+        };
+        let metal = |lo: [f64; 2], hi: [f64; 2]| Solid {
+            shape: Shape::Box {
+                lo: [lo[0] * MM, lo[1] * MM, 0.0],
+                hi: [hi[0] * MM, hi[1] * MM, h.b * MM],
+            },
+            fill: Fill::Pec { net: 0 },
+        };
+        Some(Model {
+            spec_ghz: None,
+            lo: [0.0; 3],
+            hi: [long * MM, 2.0 * half * MM, h.b * MM],
+            walls: [Wall::Pec; 6],
+            er: 1.0,
+            solids: [
+                dbox([0.0, 0.0, y0], [long, 2.0 * half, y1], h.er, h.tand),
+                metal([0.0, 0.0], [mid - low / 2.0, NECK]),
+                metal([0.0, half + ain / 2.0], [mid - high / 2.0, 2.0 * half]),
+            ]
+            .into_iter()
+            // (And the other side of the narrower arm.)
+            .chain((low < a).then(|| metal([mid + low / 2.0, 0.0], [long, NECK])))
+            .chain(
+                (high < a).then(|| metal([mid + high / 2.0, half + ain / 2.0], [long, 2.0 * half])),
+            )
+            .collect(),
+            sheets: vec![
+                strip(
+                    0.0,
+                    half - fed.port / 2.0,
+                    mid - arm.port / 2.0,
+                    half + fed.port / 2.0,
+                ),
+                strip(mid - arm.port / 2.0, 0.0, mid + arm.port / 2.0, half),
+                strip(mid - wide / 2.0, half, mid + wide / 2.0, 2.0 * half),
+            ],
+            ports: vec![
+                port("IN", 0, false),
+                port("LOW", 1, false),
+                port("HIGH", 1, true),
+            ],
+            copper: Some(Copper {
+                rough_um: h.rough,
+                sigma: crate::filter_line::COPPER,
+                walls: [true; 6],
+            }),
+            lumped: Vec::new(),
+        })
+    }
+
+    /// The filters, in the order of the lengths, each with whether it is a
+    /// low-pass.
+    pub fn sections(&self) -> Vec<(&Suspended, bool)> {
+        (self.splits.iter())
+            .flat_map(|s| {
+                std::iter::once((&s.low, true)).chain(s.high.as_ref().map(|h| (h, false)))
+            })
+            .collect()
+    }
+
+    /// From 3D solves of each section as drawn: how much longer its lengths
+    /// act. Gives what is left between the two, by section.
+    pub fn learn(&mut self, seen: &[Seen]) -> Vec<f64> {
+        let drawn = self.drawn();
+        let mut add = Vec::new();
+        let mut left = Vec::new();
+        for ((p, low), (f, s)) in drawn.sections().into_iter().zip(seen) {
+            let own: Vec<f64> = (p.over.iter().chain(&p.stubs).chain(&p.low))
+                .copied()
+                .collect();
+            let at = |x: &[f64]| {
+                let mut q = p.clone();
+                let all = q.over.iter_mut().chain(&mut q.stubs).chain(&mut q.low);
+                all.zip(x).for_each(|(l, x)| *l = (*l + x).max(0.02));
+                q
+            };
+            let points = f.len() as f64;
+            let off = |x: &[f64]| -> Vec<f64> {
+                let q = at(x);
+                let mut r: Vec<f64> = (f.iter().zip(s))
+                    .flat_map(|(f, s)| {
+                        let now = two(&whole(&q, low, *f, true), self.z0);
+                        let d = [0, 1, 2].map(|k| now[k] - s[k]);
+                        d.into_iter().flat_map(|d| [d.re, d.im])
+                    })
+                    .collect();
+                // Little for what little shows.
+                r.extend((x.iter().zip(&own)).map(|(x, l)| 0.03 * points.sqrt() * x / l.max(1.0)));
+                r
+            };
+            // (Edges off by more than a ripple: some places to start.)
+            let starts: Vec<f64> = (-2..=4).map(|i| 0.04 * f64::from(i)).collect();
+            let found = crate::reflectless::at_once(&starts, &|t: &f64| {
+                let x = own.iter().map(|l| l * t).collect();
+                Some(descend(x, off, |_| 0.15, 40))
+            });
+            let sum = |r: &[f64]| r.iter().map(|v| v * v).sum::<f64>();
+            let best = (found.into_iter().flatten()).min_by(|a, b| sum(&a.1).total_cmp(&sum(&b.1)));
+            let Some((x, r)) = best else { continue };
+            left.push((sum(&r[..6 * f.len()]) / (3.0 * points)).sqrt());
+            add.extend(x);
+        }
+        if add.len() == self.add.len() {
+            // What was drawn acts as this, and that is where the next starts.
+            let mut m = drawn;
+            m.lengths().into_iter().zip(&add).for_each(|(l, a)| *l += a);
+            m.add = add;
+            *self = m;
+        }
+        left
+    }
+
+    /// Every length as one list, and set from one.
+    pub fn sizes(&self) -> Vec<f64> {
+        self.clone().lengths().into_iter().map(|l| *l).collect()
+    }
+
+    pub fn sized(&self, sizes: &[f64]) -> Metal {
+        let mut m = self.clone();
+        m.lengths()
+            .into_iter()
+            .zip(sizes)
+            .for_each(|(l, s)| *l = *s);
+        m
+    }
+
+    /// The whole from its parts' 3D solves: each section's calculation with
+    /// what its solve says on top, smooth between the points solved.
+    pub fn by_parts(&self, seen: &[Seen], f: f64) -> Out {
+        let n = self.sections().len();
+        self.with(f, |i, p, low| {
+            let m = whole(p, low, f, true);
+            let (at, s) = &seen[i.min(n - 1)];
+            if f < at[0] || f > at[at.len() - 1] {
+                return m;
+            }
+            let k = at.partition_point(|v| *v <= f).clamp(1, at.len() - 1);
+            let t = (f - at[k - 1]) / (at[k] - at[k - 1]);
+            let rest = |k: usize| {
+                let was = two(&whole(p, low, at[k], true), self.z0);
+                [0, 1, 2].map(|q| s[k][q] - was[q])
+            };
+            let (a, b) = (rest(k - 1), rest(k));
+            let now = two(&m, self.z0);
+            let s = [0, 1, 2].map(|q| now[q] + a[q] * c(1.0 - t, 0.0) + b[q] * c(t, 0.0));
+            back(s, self.z0)
+        })
     }
 
     fn turned(&self, x: &[f64]) -> Metal {
@@ -200,13 +510,17 @@ impl Metal {
     /// What lengths miss that cannot be made.
     fn held(&self) -> Vec<f64> {
         let mut r = Vec::new();
-        for s in &self.splits {
+        for s in &self.drawn().splits {
             for p in std::iter::once(&s.low).chain(&s.high) {
                 let least = 2.0 * p.spec.thin;
                 let room = (p.channel.a - p.wide) / 2.0 - least;
                 let all = p.over.iter().chain(&p.stubs).chain(&p.low);
-                r.extend(all.map(|v| 3.0 * (least / v).ln().max(0.0)));
-                r.extend(p.stubs.iter().map(|v| 3.0 * (v / room).ln().max(0.0)));
+                r.extend(all.map(|v| 3.0 * (least / v.max(1e-3)).ln().max(0.0)));
+                r.extend(
+                    p.stubs
+                        .iter()
+                        .map(|v| 3.0 * (v.max(1e-3) / room).ln().max(0.0)),
+                );
             }
         }
         r
@@ -265,10 +579,15 @@ impl Metal {
     /// By band: the most reflected, the most and the middle loss, and the
     /// most that gets through where it is to be shut; dB.
     pub fn worst(&self, loss: bool) -> Vec<[f64; 4]> {
+        self.worst_of(|f| self.s(f, loss))
+    }
+
+    /// The same of any answer for it.
+    pub fn worst_of(&self, of: impl Fn(f64) -> Out + Sync) -> Vec<[f64; 4]> {
         let db = |v: c64| 20.0 * v.norm().max(1e-9).log10();
         let grid = self.grid(200);
         let all = crate::reflectless::at_once(&grid, &|g: &(f64, Option<usize>, Vec<usize>)| {
-            Some(self.s(g.0, loss))
+            Some(of(g.0))
         });
         (0..self.bands.len())
             .map(|k| {
@@ -307,6 +626,7 @@ mod tests {
             low_to: 1.95,
             high_from: Some(2.25),
             orders: [7, 7],
+            low_wide: 10.0,
             channel: Channel {
                 a: 14.0,
                 b: 4.0,
@@ -328,6 +648,22 @@ mod tests {
             let (s, t) = m.s(f, false);
             let sum = s.norm_sqr() + t.iter().map(|t| t.norm_sqr()).sum::<f64>();
             assert!((sum - 1.0).abs() < 1e-6, "{f}: {sum}");
+        }
+        // A section from its S again, and a junction that is a point.
+        let (p, low) = m.sections()[0];
+        let w = whole(p, low, 1.3, true);
+        let again = back(two(&w, 50.0), 50.0);
+        assert!((w[1] - again[1]).norm() < 1e-9 * w[1].norm());
+        let (a, b) = (c(-1.0 / 3.0, 0.0), c(2.0 / 3.0, 0.0));
+        let mut with = m.clone();
+        with.tees[0] = Some(Tee {
+            f: vec![0.0, 1.0, 2.0, 3.0, 4.0],
+            s: vec![vec![a, b, b, b, a, b, b, b, a]; 5],
+        });
+        for f in [0.7, 1.9, 3.3] {
+            let (x, y) = (m.s(f, true), with.s(f, true));
+            assert!((x.0 - y.0).norm() < 1e-9);
+            assert!((x.1[0] - y.1[0]).norm() < 1e-9 && (x.1[1] - y.1[1]).norm() < 1e-9);
         }
         let left = m.tune(6, 24);
         for b in m.worst(true) {

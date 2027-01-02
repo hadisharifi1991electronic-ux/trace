@@ -3125,7 +3125,7 @@ impl Model {
     }
 
     /// Material at a point: (complex Er, PEC net).
-    fn at(&self, p: [f64; 3]) -> (c64, Option<u32>) {
+    pub(crate) fn at(&self, p: [f64; 3]) -> (c64, Option<u32>) {
         let mut eps = c64::new(self.er, 0.0);
         let mut pec = None;
         for s in &self.solids {
@@ -9598,8 +9598,16 @@ pub fn solve(
             let mut good = 0;
             let mut miss = 0.0;
             let mut last_f = 0.5 * (f0 + f1);
+            // Few enough points asked to solve them all: half as many spent
+            // without a curve that holds, and they are.
+            let few = band.len() <= setup.interp_max;
+            let most = if few {
+                (band.len() / 2).max(INTERP_MIN)
+            } else {
+                setup.interp_max
+            };
             while (good < 2 || band_points(&solved, f0, f1) < INTERP_MIN)
-                && band_points(&solved, f0, f1) < setup.interp_max
+                && band_points(&solved, f0, f1) < most
             {
                 let inb: Vec<f64> = solved
                     .iter()
@@ -9649,6 +9657,26 @@ pub fn solve(
                     .fold(0.0, f64::max);
                 good = if err < setup.interp_tol { good + 1 } else { 0 };
                 miss = err;
+            }
+            // (A horn with narrow spikes: VSWR 7.4 drawn at 4.61 GHz between
+            // two solved points, 1.4 solved there.)
+            if few && good < 2 && miss > setup.interp_tol && miss.is_finite() {
+                progress(
+                    "sweep: no smooth curve through the solved points: solving each one asked",
+                );
+                for &f in band.iter().rev() {
+                    if solved.iter().any(|p| (p.0 - f).abs() < 1e-9) {
+                        continue;
+                    }
+                    match solve_f(f, &mut solved, &mut progress) {
+                        Err(e) if e != "stopped" => {
+                            progress(&format!("sweep: {f:.4} GHz would not solve ({e})"));
+                            break;
+                        }
+                        r => r?,
+                    }
+                }
+                continue;
             }
             // Out of points, not out of error: say so.
             if good < 2 && miss > setup.interp_tol && miss.is_finite() {

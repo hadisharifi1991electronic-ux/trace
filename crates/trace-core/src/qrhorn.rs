@@ -48,7 +48,22 @@ pub struct Ask {
     pub foam: f64,
     pub foam_er: f64,
     pub foam_tand: f64,
+    /// Fed as it is built: a 0.085 inch semi-rigid coax through one ridge,
+    /// its wire across the gap into the other. Without: an ideal port there.
+    pub coax: bool,
 }
+
+/// 0.085 inch semi-rigid coax, mm: its wire's, its PTFE's and its copper's
+/// radius.
+pub const COAX: [f64; 3] = [0.255, 0.84, 1.105];
+/// Its PTFE.
+const COAX_ER: f64 = 2.04;
+/// As squares with the same field (half a side over the radius, the wire
+/// from outside and the bore from inside): the solver's start has them on
+/// its nodes.
+const SQUARE: [f64; 2] = [1.0 / 1.180, 1.0 / 1.079];
+/// Metal round it, mm: to the ridge's end, and to where the ridges open.
+const ROUND_IT: [f64; 2] = [0.5, 0.2];
 
 impl Default for Ask {
     fn default() -> Ask {
@@ -64,6 +79,7 @@ impl Default for Ask {
             foam: 0.0,
             foam_er: 2.0,
             foam_tand: 1.0,
+            coax: false,
         }
     }
 }
@@ -120,6 +136,9 @@ enum Part {
 /// Cells along the parts of a quarter of the cross-section.
 #[derive(Clone, Copy)]
 struct Fine {
+    /// Lines across the tips and ridges at a square coax's wire and bore
+    /// (three cells there, whatever `tip` says).
+    coax: bool,
     /// Half the tip, the gap's corner (even), the 45° cut, on to the wall.
     tip: usize,
     gap: usize,
@@ -157,6 +176,18 @@ fn share(i: usize, n: usize, q: f64) -> f64 {
     }
     (q.powi(i as i32) - 1.0) / (q.powi(n as i32) - 1.0)
 }
+
+/// The cells between the ridges' 45 degree cuts are as thin as the cuts
+/// where they start: half way across the air they widen by this share of
+/// their distance from the axis, either way. (As thin all the way, and
+/// moving 40 mm with each 10 mm along the mouth, they were slivers that
+/// held a resonance of their own: VSWR 9 at 0.86 GHz on a 1.6 mm cut.)
+const BOW: f64 = 0.15;
+/// So with the strips from tip to tip: out in the horn the middle is this
+/// share of the gap. (With a coax's lines drawn on to the mouth, cells 0.2 mm
+/// wide and 20 mm long stood in the open air there with 600 times the field
+/// of their neighbours: narrow spikes from 2 GHz on.)
+const CORE: f64 = 0.3;
 
 impl Plan {
     fn new(fine: Fine) -> Plan {
@@ -230,6 +261,19 @@ impl Plan {
         let cc = t - s;
         let mix = |a: [f64; 2], b: [f64; 2], t: f64| [0, 1].map(|k| a[k] + (b[k] - a[k]) * t);
         let of = |i: usize, n: usize| i as f64 / n as f64;
+        // The middle's half width: the tip's between the ridges, a share of
+        // the gap in the open horn.
+        let m = s.max(CORE * g);
+        // The wire's lines are wanted at the feed alone: even further on.
+        let even = (2.0 * (m / s - 1.0)).min(1.0);
+        let tip = |i: usize, half: f64| {
+            let wire = match i {
+                1 if n.coax => COAX[0] * SQUARE[0],
+                2 if n.coax => COAX[1] * SQUARE[1],
+                _ => return half * of(i, n.tip),
+            };
+            wire + (half * of(i, n.tip) - wire) * even
+        };
         // Finer by the tip.
         let q = ((h - g) / (g + cc)).max(1.0).powf(1.0 / n.out as f64);
         // Along a ridge's side, from its tip to the wall.
@@ -250,22 +294,40 @@ impl Plan {
                 mix([h, h], [t, h], of(i - m, m))
             }
         };
+        // (Inwards never as far as the middle.)
+        let inner = BOW.min(0.5 * (1.0 - 2.0 * m / (g + s)).max(0.0));
         match b {
-            0 => [s * of(i, n.tip), s * of(j, n.tip)],
-            1 => [s + (g - s) * of(i, n.gap), s * of(j, n.tip)],
-            2 => [s * of(j, n.tip), s + (g - s) * of(i, n.gap)],
-            3 => [s + (g - s) * of(i, n.gap), s + (g - s) * of(j, n.gap)],
+            0 => [tip(i, m), tip(j, m)],
+            1 | 2 => {
+                let u = of(i, n.gap);
+                let p = [m + (g - m) * u, tip(j, m + (s - m) * u)];
+                if b == 1 {
+                    p
+                } else {
+                    turn(p)
+                }
+            }
+            3 => {
+                let out = 1.0 - inner * 4.0 * of(i, n.gap) * of(j, n.gap);
+                let (u, v) = (of(i, n.gap), of(j, n.gap));
+                [[u, v], [v, u]].map(|[u, v]| (m + (g - m) * u + (s - m) * v) * out)
+            }
             4 => {
                 let (a, z) = (side(j), turn(side(j)));
-                mix(a, z, of(i, n.gap))
+                let t = of(i, n.gap);
+                let side = 2.0 * of(j, n.cut) - 1.0;
+                let out = if side < 0.0 { inner } else { BOW } * 4.0 * t * (1.0 - t) * side;
+                mix(a, z, t).map(|v| v * (1.0 + out))
             }
             5 => {
-                let from = mix([g + cc, t], [t, g + cc], of(i, n.gap));
+                let u = of(i, n.gap);
+                let from = mix([g + cc, t], [t, g + cc], u);
+                let from = from.map(|v| v * (1.0 + BOW * 4.0 * u * (1.0 - u)));
                 mix(from, round(i), share(j, n.out, q))
             }
             6 | 7 => {
                 let p = side(i);
-                let p = [p[0], p[1] * of(j, n.tip)];
+                let p = [p[0], tip(j, p[1])];
                 if b == 6 {
                     p
                 } else {
@@ -274,11 +336,11 @@ impl Plan {
             }
             _ => {
                 let p = if i <= n.tip {
-                    [h, t * of(i, n.tip)]
+                    [h, tip(i, t)]
                 } else if i <= n.tip + n.gap {
                     round(i - n.tip)
                 } else {
-                    [t * (1.0 - of(i - n.tip - n.gap, n.tip)), h]
+                    [tip(2 * n.tip + n.gap - i, t), h]
                 };
                 let far = match j {
                     0 => h,
@@ -559,6 +621,7 @@ impl Line {
 }
 
 const COARSE: Fine = Fine {
+    coax: false,
     tip: 2,
     gap: 6,
     cut: 5,
@@ -573,9 +636,20 @@ impl Made {
         let from = d.gap / 2.0;
         // At the mouth a hair of ridge is left on the wall.
         let to = a.side / 2.0 - (a.ridge - a.tip) / 2.0 - 1.0;
-        let x = (z / a.long).clamp(0.0, 1.0);
+        let flat = self.landing();
+        let x = ((z - flat) / (a.long - flat)).clamp(0.0, 1.0);
         let e = ((d.rate * x).exp() - 1.0) / (d.rate.exp() - 1.0);
         from + (to - from) * ((1.0 - d.line) * e + d.line * x)
+    }
+
+    /// So far the ridges stay as they are at the feed, mm: coax wants a
+    /// flat place.
+    fn landing(&self) -> f64 {
+        if self.ask.coax {
+            self.dials.feed + self.apart() + COAX[2] + ROUND_IT[1]
+        } else {
+            0.0
+        }
     }
 
     pub fn half_side(&self, z: f64) -> f64 {
@@ -618,7 +692,13 @@ impl Made {
             z0: self.ask.z0,
             pin: {
                 let l = 2.0 * self.half_gap(d.feed);
-                0.2 * l * ((4.0 * l / self.ask.tip).ln() + PIN).max(0.2)
+                // (A round wire as the strip of twice its width.)
+                let wide = if self.ask.coax {
+                    4.0 * COAX[0]
+                } else {
+                    self.ask.tip
+                };
+                0.2 * l * ((4.0 * l / wide).ln() + PIN).max(0.2)
             },
             mouth: [MOUTH[0], MOUTH[1], MOUTH[2] * self.ask.side],
         })
@@ -671,9 +751,26 @@ impl Made {
     /// The outlines along the ridges: closer where they open fast.
     fn stations(&self) -> Vec<f64> {
         let long = self.ask.long;
-        const N: usize = 24;
-        let mut v: Vec<f64> = (0..=N).map(|i| long * i as f64 / N as f64).collect();
+        // Even along the ridge's own edge: near the mouth it goes four
+        // times as fast across as along.
+        const N: usize = 30;
+        const M: usize = 2000;
+        let at = |i: usize| long * i as f64 / M as f64;
+        let mut way = vec![0.0];
+        for i in 1..=M {
+            let up = self.half_gap(at(i)) - self.half_gap(at(i - 1));
+            way.push(way[i - 1] + up.hypot(at(1)));
+        }
+        let mut v: Vec<f64> = (0..=N)
+            .map(|k| {
+                let to = way[M] * k as f64 / N as f64;
+                at(way.partition_point(|w| *w < to - 1e-9).min(M))
+            })
+            .collect();
         v.insert(1, self.dials.feed);
+        if self.ask.coax {
+            v.push(self.landing());
+        }
         v.sort_by(f64::total_cmp);
         v.dedup_by(|a, b| (*a - *b).abs() < 0.2);
         v
@@ -813,7 +910,16 @@ impl Made {
             Share::Half => {
                 walls[0] = Wall::Magnetic;
                 lo[0] = 0.0;
+                if a.coax {
+                    return self.with_coax(solids, lo, hi, walls);
+                }
                 vec![port("V", [0.0, -g], [s, g], d.feed, 1, 2.0 * a.z0)]
+            }
+            Share::Whole if a.coax => {
+                vec![
+                    self.coax_to(&mut solids, 1, false),
+                    self.coax_to(&mut solids, 0, false),
+                ]
             }
             Share::Whole => {
                 // The other pin just in front of this one.
@@ -839,6 +945,156 @@ impl Made {
         }
     }
 
+    /// Half the horn with a short piece of square coax in the lower ridge, a
+    /// port across it where the ridge is half way to its full thickness; the
+    /// bore goes on behind, where no wave can.
+    fn with_coax(
+        &self,
+        mut solids: Vec<Solid>,
+        lo: [f64; 3],
+        hi: [f64; 3],
+        walls: [crate::fem3d::Wall; 6],
+    ) -> Model {
+        let (a, f) = (&self.ask, self.dials.feed);
+        let g = self.half_gap(f);
+        let c = (a.ridge - a.tip) / 2.0;
+        let [pin, bore] = [0, 1].map(|i| COAX[i] * SQUARE[i]);
+        let square = |r: f64, y: [f64; 2]| Shape::Box {
+            lo: [0.0, y[0] * MM, (f - r) * MM],
+            hi: [r * MM, y[1] * MM, (f + r) * MM],
+        };
+        let at = -g - c / 2.0;
+        solids.push(Solid {
+            shape: square(bore, [-g - c, -g]),
+            fill: Fill::Dielectric {
+                er: COAX_ER,
+                tand: 0.0003,
+            },
+        });
+        solids.push(Solid {
+            shape: square(pin, [at, g]),
+            fill: Fill::Pec { net: 1 },
+        });
+        let port = crate::fem3d::Lumped {
+            name: "V".into(),
+            axis: 1,
+            z: at * MM,
+            lo: [pin, f - pin].map(|v| v * MM),
+            hi: [bore, f + pin].map(|v| v * MM),
+            dir: 0,
+            r: 2.0 * a.z0,
+            film: false,
+        };
+        Model {
+            spec_ghz: None,
+            lo: lo.map(|v| v * MM),
+            hi: hi.map(|v| v * MM),
+            walls,
+            er: 1.0,
+            solids,
+            sheets: Vec::new(),
+            ports: Vec::new(),
+            copper: None,
+            lumped: vec![port],
+        }
+    }
+
+    /// A round coax through the ridge at -y (`axis` 1) or -x (0) and out to
+    /// the cavity's wall, its wire on into the ridge over there; the port for
+    /// it, across the bore 1 mm inside the wall's inner face. For drawing and
+    /// for HFSS: the solver's own start has the square one of `with_coax`.
+    /// Of a `half`, what is at +x: in 12 flats of the same area.
+    fn coax_to(&self, solids: &mut Vec<Solid>, axis: usize, half: bool) -> crate::fem3d::Lumped {
+        let a = &self.ask;
+        let f = self.dials.feed + if axis == 1 { 0.0 } else { self.apart() };
+        let g = self.drawn(f, &self.stations());
+        let h = self.half_side(f);
+        let at = 1.0 - h;
+        // The other two axes in increasing order: across, then along z.
+        let rod = |r: f64, lo: f64, hi: f64, fill| Solid {
+            shape: if half {
+                let r = r * 1.0057;
+                let turn = |i: i32| (f64::from(i - 6) * 15.0).to_radians().sin_cos();
+                Shape::Prism {
+                    axis,
+                    poly: (0..=12)
+                        .map(turn)
+                        .map(|(s, c)| [if c < 1e-9 { 0.0 } else { r * c * MM }, (f + r * s) * MM])
+                        .collect(),
+                    lo: lo * MM,
+                    hi: hi * MM,
+                }
+            } else {
+                Shape::Cyl {
+                    axis,
+                    c: [0.0, f * MM],
+                    r: r * MM,
+                    lo: lo * MM,
+                    hi: hi * MM,
+                }
+            },
+            fill,
+        };
+        let ptfe = Fill::Dielectric {
+            er: COAX_ER,
+            tand: 0.0003,
+        };
+        solids.push(rod(COAX[1], at + 1.0, -g, ptfe));
+        // (Into the ridge over there by as much as its tip's cut is deep.)
+        let to = g + (a.ridge - a.tip) / 2.0;
+        solids.push(rod(COAX[0], at + 1.0, to, Fill::Pec { net: 1 }));
+        // At the port a short piece of the square coax with the same field:
+        // flat sides for the port to lie between.
+        let [pin, bore] = [0, 1].map(|i| COAX[i] * SQUARE[i]);
+        let bar = |r: f64, y: [f64; 2], fill| {
+            let low = if half { 0.0 } else { -r };
+            let put = |x: f64, y: f64, z: f64| {
+                let p = if axis == 1 { [x, y, z] } else { [y, x, z] };
+                p.map(|v| v * MM)
+            };
+            Solid {
+                shape: Shape::Box {
+                    lo: put(low, y[0], f - r),
+                    hi: put(r, y[1], f + r),
+                },
+                fill,
+            }
+        };
+        solids.push(bar(bore, [at - 1.0 - 0.5 * a.wall, at + 1.0], ptfe));
+        solids.push(bar(pin, [at, at + 1.0], Fill::Pec { net: 1 }));
+        crate::fem3d::Lumped {
+            name: if axis == 1 { "V" } else { "H" }.into(),
+            axis,
+            z: at * MM,
+            lo: [pin, f - pin].map(|v| v * MM),
+            hi: [bore, f + pin].map(|v| v * MM),
+            dir: 0,
+            r: a.z0,
+            film: false,
+        }
+    }
+
+    /// The half of the horn with its one coax drawn round, out to the wall.
+    fn built(&self, from: f64) -> Model {
+        let mut m = self.model(Share::Half, from);
+        // The square pieces off, the round ones on.
+        m.solids.truncate(m.solids.len() - 2);
+        let mut port = self.coax_to(&mut m.solids, 1, true);
+        port.r *= 2.0;
+        m.lumped = vec![port];
+        m
+    }
+
+    /// What of the horn S11 takes: with a coax in one ridge the two are no
+    /// longer alike.
+    fn least(&self) -> Share {
+        if self.ask.coax {
+            Share::Half
+        } else {
+            Share::Quarter
+        }
+    }
+
     /// The absorber's thickness: within the cavity, a sliver is none.
     fn foam(&self) -> f64 {
         let t = self.ask.foam.min(self.dials.depth);
@@ -854,12 +1110,41 @@ impl Made {
         (0.6 * self.dials.gap).max(1.0)
     }
 
+    /// That start with its thin cells merged, all but at the feed: drawn out
+    /// along the horn, the ridges' tips and the coax's lines cut the whole
+    /// cavity and the open air into strips (half the cells under a quality of
+    /// 0.02, an echo of 0.09 from the mouth that HFSS has not, and spikes).
+    fn tidied(&self, share: Share, from: f64, most: f64) -> Mesh {
+        let d = &self.dials;
+        let mut mesh = self.mesh(share, from, most);
+        let feed = d.feed + 0.5 * self.apart();
+        let away = |p: [f64; 3]| {
+            let p = p.map(|v| v / MM);
+            (p[0].hypot(p[1]), p[2] - feed)
+        };
+        let near = 1.5 * (self.ask.ridge.max(d.gap) + self.apart());
+        let size = |p: [f64; 3]| {
+            let (r, z) = away(p);
+            let gap = 2.0 * self.half_gap(p[2] / MM);
+            (0.6 * gap + 0.5 * (r - gap / 2.0).max(0.0) + 0.3 * z.max(0.0) + 0.7 * (-z).max(0.0))
+                .min(most)
+                * MM
+        };
+        let keep = |p: [f64; 3]| {
+            let (r, z) = away(p);
+            r.hypot(z) < near
+        };
+        crate::tidy::tidy(&self.model(share, from), &mut mesh, &size, &keep);
+        mesh
+    }
+
     /// The solver's start: the cross-section's triangles drawn out along the
     /// horn, with every side of wall and ridge on them.
     fn mesh(&self, share: Share, from: f64, most: f64) -> Mesh {
         let (a, d) = (&self.ask, &self.dials);
         let plan = Plan::new(Fine {
-            tip: 1,
+            coax: a.coax && share == Share::Half,
+            tip: if a.coax && share == Share::Half { 3 } else { 1 },
             gap: 2,
             cut: 2,
             out: 6,
@@ -880,6 +1165,12 @@ impl Made {
         }
         fix.push(0.0);
         fix.extend(of.iter().skip(1));
+        if a.coax && share == Share::Half {
+            for r in [COAX[0] * SQUARE[0], COAX[1] * SQUARE[1]] {
+                fix.extend([d.feed - r, d.feed + r]);
+            }
+            fix.sort_by(f64::total_cmp);
+        }
         let mut z = vec![fix[0]];
         for w in fix.windows(2) {
             let near = |z: f64| (0.8 * d.gap + 0.45 * (z - d.feed).abs()).min(most);
@@ -973,8 +1264,8 @@ impl Made {
             max_passes: 10,
             z_ref: Some(a.z0 * if share == Share::Half { 2.0 } else { 1.0 }),
             delta_s: 0.03,
-            interp_max: 45,
-            start: Some(self.mesh(share, from, 0.45 * C / top)),
+            interp_max: 90,
+            start: Some(self.tidied(share, from, 0.45 * C / top)),
             ..Default::default()
         }
     }
@@ -997,8 +1288,8 @@ impl Made {
     ) -> Result<Solved, String> {
         let mut out = Solved::default();
         for b in bands {
-            let set = self.setup(Share::Quarter, unknowns, *b);
-            let model = self.model(Share::Quarter, b[0]);
+            let set = self.setup(self.least(), unknowns, *b);
+            let model = self.model(self.least(), b[0]);
             let sol = crate::fem3d::solve(&model, &set, &mut progress)?;
             let new = (sol.f.iter().zip(&sol.s)).map(|(f, s)| (*f, s[0]));
             out.s11.retain(|p| p.0 < b[0] * 0.999);
@@ -1045,11 +1336,12 @@ impl Made {
     }
 
     /// A quarter of the horn between its two symmetry planes, for HFSS, up
-    /// to `top` GHz: half of the band wants an eighth of the mesh.
+    /// to `top` GHz: half of the band wants an eighth of the mesh. With a
+    /// coax a half, as the two ridges are then not alike.
     pub fn script(&self, name: &str, top: f64) -> crate::hfss::Export {
         let a = &self.ask;
         let hi = top.min(a.hi).max(1.5 * a.lo);
-        let mut setup = self.setup(Share::Quarter, 900_000, [a.lo, hi]);
+        let mut setup = self.setup(self.least(), 900_000, [a.lo, hi]);
         setup.refine = 0.2;
         setup.start = None;
         setup.f_adapt = hi;
@@ -1061,13 +1353,17 @@ impl Made {
             name: name.into(),
             ..Default::default()
         };
-        let model = self.model(Share::Quarter, a.lo);
+        let model = if a.coax {
+            self.built(a.lo)
+        } else {
+            self.model(Share::Quarter, a.lo)
+        };
         crate::hfss::script_with(&model, &setup, "Trace: quad-ridged horn", &opt)
     }
 
     pub fn sizes(&self) -> Vec<(String, String)> {
         let (a, d) = (&self.ask, &self.dials);
-        let v = [
+        let mut v = vec![
             ("Mouth inside", format!("{:.1} x {:.1} mm", a.side, a.side)),
             (
                 "Horn, cavity",
@@ -1099,7 +1395,23 @@ impl Made {
                 format!("exp, {:.3} steep, {:.1} % straight", d.rate, 100.0 * d.line),
             ),
         ];
-        v.map(|(k, v)| (k.to_string(), v)).to_vec()
+        if self.foam() > 0.0 {
+            v.push((
+                "Absorber",
+                format!("{:.1} mm on the cavity's back wall", self.foam()),
+            ));
+        }
+        if a.coax {
+            let [wire, bore, out] = COAX.map(|r| 2.0 * r);
+            v.push((
+                "Coax",
+                format!(
+                    "0.085 inch, in a {out:.2} mm hole through the ridge; its {wire:.2} mm wire over the gap, {:.1} mm into the other ridge; PTFE {bore:.2} mm",
+                    (a.ridge - a.tip) / 2.0
+                ),
+            ));
+        }
+        v.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
     }
 
     pub fn warnings(&self) -> Vec<String> {
@@ -1112,6 +1424,13 @@ impl Made {
                 "The mouth is narrower than half a wave at the low end: little gets out there."
                     .into(),
             );
+        }
+        if self.ask.coax && self.ask.ridge < 2.0 * COAX[2] + 1.0 {
+            v.push(format!(
+                "The coax's hole is {:.2} mm wide: a ridge {:.1} mm thick leaves under 0.5 mm of metal beside it.",
+                2.0 * COAX[2],
+                self.ask.ridge
+            ));
         }
         v
     }
@@ -1191,7 +1510,11 @@ pub fn design(ask: &Ask) -> Result<Made, String> {
                 gap: to(v[0], 0.01),
                 throat: to(v[1], 0.1).max(1.2 * a.ridge + v[0]),
                 depth: to(v[2], 0.1),
-                feed: to(v[3], 0.05).max(a.tip / 2.0 + 0.2),
+                feed: to(v[3], 0.05).max(if a.coax {
+                    COAX[2] + ROUND_IT[0]
+                } else {
+                    a.tip / 2.0 + 0.2
+                }),
                 rate: v[4],
                 line: v[5],
             },
@@ -1571,6 +1894,49 @@ mod tests {
                 deg(q)
             );
         }
+    }
+
+    /// The coax-fed horn: nothing thin left in the open air, its wire whole,
+    /// an absorber's face on the mesh, both ends in a script.
+    #[test]
+    fn coax_and_absorber() {
+        let m = Made {
+            ask: Ask {
+                side: 660.0,
+                long: 510.0,
+                ridge: 5.0,
+                tip: 1.8,
+                foam: 20.0,
+                coax: true,
+                ..Default::default()
+            },
+            dials: Dials {
+                gap: 2.69,
+                throat: 147.9,
+                depth: 118.0,
+                feed: 1.6,
+                rate: 6.949,
+                line: 0.0,
+            },
+        };
+        let mesh = m.mesh(Share::Half, 2.2, 20.0);
+        let at = |x: f64, z: f64| {
+            (mesh.nodes.iter())
+                .any(|p| (p[0] / MM - x).abs() < 1e-6 && (p[2] / MM - z).abs() < 1e-6)
+        };
+        assert!(at(0.0, 20.0 - 118.0), "the absorber's face");
+        assert!(at(COAX[0] * SQUARE[0], 1.6), "the wire's side at the feed");
+        // Near the mouth the first line off the middle is well away from it.
+        let near = (mesh.nodes.iter())
+            .filter(|p| p[2] > 480.0 * MM && p[2] < 509.0 * MM)
+            .filter(|p| p[1].abs() < 50.0 * MM && p[0] > 1e-6)
+            .map(|p| p[0] / MM)
+            .fold(f64::MAX, f64::min);
+        assert!(near > 10.0, "a sliver {near} mm wide in the open air");
+        let s = m.script("x", 3.0).script;
+        assert!(s.matches("prism(").count() >= 2, "the round coax");
+        assert_eq!(m.model(Share::Whole, 0.3).lumped.len(), 2);
+        assert_eq!(m.sizes().len(), 10);
     }
 
     /// LO HI TIP RIDGE

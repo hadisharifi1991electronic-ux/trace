@@ -5,6 +5,7 @@ use trace_core::qrhorn::{design, Ask, Share};
 
 pub const HELP: &str = "trace horn [lo= hi= GHz] [z0=] [side= long= mm: 0 = half a wave]
   [ridge= tip= wall= mm] [foam= mm of absorber on the cavity's back, foamer= foamtand=]
+  [coax=1: fed by 0.085 inch coax through a ridge, tip 1.8 mm or more]
   [gap= throat= depth= feed= mm rate= line= : these instead of what the search finds]
   [csv=FILE] [profile=FILE.csv] [s1p=FILE] [html=FILE] [hfss=OUT.py [top=GHz]]
   [solve=UNKNOWNS [top=GHz]: S11 in 3D up to there] [gain=GHz,GHz,... : in 3D]
@@ -51,6 +52,10 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
             }
             *to = x;
         }
+    }
+    if let Some(v) = kv.remove("coax") {
+        a.coax = v != "0";
+        a.tip = a.tip.max(if a.coax { 1.8 } else { 0.0 });
     }
     let files = ["csv", "profile", "s1p", "html", "hfss", "solve", "gain"].map(|k| kv.remove(k));
     let [csv, profile, s1p, html, script, solve, gain] = files;

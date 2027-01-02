@@ -1444,6 +1444,15 @@ mesh needs its outline moved with it, not remade.
 
 **Mouth and spike (2027-01-01):** in 3D, 0.3-1 GHz, a 660 mm mouth on a 510 mm horn is best (worst VSWR 2.07, 507 mm: 4.28); longer horns are worse at the very bottom. Narrow spikes come from the cavity: 660/510 with a 146.8 mm, 93.2 mm deep one has VSWR 3.3 at 1.72 GHz, 1.635 when 10 mm deeper or 13 mm wider, unmoved by mouth or length. `foam=` puts absorber on its back wall. Never two solves together near the memory's limit: the direct factor then falls back to the iteration that had just failed.
 
+**False spikes and ripple (2027-01-02):** before blaming a horn (or anything with a start mesh of its own), look at
+the field: largest away from the feed in open air = the mesh. Cells drawn out from fine lines had a median quality of
+0.02 (1 is regular): local false fields, 600 times their neighbours', and an echo of 0.09 from the mouth. An echo shows
+in the Fourier transform of S11 over f; HFSS60 had none there. `tidy.rs` (`tidy(model, mesh, size, keep)`): merges, moves
+and swaps with each region's volume kept; `TRACE_FEM_MESH=1` prints the qualities. Use it on every extruded start.
+dS between passes 0.43 -> 0.03. And check a sweep's spike by solving that very frequency: the curve between solved
+points can invent it. 660/510 mm, 5 mm ridges, tip 1.8, gap 2.69, throat 147.9, depth 118, rate 6.949, foam 20, coax:
+worst VSWR 2.05 (0.38 GHz), 1.49 over 0.95-2.3, 1.81 over 2.2-6.
+
 HFSS scripts: `sharp` setups ask for a mesh length in all FILLED solids, the air too; not above `MESH_MOST` cells
 (HFSS55 hung on 10 M). A quarter model to 6 GHz is still 0.5 M at a third of a wavelength.
 `horn top=2 hfss=` is the light one (HFSS59); models over the cap refine 20 % a pass from 3 passes on.

@@ -167,6 +167,7 @@ pub mod teardrop;
 pub mod testpoint;
 pub mod thermal;
 pub mod thermfield;
+pub mod tidy;
 pub mod touchstone;
 pub mod track_drag;
 pub mod underboard;

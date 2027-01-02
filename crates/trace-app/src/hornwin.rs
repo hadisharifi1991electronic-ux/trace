@@ -217,6 +217,17 @@ impl HornWindow {
                 let t = "Each ridge is cut at 45° down to its tip, so that all four meet with little between them.";
                 ui.label(egui::RichText::new(t).weak());
             });
+            card(ui, "Feed and cavity", |ui| {
+                ui.checkbox(&mut a.coax, "Fed by coax, as it is built");
+                if a.coax {
+                    a.tip = a.tip.max(1.8);
+                }
+                egui::Grid::new("qr-feed").num_columns(2).show(ui, |ui| {
+                    field(ui, "Absorber (mm)", &mut a.foam, 0.5, [0.0, 500.0]);
+                });
+                let t = "0.085 inch semi-rigid coax through a ridge, its wire across the gap: 3D then takes half the horn. Absorber on the cavity's back wall stops it ringing.";
+                ui.label(egui::RichText::new(t).weak());
+            });
         });
         ui.add_space(6.0);
         if let Some(j) = &self.job {
@@ -310,7 +321,7 @@ impl HornWindow {
                 let d = egui::DragValue::new(&mut self.top).range(to.clone());
                 ui.add(d.speed(0.02));
                 let b = ui.add_enabled(!busy, egui::Button::new("Solve the match"));
-                let t = "The full-wave field solver on a quarter of this horn, one piece of the band after the other. The higher, the longer: above ten times the low end it takes an hour or more.";
+                let t = "The full-wave field solver on a quarter of this horn (half with a coax), one piece of the band after the other. The higher, the longer: above ten times the low end it takes an hour or more.";
                 if b.on_hover_text(t).clicked() {
                     let (m, top) = (m.clone(), self.top);
                     self.work(ctx, "Solving the match in 3D", move |p| {

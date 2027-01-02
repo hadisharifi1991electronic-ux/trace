@@ -199,7 +199,7 @@ impl FilterWindow {
         let n = self.unknowns;
         self.work(ctx, "Solving in 3D", move |progress| {
             let r = m
-                .model()
+                .solved()
                 .and_then(|model| fem3d::solve(&model, &m.setup(n), progress))
                 .map(|sol| {
                     let care = unsettled(&sol);

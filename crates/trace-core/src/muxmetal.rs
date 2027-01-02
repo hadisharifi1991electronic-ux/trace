@@ -146,6 +146,90 @@ fn back(s: [c64; 3], z0: f64) -> M {
     ]
 }
 
+/// All channels in one housing.
+pub struct Housing {
+    pub model: crate::fem3d::Model,
+    /// The lines from the input's wall and to each band's, mm.
+    pub leads: Vec<f64>,
+    /// The channels, mm from the housing's corner.
+    pub open: Vec<[f64; 4]>,
+}
+
+/// A place on the board and the way ahead from it.
+#[derive(Clone, Copy, Debug)]
+struct Pose {
+    o: [f64; 2],
+    d: [f64; 2],
+}
+
+impl Pose {
+    /// So far ahead and to the left, turned left (1), right (-1) or not.
+    fn on(self, x: f64, y: f64, turn: i32) -> Pose {
+        let ([p, q], [a, b]) = (self.o, self.d);
+        let t = f64::from(turn);
+        Pose {
+            o: [p + a * x - b * y, q + b * x + a * y],
+            d: if turn == 0 { self.d } else { [-b * t, a * t] },
+        }
+    }
+
+    fn back(self) -> Pose {
+        Pose {
+            o: self.o,
+            d: self.d.map(|v| -v),
+        }
+    }
+
+    /// A rectangle of its own axes on the board.
+    fn rect(self, r: [f64; 4]) -> [f64; 4] {
+        let (a, b) = (self.on(r[0], r[1], 0).o, self.on(r[2], r[3], 0).o);
+        [
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[0].max(b[0]),
+            a[1].max(b[1]),
+        ]
+    }
+}
+
+/// What of a board is under none of these rectangles, as few rectangles.
+fn closed(open: &[[f64; 4]], size: [f64; 2]) -> Vec<[f64; 4]> {
+    let lines = |k: usize| {
+        let mut v: Vec<f64> = vec![0.0, size[k]];
+        v.extend(open.iter().flat_map(|r| [r[k], r[k + 2]]));
+        v.sort_by(f64::total_cmp);
+        v.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+        v
+    };
+    let (x, y) = (lines(0), lines(1));
+    let mut done: Vec<[f64; 4]> = Vec::new();
+    let mut last: Vec<[f64; 4]> = Vec::new();
+    for j in y.windows(2) {
+        let mut row: Vec<[f64; 4]> = Vec::new();
+        for i in x.windows(2) {
+            let (cx, cy) = ((i[0] + i[1]) / 2.0, (j[0] + j[1]) / 2.0);
+            if (open.iter()).any(|r| cx > r[0] && cx < r[2] && cy > r[1] && cy < r[3]) {
+                continue;
+            }
+            match row.last_mut() {
+                Some(r) if (r[2] - i[0]).abs() < 1e-9 => r[2] = i[1],
+                _ => row.push([i[0], j[0], i[1], j[1]]),
+            }
+        }
+        // On with those of the row before that are as wide.
+        for r in &mut row {
+            let same = |p: &[f64; 4]| (p[0] - r[0]).abs() + (p[2] - r[2]).abs() < 1e-9;
+            if let Some(k) = last.iter().position(same) {
+                r[1] = last.remove(k)[1];
+            }
+        }
+        done.append(&mut last);
+        last = row;
+    }
+    done.append(&mut last);
+    done
+}
+
 /// S11 and the way to each output, the lowest band first.
 pub type Out = (c64, Vec<c64>);
 
@@ -353,6 +437,179 @@ impl Metal {
             }),
             lumped: Vec::new(),
         })
+    }
+
+    /// All of it in one housing, as drawn: the channels milled into metal,
+    /// one board through them, a port in a wall for the input and for each
+    /// band (the lowest first).
+    pub fn housing(&self) -> Housing {
+        use crate::antenna::{dbox, sheet};
+        use crate::fem3d::{Copper, Fill, Mode, Model, Port, Shape, Solid, Wall};
+        const MM: f64 = 1e-3;
+        // Metal left around, mm.
+        const RIM: f64 = 3.0;
+        let h = self.splits[0].low.channel;
+        let mut open: Vec<[f64; 4]> = Vec::new();
+        let mut copper: Vec<([f64; 4], bool, bool)> = Vec::new();
+        // Where each port's line ends so far: its strip's and its channel's
+        // width, and its face.
+        let mut ends: Vec<(Pose, f64, f64, bool)> = Vec::new();
+        let mut at = Pose {
+            o: [0.0; 2],
+            d: [1.0, 0.0],
+        };
+        let first = &self.splits[0].low;
+        ends.push((at.back(), first.port, first.channel.a, true));
+        let mut along = |p: &Suspended, at: Pose| -> (Pose, bool) {
+            let (own, long) = p.copper();
+            let half = p.channel.a / 2.0;
+            open.push(at.rect([0.0, -half, long, half]));
+            for (r, up, ground) in own {
+                let r = [r[0], r[1] - half, r[2], r[3] - half];
+                copper.push((at.rect(r), up, ground));
+            }
+            (at.on(long, 0.0, 0), p.over.len().is_multiple_of(2))
+        };
+        let mut outs = Vec::new();
+        let mut joints = Vec::new();
+        for (k, s) in self.splits.iter().enumerate() {
+            let mut low = at;
+            if let Some(high) = &s.high {
+                let fed = if k > 0 {
+                    &self.splits[k - 1].low
+                } else {
+                    &s.low
+                };
+                let (ain, a) = (fed.channel.a, s.low.channel.a.max(high.channel.a));
+                let (half, mid) = (ain / 2.0 + NECK, NECK + a / 2.0);
+                joints.push((at, k, half));
+                low = at.on(mid, -half, -1);
+                let (end, up) = along(high, at.on(mid, half, 1));
+                outs.push((end, high.port, high.channel.a, up));
+            }
+            at = along(&s.low, low).0;
+        }
+        let last = &self.splits[self.splits.len() - 1].low;
+        outs.push((at, last.port, last.channel.a, true));
+        ends.extend(outs.into_iter().rev());
+        for (at, k, half) in joints {
+            let (s, fed) = (&self.splits[k], &self.splits[k.max(1) - 1].low);
+            let Some(high) = &s.high else { continue };
+            let (la, ha, ain) = (s.low.channel.a, high.channel.a, fed.channel.a);
+            let mid = NECK + la.max(ha) / 2.0;
+            let wide = if (high.port / s.low.port - 1.0).abs() < 0.05 {
+                s.low.port
+            } else {
+                high.port
+            };
+            let (p, w) = (s.low.port / 2.0, wide / 2.0);
+            open.push(at.rect([0.0, -ain / 2.0, mid + la.max(ha) / 2.0, ain / 2.0]));
+            open.push(at.rect([mid - la / 2.0, -half, mid + la / 2.0, 0.0]));
+            open.push(at.rect([mid - ha / 2.0, 0.0, mid + ha / 2.0, half]));
+            for r in [
+                [0.0, -fed.port / 2.0, mid - p, fed.port / 2.0],
+                [mid - p, -half, mid + p, 0.0],
+                [mid - w, 0.0, mid + w, half],
+            ] {
+                copper.push((at.rect(r), true, false));
+            }
+        }
+        let mut lo = [f64::MAX; 2];
+        let mut hi = [f64::MIN; 2];
+        for r in &open {
+            for k in 0..2 {
+                lo[k] = lo[k].min(r[k]);
+                hi[k] = hi[k].max(r[k + 2]);
+            }
+        }
+        let (lo, hi) = (lo.map(|v| v - RIM), hi.map(|v| v + RIM));
+        // Every line on to the wall ahead of it.
+        let mut leads = Vec::new();
+        for (e, strip, wide, up) in &ends {
+            let k = usize::from(e.d[1] != 0.0);
+            let wall = if e.d[k] > 0.0 { hi[k] } else { lo[k] };
+            let long = (wall - e.o[k]).abs();
+            leads.push(long);
+            open.push(e.rect([0.0, -wide / 2.0, long, wide / 2.0]));
+            copper.push((e.rect([0.0, -strip / 2.0, long, strip / 2.0]), *up, false));
+        }
+        // From the housing's corner.
+        let shift = |r: &[f64; 4]| [r[0] - lo[0], r[1] - lo[1], r[2] - lo[0], r[3] - lo[1]];
+        let size = [hi[0] - lo[0], hi[1] - lo[1]];
+        let open: Vec<[f64; 4]> = open.iter().map(shift).collect();
+        let copper: Vec<_> = (copper.iter())
+            .map(|(r, u, g)| (shift(r), *u, *g))
+            .collect();
+        let net = first.nets(&copper);
+        let (y0, y1) = ((h.b - h.d) / 2.0, (h.b + h.d) / 2.0);
+        let mut solids = vec![dbox([0.0, 0.0, y0], [size[0], size[1], y1], h.er, h.tand)];
+        solids.extend(closed(&open, size).iter().map(|r| Solid {
+            shape: Shape::Box {
+                lo: [r[0] * MM, r[1] * MM, 0.0],
+                hi: [r[2] * MM, r[3] * MM, h.b * MM],
+            },
+            fill: Fill::Pec { net: 0 },
+        }));
+        let n = copper.len() - ends.len();
+        let ports = (ends.iter().enumerate())
+            .map(|(i, (e, _, wide, _))| {
+                let axis = usize::from(e.d[1] != 0.0);
+                let c = e.o[1 - axis] - lo[1 - axis];
+                Port {
+                    name: if i == 0 {
+                        "IN".into()
+                    } else {
+                        format!("BAND{i}")
+                    },
+                    axis,
+                    high: e.d[axis] > 0.0,
+                    lo: [(c - wide / 2.0) * MM, 0.0],
+                    hi: [(c + wide / 2.0) * MM, h.b * MM],
+                    mode: Mode::Tem { signal: net[n + i] },
+                    deembed: 0.0,
+                    passive: false,
+                }
+            })
+            .collect();
+        let model = Model {
+            spec_ghz: None,
+            lo: [0.0; 3],
+            hi: [size[0] * MM, size[1] * MM, h.b * MM],
+            walls: [Wall::Pec; 6],
+            er: 1.0,
+            solids,
+            sheets: (copper.iter().zip(&net))
+                .map(|((r, up, _), n)| {
+                    sheet(
+                        if *up { y1 } else { y0 },
+                        &[[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]],
+                        *n,
+                    )
+                })
+                .collect(),
+            ports,
+            copper: Some(Copper {
+                rough_um: h.rough,
+                sigma: crate::filter_line::COPPER,
+                walls: [true; 6],
+            }),
+            lumped: Vec::new(),
+        };
+        Housing { model, leads, open }
+    }
+
+    /// Any answer for it with the lines to the housing's walls before and
+    /// behind: a turn and a loss (they are as wide as the ports').
+    pub fn with_leads(&self, leads: &[f64], f: f64, (s, t): Out) -> Out {
+        let way = |p: &Suspended, mm: f64| two(&p.run_of_line(mm, f, true), self.z0)[1];
+        let lines: Vec<&Suspended> = std::iter::once(&self.splits[self.splits.len() - 1].low)
+            .chain(self.splits.iter().rev().filter_map(|s| s.high.as_ref()))
+            .collect();
+        let i = way(&self.splits[0].low, leads[0]);
+        let t = (t.iter().zip(&lines).zip(&leads[1..]))
+            .map(|((t, p), mm)| i * *t * way(p, *mm))
+            .collect();
+        (i * s * i, t)
     }
 
     /// The filters, in the order of the lengths, each with whether it is a

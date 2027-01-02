@@ -26,6 +26,9 @@ pub struct Bar {
     pub x: [f64; 2],
 }
 
+/// The strips' copper, mm: it counts in air (`Model::thick`).
+pub const THICK: f64 = 0.0175;
+
 /// The channel and its board, mm.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Channel {
@@ -649,6 +652,11 @@ impl Suspended {
         along(&self.kinds.port, self.lead(), f, loss)
     }
 
+    /// So many mm of a port's line.
+    pub(crate) fn run_of_line(&self, mm: f64, f: f64, loss: bool) -> M {
+        along(&self.kinds.port, mm, f, loss)
+    }
+
     /// The ports' lines, and the one between the two filters, mm.
     pub fn lead(&self) -> f64 {
         1.5
@@ -998,7 +1006,7 @@ impl Suspended {
     }
 
     /// Each piece's net: what hangs together on one face, 0 with the housing.
-    fn nets(&self, copper: &[(Rect, bool, bool)]) -> Vec<u32> {
+    pub(crate) fn nets(&self, copper: &[(Rect, bool, bool)]) -> Vec<u32> {
         // What hangs together on one face is one net.
         let mut net = vec![0u32; copper.len()];
         let meet = |a: &Rect, b: &Rect| {
@@ -1123,9 +1131,9 @@ impl Suspended {
         };
         let mut b = Board::default();
         b.stackup.layers = vec![
-            layer("Upper face", LayerKind::Copper, 0.0175),
+            layer("Upper face", LayerKind::Copper, THICK),
             layer("Core", LayerKind::Dielectric, h.d),
-            layer("Lower face", LayerKind::Copper, 0.0175),
+            layer("Lower face", LayerKind::Copper, THICK),
         ];
         b.geometry.outline = around(&[0.0, 0.0, long, h.a]);
         let net = self.nets(&copper);

@@ -5,8 +5,12 @@ is moved to the Recycle Bin.
 
 ## Unreleased
 
+- Suspended filters are solved in 3D with their copper's thickness (17.5 um), as the HFSS script draws
+  it. As thin sheets their band came out 2 % low at the lower edge and 3 % at the upper; now both are
+  within about 1 % of HFSS (HFSS70).
 - `trace muxmetal dir=DIR`: a three-band multiplexer in milled metal channels, tuned, each part
   solved in 3D and corrected. DIR keeps each result as it is done; started again, it goes on.
+  `html=`, `hfss=`, `csv=`: the whole housing in 3D, its HFSS script, and what it is to do there.
 - Quad-ridged horn: absorber on the cavity's back wall (`trace horn foam=40 foamer= foamtand=`),
   in the 3D solver, the picture and the HFSS script.
 - Quad-ridged horn: fed by a 0.085 inch coax through a ridge, as it is built (`coax=1`, "Fed by

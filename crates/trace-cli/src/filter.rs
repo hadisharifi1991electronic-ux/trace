@@ -151,7 +151,7 @@ pub fn run(kind: &str, rest: &[&str]) -> Result<(), String> {
                 show(&m);
             }
             let setup = m.setup(unknowns);
-            let sol = fem3d::solve(&m.model()?, &setup, |l| {
+            let sol = fem3d::solve(&m.solved()?, &setup, |l| {
                 println!("  {l}");
                 true
             })?;

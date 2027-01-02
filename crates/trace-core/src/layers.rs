@@ -421,6 +421,29 @@ fn heights(m: &Model, most: f64, first: f64, grow: f64) -> Vec<f64> {
 }
 
 impl Model {
+    /// The same with every sheet so many mm thick, outwards from the board
+    /// midway up: in air 17.5 um of it moved a suspended filter's edges up by
+    /// 2 and 3 %, to within 1 % of HFSS's. The sheets stay as its near faces.
+    pub fn thick(&self, mm: f64) -> Model {
+        let mut m = self.clone();
+        let mid = (self.lo[2] + self.hi[2]) / 2.0;
+        for s in self.sheets.iter().filter(|s| s.axis == 2) {
+            let side = |k: usize, f: fn(f64, f64) -> f64| {
+                s.poly.iter().map(|p| p[k]).reduce(f).unwrap_or(0.0)
+            };
+            let t = if s.at > mid { mm / MM } else { -mm / MM };
+            let (lo, hi) = (s.at.min(s.at + t), s.at.max(s.at + t));
+            m.solids.push(crate::fem3d::Solid {
+                shape: Shape::Box {
+                    lo: [side(0, f64::min), side(1, f64::min), lo],
+                    hi: [side(0, f64::max), side(1, f64::max), hi],
+                },
+                fill: Fill::Pec { net: s.net },
+            });
+        }
+        m
+    }
+
     /// A start mesh of about so many second-order unknowns for flat copper
     /// (`Setup.start`), every edge of it on the nodes; of more where fewer
     /// would be too coarse beside it (`COARSE`). None: this model has
@@ -714,5 +737,47 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod thick {
+    use super::*;
+
+    #[test]
+    fn copper_grows_away_from_its_board() {
+        let sheet =
+            |z: f64| crate::antenna::sheet(z, &[[0.0, 1.0], [5.0, 1.0], [5.0, 2.0], [0.0, 2.0]], 1);
+        let m = Model {
+            spec_ghz: None,
+            lo: [0.0; 3],
+            hi: [5e-3, 3e-3, 3e-3],
+            walls: [crate::fem3d::Wall::Pec; 6],
+            er: 1.0,
+            solids: vec![crate::antenna::dbox(
+                [0.0, 0.0, 1.4],
+                [5.0, 3.0, 1.6],
+                2.2,
+                0.0,
+            )],
+            sheets: vec![sheet(1.6), sheet(1.4)],
+            ports: Vec::new(),
+            copper: None,
+            lumped: Vec::new(),
+        };
+        let t = m.thick(0.0175);
+        let z: Vec<[f64; 2]> = (t.solids[1..].iter())
+            .map(|s| match &s.shape {
+                Shape::Box { lo, hi } => [lo[2] * MM, hi[2] * MM],
+                _ => [0.0; 2],
+            })
+            .collect();
+        for (z, want) in z.iter().zip([[1.6, 1.6175], [1.3825, 1.4]]) {
+            assert!(
+                (z[0] - want[0]).abs() + (z[1] - want[1]).abs() < 1e-9,
+                "{z:?}"
+            );
+        }
+        assert!(t.layered(5.0, 5000).is_some());
     }
 }

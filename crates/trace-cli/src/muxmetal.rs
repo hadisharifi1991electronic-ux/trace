@@ -5,10 +5,11 @@
 use std::collections::HashMap;
 use std::path::Path;
 use trace_core::fem3d::{self, c64};
-use trace_core::filter_sss::Channel;
+use trace_core::filter_sss::{Channel, THICK};
 use trace_core::muxmetal::{Metal, Seen, Step, Tee, Want};
 
-pub const HELP: &str = "trace muxmetal dir=DIR [rounds=2] [solve=200000]
+pub const HELP: &str = "trace muxmetal dir=DIR [rounds=2] [solve=60000]
+  [html=FILE] [hfss=OUT.py] [csv=FILE: what it is to do, from its parts in 3D]
   Three bands (DC-1.9, 2.1-3.8, 4.2-7.6 GHz) in suspended stripline: tuned, then so many
   times each filter solved in 3D and all tuned again. DIR keeps what is done: start it
   again to go on.";
@@ -82,6 +83,82 @@ fn part(t: &Tee, q: f64) -> Tee {
     }
 }
 
+/// The whole in one housing: the picture, the HFSS script, and what it is to
+/// do there.
+fn give(m: &Metal, [html, hfss, csv]: [Option<&str>; 3], seen: &[Seen]) -> Result<(), String> {
+    let drawn = m.drawn();
+    let h = drawn.housing();
+    let mm = [0, 1, 2].map(|k| h.model.hi[k] * 1e3);
+    println!(
+        "housing inside {:.1} x {:.1} x {:.1} mm",
+        mm[0], mm[1], mm[2]
+    );
+    let write = |p: &str, text: String| {
+        std::fs::write(p, text).map_err(|e| format!("{p}: {e}"))?;
+        println!("wrote {p}");
+        Ok::<(), String>(())
+    };
+    if let Some(p) = html {
+        write(
+            p,
+            trace_core::view3d::html(&h.model, "Three-band multiplexer"),
+        )?;
+    }
+    if let Some(p) = hfss {
+        let set = fem3d::Setup {
+            f_adapt: 7.6,
+            also: vec![3.8, 1.9],
+            sweep: (0..397).map(|i| 0.1 + 0.025 * f64::from(i)).collect(),
+            max_passes: 14,
+            delta_s: 0.02,
+            z_ref: Some(50.0),
+            order: 2,
+            ..Default::default()
+        };
+        let name = Path::new(p)
+            .file_stem()
+            .map_or("mux".into(), |n| n.to_string_lossy());
+        let opt = trace_core::hfss::Options {
+            run: true,
+            copper: THICK,
+            thick: true,
+            name: name.into(),
+            ..Default::default()
+        };
+        let e = trace_core::hfss::script_with(&h.model, &set, "Three-band multiplexer", &opt);
+        for n in &e.notes {
+            println!("  note: {n}");
+        }
+        write(p, e.script)?;
+    }
+    if let Some(p) = csv {
+        let mut t = String::from("GHz,S11 dB,S11 deg");
+        for k in 1..=m.bands.len() {
+            t += &format!(",S{0}1 dB,S{0}1 deg", k + 1);
+        }
+        t += "\n";
+        for i in 0..397 {
+            let f = 0.1 + 0.025 * f64::from(i);
+            // (Each part as it was solved last; the lengths tuned since by
+            // calculation.)
+            let out = if seen.is_empty() {
+                m.s(f, true)
+            } else {
+                m.by_parts(seen, f)
+            };
+            let (s, v) = m.with_leads(&h.leads, f, out);
+            t += &format!("{f:.3}");
+            for v in std::iter::once(s).chain(v) {
+                let deg = v.im.atan2(v.re).to_degrees();
+                t += &format!(",{:.3},{deg:.2}", 20.0 * v.norm().max(1e-9).log10());
+            }
+            t += "\n";
+        }
+        write(p, t)?;
+    }
+    Ok(())
+}
+
 pub fn run(rest: &[&str]) -> Result<(), String> {
     let mut kv: HashMap<&str, &str> = HashMap::new();
     for r in rest {
@@ -89,12 +166,13 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
         kv.insert(k, v);
     }
     let dir = Path::new(kv.remove("dir").ok_or(HELP)?).to_path_buf();
+    let files = ["html", "hfss", "csv"].map(|k| kv.remove(k));
     let mut whole = |k: &str, d: usize| -> Result<usize, String> {
         kv.remove(k).map_or(Ok(d), |v| {
             v.parse().map_err(|_| format!("{k}={v}: a number"))
         })
     };
-    let (rounds, n) = (whole("rounds", 2)?, whole("solve", 200_000)?);
+    let (rounds, n) = (whole("rounds", 2)?, whole("solve", 60_000)?);
     if let Some(k) = kv.keys().next() {
         return Err(format!("{k}: not known\n{HELP}"));
     }
@@ -137,16 +215,17 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
     // The junctions by themselves.
     for k in 0..steps.len() {
         let Some(model) = m.junction(k) else { continue };
+        let model = model.thick(THICK);
         let file = dir.join(format!("junction{k}.txt"));
         if rows(&file).is_none() {
             let set = fem3d::Setup {
                 f_adapt: 8.0,
                 also: vec![3.0],
                 sweep: (0..31).map(|i| 0.1 + 0.5 * f64::from(i)).collect(),
-                start: model.layered(8.0, 48_000),
+                start: model.layered(8.0, 20_000),
                 max_passes: 8,
                 delta_s: 0.005,
-                max_unknowns: 120_000,
+                max_unknowns: 160_000,
                 z_ref: Some(50.0),
                 order: 2,
                 ..Default::default()
@@ -161,6 +240,7 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
 
     let tops = [9.2, 5.0, 9.2, 2.8, 5.0];
     let from = [0.3, 0.3, 3.0, 0.3, 1.5];
+    let mut joined: Vec<Seen> = Vec::new();
     for r in 0..=rounds {
         let file = dir.join(format!("tuned{r}.txt"));
         match rows(&file).as_deref() {
@@ -190,6 +270,7 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
         }
         say(&format!("round {r}, calculated:"), &m.worst(true));
         if r == rounds {
+            give(&m, files, &joined)?;
             break;
         }
         let drawn = m.drawn();
@@ -198,7 +279,7 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
             let file = dir.join(format!("seen{r}_{i}.txt"));
             if rows(&file).is_none() {
                 let (a, b) = (from[i], tops[i]);
-                let model = p.model();
+                let model = p.model().thick(THICK);
                 let at = std::time::Instant::now();
                 let set = fem3d::Setup {
                     f_adapt: b,
@@ -224,6 +305,7 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
             &format!("round {r}, joined from its parts in 3D:"),
             &m.worst_of(|f| m.by_parts(&seen, f)),
         );
+        joined = seen;
     }
     Ok(())
 }

@@ -212,7 +212,7 @@ impl Ask {
         let s = &mut self.sub;
         (s.er, s.tand, s.h, s.t, s.sigma) = match self.family {
             Family::Film(_) => (9.9, 2e-4, 0.635, 0.005, GOLD),
-            Family::Suspended => (2.2, 9e-4, 0.127, 0.0175, COPPER),
+            Family::Suspended => (2.2, 9e-4, 0.127, filter_sss::THICK, COPPER),
             Family::Ltcc => (7.8, 0.003, 0.025, 0.01, COPPER),
             _ => (3.66, 0.0037, 0.508, 0.035, COPPER),
         };
@@ -1029,7 +1029,7 @@ impl Made {
         let copper = match self {
             Made::Printed(p) if p.spec.cavity.is_none() => p.spec.sub.t,
             Made::Siw(p) => p.spec.sub.t,
-            Made::Suspended(_) => 0.0175,
+            Made::Suspended(_) => filter_sss::THICK,
             _ => crate::hfss::Options::default().copper,
         };
         Ok(crate::hfss::script_with(
@@ -1041,6 +1041,16 @@ impl Made {
                 ..Default::default()
             },
         ))
+    }
+
+    /// The model to solve here: with its copper's thickness where that
+    /// counts (an HFSS script gives its sheets that itself).
+    pub fn solved(&self) -> Result<crate::fem3d::Model, String> {
+        let m = self.model()?;
+        Ok(match self {
+            Made::Suspended(_) => m.thick(filter_sss::THICK),
+            _ => m,
+        })
     }
 
     /// How to solve that model: over the band and its skirts.
@@ -1065,7 +1075,10 @@ impl Made {
                 .collect()
         };
         let start = match self {
-            Made::Suspended(p) if unknowns > 0 => p.model().layered(hi.max(lo), unknowns * 2 / 5),
+            Made::Suspended(p) if unknowns > 0 => p
+                .model()
+                .thick(filter_sss::THICK)
+                .layered(hi.max(lo), unknowns / 7),
             _ => None,
         };
         crate::fem3d::Setup {

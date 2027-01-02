@@ -190,7 +190,8 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
         want(2.1, 3.8, &[[0.0, 1.6], [4.6, 8.0]], 1.7),
         want(4.2, 7.6, &[[0.0, 3.2], [9.2, 15.0]], 1.3),
     ];
-    let step = |low_to, high_from, orders, a, low_wide| Step {
+    let step = |low_to, high_from, orders, a, low_wide, strip| Step {
+        strip,
         low_to,
         high_from,
         orders,
@@ -206,9 +207,9 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
         thin: 0.15,
     };
     let steps = [
-        step(7.85, None, [11, 0], 9.0, 6.5),
-        step(3.95, Some(4.05), [15, 13], 9.0, 7.5),
-        step(1.97, Some(2.03), [17, 13], 12.0, 11.0),
+        step(7.85, None, [11, 0], 9.0, 6.5, 0.0),
+        step(3.95, Some(4.05), [15, 13], 9.0, 7.5, 1.4),
+        step(1.97, Some(2.03), [17, 13], 12.0, 11.0, 0.0),
     ];
     let mut m = Metal::start(bands, &steps, 50.0)?;
 
@@ -244,9 +245,12 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
     for r in 0..=rounds {
         let file = dir.join(format!("tuned{r}.txt"));
         match rows(&file).as_deref() {
-            Some([sizes, add]) if sizes.len() == m.dials() && add.len() == m.dials() => {
+            Some([sizes, add, more @ ..]) if sizes.len() == m.dials() && add.len() == m.dials() => {
                 m = m.sized(sizes);
                 m.add.clone_from(add);
+                if let Some(learnt) = more.first() {
+                    m.recall(learnt);
+                }
             }
             _ => {
                 if r == 0 {
@@ -265,7 +269,8 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
                 }
                 let left = m.tune(8, 50);
                 eprintln!("round {r}: tuned, {left:.3} left");
-                save(&file, &(line(m.sizes()) + &line(m.add.iter().copied())))?;
+                let all = [m.sizes(), m.add.clone(), m.learnt()];
+                save(&file, &all.map(line).concat())?;
             }
         }
         say(&format!("round {r}, calculated:"), &m.worst(true));

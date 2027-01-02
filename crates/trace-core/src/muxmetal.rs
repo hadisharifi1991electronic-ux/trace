@@ -15,6 +15,12 @@ fn c(re: f64, im: f64) -> c64 {
 /// From a junction's corner to the filter's start, mm.
 const NECK: f64 = 1.5;
 
+/// What ends and neighbours do before any 3D solve of these, as others
+/// turned out: a low-pass's (narrow line, patch, bridge), a high-pass's
+/// (strip to the wall, overlap, and `Suspended::near`).
+const LOW_ENDS: [f64; 3] = [0.1, 0.15, 0.43];
+const HIGH_ENDS: [f64; 6] = [0.1, 0.27, 0.5, 2.3, -0.3, 0.3];
+
 /// A band, GHz, and where its output is to be shut, as so many dB.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Want {
@@ -109,6 +115,8 @@ pub struct Step {
     pub channel: Channel,
     pub low_wide: f64,
     pub thin: f64,
+    /// Width of the high-pass's strips that overlap, mm; 0 chooses it.
+    pub strip: f64,
 }
 
 /// A section with the ports' lines at its ends.
@@ -120,6 +128,48 @@ fn whole(p: &Suspended, low: bool, f: f64, loss: bool) -> M {
         p.high_pass(f, loss)
     };
     times(times(l, m), l)
+}
+
+/// How far a section's calculation is from its 3D solve.
+fn misses(p: &Suspended, low: bool, (f, s): &Seen, z0: f64) -> Vec<f64> {
+    (f.iter().zip(s))
+        .flat_map(|(f, s)| {
+            let now = two(&whole(p, low, *f, true), z0);
+            let d = [0, 1, 2].map(|k| now[k] - s[k]);
+            d.into_iter().flat_map(|d| [d.re, d.im])
+        })
+        .collect()
+}
+
+/// The section with what its ends and neighbours do by its 3D solve.
+fn by_ends(p: &Suspended, low: bool, seen: &Seen, z0: f64) -> Suspended {
+    let set = |x: &[f64]| {
+        let mut q = p.clone();
+        if low {
+            [q.ends[0], q.ends[1], q.ends[4]] = [x[0], x[1], x[2]];
+        } else {
+            [q.ends[2], q.ends[3]] = [x[0], x[1]];
+            q.near = [x[2], x[3], x[4], x[5]];
+        }
+        q
+    };
+    let now = if low {
+        vec![p.ends[0], p.ends[1], p.ends[4]]
+    } else {
+        [&p.ends[2..4], &p.near[..]].concat()
+    };
+    // As it knows itself now, and as others turned out.
+    let others = if low {
+        LOW_ENDS.to_vec()
+    } else {
+        HIGH_ENDS.to_vec()
+    };
+    let sum = |r: &[f64]| r.iter().map(|v| v * v).sum::<f64>();
+    [now.clone(), others]
+        .into_iter()
+        .map(|x| descend(x, |x| misses(&set(x), low, seen, z0), |_| 0.1, 40))
+        .min_by(|a, b| sum(&a.1).total_cmp(&sum(&b.1)))
+        .map_or_else(|| set(&now), |(x, _)| set(&x))
 }
 
 /// S11, S21, S22.
@@ -259,9 +309,25 @@ impl Metal {
         let splits: Result<Vec<Split>, String> = (steps.iter())
             .map(|s| {
                 Ok(Split {
-                    low: one(s, true).map_err(|e| format!("low-pass to {}: {e}", s.low_to))?,
+                    low: {
+                        let p = one(s, true);
+                        let mut p = p.map_err(|e| format!("low-pass to {}: {e}", s.low_to))?;
+                        [p.ends[0], p.ends[1], p.ends[4]] = LOW_ENDS;
+                        p
+                    },
                     high: match s.high_from {
-                        Some(f) => Some(one(s, false).map_err(|e| format!("high-pass {f}: {e}"))?),
+                        Some(f) => {
+                            let p = one(s, false);
+                            let p = p.map_err(|e| format!("high-pass {f}: {e}"))?;
+                            let mut p = if s.strip > 0.0 {
+                                p.stripped(s.strip)
+                            } else {
+                                p
+                            };
+                            [p.ends[2], p.ends[3]] = [HIGH_ENDS[0], HIGH_ENDS[1]];
+                            p.near.copy_from_slice(&HIGH_ENDS[2..]);
+                            Some(p)
+                        }
                         None => None,
                     },
                 })
@@ -622,10 +688,44 @@ impl Metal {
             .collect()
     }
 
-    /// From 3D solves of each section as drawn: how much longer its lengths
-    /// act. Gives what is left between the two, by section.
+    /// What its sections learnt about their ends and neighbours, as one list.
+    pub fn learnt(&self) -> Vec<f64> {
+        (self.sections().iter())
+            .flat_map(|(p, _)| p.ends.iter().chain(&p.near).copied().collect::<Vec<_>>())
+            .collect()
+    }
+
+    /// Set again from such a list.
+    pub fn recall(&mut self, learnt: &[f64]) {
+        for (p, v) in self.filters().into_iter().zip(learnt.chunks_exact(9)) {
+            p.ends.copy_from_slice(&v[..5]);
+            p.near.copy_from_slice(&v[5..]);
+        }
+    }
+
+    fn filters(&mut self) -> Vec<&mut Suspended> {
+        (self.splits.iter_mut())
+            .flat_map(|s| std::iter::once(&mut s.low).chain(s.high.as_mut()))
+            .collect()
+    }
+
+    /// From 3D solves of each section as drawn: what its ends and neighbours
+    /// do, a few values for all of its strips, and then how much longer each
+    /// length acts. Gives what is left between the two, by section.
     pub fn learn(&mut self, seen: &[Seen]) -> Vec<f64> {
-        let drawn = self.drawn();
+        let mut drawn = self.drawn();
+        let parts: Vec<(Suspended, bool, &Seen)> = (drawn.sections().into_iter())
+            .zip(seen)
+            .map(|((p, low), s)| (p.clone(), low, s))
+            .collect();
+        let known = crate::reflectless::at_once(&parts, &|(p, low, seen)| {
+            Some(by_ends(p, *low, seen, self.z0))
+        });
+        for (p, k) in drawn.filters().into_iter().zip(known) {
+            if let Some(k) = k {
+                *p = k;
+            }
+        }
         let mut add = Vec::new();
         let mut left = Vec::new();
         for ((p, low), (f, s)) in drawn.sections().into_iter().zip(seen) {
@@ -640,20 +740,12 @@ impl Metal {
             };
             let points = f.len() as f64;
             let off = |x: &[f64]| -> Vec<f64> {
-                let q = at(x);
-                let mut r: Vec<f64> = (f.iter().zip(s))
-                    .flat_map(|(f, s)| {
-                        let now = two(&whole(&q, low, *f, true), self.z0);
-                        let d = [0, 1, 2].map(|k| now[k] - s[k]);
-                        d.into_iter().flat_map(|d| [d.re, d.im])
-                    })
-                    .collect();
+                let mut r = misses(&at(x), low, &(f.clone(), s.clone()), self.z0);
                 // Little for what little shows.
-                r.extend((x.iter().zip(&own)).map(|(x, l)| 0.03 * points.sqrt() * x / l.max(1.0)));
+                r.extend((x.iter().zip(&own)).map(|(x, l)| 0.1 * points.sqrt() * x / l.max(1.0)));
                 r
             };
-            // (Edges off by more than a ripple: some places to start.)
-            let starts: Vec<f64> = (-2..=4).map(|i| 0.04 * f64::from(i)).collect();
+            let starts: Vec<f64> = (-1..=1).map(|i| 0.03 * f64::from(i)).collect();
             let found = crate::reflectless::at_once(&starts, &|t: &f64| {
                 let x = own.iter().map(|l| l * t).collect();
                 Some(descend(x, off, |_| 0.15, 40))
@@ -893,6 +985,7 @@ mod tests {
                 rough: 0.0,
             },
             thin: 0.2,
+            strip: 0.0,
         };
         let bands = vec![
             want(0.0, 1.8, [2.7, 4.0], 1.0),
@@ -927,5 +1020,52 @@ mod tests {
             println!("{b:.2?}");
             assert!(b[0] < -14.5 && b[1] < 1.1 && b[3] < -29.0, "{left} {b:?}");
         }
+    }
+
+    /// Ends and neighbours other than thought are found from S alone.
+    #[test]
+    fn a_section_learns_its_ends_and_neighbours() {
+        let channel = Channel {
+            a: 9.0,
+            b: 3.0,
+            d: 0.127,
+            er: 2.2,
+            tand: 9e-4,
+            rough: 0.0,
+        };
+        let step = Step {
+            low_to: 3.9,
+            high_from: Some(4.1),
+            orders: [7, 7],
+            channel,
+            low_wide: 7.5,
+            thin: 0.15,
+            strip: 0.0,
+        };
+        let m = Metal::start(Vec::new(), &[step], 50.0).unwrap();
+        let mut real = m.clone();
+        let now = m.learnt();
+        let mut other = now.clone();
+        (other[0], other[1], other[4]) = (0.1, 0.18, 0.4);
+        other[9 + 2] = 0.05;
+        other[9 + 5..].copy_from_slice(&[0.5, 2.0, -0.3, 0.4]);
+        real.recall(&other);
+        assert_eq!(real.learnt(), other);
+        let seen: Vec<Seen> = (real.sections().iter())
+            .map(|(p, low)| {
+                let f: Vec<f64> = (0..20).map(|i| 1.0 + 0.4 * f64::from(i)).collect();
+                let s = f.iter().map(|f| two(&whole(p, *low, *f, true), 50.0));
+                let s = s.collect();
+                (f, s)
+            })
+            .collect();
+        let was = misses(m.sections()[1].0, false, &seen[1], 50.0);
+        let was = (was.iter().map(|v| v * v).sum::<f64>() / 60.0).sqrt();
+        let mut got = m.clone();
+        let left = got.learn(&seen);
+        assert!(
+            was > 0.03 && left.iter().all(|v| *v < 0.01),
+            "{was} {left:?}"
+        );
     }
 }

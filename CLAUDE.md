@@ -1424,7 +1424,7 @@ band sits low till edges are resolved. Check a design routine's model by HFSS of
 
 ## Multiplexers
 
-**In metal channels** (`muxmetal.rs`; `trace muxmetal dir=DIR` tunes, solves each part in 3D and corrects, going on from what DIR holds; no window yet; `designs/mux3` is such a DIR); `housing()` is all of it in one model. Solve strips in air with `Model::thick(filter_sss::THICK)`, scripts get the sheets and `Options.copper`: thin sheets put a suspended filter's edges 2-3 % low against HFSS70, thick ones within 1 %: suspended stripline, at each step
+**In metal channels** (`muxmetal.rs`; `trace muxmetal dir=DIR` tunes, solves each part in 3D and corrects, going on from what DIR holds; no window yet; `designs/mux3` is such a DIR); `learn` first fits a few values for all strips of a section (`Suspended::ends`, and `near`: what a high-pass's neighbours do past each other, the coupling of its strips to the walls above all), then small lengths: with lengths alone short crowded filters stay 0.1-0.3 off in S and the rounds do not converge. Overlaps or stubs under 0.3 mm mean the strips are too wide (`Step::strip`); `housing()` is all of it in one model. Solve strips in air with `Model::thick(filter_sss::THICK)`, scripts get the sheets and `Options.copper`: thin sheets put a suspended filter's edges 2-3 % low against HFSS70, thick ones within 1 %: suspended stripline, at each step
 between bands a low-pass and a high-pass of `filter_sss.rs`, the lower bands split again behind the low-pass, all lengths
 tuned together. Three bands (DC-1.9, 2.1-3.8, 4.2-7.6; a low-pass at 7.85 in front), orders 11 | 15,13 | 17,13, thin 0.15,
 channels 9 x 3 and 14 x 4: -18 dB, 1.7/1.7/1.3 dB, 55 dB, in 70 s. `tune` must look between its points: 80 a band

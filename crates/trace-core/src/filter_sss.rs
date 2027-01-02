@@ -379,6 +379,12 @@ pub struct Suspended {
     /// last how much of the way to the wall the bridges under the patches
     /// count.
     pub ends: [f64; 5],
+    /// What the high-pass's neighbours do past each other, from 3D solves:
+    /// the capacitance from a strip's end over the gap to the next on its
+    /// face, in so many widths of air; how much of two thin lines' coupling
+    /// those to one wall have, and those to opposite walls; and how much of
+    /// the gap's line counts.
+    pub near: [f64; 4],
     pub miss: f64,
     kinds: Kinds,
 }
@@ -409,6 +415,55 @@ pub(crate) fn along(m: &Modes, len: f64, f: f64, loss: bool) -> M {
 fn from_y(y11: c64, y21: c64, y22: c64) -> M {
     let k = c(-1.0, 0.0) / y21;
     [y22 * k, k, (y11 * y22 - y21 * y21) * k, y11 * k]
+}
+
+/// A two-port between nodes `i` and `i + 1` of `n`.
+fn link(y: &mut [c64], n: usize, i: usize, m: M) {
+    let v = c(-1.0, 0.0) / m[1];
+    y[i * n + i] += m[3] / m[1];
+    y[i * n + i + 1] += v;
+    y[(i + 1) * n + i] += v;
+    y[(i + 1) * n + i + 1] += m[0] / m[1];
+}
+
+/// From the first node to the last, nothing fed at the others.
+fn ends_of(mut y: Vec<c64>, n: usize) -> M {
+    for k in 1..n - 1 {
+        for i in (0..1).chain(k + 1..n) {
+            let t = y[i * n + k] / y[k * n + k];
+            if t.norm_sqr() == 0.0 {
+                continue;
+            }
+            for j in (0..1).chain(k + 1..n) {
+                let v = y[k * n + j];
+                y[i * n + j] -= t * v;
+            }
+        }
+    }
+    from_y(y[0], y[(n - 1) * n], y[n * n - 1])
+}
+
+fn inverse(mut a: Vec<c64>, n: usize) -> Vec<c64> {
+    let mut b = vec![c(0.0, 0.0); n * n];
+    for k in 0..n {
+        b[k * n + k] = c(1.0, 0.0);
+    }
+    for k in 0..n {
+        let d = a[k * n + k];
+        for j in 0..n {
+            a[k * n + j] /= d;
+            b[k * n + j] /= d;
+        }
+        for i in (0..n).filter(|i| *i != k) {
+            let t = a[i * n + k];
+            for j in 0..n {
+                let (p, q) = (a[k * n + j], b[k * n + j]);
+                a[i * n + j] -= t * p;
+                b[i * n + j] -= t * q;
+            }
+        }
+    }
+    b
 }
 
 /// From one strip to the other through the board, each open where the other
@@ -494,6 +549,7 @@ impl Suspended {
                 })
                 .collect(),
             ends: std::array::from_fn(|i| ENDS[i] * if i < 4 { ch.b } else { 1.0 }),
+            near: [0.0, 0.0, 0.0, 1.0],
             miss: 0.0,
             kinds: Kinds {
                 port: Arc::new(Modes::none()),
@@ -587,6 +643,15 @@ impl Suspended {
         };
     }
 
+    /// With other strips that overlap, as large overlaps as before.
+    pub(crate) fn stripped(mut self, wide: f64) -> Suspended {
+        let k = self.wide / wide;
+        self.over.iter_mut().for_each(|l| *l *= k);
+        self.wide = wide;
+        self.lay();
+        self
+    }
+
     /// Half the width of the ground a strip to the wall ends on, mm.
     fn half_tab(&self) -> f64 {
         (self.gap / 2.0).max(1.0)
@@ -594,22 +659,57 @@ impl Suspended {
 
     pub(crate) fn high_pass(&self, f: f64, loss: bool) -> M {
         let k = &self.kinds;
-        let mut m = [c(1.0, 0.0), c(0.0, 0.0), c(0.0, 0.0), c(1.0, 0.0)];
+        // Nodes: either end, and each place where a strip to the wall leaves.
+        let n = self.over.len() + 1;
+        if n == 1 {
+            return [c(1.0, 0.0), c(0.0, 0.0), c(0.0, 0.0), c(1.0, 0.0)];
+        }
+        let mut y = vec![c(0.0, 0.0); n * n];
+        let half = along(&k.wide, self.gap / 2.0 * self.near[3], f, loss);
+        let mut walls = Vec::new();
         for (i, l) in self.over.iter().enumerate() {
-            m = times(m, across(&k.both, l + self.ends[3], f, loss));
-            if let Some(s) = self.stubs.get(i) {
-                let half = along(&k.wide, self.gap / 2.0, f, loss);
+            let mut m = across(&k.both, l + self.ends[3], f, loss);
+            if i > 0 {
+                m = times(half, m);
+            }
+            if i < self.stubs.len() {
                 m = times(m, half);
+            }
+            link(&mut y, n, i, m);
+            if let Some(s) = self.stubs.get(i) {
                 // On to the wall over its ground, which is a line as well.
                 let t = (self.channel.a - self.wide) / 2.0 - s;
                 let w = along(&k.stub, s + self.ends[2], f, loss);
                 let w = times(w, along(&k.tab, t, f, loss));
-                let y = w[3] / w[1];
-                m = [m[0] + m[1] * y, m[1], m[2] + m[3] * y, m[3]];
-                m = times(m, half);
+                walls.push(w[1] / w[3]);
+                let by = c(0.0, 2e9 * PI * f * E0 * 1e-3 * self.wide * self.near[0]);
+                for (p, q, v) in [(0, 0, by), (2, 2, by), (0, 2, -by), (2, 0, -by)] {
+                    y[(i + p) * n + i + q] += v;
+                }
             }
         }
-        m
+        // The strips to the walls feel each other's current: those to the
+        // same wall, and a little those to either.
+        let (h, p) = (&self.channel, walls.len());
+        let mut z = vec![c(0.0, 0.0); p * p];
+        for i in 0..p {
+            z[i * p + i] = walls[i];
+            for j in i + 1..p {
+                let apart: f64 = self.over[i + 1..=j].iter().map(|l| l + self.gap).sum();
+                let m = 1.0 / (PI * apart / (2.0 * h.b)).tanh();
+                let by = self.near[if (j - i) % 2 == 0 { 1 } else { 2 }];
+                let v = 2e9 * PI * f * 2e-7 * m.ln() * (h.a - self.wide) / 2.0 * 1e-3 * by;
+                z[i * p + j] = c(0.0, v);
+                z[j * p + i] = c(0.0, v);
+            }
+        }
+        let g = inverse(z, p);
+        for i in 0..p {
+            for j in 0..p {
+                y[(i + 1) * n + j + 1] += g[i * p + j];
+            }
+        }
+        ends_of(y, n)
     }
 
     pub(crate) fn low_pass(&self, f: f64, loss: bool) -> M {

@@ -1064,7 +1064,12 @@ impl Made {
                 .map(|i| (lo + hi) / 2.0 + f64::from(i) * (hi - lo) / 16.0)
                 .collect()
         };
+        let start = match self {
+            Made::Suspended(p) if unknowns > 0 => p.model().layered(hi.max(lo), unknowns * 2 / 5),
+            _ => None,
+        };
         crate::fem3d::Setup {
+            start,
             f_adapt: if lo <= 0.0 { hi } else { (lo * hi).sqrt() },
             sweep,
             max_unknowns: unknowns,

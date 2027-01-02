@@ -1414,6 +1414,13 @@ band loss 0.38); suspended v3 1.667-4.364 GHz, -11.5; thin film 2.979-3.654, -8.
 `measured=HFSS.s2p built=<every size of the copper sent>`: without `built` the file is taken for the first design's.
 A suspended filter is not the same from both ends, a printed one is.
 
+**Why the suspended filter stayed at -11 dB (2027-01-02):** each strip to the wall ends on a 2 mm tab of ground that
+runs the rest of the way: a shorter strip is a longer tab, so its inductance falls half as fast as `high_pass` said, and
+every correction overshot elsewhere. With the tab as a line, one set of `ENDS` fits HFSS50/53/57 to 0.041 (0.073 before,
+and 2.1 mm of made-up strip). What is left is not looked into (coupling between neighbours?). Mesh, HFSS57's copper, 350k
+unknowns, rms of |S11| at 11 points against HFSS: old start 0.18, `layered` with a rim 0.11, without one 0.26-0.30: the
+band sits low till edges are resolved. Check a design routine's model by HFSS of copper that is NOT the design's.
+
 ## Multiplexers
 
 `mux.rs` (CLI mux.rs, window muxwin.rs, `TRACE_OPEN=mux:0/1.9,2.4/4`): arms on one junction, all ports by chain
@@ -1451,7 +1458,7 @@ in the Fourier transform of S11 over f; HFSS60 had none there. `tidy.rs` (`tidy(
 and swaps with each region's volume kept; `TRACE_FEM_MESH=1` prints the qualities. Use it on every extruded start.
 dS between passes 0.43 -> 0.03. And check a sweep's spike by solving that very frequency: the curve between solved
 points can invent it. 660/510 mm, 5 mm ridges, tip 1.8, gap 2.69, throat 147.9, depth 118, rate 6.949, foam 20,
-coax, `feed=1.605`: worst VSWR 2.05 (0.38 GHz) up to 1 GHz; over 1 GHz not known yet. **Give `feed=` with the other
+coax, `feed=1.605`: worst VSWR 2.02 at 0.3-1 GHz, 1.39 at 0.95-2.3, 1.68 at 2.2-6 (the runs join within 0.06 in S11). **Give `feed=` with the other
 dials:** left out, it is chosen for the band asked, so `lo=0.95` and `lo=2.2` solved pins at 7.3 and 3.5 mm: three horns,
 not one (their 1.49 and 1.81 are not this horn's). Compare the "Pins" line of every run and script.
 

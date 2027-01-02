@@ -348,6 +348,8 @@ struct Kinds {
     /// The low-pass's narrow line, and the strips to the wall.
     thin: Arc<Modes>,
     stub: Arc<Modes>,
+    /// The ground each of those ends on, as wide as it is drawn.
+    tab: Arc<Modes>,
     /// A patch over a bridge of ground.
     patch: Arc<Modes>,
 }
@@ -382,7 +384,7 @@ pub struct Suspended {
 pub type Solved<'a> = (&'a Suspended, &'a [f64], &'a [[f64; 2]]);
 
 /// `Suspended::ends`, the lengths over the housing's height, from 3D solves.
-const ENDS: [f64; 5] = [0.064, 0.011, 0.159, 0.116, 0.57];
+const ENDS: [f64; 5] = [0.040, 0.023, 0.094, 0.093, 0.78];
 
 pub(crate) type M = [c64; 4];
 
@@ -496,6 +498,7 @@ impl Suspended {
                 both: Arc::new(Modes::none()),
                 thin: Arc::new(Modes::none()),
                 stub: Arc::new(Modes::none()),
+                tab: Arc::new(Modes::none()),
                 patch: Arc::new(Modes::none()),
             },
         };
@@ -508,20 +511,38 @@ impl Suspended {
             less(v, 2.0 * e[i % 2]);
         }
         for round in 0..2 {
+            let width = p.channel.a;
             let reach = if nh > 0 {
                 wide + 2.0 * most(&stubs)
             } else {
                 2.5 * patch
             };
             if ch.a <= 0.0 {
-                p.channel.a = ((reach + 1.0).max(1.6 * wide.max(patch)) * 2.0).ceil() / 2.0;
+                // Once wide enough it stays: another width is another filter.
+                let least = (reach + 1.0).max(1.6 * wide.max(patch));
+                p.channel.a = p.channel.a.max((least * 2.0).ceil() / 2.0);
             } else if round == 1 && reach > ch.a {
                 return Err(format!(
                     "The strips to the wall need a channel {reach:.1} mm wide."
                 ));
             }
+            if round == 0 {
+                // The ground a strip ends on takes some of its inductance.
+                let room = (p.channel.a - wide) / 2.0;
+                let k = per(2.0 * p.half_tab()) / per(spec.thin);
+                for v in &mut p.stubs {
+                    *v = ((*v - k * room) / (1.0 - k)).clamp(0.1 * room, 0.9 * room);
+                }
+            }
+            let was = p.clone();
             p.lay();
-            p.tune(nh, nl)?;
+            if let Err(e) = p.tune(nh, nl) {
+                // In the same channel the first round's stand.
+                if round == 0 || width != p.channel.a {
+                    return Err(e);
+                }
+                p = was;
+            }
             stubs.clone_from(&p.stubs);
         }
         Ok(p)
@@ -554,12 +575,18 @@ impl Suspended {
             },
             thin: one(thin),
             stub: across.modes(&[across.mid(true, thin)], &[]),
+            tab: across.modes(&[across.mid(true, 2.0 * self.half_tab())], &[]),
             patch: if self.patch > 0.0 {
                 h.modes(&[h.mid(true, self.patch)], &[floor])
             } else {
                 none()
             },
         };
+    }
+
+    /// Half the width of the ground a strip to the wall ends on, mm.
+    fn half_tab(&self) -> f64 {
+        (self.gap / 2.0).max(1.0)
     }
 
     fn high_pass(&self, f: f64, loss: bool) -> M {
@@ -570,7 +597,11 @@ impl Suspended {
             if let Some(s) = self.stubs.get(i) {
                 let half = along(&k.wide, self.gap / 2.0, f, loss);
                 m = times(m, half);
-                let y = k.stub.y(s + self.ends[2], f, loss).0[0];
+                // On to the wall over its ground, which is a line as well.
+                let t = (self.channel.a - self.wide) / 2.0 - s;
+                let w = along(&k.stub, s + self.ends[2], f, loss);
+                let w = times(w, along(&k.tab, t, f, loss));
+                let y = w[3] / w[1];
                 m = [m[0] + m[1] * y, m[1], m[2] + m[3] * y, m[3]];
                 m = times(m, half);
             }
@@ -713,6 +744,10 @@ impl Suspended {
             let (x, _) = descend(vec![0.0; nl.div_ceil(2)], off, |_| 0.15, 80);
             *self = set(&x);
         }
+        // (From nothing a length does not come back.)
+        let least = 2.0 * self.spec.thin;
+        let all = self.over.iter_mut().chain(&mut self.stubs);
+        all.chain(&mut self.low).for_each(|v| *v = v.max(least));
         // Then the whole: the least reflection in the band, the skirts kept.
         let (lo, hi) = (
             if nh > 0 { b.lo } else { 0.05 * b.hi },
@@ -754,11 +789,13 @@ impl Suspended {
                     .map(|(f, w)| 6.0 * (p.s(*f, false)[1].norm() - w)),
             );
             // Nothing shorter than can be drawn.
-            let least = 2.0 * p.spec.thin;
             r.extend(
                 (p.over.iter().chain(&p.stubs).chain(&p.low))
                     .map(|v| 2.0 * (least / v).ln().max(0.0)),
             );
+            // And room left for the ground each strip to the wall ends on.
+            let room = (p.channel.a - p.wide) / 2.0 - least;
+            r.extend(p.stubs.iter().map(|v| (v / room).ln().max(0.0) * 2.0));
             r
         };
         let (x, _) = descend(vec![0.0; m + q + nl], off, |_| 0.05, 60);
@@ -922,7 +959,7 @@ impl Suspended {
             if let Some(s) = self.stubs.get(i) {
                 let (c, t) = (x + self.gap / 2.0, self.spec.thin / 2.0);
                 let to = self.wide / 2.0 + s;
-                let half = (self.gap / 2.0).max(1.0);
+                let half = self.half_tab();
                 // Turn about: neighbours leave to opposite walls.
                 let (a, g) = if i % 2 == 0 {
                     ([y + self.wide / 2.0, y + to], [y + to, 2.0 * y])

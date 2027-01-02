@@ -41,6 +41,13 @@ fn far(p: P, a: P, b: P) -> f64 {
     (p[0] - a[0] - t * d[0]).hypot(p[1] - a[1] - t * d[1])
 }
 
+/// In a housing of its own, air under it too: no copper is the ground under
+/// the rest.
+fn boxed(m: &Model) -> bool {
+    let low = m.sheets.iter().map(|s| s.at).fold(f64::MAX, f64::min);
+    m.walls[4].is_conductor() && low > m.lo[2] + 1e-9
+}
+
 /// Every edge of the model along the plane's axes, cut where another one
 /// meets it. None: something that is not flat copper, straight walls.
 fn edges(m: &Model) -> Option<(Vec<P>, Vec<Edge>)> {
@@ -57,6 +64,7 @@ fn edges(m: &Model) -> Option<(Vec<P>, Vec<Edge>)> {
     let (lo, hi) = ([m.lo[0], m.lo[1]], [m.hi[0], m.hi[1]]);
     ring(&whole(lo, hi), 0);
     let ground = m.sheets.iter().map(|s| s.at).fold(f64::MAX, f64::min);
+    let boxed = boxed(m);
     // (Where a ground with openings ends nothing runs: no cells for that.)
     let mut rim = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
     for s in &m.sheets {
@@ -65,9 +73,9 @@ fn edges(m: &Model) -> Option<(Vec<P>, Vec<Edge>)> {
         }
         // (A ground with openings has a number of its own.)
         let height = ((s.at - ground) * 1e6).round() as u32 + 1;
-        let copper = s.at > ground + 1e-9 || s.net > 0;
+        let copper = boxed || s.at > ground + 1e-9 || s.net > 0;
         ring(&s.poly, if copper { height } else { 0 });
-        if s.at <= ground + 1e-9 && copper {
+        if s.at <= ground + 1e-9 && copper && !boxed {
             for p in &s.poly {
                 for k in 0..2 {
                     rim[k] = rim[k].min(p[k] * MM);
@@ -101,7 +109,18 @@ fn edges(m: &Model) -> Option<(Vec<P>, Vec<Edge>)> {
         };
         ring(&[a, b], ANY);
     }
-    if !m.ports.is_empty() {
+    // A port over an end of the housing asks for no edges of its own.
+    let end = |p: &crate::fem3d::Port| {
+        let same = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let (u, v) = ((p.axis + 1) % 3, (p.axis + 2) % 3);
+        let (u, v) = (u.min(v), u.max(v));
+        p.axis < 2
+            && same(p.lo[0], m.lo[u])
+            && same(p.lo[1], m.lo[v])
+            && same(p.hi[0], m.hi[u])
+            && same(p.hi[1], m.hi[v])
+    };
+    if !m.ports.iter().all(end) {
         return None;
     }
     let mut id = |p: P| -> usize {
@@ -405,9 +424,10 @@ impl Model {
     /// A start mesh of about so many second-order unknowns for flat copper
     /// (`Setup.start`), every edge of it on the nodes; of more where fewer
     /// would be too coarse beside it (`COARSE`). None: this model has
-    /// something round, or wave ports.
+    /// something round, or a wave port on part of a side.
     pub fn layered(&self, f_ghz: f64, unknowns: usize) -> Option<Mesh> {
-        self.layered_so(f_ghz, unknowns, 0.33, 0.5)
+        let first = if boxed(self) { 1.0 } else { 0.5 };
+        self.layered_so(f_ghz, unknowns, 0.33, first)
     }
 
     fn layered_so(&self, f_ghz: f64, unknowns: usize, rim: f64, first: f64) -> Option<Mesh> {
@@ -415,6 +435,13 @@ impl Model {
         let wave = 299.792 / f_ghz;
         let z = heights(self, wave / 5.0 / MM, first, 1.2);
         let h = (z.windows(2)).map(|w| w[1] - w[0]).fold(f64::MAX, f64::min) * MM / first;
+        // (Between two lids far from a thin board, they say how the field
+        // spreads, not the board.)
+        let h = if boxed(self) {
+            h.max(0.2 * (self.hi[2] - self.lo[2]) * MM)
+        } else {
+            h
+        };
         let mut fine = Fine::new(&at, &edges, h, wave / 7.0, rim);
         let want = unknowns as f64 / 6.3 / 3.0 / (z.len() - 1) as f64;
         let mut best: Option<(f64, Vec<P>, Vec<[usize; 3]>)> = None;

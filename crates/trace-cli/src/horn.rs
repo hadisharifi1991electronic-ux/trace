@@ -72,10 +72,20 @@ pub fn run(rest: &[&str]) -> Result<(), String> {
         &mut d.rate,
         &mut d.line,
     ];
-    for (v, to) in own.into_iter().zip(to) {
+    let some = own.iter().any(|v| v.is_finite());
+    let names = ["gap", "throat", "depth", "feed", "rate", "line"];
+    let mut left = String::new();
+    for ((v, to), name) in own.into_iter().zip(to).zip(names) {
         if v.is_finite() {
             *to = v;
+        } else if some {
+            left += &format!(" {name}={:.3}", *to);
         }
+    }
+    if !left.is_empty() {
+        println!(
+            "  ! chosen for this band, another for another:{left}; give them to keep one horn"
+        );
     }
     println!("Quad-ridged horn, {} to {} GHz", a.lo, a.hi);
     for (k, v) in m.sizes() {

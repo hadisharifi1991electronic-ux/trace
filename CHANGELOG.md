@@ -12,6 +12,12 @@ is moved to the Recycle Bin.
 - 3D start meshes drawn out along a horn are put in order first: thin cells are merged and their
   neighbours cut another way, no surface moved. They gave spikes (VSWR 7 at 4.6 GHz) and an echo
   from the mouth that HFSS does not have.
+- Suspended-substrate filters: the ground each strip to the wall ends on counts as a line too. Left
+  out, the calculation put the lower edge at 2.2 GHz where HFSS has 1.75, and corrections went wrong.
+  The ends are learnt again from three HFSS runs; the design's reflection is about -21 dB by
+  calculation. Their 3D solve starts on a mesh that follows the copper: nearer to HFSS.
+- `trace horn` with only some of the sizes given says which it chose itself: they change with the
+  band asked, so runs of two bands could be of two horns.
 - 3D sweeps: where no smooth curve fits the solved points, each point asked is solved instead of
   drawn between them (up to the sweep's limit). A spike of VSWR 7.4 was drawn where 1.4 is solved.
 - 3D solver: a frequency that will not solve no longer costs a sweep those already solved.

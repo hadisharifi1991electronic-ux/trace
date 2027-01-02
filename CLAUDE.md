@@ -1450,8 +1450,10 @@ the field: largest away from the feed in open air = the mesh. Cells drawn out fr
 in the Fourier transform of S11 over f; HFSS60 had none there. `tidy.rs` (`tidy(model, mesh, size, keep)`): merges, moves
 and swaps with each region's volume kept; `TRACE_FEM_MESH=1` prints the qualities. Use it on every extruded start.
 dS between passes 0.43 -> 0.03. And check a sweep's spike by solving that very frequency: the curve between solved
-points can invent it. 660/510 mm, 5 mm ridges, tip 1.8, gap 2.69, throat 147.9, depth 118, rate 6.949, foam 20, coax:
-worst VSWR 2.05 (0.38 GHz), 1.49 over 0.95-2.3, 1.81 over 2.2-6.
+points can invent it. 660/510 mm, 5 mm ridges, tip 1.8, gap 2.69, throat 147.9, depth 118, rate 6.949, foam 20,
+coax, `feed=1.605`: worst VSWR 2.05 (0.38 GHz) up to 1 GHz; over 1 GHz not known yet. **Give `feed=` with the other
+dials:** left out, it is chosen for the band asked, so `lo=0.95` and `lo=2.2` solved pins at 7.3 and 3.5 mm: three horns,
+not one (their 1.49 and 1.81 are not this horn's). Compare the "Pins" line of every run and script.
 
 HFSS scripts: `sharp` setups ask for a mesh length in all FILLED solids, the air too; not above `MESH_MOST` cells
 (HFSS55 hung on 10 M). A quarter model to 6 GHz is still 0.5 M at a third of a wavelength.

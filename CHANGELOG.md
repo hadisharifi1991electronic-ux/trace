@@ -11,7 +11,7 @@ is moved to the Recycle Bin.
   coax" in the window): in the 3D solver, the picture and the HFSS script (half the horn).
 - 3D start meshes drawn out along a horn are put in order first: thin cells are merged and their
   neighbours cut another way, no surface moved. They gave spikes (VSWR 7 at 4.6 GHz) and an echo
-  from the mouth that HFSS does not have. Worst VSWR of one horn over 2.2-6 GHz: 3.2 before, 1.8 now.
+  from the mouth that HFSS does not have.
 - 3D sweeps: where no smooth curve fits the solved points, each point asked is solved instead of
   drawn between them (up to the sweep's limit). A spike of VSWR 7.4 was drawn where 1.4 is solved.
 - 3D solver: a frequency that will not solve no longer costs a sweep those already solved.

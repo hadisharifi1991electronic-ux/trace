@@ -626,7 +626,7 @@ mod tests {
             low_to: 1.95,
             high_from: Some(2.25),
             orders: [7, 7],
-            low_wide: 10.0,
+            low_wide: 12.0,
             channel: Channel {
                 a: 14.0,
                 b: 4.0,
